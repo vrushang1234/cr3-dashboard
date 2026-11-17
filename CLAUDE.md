@@ -34,6 +34,7 @@ The build is done by an agent team (`PLAN.md` section 11). If you are one of its
 - Python 3.14 (pinned) in a standard `venv` with `pip`. The code must run on Windows and Linux.
 - Use `time.perf_counter` / `time.perf_counter_ns` for all timing, never `time.monotonic` or `time.time` for intervals.
 - Put units in names (`_deg`, `_mm`, `_s`, `_ms`). Type hints on everything public.
+- Never pace periodic work with `Event.wait(timeout)`, `Condition.wait(timeout)`, `queue.get(timeout=...)` or socket timeouts: on Windows these round to about 15 ms. Sleep with `time.sleep` to an absolute `perf_counter` deadline. Connecting to a closed port on Windows can take about 2 s and surface as a timeout instead of a refusal; code and tests must accept both.
 - Always pass `encoding="utf-8"` when opening or reading text files; the default differs on Windows.
 - Tests never use `fastapi.testclient.TestClient` (it is deprecated with the pinned versions and warnings are errors). REST is tested through `httpx.AsyncClient` with `httpx.ASGITransport`; WebSockets are tested against a real server on localhost with the `websockets` client.
 - Install only from the hashed lock files (`requirements.lock`, `requirements-dev.lock`); see `docs/development.md`.
