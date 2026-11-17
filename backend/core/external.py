@@ -10,8 +10,8 @@ every supervisor cycle and carries out the latch it reports. It reads no clock.
 |---------------------------------------------------------------|-------------------------|
 | ``enable_status`` 1 to 0, or mode 5/7 to 4 or 3               | disabled_elsewhere      |
 | ``speed_scaling`` differs from the value recorded at enable   | speed_ratio_changed     |
-| ``drag_status`` 0 to 1 that this server did not start         | drag_started_elsewhere  |
-| mode 7 with no stream of ours, outside the settle time        | moved_elsewhere         |
+| ``drag_status`` 0 to 1 that this server did not start         | drag_started_during_session |
+| mode 7 with no stream of ours, outside the settle time        | moved_during_session        |
 
 A pending ``disable`` operation explains the first row, a pending ``enable`` the second. Nothing is
 reported while ``session_enabled`` is false or an alarm is present (``error_status == 1`` or mode
@@ -39,8 +39,8 @@ seen (M4 section 2)."""
 
 DISABLED_ELSEWHERE: Final = "disabled_elsewhere"
 SPEED_RATIO_CHANGED: Final = "speed_ratio_changed"
-DRAG_STARTED_ELSEWHERE: Final = "drag_started_elsewhere"
-MOVED_ELSEWHERE: Final = "moved_elsewhere"
+DRAG_STARTED_ELSEWHERE: Final = "drag_started_during_session"
+MOVED_ELSEWHERE: Final = "moved_during_session"
 
 # Row order of core.md 6.2; when several observations mature on one call the first is reported.
 _ROW_ORDER: Final = (

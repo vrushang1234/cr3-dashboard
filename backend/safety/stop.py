@@ -17,8 +17,10 @@ Phases, in order (``PHASES``):
 | estop_required | (the UI shows the instruction) | motionless               | never              |
 | at_rest        | --                             | --                       | --                 |
 
-An unarmed sequence never escalates: it waits in ``planned_stop`` until fresh feedback shows the
-arm motionless.
+An unarmed sequence does not escalate while the arm stays still. It becomes armed as soon as
+fresh feedback shows the arm moving (or a stream becomes active), and then escalates on the
+normal schedule counted from that moment, so an arm seen moving after Stop is never left
+without escalation.
 
 Timing: each rung's deadline is computed once, from the deadline of the rung before it, so the
 worst case from the latch to ``estop_required`` is exactly the sum of the three rung timeouts
@@ -170,7 +172,19 @@ class StopSequencer:
         if phase == _PLANNED_STOP:
             if motionless and not inputs.stream_active:
                 return self._enter(_AT_REST, inputs.now_ns)
-            if status.armed and self._rung_expired(phase, since_ns, inputs.now_ns):
+            if not status.armed:
+                if inputs.motionless is False or inputs.stream_active:
+                    # The arm was idle when Stop was pressed but is now seen moving: arm the
+                    # sequence, counting the first rung from this moment.
+                    self._status = StopStatus(
+                        latched=True,
+                        phase=_PLANNED_STOP,
+                        cause=status.cause,
+                        armed=True,
+                        phase_since_ns=inputs.now_ns,
+                    )
+                return ()
+            if self._rung_expired(phase, since_ns, inputs.now_ns):
                 return self._enter(
                     _RESET_ROBOT,
                     since_ns + self._rung_ns[phase],
