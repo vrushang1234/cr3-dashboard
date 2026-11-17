@@ -149,6 +149,8 @@ def default_runner(argv: Sequence[str], cwd: Path | None) -> int:
         if process.poll() is None:
             process.kill()
             process.wait()
+        if process.stdout is not None:
+            process.stdout.close()
 
 
 class _Tee(io.TextIOBase):

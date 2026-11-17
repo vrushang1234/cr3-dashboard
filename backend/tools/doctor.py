@@ -268,24 +268,17 @@ def _nearest_existing(path: Path) -> Path:
 def _d07(data_dir: Path) -> Check:
     anchor = _nearest_existing(data_dir)
     existing = data_dir.exists()
-    if existing:
+    try:
+        data_dir.mkdir(parents=True, exist_ok=True)
         probe = data_dir / f".doctor-{uuid.uuid4().hex[:8]}.tmp"
-        try:
-            probe.write_bytes(b"x")
-            probe.unlink()
-        except OSError as exc:
-            return Check(
-                "D07",
-                "Data directory",
-                "FAIL",
-                f"{data_dir} cannot be written: {exc.strerror or exc}.",
-            )
-    elif not os.access(anchor, os.W_OK):
+        probe.write_bytes(b"x")
+        probe.unlink()
+    except OSError as exc:
         return Check(
             "D07",
             "Data directory",
             "FAIL",
-            f"{data_dir} cannot be created: {anchor} is not writable.",
+            f"{data_dir} cannot be written: {exc.strerror or exc}.",
         )
     try:
         free = shutil.disk_usage(anchor).free

@@ -38,6 +38,7 @@ _log = logging.getLogger("cr3.api")
 INDEX_PATHS: Final = frozenset({"/", "/index.html"})
 _API_PREFIX: Final = "/api/"
 _MUTATING: Final = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+_STOP_PATH: Final = "/api/v1/stop"
 _ONCE_ONLY: Final = ("host", "origin", "sec-fetch-site")
 
 _MESSAGES: Final[Mapping[str, str]] = {
@@ -151,7 +152,11 @@ class GuardMiddleware:
                     "build_mismatch",
                     details={"server_ui_build_id": expected, "client_build_id": build},
                 )
-            if method.upper() in _MUTATING and self._runtime.stopping:
+            if (
+                method.upper() in _MUTATING
+                and self._runtime.stopping
+                and not (method.upper() == "POST" and path == _STOP_PATH)
+            ):
                 return ApiError("shutting_down")
         return None
 
