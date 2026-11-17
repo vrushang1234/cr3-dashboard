@@ -24,7 +24,11 @@ __all__ = [
     "Terminal485",
     "build_command",
     "classify_echo",
+    "clear_error_command",
     "command_name",
+    "continue_command",
+    "disable_robot_command",
+    "enable_robot_command",
     "format_int",
     "format_number",
     "get_angle_command",
@@ -39,6 +43,8 @@ __all__ = [
     "parse_reply",
     "parse_terminal485",
     "positive_solution_command",
+    "power_on_command",
+    "reset_robot_command",
     "robot_mode_command",
     "split_values",
 ]
@@ -177,6 +183,44 @@ def get_error_id_command() -> str:
 def get_terminal485_command() -> str:
     """Return ``GetTerminal485()``."""
     return build_command("GetTerminal485")
+
+
+def power_on_command() -> str:
+    """Return ``PowerOn()``."""
+    return build_command("PowerOn")
+
+
+def enable_robot_command(
+    load_kg: float, center_x_mm: float, center_y_mm: float, center_z_mm: float
+) -> str:
+    """Return ``EnableRobot(load,x,y,z)``: payload mass (kg) and centre of mass (mm)."""
+    return build_command(
+        "EnableRobot",
+        format_number(load_kg),
+        format_number(center_x_mm),
+        format_number(center_y_mm),
+        format_number(center_z_mm),
+    )
+
+
+def disable_robot_command() -> str:
+    """Return ``DisableRobot()``."""
+    return build_command("DisableRobot")
+
+
+def clear_error_command() -> str:
+    """Return ``ClearError()``."""
+    return build_command("ClearError")
+
+
+def reset_robot_command() -> str:
+    """Return ``ResetRobot()``."""
+    return build_command("ResetRobot")
+
+
+def continue_command() -> str:
+    """Return ``Continue()``."""
+    return build_command("Continue")
 
 
 def _six_numbers(values: Sequence[float], what: str) -> tuple[str, ...]:

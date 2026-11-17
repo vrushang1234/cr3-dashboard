@@ -6,8 +6,8 @@ with ``CommandNotAllowed`` before the socket is touched.
 
 import logging
 import string
-from collections.abc import Sequence
-from typing import Final
+from collections.abc import Mapping, Sequence
+from typing import Final, Literal
 
 from backend.robot.errors import (
     CommandNotAllowed,
@@ -25,7 +25,11 @@ from backend.robot.wire import (
     Reply,
     Terminal485,
     classify_echo,
+    clear_error_command,
     command_name,
+    continue_command,
+    disable_robot_command,
+    enable_robot_command,
     get_angle_command,
     get_error_id_command,
     get_pose_command,
@@ -38,10 +42,21 @@ from backend.robot.wire import (
     parse_reply,
     parse_terminal485,
     positive_solution_command,
+    power_on_command,
+    reset_robot_command,
     robot_mode_command,
 )
 
-__all__ = ["READ_ONLY_COMMANDS", "ReadOnlyDashboard", "Six"]
+__all__ = [
+    "DRAG_COMMANDS",
+    "MODBUS_COMMANDS",
+    "POWER_COMMANDS",
+    "READ_ONLY_COMMANDS",
+    "REPLY_TIMEOUT_S",
+    "ControlDashboard",
+    "ReadOnlyDashboard",
+    "Six",
+]
 
 _log = logging.getLogger("cr3.robot.dashboard")
 
@@ -56,6 +71,22 @@ READ_ONLY_COMMANDS: Final[frozenset[str]] = frozenset(
         "getterminal485",
     }
 )
+
+POWER_COMMANDS: Final[frozenset[str]] = frozenset(
+    {"poweron", "enablerobot", "disablerobot", "clearerror", "resetrobot", "continue"}
+)
+DRAG_COMMANDS: Final[frozenset[str]] = frozenset({"startdrag", "stopdrag"})  # used from M6
+MODBUS_COMMANDS: Final[frozenset[str]] = frozenset(
+    {"modbuscreate", "modbusclose", "getholdregs", "setholdregs"}
+)  # used from M6
+
+_DEFAULT_REPLY_TIMEOUT_S: Final[float] = 2.0
+
+# Reply timeout in seconds by lower-cased command name; any other name waits 2.0 s.
+REPLY_TIMEOUT_S: Final[Mapping[str, float]] = {
+    "poweron": 15.0,
+    **dict.fromkeys(MODBUS_COMMANDS, 1.0),
+}
 
 Six = tuple[float, float, float, float, float, float]
 
@@ -88,6 +119,11 @@ class ReadOnlyDashboard:
         """Wrap ``channel``; each reply is awaited for at most ``reply_timeout_s`` seconds."""
         self._channel = channel
         self._reply_timeout_s = reply_timeout_s
+        self._allowed: frozenset[str] = READ_ONLY_COMMANDS
+
+    def _timeout_for(self, name: str) -> float:  # noqa: ARG002
+        """Seconds to wait for the reply to the command ``name`` (lower-cased)."""
+        return self._reply_timeout_s
 
     @property
     def channel(self) -> TextChannel:
@@ -113,13 +149,13 @@ class ReadOnlyDashboard:
             name = command_name(command)
         except ValueError:
             raise self._refuse(command) from None
-        if name not in READ_ONLY_COMMANDS or not _is_single_request(command):
+        if name not in self._allowed or not _is_single_request(command):
             raise self._refuse(command)
 
         was_connected = self._channel.is_connected
         first_request = self._channel.requests_sent == 0
         try:
-            frame = self._channel.request(command, timeout_s=self._reply_timeout_s)
+            frame = self._channel.request(command, timeout_s=self._timeout_for(name))
         except ConnectionClosed as exc:
             text = exc.partial.decode("latin-1")
             if mentions_not_tcp_mode(text):
@@ -254,3 +290,54 @@ class ReadOnlyDashboard:
             return parse_terminal485(reply.body)
         except MalformedReply as exc:
             raise self._body_error(command, exc) from exc
+
+
+class ControlDashboard(ReadOnlyDashboard):
+    """The read-only queries plus the extra commands the caller names (protocol.md section 4.2).
+
+    The allow-list is ``READ_ONLY_COMMANDS | extra_commands``. Each command waits for its reply
+    for the time given in ``REPLY_TIMEOUT_S``.
+    """
+
+    def __init__(self, channel: TextChannel, *, extra_commands: frozenset[str]) -> None:
+        """Wrap ``channel``. ``extra_commands`` must be a subset of the three command sets."""
+        allowed_extra = POWER_COMMANDS | DRAG_COMMANDS | MODBUS_COMMANDS
+        unknown = frozenset(extra_commands) - allowed_extra
+        if unknown:
+            raise ValueError(f"not a command this client may be given: {sorted(unknown)}")
+        super().__init__(channel)
+        self._allowed = READ_ONLY_COMMANDS | frozenset(extra_commands)
+
+    def _timeout_for(self, name: str) -> float:
+        """The reply timeout of ``name`` from ``REPLY_TIMEOUT_S``."""
+        return REPLY_TIMEOUT_S.get(name, _DEFAULT_REPLY_TIMEOUT_S)
+
+    def power_on(self) -> None:
+        """``PowerOn()``: power the arm (it does not enable it)."""
+        self.send(power_on_command())
+
+    def enable_robot(self, *, load_kg: float, center_mm: Sequence[float]) -> None:
+        """``EnableRobot(load,x,y,z)``: payload ``load_kg`` (kg), centre ``center_mm`` (mm)."""
+        if len(center_mm) != 3:
+            raise ValueError("center_mm needs three values (x, y, z in mm)")
+        self.send(enable_robot_command(load_kg, center_mm[0], center_mm[1], center_mm[2]))
+
+    def disable_robot(self) -> Literal["replied", "no_reply"]:
+        """``DisableRobot()``. ``"no_reply"`` if the connection closed or the reply timed out."""
+        try:
+            self.send(disable_robot_command())
+        except ConnectionClosed, ReplyTimeout:
+            return "no_reply"
+        return "replied"
+
+    def clear_error(self) -> None:
+        """``ClearError()``."""
+        self.send(clear_error_command())
+
+    def reset_robot(self) -> None:
+        """``ResetRobot()``."""
+        self.send(reset_robot_command())
+
+    def continue_queue(self) -> None:
+        """``Continue()``: resume the paused command queue."""
+        self.send(continue_command())
