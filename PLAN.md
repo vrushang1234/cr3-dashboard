@@ -507,6 +507,17 @@ Phases 0–4 are built by an agent team. The roles are separated on purpose, so 
 | Tester | Builds the fake robot and all tests, from the same specifications and without reading the implementer's code first | `backend/sim/`, `tests/` |
 | Reviewer | Evaluates each integrated milestone against this brief, the specifications and the acceptance criteria; changes nothing | review reports |
 
+**Models (user, 2026-11-16):** each task gets the cheapest model that can do it well.
+
+| Model | Used for |
+|---|---|
+| Fable | Specifications (architect); the safety-critical code: motion loop, safety layer, state machine, robot core |
+| Opus | Substantial but conventional work: protocol layer, fake robot, server API, frontend, fault-injection and property tests |
+| Sonnet | Straightforward work: packaging, scripts, guides, routine unit tests, wiring UI panels to a fixed contract |
+| Haiku | Mechanical chores: renames, formatting, checklist conversions |
+
+The reviewer runs on a different model from the one that wrote the code under review, so a blind spot is less likely to be shared.
+
 Rules of the build:
 
 - **The client and the fake robot are written by different agents from the same specification.** A test that passes therefore shows two independent readings of the protocol agree, not that one author was consistent with itself.
