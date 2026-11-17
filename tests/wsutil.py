@@ -23,6 +23,7 @@ class WsClient:
         self.client_id = client_id
         self.backlog: list[dict[str, Any]] = []
         self.closed_code: int | None = None
+        self._pings = 0
 
     # -- sending --------------------------------------------------------------------------------
 
@@ -51,15 +52,27 @@ class WsClient:
         predicate: Callable[[dict[str, Any]], bool],
         timeout_s: float = 3.0,
         what: str = "message",
+        *,
+        keepalive: bool = False,
     ) -> dict[str, Any]:
-        """The first message for which `predicate` holds; others are discarded."""
+        """The first message for which `predicate` holds; others are discarded.
+
+        With `keepalive` a ping is sent every 0.5 s, so the server does not close a silent tab.
+        """
         deadline = time.perf_counter() + timeout_s
+        next_ping = 0.0
         while True:
             remaining = deadline - time.perf_counter()
             if remaining <= 0:
                 raise AssertionError(f"timed out waiting for {what}")
+            if keepalive and time.perf_counter() >= next_ping:
+                self._pings += 1
+                self.send(
+                    {"type": "ping", "n": 1000 + self._pings, "t_ms": 1e6 + self._pings * 500.0}
+                )
+                next_ping = time.perf_counter() + 0.5
             try:
-                message = self.recv(remaining)
+                message = self.recv(min(remaining, 0.25) if keepalive else remaining)
             except TimeoutError:
                 continue
             if predicate(message):

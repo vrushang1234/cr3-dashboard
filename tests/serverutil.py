@@ -85,6 +85,7 @@ def build_server(
     serve: bool = True,
     simulated: bool = True,
     robot_extra: dict[str, Any] | None = None,
+    wait_links: bool = True,
     document_extra: dict[str, Any] | None = None,
 ) -> ServerRig:
     """Start fake robots, a runtime on them and (with `serve`) a real uvicorn server."""
@@ -138,7 +139,7 @@ def build_server(
         wait_until(lambda: server.started, 10.0, "uvicorn started")
         rig.uvicorn_server = server
         rig.thread = thread
-    for robot_id in ids:
+    for robot_id in ids if wait_links else []:
         wait_until(
             lambda rid=robot_id: runtime.registry.snapshot(rid).dashboard.state.value == "up",
             10.0,
