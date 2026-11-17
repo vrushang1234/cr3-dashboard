@@ -1,0 +1,784 @@
+# Motion
+
+Covers `backend/control/`, `backend/safety/` and `backend/robot/motion.py`: the 30 ms loop, the
+motion client, paths and their profile, jog, the planner, Cartesian steps, the guard, the speed
+caps, the monitors, the watchdog and the Stop sequence. It builds on `core.md` (state machine,
+commands, snapshot), `session.md` (lock, heartbeats, tokens), `api.md` (routes and messages, to which
+it adds one error code) and `protocol.md` section 5 (the `ServoJ` wire format).
+
+Python signatures, file ownership and tests are in `docs/tasks/M5-phase3-motion.md`; the Stop
+sequence is built in M4 (`docs/tasks/M4-phase2-control.md`) and used unchanged in M5.
+
+Every number here is a **decision** unless tagged otherwise. Numbers marked *provisional* are
+replaced by the characterisation run (section 16) on the real robot; changing any other number is
+a specification change.
+
+Contents: 1 structure · 2 parameters · 3 motion client · 4 the loop · 5 paths and the profile ·
+6 motions · 7 readiness gate · 8 guard and re-anchoring · 9 speed caps · 10 monitors ·
+11 watchdog · 12 Stop sequence · 13 planner · 14 straight lines and steps · 15 orientation
+convention · 16 characterisation · 17 when the kinematics commands are not usable ·
+18 records and diagnostics · 19 invariants
+
+## 1. Structure
+
+| Module | Holds | May import |
+|---|---|---|
+| `backend/robot/motion.py` | `MotionClient` (port 30003) | standard library, `backend.robot.*` |
+| `backend/safety/limits.py`, `gate.py`, `guard.py`, `speed.py`, `monitors.py`, `stop.py` | pure rules; no threads, no sockets, no clock reads (time is passed in) | standard library |
+| `backend/control/path.py`, `profile.py`, `rotation.py` | joint paths, the Ruckig profile, rotation mathematics | standard library, `ruckig`, `backend.safety` |
+| `backend/control/planner.py`, `orientation.py` | the planner, the convention verifier | the above, `backend.robot` |
+| `backend/control/loop.py` | `MotionLoop`, the only caller of `MotionClient.send` | the above |
+
+`backend/control` never imports `backend/core`. The core owns the threads and passes values in.
+
+Threads added per robot, only when `jog`, `step` or `goto` is granted (`core.md` 3.1):
+
+| Thread | Does | Kind |
+|---|---|---|
+| `cr3-motion-<id>` | runs `MotionLoop`; owns the 30003 socket | control thread (`core.md` 1) |
+| `cr3-plan-<id>` | runs the planner; waits on `QUERY` jobs of the dashboard worker | ordinary thread; may be slow |
+
+Joint vectors are six floats in degrees. "Measured" always means `q_actual_deg` of the newest
+feedback view; "pose" is the controller's six numbers.
+
+## 2. Parameters
+
+| Name | Value | Unit | Meaning |
+|---|---:|---|---|
+| `TICK_PERIOD_S` | 0.030 | s | loop period (vendor: 33 Hz) |
+| `SERVOJ_T_S` | 0.100 | s | `t` of every `ServoJ` (reported smooth; Phase 3) |
+| `SERVOJ_LOOKAHEAD` | 50.0 | — | `lookahead_time` |
+| `SERVOJ_GAIN` | 500.0 | — | `gain` |
+| `MAX_SEND_GAP_S` | 0.150 | s | a longer gap between two sends of one stream is the fault `loop_stalled` |
+| `JOINT_ACC_DEG_S2` | 90.0 | deg/s^2 | acceleration limit of the leading joint |
+| `JOINT_JERK_DEG_S3` | 900.0 | deg/s^3 | jerk limit of the leading joint |
+| `STOP_ACC_DEG_S2` | 180.0 | deg/s^2 | the same, during a planned stop |
+| `STOP_JERK_DEG_S3` | 1800.0 | deg/s^3 | |
+| `PLAN_SPEED_FACTOR` | 0.95 | — | planned paths use this share of every cap (covers interpolation between samples) |
+| `SPEED_FRACTION_MIN`, `_AT_START` | 0.05, 0.25 | — | the slider (`core.md` 2.1) |
+| `JOINT_SPEED_CEILING_DEG_S` | 36.0 | deg/s | built-in ceiling of the joint cap |
+| `TOOL_SPEED_CEILING_MM_S` | 250.0 | mm/s | built-in ceiling of the tool cap |
+| `TOOL_SPEED_FAULT_FACTOR` | 1.20 | — | measured tool speed above factor x configured cap is a fault |
+| `TOOL_SPEED_FAULT_TICKS` | 2 | ticks | consecutive ticks needed |
+| `START_TOL_DEG` | 0.1 | deg | a path must start this close to the measured position, per joint |
+| `JOG_MIN_TRAVEL_DEG` | 0.05 | deg | a jog with less room than this is refused `at_limit` |
+| `GUARD_MARGIN_DEG` | 2.0 | deg | *provisional* |
+| `GUARD_LAG_S` | 0.30 | s | *provisional* |
+| `GUARD_CEILING_DEG` | 10.0 | deg | the guard window never exceeds this |
+| `TRACK_MARGIN_DEG` | 1.0 | deg | *provisional* |
+| `TRACK_LAG_S` | 0.20 | s | *provisional* |
+| `TRACK_TICKS` | 3 | ticks | consecutive ticks needed |
+| `STALL_WINDOW_TICKS` | 20 | ticks | 0.6 s |
+| `STALL_MIN_TRAVEL_DEG` | 0.3 | deg | commanded travel in the window that arms the monitor |
+| `STALL_RATIO` | 0.2 | — | measured travel below this share of commanded travel is a stall |
+| `REST_STEP_DEG` | 0.015 | deg | largest joint change between two ticks that counts as still (0.5 deg/s) |
+| `REST_TICKS` | 7 | ticks | 210 ms of stillness means settled |
+| `SETTLE_TIMEOUT_S` | 1.0 | s | *provisional*; holding longer than this without settling is the fault `not_settled` |
+| `HEARTBEAT_TIMEOUT_MS` | 300 | ms | *provisional* (`session.md` 6) |
+| `STOP_PLANNED_TIMEOUT_S` | 1.5 | s | *provisional*; Stop rung 1 |
+| `STOP_RESET_TIMEOUT_S` | 1.0 | s | Stop rung 2 |
+| `STOP_DISABLE_TIMEOUT_S` | 1.5 | s | Stop rung 3 |
+| `JOINT_SAMPLE_DEG` | 2.0 | deg | sampling of joint paths (largest joint change per sample) |
+| `LINE_SAMPLE_MM` | 2.0 | mm | sampling of straight lines (`PLAN.md` section 4) |
+| `LINE_SAMPLE_DEG` | 0.5 | deg | sampling of orientation change on a straight line |
+| `LINE_MIN_SEGMENTS` | 4 | — | a straight line has at least this many segments |
+| `LINE_JUMP_MAX_DEG` | 3.0 | deg | largest joint change between neighbouring line samples at nominal spacing |
+| `LINE_MAX_ROTATION_DEG` | 170.0 | deg | a straight line turning the tool further is refused |
+| `PATH_MAX_SAMPLES` | 2000 | — | more is refused (`controller_error`) |
+| `FK_POS_TOL_MM`, `FK_ANGLE_TOL_DEG` | 0.05, 0.01 | mm, deg | agreement required of the controller's kinematics (the Phase 0 pass mark) |
+| `IK_SELF_TOL_DEG` | 0.02 | deg | inverse of the present pose against the present joints |
+| `FRAME_TOL` | 0.001 | mm, deg | frame definitions equal within this, per component |
+| `PLAN_TIMEOUT_S` | 20.0 | s | a plan not finished by then is refused (`controller_error`) |
+| `PLANS_KEPT` | 8 | — | plans kept per robot; older ones are forgotten |
+| `CONVENTION_MATCH` | 0.001 | — | quaternion distance that counts as a match (`preflight.md` C13) |
+| `CONVENTION_BUCKET_DEG` | 5.0 | deg | poses in different buckets count as different |
+| `CONVENTION_MIN_POSES` | 3 | — | discriminating poses needed |
+| `CONVENTION_FAIL_COUNT` | 3 | — | consecutive contradicting evaluations that withdraw the verification |
+
+Config keys added by M5, both optional so existing files stay valid:
+
+| Field | Type | Default | Allowed | Meaning |
+|---|---|---|---|---|
+| `robots[].straight_line_motion` | bool | `true` | | `false` switches off every use of the controller's kinematics commands (section 17) |
+| `robots[].end_effector.reach_mm` | float | `200.0` | 0–500 | distance from the flange centre to the farthest point of the end effector (an estimate, like the payload's 60 mm; used only for lever arms) |
+
+`RobotModelSpec` gains `lever_base_mm`: for `CR3`, `(758.4, 758.4, 484.4, 221.0, 105.0, 0.0)`.
+Entry *j* is the sum of the lengths of the URDF joint-origin offsets of joints *j*+1 to 6
+(274.0, 263.4, 116.0, 105.0 mm for joints 3 to 6; joint 2 has none), an upper bound on the
+distance from joint *j*'s axis to the flange centre in any configuration. A test recomputes it
+from `third_party/dobot/ros-6axis/cr3_robot.urdf`.
+
+## 3. The motion client (port 30003)
+
+`MotionClient` is used by the motion thread only.
+
+- `connect()` is the only blocking call (deadline 1.0 s). It is made only while no stream is
+  active. Afterwards the socket is non-blocking with `TCP_NODELAY`.
+- `send(command)` accepts only a command whose name is `servoj` (`CommandNotAllowed` otherwise,
+  nothing sent). It makes one non-blocking `send` call. If the socket does not take **the whole
+  command in that one call** (it would block, takes part of it, or fails), the client closes the
+  connection and raises `ConnectionClosed`. A send therefore never blocks and never leaves half a
+  command on the wire.
+- `drain()` makes non-blocking `recv` calls until nothing is waiting (at most 16 calls of 4,096
+  bytes), splits what has arrived into frames at `;` (`protocol.md` 3.2), keeps an unfinished
+  frame for the next call, and returns the parsed replies. It never waits. End of stream or a
+  reset closes the connection and raises `ConnectionClosed`; a frame that does not parse, or more
+  than 65,536 bytes without a `;`, closes it and raises `MalformedReply`.
+- **Either `ServoJ` reply behaviour is tolerated** (`protocol.md` 5, 11 row 1). Silence is normal.
+  A reply with ErrorID 0 is counted. A reply with any other ErrorID, or one whose text mentions
+  "not tcp mode", is the fault `servoj_rejected`. The echo is not compared (replies are not paired
+  with requests). Counters `sends_total`, `replies_total`, `error_replies_total` are kept; "the
+  controller answers `ServoJ`" is true once `replies_total > 0` (the Phase 3 record).
+- The loop calls `drain()` once per tick after sending, and once per second while idle.
+
+**Motion link** (`core.md` 4.2). It is `off`/`not_needed` unless a motion capability is granted and
+`session_enabled` is true. While both hold the supervisor schedules attempts with the usual
+back-off and the motion thread makes them while idle; the link is `up` when the connection is
+open. A session reset closes it. Losing it during a stream is the fault `motion_link_lost`: the
+loop can send nothing more, so the arm comes to rest by itself. It is not a session reset.
+
+## 4. The loop
+
+`MotionLoop.run` uses `PeriodicTicker(TICK_PERIOD_S)` (`core.md` 13.1). Missed ticks are skipped,
+never sent in a burst, and **the profile advances exactly one period per tick that sends**, however
+late the tick is: a late loop delays the motion and can never make it jump.
+
+A **stream** is the unbroken series of `ServoJ` commands of one motion. Its states:
+
+```
+IDLE --start--> RUNNING --(release | watchdog | Stop | fault | halt)--> STOPPING
+RUNNING --profile finished--> HOLDING        STOPPING --profile at rest--> HOLDING
+HOLDING --settled, or SETTLE_TIMEOUT_S--> IDLE              any --abort--> IDLE (nothing sent)
+```
+
+`MotionView.status` is `RUNNING` in `RUNNING` and `STOPPING` in `STOPPING` and `HOLDING`;
+`stream_active` (`core.md` 7.2, D13) is true in all three. In `IDLE` nothing is sent.
+
+One tick with a stream active, in this order (`PLAN.md` section 4):
+
+| Step | Action |
+|---:|---|
+| 1 | Take the tick; read the mailbox (start, heartbeat times, end requests, abort) and the newest feedback sample from the core (a reference read; never blocks). |
+| 2 | **Loop stall:** if more than `MAX_SEND_GAP_S` has passed since the previous send of this stream: fault `loop_stalled`; the profile is frozen at its present position with zero speed and acceleration; state `HOLDING`. |
+| 3 | **Watchdog** (section 11); an end request or a fault from the previous tick: `begin_stop` on the profile, state `STOPPING`. |
+| 4 | **Readiness gate** (section 7). A hard failure aborts the stream: nothing is sent, now or later. |
+| 5 | **Generator:** advance the profile one period, giving `s`; target `g = q(s)` (section 5). In `HOLDING` the target is the last one. |
+| 6 | **Last-line guard** (section 8) turns `g` into the target that is sent, and may raise `guard_violation`. |
+| 7 | **Send** `ServoJ(target, t=0.100, lookahead_time=50.0, gain=500.0)`; then `drain()`. A raised error is `motion_link_lost`; an error reply is `servoj_rejected`. |
+| 8 | **Monitors** (section 10) on the generator target and the measured position. |
+| 9 | Append the tick to the tick ring; update the stream state; if it changed, hand the new status to the core (one short state-lock section). |
+
+The loop does no file, JSON, logging-handler or DNS work. It formats one command per tick,
+publishes events through the event bus, and appends to in-memory rings. A fault found at step 6 to
+8 takes effect at step 3 of the next tick, except that the guard's clamp applies at once.
+
+**Ending.** In `HOLDING` the loop repeats the last target until the arm is **settled**: for
+`REST_TICKS` consecutive ticks the largest joint change between successive measured positions is
+at most `REST_STEP_DEG`, on fresh feedback. Then the stream ends (`IDLE`). Holding the last target
+until the arm settles is what prevents the ringing reported for an abrupt end of the stream
+(reported; Phase 3). If `SETTLE_TIMEOUT_S` passes first, the stream ends with the fault
+`not_settled`. Settling uses position differences, not the packet's speed field, which has not
+been verified on the robot (decision).
+
+## 5. Paths and the profile
+
+**Every motion is a joint path followed with a one-dimensional profile on path position**
+(`PLAN.md` item 8, decision 32). There is no other kind of motion.
+
+### 5.1 Path
+
+A path is `N >= 2` samples `q_0 ... q_{N-1}`. Its parameter is `s` in `[0, S]`, `S = N - 1`, in
+"samples". Between samples the path is linear in joint space:
+
+```
+i = min(floor(s), N - 2)        q(s) = q_i + (s - i) * (q_{i+1} - q_i)        q(s) = q_{N-1} for s >= S
+```
+
+### 5.2 Metrics
+
+For segment `i` (from sample `i` to `i+1`) and joint `j`:
+
+```
+d[i][j] = |q_{i+1}[j] - q_i[j]|                       deg per sample
+c[i][j] = |q_{i+2}[j] - 2 q_{i+1}[j] + q_i[j]|        deg per sample^2      (i <= N - 3)
+p[i]    = tool travel of the segment, mm per sample   (section 9.3)
+
+Dj[j] = max_i d[i][j]      D = max_j Dj[j]      P = max_i p[i]      C = max_{i,j} c[i][j]
+```
+
+### 5.3 One speed for the whole path
+
+With speed fraction `f` (the slider), joint caps `Vj[j]` (deg/s) and tool cap `Vt` (mm/s), all
+before the fraction is applied, and factor `k` (`PLAN_SPEED_FACTOR` for planned paths, 1.0 for jog):
+
+```
+v_s = k * min(  min_j  f * Vj[j] / Dj[j],        joint speed       (joints with Dj[j] = 0 are skipped)
+                f * Vt / P,                      tool speed        (skipped if P = 0)
+                sqrt(JOINT_ACC_DEG_S2 / C)  )    curvature         (skipped if C = 0)
+a_s      = JOINT_ACC_DEG_S2  / D        j_s      = JOINT_JERK_DEG_S3 / D
+a_stop_s = STOP_ACC_DEG_S2   / D        j_stop_s = STOP_JERK_DEG_S3  / D
+v_lim[j] = v_s * Dj[j]                                             deg/s, the joint's top speed on this path
+tool_speed_mm_s = v_s * P                                          the path's top tool speed
+```
+
+`v_s` is the slowest limit found anywhere on the path and is used for all of it (`PLAN.md` item
+44). Consequences, which the property tests check: no joint exceeds `f * Vj[j]`; the tool's travel
+per second between samples never exceeds `f * Vt`; the leading joint's acceleration from the
+profile is at most `JOINT_ACC_DEG_S2`, and the part due to the path bending is at most the same
+again.
+
+The speed fraction is read once, when the motion starts. Moving the slider during a motion takes
+effect at the next motion (decision). A path with `D < 1e-6` needs no motion: starting it ends at
+once with `arrived` and no stream.
+
+### 5.4 Profile
+
+`PathProfile` wraps `ruckig.Ruckig(1, TICK_PERIOD_S)` with one degree of freedom, the position `s`.
+
+- **Run:** position interface; current state `(s, v, a)`, starting at `(0, 0, 0)`; target
+  `(S, 0, 0)`; limits `(v_s, a_s, j_s)`. Each tick: one `update`, then `pass_to_input`.
+- **Planned stop** (`begin_stop`, idempotent): velocity interface; target velocity 0 and
+  acceleration 0; limits `(a_stop_s, j_stop_s)`. The stop follows the same path, so a stopping arm
+  never leaves the path it was on. It is finished when Ruckig reports `Finished`.
+- **Freeze** (after a loop stall): the state becomes `(s, 0, 0)` and the profile is finished.
+- `s` is clamped to `[0, S]` and never decreases. A Ruckig error result (`ErrorInvalidInput` and
+  the like) is the fault `generator_error` with the profile frozen.
+- `duration_s(S, limits)` is the duration of the run profile from Ruckig's offline calculation;
+  it is `PlanSummary.duration_s`.
+
+For reference, a stop from cruise speed `v` (deg/s of the leading joint) with limits `a`, `j`
+takes `v/a + a/j` seconds and `v/2 * (v/a + a/j)` degrees when `v >= a^2/j`: 0.2 s and 1.8 deg
+from 18 deg/s; 0.3 s and 5.4 deg from 36 deg/s. The arm adds its own following lag.
+
+## 6. Motions
+
+| `MotionInfo.kind` | Path | Run mode | Factor `k` | Ends by itself |
+|---|---|---|---|---|
+| `joint_jog` | two samples: the measured position, and the same with one joint at its soft limit in the jog direction (section 8.1) | hold | 1.0, with the jog caps of section 9.2 | at the limit (`arrived`) |
+| `cartesian_step` | planned straight line (section 14) | click | `PLAN_SPEED_FACTOR` | at the end (`arrived`) |
+| `goto_joint` | planned joint path (section 13.3) | hold | `PLAN_SPEED_FACTOR` | at the point (`arrived`) |
+| `goto_linear` | planned straight line | hold | `PLAN_SPEED_FACTOR` | at the point (`arrived`) |
+
+Jog is "move toward the limit at jog speed" (`PLAN.md` item 8): the target is integrated along
+the path by the profile, never offset from the measured position (reported: offsetting coasts).
+
+**Start** (`jog_start`, `run_plan`; `core.md` 7.3 guards G6, G8). Admission happens under the state
+lock on the calling thread; the stream starts at the motion thread's next tick. Refusals, in order:
+
+| Check | Code |
+|---|---|
+| the table and guards of `core.md` 7.3 (includes the gate of section 7) | as there |
+| jog: room in the jog direction is below `JOG_MIN_TRAVEL_DEG` | `at_limit` |
+| plan: its first sample differs from the measured position by more than `START_TOL_DEG` in any joint | `plan_void` (`arm_moved`) |
+| plan: the orientation verification it relied on is no longer `verified` (section 15) | `plan_void` (`other_action`) |
+
+`at_limit` is a new `ErrorCode` (HTTP 409), listed under "Changes to existing specifications" in
+the M5 task file. An accepted start
+publishes the `motion` event `started`. If the stream then cannot start at the motion thread's
+tick (the start is already older than the heartbeat timeout, or the gate now fails), the motion
+ends at once with `heartbeat_lost` or `fault` and nothing is sent.
+
+**End.** Every end is a planned stop followed by holding, except abort.
+
+| Cause | `end_reason` | Latch |
+|---|---|---|
+| `motion_stop` from the owner | `released` | no |
+| the profile reached the end of the path | `arrived` | no |
+| watchdog (section 11) | `heartbeat_lost` | no |
+| the owner's control connection closed | `connection_closed` | no |
+| the owner lost the control lock | `lock_lost` | no |
+| `halt` (take over, shutdown) | `halted` | no |
+| `stop` | `stop` | yes, cause `operator` |
+| a fault (below) | `fault` | yes, with the fault's name as cause |
+| session reset (link lost, alarm, disable, external control) | `fault` | no new latch; abort: nothing more is sent |
+
+Faults: `stale_feedback`, `gate_failed`, `guard_violation`, `tracking_error`, `stalled`,
+`tool_speed`, `servoj_rejected`, `motion_link_lost`, `loop_stalled`, `not_settled`,
+`generator_error`, `orientation_check`. Each sets the Stop latch with its name as the cause
+(`core.md` 7.5) and publishes a `stop` event whose message says what was measured.
+
+A motion that has ended never resumes. Its plan, if any, becomes `done` (arrived) or `void`
+(`used`); continuing a go-to needs a new plan from the new position.
+
+## 7. Readiness gate
+
+Evaluated on every tick with a stream active and at admission (`gate_ready`, guard G6).
+
+| # | Condition | Failure | Class |
+|---:|---|---|---|
+| R1 | the feedback and dashboard links are up, the session has not been reset since the stream started, `session_enabled` | `session` | hard |
+| R2 | `packet.robot_type` is the model's | `wrong_robot` | hard |
+| R3 | `enable_status == 1` | `not_enabled` | hard |
+| R4 | `error_status == 0` and `robot_mode != 9` | `alarm` | hard |
+| R5 | `robot_mode` is 5 or 7 | `mode` | hard |
+| R6 | `run_queued_cmd == 1` | `queue_stopped` | hard |
+| R7 | the motion link is up | `motion_link` | hard |
+| R8 | the Stop latch is not set | `latched` | start only |
+| R9 | the view is fresh (`core.md` 4.3: F1, F2, F3) | `stale_feedback` | soft |
+
+- **Hard failure** during a stream: abort. No further `ServoJ` is sent; the arm follows its last
+  target and comes to rest. R4 leads to `ERROR` (session reset). R1 is a session reset already.
+  R2, R3, R5, R6 set the latch with cause `gate_failed` and the failing name in the event.
+- **Soft failure** (only freshness fails): fault `stale_feedback`. The planned stop still runs,
+  with the guard measured against the last fresh position, so the targets stay within the guard
+  window of the last position known to be true. The stream cannot settle on stale data; it ends at
+  `SETTLE_TIMEOUT_S`, or by abort when the feedback link goes down at 0.25 s of silence.
+- At admission all of R1 to R9 must hold; otherwise `not_ready`.
+
+## 8. Limits, the last-line guard and re-anchoring
+
+### 8.1 Soft limits and "no lock-in"
+
+For joint `j` with configured limits `[lower, upper]` and margin `m`
+(`joint_limit_margin_deg`): `soft_lower = lower + m`, `soft_upper = upper - m`. The **violation**
+of an angle `x` is `max(0, soft_lower - x, x - soft_upper)`.
+
+**Limit rule** (`PLAN.md` item 13). A target `y` following a previous target `x` is allowed for
+joint `j` when `violation(y) == 0` or `violation(y) <= violation(x)`. The first target of a stream
+follows the measured position. So an arm that starts beyond a soft limit (after drag mode, or
+because the limits were narrowed) can always be moved inward and never further outward.
+
+- Jog toward a limit targets `soft_upper` (direction +1) or `soft_lower` (direction -1) of that
+  joint; every other joint keeps its measured value. A joint outside its soft range may be jogged
+  inward, and its path then runs to the far soft limit like any other jog.
+- The planner applies the same rule to neighbouring samples (section 13).
+
+### 8.2 The guard
+
+Independent of the generator: it knows only the measured position, the previous target sent, the
+limits and two numbers per joint fixed when the motion started.
+
+```
+window[j]   = min(GUARD_CEILING_DEG, GUARD_MARGIN_DEG + GUARD_LAG_S * v_lim[j])
+```
+
+For each joint, in this order:
+
+1. `y = clamp(g[j], measured[j] - window[j], measured[j] + window[j])`
+2. if `y` breaks the limit rule against the previous target sent, `y` is moved to the nearest
+   allowed angle (the soft limit, or the previous target's own violation level).
+
+If any joint was changed by step 1 or 2 the fault `guard_violation` is raised; **the changed
+target is the one sent**. So no `ServoJ` ever names an angle farther than `window[j]` from the
+measured position (`PLAN.md` item 9), whatever the generator, the planner or a bug above them
+produced. With `t = 0.1 s` the largest joint speed a single command can ask for is
+`GUARD_CEILING_DEG / 0.1 = 100 deg/s`.
+
+"Measured" is the newest fresh position; while feedback is not fresh it is the last fresh one
+(section 7).
+
+### 8.3 Re-anchoring
+
+No commanded position survives a stream. Entering streaming (after enable, Clear Stop, drag mode,
+or anything else) always starts from the arm as it is now:
+
+- a jog path is built from the measured position at the tick the stream starts;
+- a planned path is run only if its first sample is within `START_TOL_DEG` of the measured position
+  at that tick, and its token is void once the arm has moved (`session.md` 7);
+- the profile starts at `s = 0` with zero speed, so the first target sent is the measured position
+  within `START_TOL_DEG`;
+- the monitors and the guard's "previous target" are reset to the measured position.
+
+## 9. Speed caps
+
+Both caps are enforced by the host, because `ServoJ` ignores the controller's speed ratio (vendor).
+`Vcap = limits.joint_speed_cap_deg_s` (at most 36), `Vt = limits.tool_speed_cap_mm_s` (at most
+250), `f` the speed fraction. "Tool speed" is the speed of the tool centre point, the origin of the
+active tool frame.
+
+### 9.1 Lever arms
+
+```
+extent      = max( |xyz of the active tool frame definition|, end_effector.reach_mm or 0 )     mm
+lever[j]    = lever_base_mm[j] + extent                                                        mm
+```
+
+`lever[j]` bounds the distance from joint `j`'s axis to the tool centre point and to every point of
+the end effector, in any pose.
+
+### 9.2 Jog: per-joint caps
+
+```
+jog_cap[j] = min( Vcap, Vt / (lever[j] * pi / 180) )        deg/s
+```
+
+A jog of joint `j` uses `Vj = jog_cap` in section 5.3 with the tool term skipped. Only one joint
+moves, so the tool speed is at most `f * jog_cap[j] * lever[j] * pi/180 <= f * Vt`. With the
+defaults (18 deg/s, 250 mm/s, reach 200 mm): 14.9, 14.9, 18, 18, 18, 18 deg/s.
+
+### 9.3 Planned paths: tool travel
+
+- With the controller's kinematics in use, `p[i]` is the distance between the positions
+  `PositiveSolution` returned for samples `i` and `i+1` (`PLAN.md` item 45).
+- Without them (section 17), `p[i] = sum_j d[i][j] * lever[j] * pi/180`, an upper bound.
+
+Planned paths use `Vj[j] = Vcap` for every joint.
+
+### 9.4 The measured-speed monitor
+
+Independent of everything above. On each tick with a stream active, from this tick's and the
+previous tick's fresh views:
+
+```
+speed = |xyz_now - xyz_prev| / ((timestamp_ms_now - timestamp_ms_prev) / 1000)        mm/s
+```
+
+using `tool_vector_actual` and the controller's timestamps; a tick whose timestamp difference is
+not positive is skipped. `speed > TOOL_SPEED_FAULT_FACTOR * Vt` on `TOOL_SPEED_FAULT_TICKS`
+consecutive ticks is the fault `tool_speed`. The limit is the configured cap, not the cap times the
+slider (decision). The packet's own `tcp_speed_actual` is recorded beside it for comparison and
+decides nothing (it is unverified).
+
+## 10. Tracking and stall monitors
+
+Both compare the generator's target `g` (before the guard) with the measured position, on fresh
+ticks only, starting at the stream's first tick.
+
+**Tracking.** `e[j] = |g[j] - measured[j]|`. Threshold
+`track[j] = TRACK_MARGIN_DEG + TRACK_LAG_S * v_lim[j]`. If any joint has `e[j] > track[j]` on
+`TRACK_TICKS` consecutive ticks: fault `tracking_error`. A joint that is not meant to move has
+`v_lim = 0` and a threshold of 1.0 deg. `track[j] < window[j]` for every allowed speed, so a
+growing error trips this monitor before the guard clamps; an error that appears at once (a jump)
+is caught by the guard on the same tick.
+
+**Stall.** Over the last `STALL_WINDOW_TICKS` ticks of the stream, for each joint:
+`cmd = g_now[j] - g_then[j]`, `moved = (measured_now[j] - measured_then[j]) * sign(cmd)`. If
+`|cmd| >= STALL_MIN_TRAVEL_DEG` and `moved < STALL_RATIO * |cmd|`: fault `stalled`. This is the
+arm that ignores the stream (reported: motion is ignored unless the queue is running).
+
+| Speed of the joint | `track` | `window` |
+|---:|---:|---:|
+| 0 deg/s | 1.0 deg | 2.0 deg |
+| 4.5 deg/s (25 % of 18) | 1.9 deg | 3.35 deg |
+| 18 deg/s | 4.6 deg | 7.4 deg |
+| 36 deg/s | 8.2 deg | 10.0 deg |
+
+These thresholds are *provisional*. They assume the arm follows a moving target about 0.1 to
+0.15 s behind. Section 16 replaces `TRACK_LAG_S`, `GUARD_LAG_S`, `SETTLE_TIMEOUT_S`,
+`STOP_PLANNED_TIMEOUT_S` and `HEARTBEAT_TIMEOUT_MS` with measured values.
+
+## 11. The watchdog inside the loop
+
+`PLAN.md` item 11; `session.md` 6. The loop keeps, for the active motion, `t_alive_ns`: the
+greatest **effective time** it has been given (the server-clock time at which the tab sent the
+`motion_start` or a `motion_heartbeat`). On every tick of a hold-mode motion in `RUNNING`:
+
+```
+if now_ns - t_alive_ns > HEARTBEAT_TIMEOUT_MS:   planned stop, end_reason heartbeat_lost
+```
+
+- The check is made by the motion thread on its own clock. Nothing outside the thread can extend a
+  motion except by delivering a heartbeat the tab really sent; heartbeats delivered late in a
+  burst carry old effective times and extend nothing.
+- The start counts as the first heartbeat, so a start that reaches the loop older than the timeout
+  never moves the arm. This is the deadline of `PLAN.md` item 11; the session layer refuses
+  earlier, at 150 ms (`late`).
+- A heartbeat for any motion but the active one, or after the stop began, is ignored.
+- A click-mode motion (a step) has no heartbeats. It is bounded at 10 mm or 5 deg, ends on
+  `motion_stop`, Stop, a fault, lock loss or the loss of its connection, and is covered by every
+  monitor.
+- A frozen web layer therefore stops a held motion within the timeout; a frozen motion thread
+  stops sending, and the arm comes to rest by itself; a killed process likewise (`PLAN.md` item
+  16).
+
+## 12. The Stop sequence and its escalation
+
+`PLAN.md` item 12; `core.md` 7.4 (`stop`), 5 (`StopView`). The sequence is a pure state machine,
+`StopSequencer` in `backend/safety/stop.py`, advanced by the supervisor every 20 ms. It is built in
+M4, where no stream exists yet, and is unchanged by M5.
+
+Inputs each cycle: the time; `stream_active`; `drag_ours`; and `motionless` (true, false, or
+unknown when feedback is not fresh), which is the reader's rest rule of `core.md` 4.3 without its
+"no stream" clause. Outputs: the phase, and the actions `send_stop_drag`, `abort_stream`,
+`send_reset`, `send_disable`, each issued at most once per sequence.
+
+At the moment the latch is set the sequence is **armed** if a stream was active, drag mode of ours
+was on, or fresh feedback showed the arm not motionless. Otherwise it is **unarmed**.
+
+| Phase | On entry | Leaves to `AT_REST` when | Escalates when |
+|---|---|---|---|
+| `PLANNED_STOP` | the loop makes its planned stop and holds (section 4); `StopDrag()` if drag mode of ours is on | `motionless` is true and no stream is active | armed, and `STOP_PLANNED_TIMEOUT_S` has passed |
+| `RESET_ROBOT` | `abort_stream`; `ResetRobot()` as a `STOP` job | `motionless` is true | `STOP_RESET_TIMEOUT_S` has passed |
+| `DISABLE_ROBOT` | `DisableRobot()` as a `STOP` job (this is also a session reset) | `motionless` is true | `STOP_DISABLE_TIMEOUT_S` has passed |
+| `ESTOP_REQUIRED` | the UI shows the full-screen instruction (below) | `motionless` is true | never |
+| `AT_REST` | `stop` event `at_rest` | — | — |
+
+- Unknown counts as not motionless. An **unarmed** sequence never escalates: it waits in
+  `PLANNED_STOP` until fresh feedback shows the arm motionless. A robot that is disconnected or
+  powered off when Stop is pressed therefore shows no escalation, and `clear_stop` stays refused
+  (`stop_in_progress`, guard G2) until its state is known.
+- A rung whose command cannot be sent (dashboard link down, or no `power` capability) is entered
+  and timed all the same.
+- Each change of phase publishes a `stop` event (`escalated`, or `at_rest`).
+- A latch set while a sequence is running does not restart it. `clear_stop` discards it.
+- Full-screen text for `ESTOP_REQUIRED` (it never covers the Stop region): "The arm has not
+  stopped. Press the emergency stop button now. The dashboard's Stop did not stop it."
+- Worst case from latch to that instruction: 4.0 s.
+
+`halt` (take over, shutdown) is the planned stop alone, without a latch; if a stream is still
+active 3.0 s later the caller issues `stop` (`core.md` 7.4, `session.md` 5).
+
+## 13. The planner
+
+`PLAN.md` section 4 "Planning before moving", items 17 and 44. A plan is made on the planning
+thread from one feedback view `V0` taken at admission (guard G7: limits configured, feedback
+fresh, at rest): `q0` its joints, `P_fb` its pose, `u`, `t` its frame indices, and its two frame
+definitions. Nothing moves. One plan per robot is being made at a time; a new request cancels the
+one in progress (`cancelled`).
+
+### 13.1 Kinematics calls
+
+The planner calls the controller through a port with two operations, each one `QUERY` job
+(`core.md` 4.4), so Stop-class and operator commands are never held up by more than one call:
+
+```
+fk(joints, user, tool) -> pose          PositiveSolution(j1..j6,user,tool)
+ik(pose, user, tool, seed) -> joints    InverseSolution(x,y,z,rx,ry,rz,user,tool,1,{seed})
+```
+
+| Outcome of a call | Plan result |
+|---|---|
+| `ik` rejected (any non-zero ErrorID) | refused `no_solution`, naming the sample and its pose |
+| `fk` rejected; a timeout; a lost link; a malformed reply; `busy` | refused `controller_error` |
+| the plan was cancelled, or its session was reset | refused `cancelled` |
+
+Planning stops at the first failed call, so at most one impossible pose is ever asked for per
+plan. If an alarm appears within 0.5 s after a rejected `ik`, the core publishes a `notice`
+(`code` `ik_failure_raises_alarm`) and counts it in the motion health record (`PLAN.md` open
+question 5). The alarm itself is handled like any alarm; straight-line motion stays available
+(decision; the lead may rule otherwise after Phase 3).
+
+### 13.2 Checks applied to every sample
+
+For samples `i = 1 ... N-1`, in this order; the first failure refuses the plan with the sample
+index, and the joint or pose where it applies:
+
+| # | Check | Refusal |
+|---:|---|---|
+| K1 | (straight lines) `q_i = ik(P_i, seed = q_{i-1})` succeeds | `no_solution` |
+| K2 | every joint of `q_i` satisfies the limit rule of 8.1 against `q_{i-1}` | `joint_limit` |
+| K3 | (straight lines) no joint changes by more than `LINE_JUMP_MAX_DEG * spacing / nominal spacing` (never less than 0.3 deg) from `q_{i-1}` | `singularity` |
+| K4 | (kinematics in use) `F_i = fk(q_i)` agrees with the intended pose `P_i` within `FK_POS_TOL_MM` and `FK_ANGLE_TOL_DEG`; for a joint path only the last sample has an intended pose (the point's) | `kinematics_mismatch` |
+
+Orientation agreement is the angle between the two rotations when the convention is verified, and
+otherwise the largest wrapped difference of the three angles.
+
+Before the samples, with kinematics in use, the **self-check**: `fk(q0, u, t)` must agree with
+`P_fb` (K4 tolerances), and for straight lines `ik(P_0, seed = q0)` must return `q0` within
+`IK_SELF_TOL_DEG`; otherwise `kinematics_mismatch`. Every plan thereby repeats the Phase 0 probe at
+the place the arm actually is.
+
+### 13.3 Joint path (`goto_joint`)
+
+1. The active frame indices and definitions must equal the point's (`FRAME_TOL`), else
+   `frames_changed` (`PLAN.md` item 26 applies to joint moves too; decision).
+2. The goal is the point's `joints_deg`; each must have zero violation, else `joint_limit`.
+3. `N - 1 = max(1, ceil(max_j |goal[j] - q0[j]| / JOINT_SAMPLE_DEG))`; samples are evenly spaced on
+   the straight line in joint space, so all joints start and arrive together.
+4. Checks K2 and K4; tool travel by 9.3.
+
+### 13.4 Result
+
+A plan that passes is `ready`: its samples, metrics (5.2), frame indices, end pose (`F_{N-1}`, or
+the point's pose without kinematics), whether it relied on the orientation convention, and `q0`.
+Its token is bound to `q0`, the session epoch, the client, and for a go-to the point's revision
+and frames (`session.md` 7); it lives 60 s. The summary's `duration_s` and `tool_speed_mm_s` are
+computed for the speed fraction at that moment; the fraction in force when the motion starts is
+the one used. The core keeps the last `PLANS_KEPT` plans per robot and forgets all of them at a
+session reset.
+
+## 14. Straight lines and Cartesian steps
+
+### 14.1 Rotation mathematics
+
+Rotation matrices and the two angle conventions are those of `preflight.md` C13:
+`xyz_fixed` is `R = Rz(rz) Ry(ry) Rx(rx)`, `zyx_fixed` is `R = Rx(rx) Ry(ry) Rz(rz)`. Angles from
+a matrix (`R[row][column]`, rows and columns from 0):
+
+| Convention | `ry` | `rx` | `rz` | When `abs(sin ry) > 1 - 1e-9` |
+|---|---|---|---|---|
+| `xyz_fixed` | `asin(-R[2][0])` | `atan2(R[2][1], R[2][2])` | `atan2(R[1][0], R[0][0])` | `rx = 0`, `rz = atan2(-R[0][1], R[1][1])` |
+| `zyx_fixed` | `asin(R[0][2])` | `atan2(-R[1][2], R[2][2])` | `atan2(-R[0][1], R[0][0])` | `rz = 0`, `rx = atan2(R[2][1], R[1][1])` |
+
+`Rot(axis, a)` is `Rx(a)`, `Ry(a)` or `Rz(a)`. `Log` and `Exp` are the usual maps between a
+rotation matrix and its rotation vector; the angle between `A` and `B` is the length of
+`Log(A^T B)`.
+
+### 14.2 Poses of a straight line
+
+From start pose `P_0 = (p_0, R_0)` to goal `(p_G, R_G)`, with `theta` the angle between `R_0` and
+`R_G` and `M = N - 1` segments:
+
+```
+M       = max(LINE_MIN_SEGMENTS, ceil(|p_G - p_0| / LINE_SAMPLE_MM), ceil(theta / LINE_SAMPLE_DEG))
+lambda  = i / M
+p_i     = p_0 + lambda * (p_G - p_0)
+R_i     = R_0 * Exp(lambda * Log(R_0^T R_G))              angles of P_i from R_i by the verified convention
+```
+
+- If the goal's three angles equal the start's within `FK_ANGLE_TOL_DEG` (wrapped), the
+  orientation is **unchanged**: every `P_i` carries the start's three angles as they are, no
+  rotation mathematics is used, and the convention need not be verified.
+- Otherwise the convention must be `verified` (section 15), else `orientation_unverified`; and
+  `theta > LINE_MAX_ROTATION_DEG` is refused `no_solution` ("the tool would have to turn more than
+  170 degrees; use the joint path").
+- The spacing used by K3 is `max(|p_G - p_0| / (M * LINE_SAMPLE_MM), theta / (M * LINE_SAMPLE_DEG))`
+  relative to nominal 1.
+
+### 14.3 Cartesian step
+
+Request: `frame`, `axis`, `direction`, `step` (`api.md` 5.5). The kinematics calls use **user frame
+0 and the active tool index** `t` (decision), so "base" always means the robot's base axes whatever
+user frame is active. `P_0 = fk(q0, 0, t)`; `e` is the unit vector of the axis; `d = direction *
+step`.
+
+| `frame` | Axis `x`, `y`, `z` (`d` in mm) | Axis `rx`, `ry`, `rz` (`d` in deg) |
+|---|---|---|
+| `base` | `p_G = p_0 + d e`; orientation unchanged | `p_G = p_0`; `R_G = Rot(axis, d) R_0` (about the base axis through the tool centre point) |
+| `tool` | `p_G = p_0 + d R_0 e`; orientation unchanged | `p_G = p_0`; `R_G = R_0 Rot(axis, d)` (about the tool's own axis) |
+
+- A translation along base axes needs no convention. The other three kinds use `R_0` and so need
+  it verified.
+- For a rotation step the intermediate rotations are `Rot(axis, lambda d) R_0` or
+  `R_0 Rot(axis, lambda d)`, which is the same as 14.2.
+- A step is `run_mode` `click` (`PLAN.md` section 10, "consequences"); the rule is one constant.
+
+### 14.4 Linear go-to (`goto_linear`)
+
+Frames must equal the point's (`frames_changed`). The calls use the point's `user_index` and
+`tool_index`, which are the active ones. `P_0 = fk(q0, u, t)`; the goal is the point's `pose`. The
+arm arrives at the pose; its joints may differ from the point's stored joints if the path leads to
+another configuration (decision: the pose is what a linear move promises).
+
+## 15. The orientation-convention verifier
+
+`PLAN.md` item 46. One per robot, in `backend/control/orientation.py`, evaluated by the supervisor
+five times a second on the newest fresh view, moving or not. It decides nothing but its own status.
+
+For a view with `actual_quaternion` not all zeros and of length within 0.001 of 1, compute the
+quaternion of `tool_vector_actual`'s angles under each convention and compare with the reported
+one as `preflight.md` C13 does (`CONVENTION_MATCH`). The view's **bucket** is its three angles each
+divided by `CONVENTION_BUCKET_DEG` and rounded.
+
+| Evaluation | Effect |
+|---|---|
+| exactly one convention matches | that convention gains the view's bucket in its set of **discriminating poses**; the other convention is **excluded** |
+| both match | nothing |
+| neither matches | a contradiction for both |
+
+| Status | When |
+|---|---|
+| `unavailable` | no view of this server run has had a usable quaternion |
+| `unverified` | fewer than `CONVENTION_MIN_POSES` discriminating poses for any one convention |
+| `verified` (`xyz_fixed` or `zyx_fixed`) | one convention has at least `CONVENTION_MIN_POSES` discriminating poses and has never been excluded |
+| `contradicted` | both conventions are excluded; or, after `verified`, `CONVENTION_FAIL_COUNT` consecutive evaluations did not match the verified convention |
+
+- The status lasts for the server run and starts again at the next (decision: nothing about the
+  convention is stored). `contradicted` is final for the run.
+- While not `verified`, every plan that needs the convention is refused `orientation_unverified`,
+  with the message saying how many varied poses are still needed, or that the controller reports
+  no quaternion. Joint jog, joint go-to and base-axis translation steps are unaffected.
+- **Re-checked continuously:** if the status leaves `verified` while a stream runs a plan that
+  relied on it, the fault `orientation_check` stops that motion; ready plans that relied on it
+  become void.
+- A status change publishes a `notice` (`code` `orientation_convention`).
+- Known limit: if this controller never fills the quaternion (Phase 0, check C07), the status
+  stays `unavailable` and those moves stay refused until a different verifier is specified.
+
+## 16. The characterisation run
+
+`PLAN.md` item 10. The provisional thresholds are guesses about how far the arm trails its target.
+The Phase 3 robot test measures it and the result replaces them.
+
+**What is measured.** Every motion produces a motion record (section 18) holding, among others:
+
+| Field | Definition |
+|---|---|
+| `lag_s` | over the ticks at cruise (`v >= 0.9 v_s`), the 95th percentile of `e[lead] / v_lim[lead]` for the leading joint (the one with the largest `Dj`) |
+| `stop_time_s` | from the tick the planned stop began to the tick the arm was first settled |
+| `stop_distance_deg` | travel of the leading joint's measured angle over that time |
+| `settle_time_s` | from the profile's last moving tick to settled |
+| `speed_deg_s` | `v_lim[lead]` |
+
+**Procedure** (in `docs/robot-day.md`, Phase 3): for each joint, each direction, and each speed
+fraction 0.05, 0.25, 0.5 and 1.0, hold the jog for at least 2 s and release: 48 motions. Then save
+diagnostics.
+
+**Tool.** `python -m backend.tools.characterise report ZIP --robot ID` reads the motion records
+from a diagnostics zip, checks coverage (every one of the 48 cells has a record with at least 1 s
+at cruise and `end_reason` `released`), prints the table, and writes the calibration document
+beside the zip. `... apply FILE --robot ID` stores it as `data/state/motion-calibration.json`
+(`format_version` 1, atomic, with a backup), after the same refusals as the `phase` tool: no
+server running, a terminal, and the typed confirmation `{id} calibration`. It refuses a document
+whose coverage is incomplete.
+
+**Derived values**, with `tau` the largest `lag_s`, `settle` the largest `settle_time_s`, and
+`d_cap` the largest `stop_distance_deg` among records at fraction 1.0:
+
+| Parameter | Derived value | Bounds |
+|---|---|---|
+| `TRACK_LAG_S` | `2.0 * tau` | 0.05–0.40 |
+| `GUARD_LAG_S` | `3.0 * tau` | `TRACK_LAG_S + 0.05`–0.50 |
+| `SETTLE_TIMEOUT_S` | `2.0 * settle` | 0.5–2.0 |
+| `STOP_PLANNED_TIMEOUT_S` | `0.5 + SETTLE_TIMEOUT_S` | 1.0–2.5 |
+| `HEARTBEAT_TIMEOUT_MS` | `1000 * (8.0 - d_cap) / Vcap` | 200–300 |
+
+The heartbeat rule says: with the tab gone at full speed, the leading joint travels at most 8 deg
+before it is at rest. The server loads the file at start and applies a record only if its
+`robot_id` and `host` equal the configuration's; it clamps every value to the bounds; a file it
+cannot use gives the provisional values and an `error` notice. A simulated robot always uses the
+provisional values. `GUARD_CEILING_DEG` and the margins are never calibrated.
+
+## 17. When the kinematics commands are not usable
+
+`PLAN.md` decisions 32 and 39. Three things can say so:
+
+| Source | Effect |
+|---|---|
+| the Phase 0 report says `decision_32: not_usable`; the operator sets `straight_line_motion: false` (robot-day procedure) | every `cartesian_step` and `goto_linear` plan is refused at once with `kinematics_mismatch` and the message "Straight-line motion is switched off for this robot, because its kinematics commands did not pass the Phase 0 check. Joint jog and joint moves still work." |
+| the self-check or K4 of a plan fails | that plan is refused `kinematics_mismatch`; nothing is latched; the next plan checks again |
+| a kinematics call is slow | a plan slower than `PLAN_TIMEOUT_S` is refused `controller_error`; a median call time above 10 ms in a plan publishes a warning `notice` |
+
+With `straight_line_motion: false` the server sends **no** `PositiveSolution` or `InverseSolution`.
+Joint jog is unchanged. A joint go-to is planned without them: checks K2 only, tool travel by the
+lever-arm bound of 9.3, and the end pose reported is the point's stored pose.
+
+The queue-command fallback (`MovL`, `RelMovLUser`, `RelMovLTool`) is **not built** (decision 39).
+`QUEUE_MOVE` stays unreachable, the commands stay on the never-sent list of `protocol.md` 4.6, and
+`PLAN.md` item 14 holds trivially. Building it needs a new specification.
+
+## 18. Records, diagnostics and logs
+
+- **Tick ring:** the last 2,000 ticks with a stream active (60 s): tick index, due and wake times,
+  send time, state, `s`, `v`, generator target, sent target, measured position, packet sequence,
+  freshness, tracking error, measured tool speed, flags (clamped, skipped ticks).
+- **Motion record,** one per motion, the last 200 kept: ids, kind, request, speed fraction,
+  `v_lim`, path metrics, start, stop-begin, profile-end and settled times, `end_reason`, fault and
+  its measurements, the fields of section 16, peak tracking error per joint, peak measured tool
+  speed, tick count, late ticks (woke more than 5 ms after due), skipped ticks, longest send
+  interval, `ServoJ` replies seen.
+- **Motion health:** loop interval statistics since start (count, late fraction, maximum, skips);
+  `servoj_replies` (`none_seen` or `seen`); the calibration in use and its source; the verifier's
+  status and counts; kinematics call statistics; `ik_failure_raises_alarm` count.
+- The diagnostics zip (`core.md` 12) gains `robots/<id>/motion_tail.jsonl`,
+  `motion_records.jsonl`, `motion_health.json` and `plans.jsonl` (the kept plans without their
+  samples, plus the last refused plan with its refusal).
+- **Log:** individual sends are not logged. Each motion's start and its record are logged by
+  `cr3.control.motion` at `INFO`; each fault at `WARNING`; each planner call is an ordinary
+  dashboard exchange and is logged as such.
+
+## 19. Invariants
+
+The property tests of M5 prove these over arbitrary inputs. They are the contract of this document.
+
+| # | Invariant |
+|---|---|
+| I1 | Every `ServoJ` sent is within `window[j]` of the measured position used on that tick, for every joint, and `window[j] <= GUARD_CEILING_DEG` (`PLAN.md` item 9). |
+| I2 | Every `ServoJ` sent satisfies the limit rule against the one before it; motion that reduces a violation is never refused (item 13). |
+| I3 | Between consecutive ticks no generator target moves a joint by more than `v_lim[j] * TICK_PERIOD_S`, and `v_lim[j] <= f * Vcap <= 36 deg/s`; for a jog, `v_lim[j] * lever[j] * pi/180 <= f * Vt`. |
+| I4 | No `ServoJ` is sent while a hard gate condition fails, in `IDLE`, or after an abort. |
+| I5 | The first target of every stream is within `START_TOL_DEG` of the measured position. |
+| I6 | After a stop begins, `s` advances by no more than the stop distance given in section 5.4 for the speed at that moment, never decreases, and the motion never returns to `RUNNING`. |
+| I7 | A motion in `RUNNING` in hold mode never outlives its newest effective heartbeat time by more than the timeout plus one tick. |
+| I8 | A plan or confirmation token is honoured at most once, and only while everything it was bound to still holds (item 17). |
+| I9 | No code path emits a queue-move command (item 14), and nothing but `MotionLoop` calls `MotionClient.send`. |

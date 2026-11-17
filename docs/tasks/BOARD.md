@@ -33,7 +33,7 @@ Status values: `todo`, `in progress`, `in review`, `done`, `blocked`.
 | T1.5 | Review of M1 | reviewer | T1.1–T1.4 integrated | todo |
 | T2.0 | Specifications for M2 and M3: core, state machine, session, API contract for all phases, tools, UI wiring (`docs/tasks/M2-phase1-server.md`, `M3-phase1-ui.md`) | architect | T0.3 | done |
 | T2.1-T2.5 | M2 wave A: config and storage, state machine and tracker, session basics, API models, ticker | implementer | T2.0 | in progress |
-| T4.0 | Specifications for Phases 2-4: power and enable, motion, points, drag, gripper | architect | T2.0 | in progress |
+| T4.0 | Specifications for Phases 2-4 (`motion.md`, `gripper.md`, `M4`, `M5`, `M6` task files) | architect | T2.0 | done |
 | F1 | Follow-up: preflight refuses to run while the server holds the robot lock | implementer | M2 | todo |
 | T3.0 | Frontend foundation: project, design system, components, hold-to-run, live plot, 3D arm view, gallery (`docs/tasks/T3.0-frontend-foundation.md`) | implementer (UI) | T0.1 | merged and verified locally; done when CI is green |
 
@@ -78,3 +78,15 @@ Tasks specified before the architect's documents exist. All other criteria are i
 - Open for M4: `state_message` cannot tell the derived and the latched "external control" reasons apart for `drag_started_elsewhere` and `moved_elsewhere`; give the latched ones their own reason names.
 - T2.10 as built is accepted, with these rulings. `backend.tools.setup` and `update` may import `backend.session.instance_lock` and `backend.core.platform_support` lazily (both are standard-library only); the layering test allows exactly that. The frontend build must honour `npm run build -- --outDir X` (fixed on the frontend side). The tools' runner prints the command's output to `sys.stdout`, and the tools capture it; a fake runner in tests must print what the real command would. Commands a fake runner must recognise: `git status --porcelain --untracked-files=no`, `git rev-parse HEAD`, `git symbolic-ref --short -q HEAD` (exit 1 means detached), `git describe --tags --exact-match HEAD`, `git tag --list phase-* --sort=version:refname`, `node --version`, `npm --version`. Tests patch `backend.tools._common.in_repository_venv` because this machine uses a shared environment. `setup` always uses `<root>/data` for its lock check. `--recreate-venv` always recreates. Disk space in `doctor` is 2 GiB.
 - T2.8 and T2.9 as built are accepted; the types they had to define are binding: `RobotDiagnostics`, `RawPacketRecord` and `DiagnosticsContext` in `backend/core/diagnostics.py`; `RecordingInfo` and `RecordingError` in `recording.py`; `WebProbeResults`, `SelfTestProgress` and `SelfTestError` in `selftest.py`. The exporter, the self-test and the recorder publish their own events; the web layer does not publish them again. Packets of one read cycle share a receive time, so `host_time_s` is non-decreasing, not strictly increasing. A check that cannot be measured is null and makes the verdict `incomplete`. The self-test's probe thread calls `plot_samples()` and `recorder()` on the robot core, so those must be safe from another thread.
+
+## Orchestrator's rulings on M4-M6 (2026-11-17)
+
+These override `motion.md`, `gripper.md` and the M4-M6 task files where they differ.
+
+- If the real controller raises an alarm when `InverseSolution` is asked for an unreachable pose, straight-line motion is switched off for that robot (`straight_line_motion: false`) and a notice says so; it is not left on.
+- The gripper counts as homed when it reports itself initialised and its open/closed direction has been confirmed once. The confirmation is stored under `data/state/`, so a server restart does not force a new Home and does not release a held object.
+- `ErrorCode` gains `at_limit`; the schema and the generated UI types are regenerated in M5.
+- The three automatic drag-off rules and the five-second control-silence rule are accepted.
+- `reach_mm` 200 and the acceleration and threshold defaults are provisional until the Phase 3 characterisation run on the robot.
+- If the feedback quaternion is not populated on the real robot, orientation-changing straight-line moves stay refused until another verifier is specified.
+- T2.7 as built is accepted. In Phase 1 an accepted `stop` sets the latch; because nothing can clear it before Phase 2, the Phase 1 server clears the latch itself once the arm is at rest. `snapshot()` must stay under 1 ms at the median, not at the maximum. Detection of the bare "not in TCP mode" reply may take up to 5 s mid-session.
