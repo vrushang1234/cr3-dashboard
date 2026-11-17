@@ -38,16 +38,26 @@ pytest puts the repository root on the import path.
 ```sh
 ruff check .            # lint
 ruff format --check .   # formatting; `ruff format .` rewrites the files
-python -m pytest        # tests
+python scripts/run_tests.py   # tests: the parallel part, then the `serial` part alone
 ```
+
+`python -m pytest` alone also works (parallel, and it includes the `serial` tests, which may then
+time out under load). Use `scripts/run_tests.py` for the standard full run; it passes extra
+arguments on to both pytest invocations and behaves the same on Windows and Linux.
 
 - ruff and pytest are configured in `pyproject.toml`. `third_party/` is never linted or formatted,
   and the formatter leaves Markdown files alone.
 - Every warning raised during a test is an error.
 - Each test has a 60 second limit. Override it for one test with `@pytest.mark.timeout(seconds)`.
-- Markers: `slow` (takes more than a few seconds), `soak` (long-running), `e2e` (needs a browser).
+- Tests run in parallel with pytest-xdist: 8 workers and `--dist loadfile`, so every test file
+  stays on one worker (module-level state and fixtures are never shared between workers). Override
+  with `-n 0` (no workers, handy with `-x` or a debugger) or `-n auto`.
+- Tests marked `serial` measure timing and must not share the machine with other tests. The
+  parallel part runs `-m "not soak and not serial"`; the serial part runs
+  `-n 0 -m "serial and not soak"` afterwards, in a second process. CI does the same in two steps.
+- Markers: `slow` (takes more than a few seconds), `serial` (timing, runs alone), `soak` (long-running), `e2e` (needs a browser).
   Soak tests are deselected by default; run them with `python -m pytest -m soak`.
-- CI (`.github/workflows/ci.yml`) runs the same three commands on Linux and on Windows for every
+- CI (`.github/workflows/ci.yml`) runs the same checks (tests in the two parts above) on Linux and on Windows for every
   push and pull request, in an environment installed from `requirements-dev.lock`.
 
 ## Changing dependencies

@@ -32,6 +32,7 @@ dev = [
     "hypothesis>=6.170.15",
     "ruff>=0.17.5",
     "httpx>=0.28.1",
+    "pytest-xdist>=3.8.0",
 ]
 
 [tool.setuptools.dynamic]
@@ -120,6 +121,11 @@ addopts = [
     # Soak tests are deselected by default; run them with `-m soak`.
     "-m",
     "not soak",
+    # pytest-xdist: several workers, and every test file stays on one worker.
+    "-n",
+    "8",
+    "--dist",
+    "loadfile",
 ]
 # Every warning is an error, including exceptions escaping from threads.
 filterwarnings = ["error"]
@@ -129,4 +135,5 @@ markers = [
     "slow: takes more than a few seconds",
     "soak: long-running, excluded by default (run with `-m soak`)",
     "e2e: needs a browser",
+    "serial: measures timing and must not share the machine; run alone after the parallel part (`-n 0 -m serial`)",
 ]

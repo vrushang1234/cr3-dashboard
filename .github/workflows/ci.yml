@@ -69,10 +69,17 @@ jobs:
           source "$VENV_ACTIVATE"
           ruff format --check .
 
-      - name: Tests (pytest)
+      - name: Tests (pytest, parallel part)
         run: |
           source "$VENV_ACTIVATE"
-          python -m pytest
+          python -m pytest -m "not soak and not serial"
+
+      # Timing tests run alone, after the parallel part, so they do not compete for the CPU.
+      # Exit code 5 (nothing collected) is accepted until tests carry the marker.
+      - name: Tests (pytest, serial part)
+        run: |
+          source "$VENV_ACTIVATE"
+          python -m pytest -n 0 -m "serial and not soak" || [ $? -eq 5 ]
 
   # The UI does not exist yet. `hashFiles` returns an empty string while
   # frontend/package.json is missing, so every Node step is skipped until then.
