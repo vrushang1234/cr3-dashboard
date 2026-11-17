@@ -1,0 +1,320 @@
+"""Reading dashboard commands from a byte stream and executing the read-only ones."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+
+from backend.sim.faults import Faults, IkFailureMode
+from backend.sim.kinematics import ArmModel, KinematicsError, Pose
+from backend.sim.state import RobotState
+
+__all__ = [
+    "CANONICAL_NAMES",
+    "UNMODELLED_DASHBOARD",
+    "Dispatcher",
+    "extract_commands",
+    "format_echo",
+    "split_args",
+]
+
+MAX_PENDING_BYTES = 4096
+_WHITESPACE = b" \t\r\n"
+
+# Canonical spellings (protocol.md sections 4 and 5), keyed by lower-case name.
+CANONICAL_NAMES: dict[str, str] = {
+    name.lower(): name
+    for name in (
+        "RobotMode",
+        "GetAngle",
+        "GetPose",
+        "GetErrorID",
+        "PositiveSolution",
+        "InverseSolution",
+        "GetTerminal485",
+        "PowerOn",
+        "EnableRobot",
+        "DisableRobot",
+        "ClearError",
+        "ResetRobot",
+        "Continue",
+        "StartDrag",
+        "StopDrag",
+        "ModbusCreate",
+        "ModbusClose",
+        "GetHoldRegs",
+        "SetHoldRegs",
+        "ServoJ",
+    )
+}
+
+# Defined in protocol.md 4.2 to 4.4 but not implemented by this build of the fake robot.
+UNMODELLED_DASHBOARD: frozenset[str] = frozenset(
+    {
+        "poweron",
+        "enablerobot",
+        "disablerobot",
+        "clearerror",
+        "resetrobot",
+        "continue",
+        "startdrag",
+        "stopdrag",
+        "modbuscreate",
+        "modbusclose",
+        "getholdregs",
+        "setholdregs",
+    }
+)
+
+_FLOAT = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
+_INT = re.compile(r"[+-]?\d+")
+_DECIMAL = re.compile(r"[+-]?(?:\d+\.\d*|\.\d+)")
+
+
+def extract_commands(buffer: bytearray) -> tuple[list[str], bool]:
+    """Remove every complete command from `buffer` and return their texts.
+
+    A command runs from its first non-whitespace byte to the first ``)`` after the first ``(``.
+    The second result is True when the connection must be closed because 4,096 bytes arrived
+    without completing a command.
+    """
+    commands: list[str] = []
+    while True:
+        start = 0
+        while start < len(buffer) and buffer[start] in _WHITESPACE:
+            start += 1
+        del buffer[:start]
+        if not buffer:
+            return commands, False
+        opening = buffer.find(b"(")
+        closing = buffer.find(b")", opening + 1) if opening >= 0 else -1
+        if closing < 0:
+            return commands, len(buffer) >= MAX_PENDING_BYTES
+        commands.append(bytes(buffer[: closing + 1]).decode("latin-1"))
+        del buffer[: closing + 1]
+
+
+def command_name(text: str) -> str:
+    """Lower-case text before the first '('."""
+    return text.split("(", 1)[0].strip().lower()
+
+
+def split_args(text: str) -> list[str]:
+    """Arguments of a command text: split on commas at brace depth zero, each stripped."""
+    inner = text[text.index("(") + 1 : text.rindex(")")]
+    if not inner.strip():
+        return []
+    parts: list[str] = []
+    depth = 0
+    current: list[str] = []
+    for ch in inner:
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth = max(0, depth - 1)
+        if ch == "," and depth == 0:
+            parts.append("".join(current).strip())
+            current = []
+        else:
+            current.append(ch)
+    parts.append("".join(current).strip())
+    return parts
+
+
+def format_echo(text: str, *, normalised: bool) -> str:
+    """The echo of a command: exact, or with canonical name and six-decimal numbers."""
+    if not normalised or "(" not in text:
+        return text
+    name = text.split("(", 1)[0].strip()
+    canonical = CANONICAL_NAMES.get(name.lower(), name)
+    args = [format(float(a), ".6f") if _DECIMAL.fullmatch(a) else a for a in split_args(text)]
+    return f"{canonical}({','.join(args)})"
+
+
+def fmt(value: float) -> str:
+    """Six decimals; negative zero is written as zero."""
+    text = format(value, ".6f")
+    return "0.000000" if text == "-0.000000" else text
+
+
+def _fmt_list(values: tuple[float, ...] | list[float]) -> str:
+    return ",".join(fmt(v) for v in values)
+
+
+class _Reject(Exception):
+    """A command fails with this ErrorID and an empty body."""
+
+    def __init__(self, error_id: int) -> None:
+        super().__init__(error_id)
+        self.error_id = error_id
+
+
+def _number(arg: str, k: int) -> float:
+    if not _FLOAT.fullmatch(arg):
+        raise _Reject(-(30000 + k))
+    return float(arg)
+
+
+def _index(arg: str, k: int) -> int:
+    if not _INT.fullmatch(arg):
+        raise _Reject(-(30000 + k))
+    value = int(arg)
+    if not 0 <= value <= 9:
+        raise _Reject(-(40000 + k))
+    return value
+
+
+class Dispatcher:
+    """Executes the read-only commands against the state (one handler per lower-case name)."""
+
+    def __init__(
+        self,
+        state: RobotState,
+        model: ArmModel,
+        faults: Faults,
+        sleep: Callable[[float], None],
+    ) -> None:
+        self._state = state
+        self._model = model
+        self._faults = faults
+        self._sleep = sleep
+        self._handlers: dict[str, Callable[[list[str]], str]] = {
+            "robotmode": self._robot_mode,
+            "getangle": self._get_angle,
+            "getpose": self._get_pose,
+            "geterrorid": self._get_error_id,
+            "positivesolution": self._positive_solution,
+            "inversesolution": self._inverse_solution,
+            "getterminal485": self._get_terminal485,
+        }
+
+    def knows(self, name: str) -> bool:
+        return name in self._handlers
+
+    def execute(self, name: str, args: list[str]) -> tuple[int, str]:
+        """Run a known command; returns (ErrorID, body)."""
+        try:
+            return 0, self._handlers[name](args)
+        except _Reject as rejection:
+            return rejection.error_id, ""
+
+    # -- helpers --------------------------------------------------------------------------
+
+    def _frames(self, user: int, tool: int) -> tuple[Pose, Pose]:
+        with self._state.lock:
+            return self._state.user_frames[user], self._state.tool_frames[tool]
+
+    @staticmethod
+    def _no_args(args: list[str]) -> None:
+        if args:
+            raise _Reject(-20000)
+
+    # -- handlers --------------------------------------------------------------------------
+
+    def _robot_mode(self, args: list[str]) -> str:
+        self._no_args(args)
+        return str(self._state.mode())
+
+    def _get_angle(self, args: list[str]) -> str:
+        self._no_args(args)
+        with self._state.lock:
+            return _fmt_list(self._state.joints_deg)
+
+    def _get_pose(self, args: list[str]) -> str:
+        user_index: int | None = None
+        tool_index: int | None = None
+        for k, arg in enumerate(args, 1):
+            key, sep, value = arg.partition("=")
+            if not sep:
+                raise _Reject(-20000)
+            key = key.strip().lower()
+            if key == "user":
+                user_index = _index(value.strip(), k)
+            elif key == "tool":
+                tool_index = _index(value.strip(), k)
+            else:
+                raise _Reject(-(30000 + k))
+        with self._state.lock:
+            joints = self._state.joints_deg
+            u = self._state.user_index if user_index is None else user_index
+            t = self._state.tool_index if tool_index is None else tool_index
+            user, tool = self._frames(u, t)
+        pose = self._model.fk(joints, tool=tool, user=user)
+        return _fmt_list(pose.as_tuple())
+
+    def _get_error_id(self, args: list[str]) -> str:
+        self._no_args(args)
+        with self._state.lock:
+            lists = [self._state.controller_alarms, *self._state.servo_alarms]
+        sep = ", " if self._faults.error_id_list_spaces else ","
+        return "[" + sep.join("[" + sep.join(str(i) for i in ids) + "]" for ids in lists) + "]"
+
+    def _get_terminal485(self, args: list[str]) -> str:
+        self._no_args(args)
+        return "115200,N,1"
+
+    def _positive_solution(self, args: list[str]) -> str:
+        if len(args) != 8:
+            raise _Reject(-20000)
+        joints = [_number(a, k) for k, a in enumerate(args[:6], 1)]
+        user_index = _index(args[6], 7)
+        tool_index = _index(args[7], 8)
+        user, tool = self._frames(user_index, tool_index)
+        delay = self._faults.kinematics_delay_s
+        pose = self._model.fk(joints, tool=tool, user=user).as_tuple()
+        dx, dy, dz = self._faults.fk_offset_mm
+        out = (pose[0] + dx, pose[1] + dy, pose[2] + dz, *pose[3:])
+        if delay > 0.0:
+            self._sleep(delay)
+        return _fmt_list(out)
+
+    def _inverse_solution(self, args: list[str]) -> str:
+        if len(args) not in (8, 9, 10):
+            raise _Reject(-20000)
+        values = [_number(a, k) for k, a in enumerate(args[:6], 1)]
+        user_index = _index(args[6], 7)
+        tool_index = _index(args[7], 8)
+        near_flag = 0
+        if len(args) >= 9:
+            if not _INT.fullmatch(args[8]):
+                raise _Reject(-30009)
+            near_flag = int(args[8])
+            if near_flag not in (0, 1):
+                raise _Reject(-40009)
+        near: list[float] | None = None
+        if len(args) == 10:
+            text = args[9]
+            if not (text.startswith("{") and text.endswith("}")):
+                raise _Reject(-30010)
+            parts = [p.strip() for p in text[1:-1].split(",")]
+            if len(parts) != 6 or not all(_FLOAT.fullmatch(p) for p in parts):
+                raise _Reject(-30010)
+            near = [float(p) for p in parts]
+        if near_flag == 1 and near is None:
+            raise _Reject(-20000)
+        if near_flag == 1 and near is not None:
+            seed = near
+        else:
+            with self._state.lock:
+                seed = list(self._state.joints_deg)
+        user, tool = self._frames(user_index, tool_index)
+        call_number = self._faults.next_ik_call_number()
+        fail_after = self._faults.ik_fail_after_calls
+        failing = self._faults.ik_fail_always or (
+            fail_after is not None and call_number >= fail_after
+        )
+        solution: tuple[float, ...] | None = None
+        if not failing:
+            try:
+                solution = self._model.ik(Pose(*values), seed, tool=tool, user=user)
+            except KinematicsError:
+                solution = None
+        if self._faults.kinematics_delay_s > 0.0:
+            self._sleep(self._faults.kinematics_delay_s)
+        if solution is None:
+            if self._faults.ik_failure is IkFailureMode.ERROR_AND_ALARM:
+                self._state.add_controller_alarm(17)
+            raise _Reject(-1)
+        out = list(solution)
+        out[0] += self._faults.ik_joint_offset_deg
+        return _fmt_list(out)

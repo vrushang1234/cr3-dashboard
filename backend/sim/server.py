@@ -1,0 +1,540 @@
+"""Listeners, connection handlers and the feedback ticker of the fake robot."""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import select
+import socket
+import struct
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from backend.sim.commands import (
+    UNMODELLED_DASHBOARD,
+    Dispatcher,
+    command_name,
+    extract_commands,
+    format_echo,
+    split_args,
+)
+from backend.sim.faults import EchoStyle, Faults, MultiClientPolicy, TcpModeFault
+from backend.sim.kinematics import ArmModel
+from backend.sim.packet import PACKET_SIZE, build_packet
+from backend.sim.records import FakeRobotConfig, PortName, ReceivedCommand
+from backend.sim.state import RobotState
+
+__all__ = ["RobotServer"]
+
+_PORTS: tuple[PortName, ...] = ("dashboard", "motion", "feedback")
+_POLL_S = 0.1
+_NOT_TCP_MODE_BODY = "not tcp mode or system is starting"
+
+
+@dataclass(eq=False)
+class _Conn:
+    sock: socket.socket
+    port: PortName
+    conn_id: int
+    closed: bool = False
+    packets: int = 0  # feedback: ticks seen since the connection was registered
+
+
+class _Listener:
+    def __init__(self, name: PortName, host: str, port: int) -> None:
+        self.name = name
+        self.host = host
+        self.port = port
+        self.sock: socket.socket | None = None
+        self.total = 0
+        self.conns: list[_Conn] = []
+
+    def open(self) -> None:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            if os.name == "posix":
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind((self.host, self.port))
+            sock.listen(32)
+            sock.settimeout(_POLL_S)
+        except OSError:
+            sock.close()
+            raise
+        self.port = sock.getsockname()[1]
+        self.sock = sock
+
+
+def _shutdown_close(sock: socket.socket) -> None:
+    with contextlib.suppress(OSError):
+        sock.shutdown(socket.SHUT_RDWR)
+    with contextlib.suppress(OSError):
+        sock.close()
+
+
+def _peer_closed(sock: socket.socket) -> bool:
+    """True if the client has closed or reset its end (without consuming any data)."""
+    try:
+        readable, _, _ = select.select([sock], [], [], 0)
+        if not readable:
+            return False
+        return sock.recv(1, socket.MSG_PEEK) == b""
+    except BlockingIOError, InterruptedError, TimeoutError:
+        return False
+    except OSError, ValueError:
+        return True
+
+
+class RobotServer:
+    """The three listeners, their connections and the feedback ticker of one fake robot."""
+
+    def __init__(
+        self,
+        config: FakeRobotConfig,
+        state: RobotState,
+        model: ArmModel,
+        faults: Faults,
+    ) -> None:
+        self._config = config
+        self._state = state
+        self._model = model
+        self._faults = faults
+        self._stop = threading.Event()
+        self._lock = threading.RLock()  # connections, counters, recorded commands
+        self._tick_lock = threading.Lock()  # serialises ticks against feedback registration
+        self._listeners = {
+            "dashboard": _Listener("dashboard", config.host, config.dashboard_port),
+            "motion": _Listener("motion", config.host, config.motion_port),
+            "feedback": _Listener("feedback", config.host, config.feedback_port),
+        }
+        self._threads: list[threading.Thread] = []
+        self._received: list[ReceivedCommand] = []
+        self._unmodelled: list[str] = []
+        self._packets_sent = 0
+        self._started = False
+        self._clock_start_ms = 0
+        self._dispatcher = Dispatcher(state, model, faults, self._sleep)
+
+    # -- public ------------------------------------------------------------------------------
+
+    def port_of(self, name: PortName) -> int:
+        return self._listeners[name].port
+
+    def start(self) -> None:
+        if self._started:
+            raise RuntimeError("the fake robot is already started")
+        if self._config.clock_start_ms is None:
+            self._clock_start_ms = int(datetime.now(UTC).timestamp() * 1000)
+        else:
+            self._clock_start_ms = self._config.clock_start_ms
+        try:
+            for listener in self._listeners.values():
+                listener.open()
+        except OSError:
+            self._close_listeners()
+            raise
+        self._started = True
+        label = self._listeners["dashboard"].port
+        for name in _PORTS:
+            self._spawn(self._accept_loop, f"fake-robot-{label}-accept-{name}", name)
+        self._spawn(self._tick_loop, f"fake-robot-{label}-ticker")
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._close_listeners()
+        deadline = time.perf_counter() + 2.0
+        while True:
+            with self._lock:  # a connection or thread can still appear from an accept in progress
+                alive = [
+                    t for t in self._threads if t.is_alive() and t is not threading.current_thread()
+                ]
+                conns = [c for listener in self._listeners.values() for c in listener.conns]
+            for conn in conns:
+                self._close_conn(conn)
+            if not alive or time.perf_counter() >= deadline:
+                break
+            for thread in alive:
+                thread.join(max(0.0, deadline - time.perf_counter()))
+        self._started = False
+
+    def set_listening(self, port: PortName, listening: bool) -> None:
+        listener = self._listeners[port]
+        with self._lock:
+            if listening:
+                if listener.sock is None:
+                    listener.open()
+            elif listener.sock is not None:
+                sock, listener.sock = listener.sock, None
+                _shutdown_close(sock)
+
+    def drop_connections(self, port: PortName) -> None:
+        with self._lock:
+            conns = list(self._listeners[port].conns)
+        for conn in conns:
+            self._close_conn(conn)
+
+    def received(self) -> tuple[ReceivedCommand, ...]:
+        with self._lock:
+            return tuple(self._received)
+
+    def clear_received(self) -> None:
+        with self._lock:
+            self._received.clear()
+
+    def _prune_closed(self) -> None:
+        """Forget connections whose client has already hung up."""
+        with self._lock:
+            conns = [c for listener in self._listeners.values() for c in listener.conns]
+        for conn in conns:
+            if _peer_closed(conn.sock):
+                self._close_conn(conn)
+
+    def connections_open(self) -> dict[str, int]:
+        self._prune_closed()
+        with self._lock:
+            return {n: len(listener.conns) for n, listener in self._listeners.items()}
+
+    def connections_total(self) -> dict[str, int]:
+        with self._lock:
+            return {n: listener.total for n, listener in self._listeners.items()}
+
+    def packets_sent_total(self) -> int:
+        with self._lock:
+            return self._packets_sent
+
+    def unmodelled(self) -> tuple[str, ...]:
+        with self._lock:
+            return tuple(self._unmodelled)
+
+    # -- plumbing ----------------------------------------------------------------------------
+
+    def _sleep(self, seconds: float) -> None:
+        self._stop.wait(seconds)
+
+    def _spawn(self, target: Callable[..., None], name: str, *args: object) -> None:
+        thread = threading.Thread(target=target, args=args, name=name, daemon=True)
+        with self._lock:
+            self._threads = [t for t in self._threads if t.is_alive()]
+            self._threads.append(thread)
+            thread.start()  # under the lock: stop() never sees a listed thread that is not started
+
+    def _close_listeners(self) -> None:
+        with self._lock:
+            for listener in self._listeners.values():
+                if listener.sock is not None:
+                    sock, listener.sock = listener.sock, None
+                    _shutdown_close(sock)
+
+    def _close_conn(self, conn: _Conn) -> None:
+        with self._lock:
+            conn.closed = True
+            conns = self._listeners[conn.port].conns
+            if conn in conns:
+                conns.remove(conn)
+        _shutdown_close(conn.sock)
+
+    # -- accepting ---------------------------------------------------------------------------
+
+    def _accept_loop(self, name: PortName) -> None:
+        listener = self._listeners[name]
+        while not self._stop.is_set():
+            sock = listener.sock
+            if sock is None:
+                self._stop.wait(0.02)
+                continue
+            try:
+                conn_sock, _ = sock.accept()
+            except TimeoutError, BlockingIOError, InterruptedError:
+                continue
+            except OSError:
+                self._stop.wait(0.01)
+                continue
+            try:
+                self._on_accept(name, conn_sock)
+            except OSError:
+                _shutdown_close(conn_sock)
+
+    def _policy(self, name: PortName) -> MultiClientPolicy:
+        if name == "dashboard":
+            return self._faults.dashboard_multi_client
+        if name == "feedback":
+            return self._faults.feedback_multi_client
+        return MultiClientPolicy.ALLOW
+
+    def _on_accept(self, name: PortName, sock: socket.socket) -> None:
+        with contextlib.suppress(OSError):
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        listener = self._listeners[name]
+        if self._stop.is_set():
+            _shutdown_close(sock)
+            return
+        self._prune_closed()
+        with self._lock:
+            listener.total += 1
+            conn = _Conn(sock=sock, port=name, conn_id=listener.total)
+            if name == "dashboard" and self._faults.tcp_mode is TcpModeFault.CLOSE_ON_CONNECT:
+                conn.closed = True
+                _shutdown_close(sock)
+                return
+            policy = self._policy(name)
+            if policy is MultiClientPolicy.CLOSE_NEW and listener.conns:
+                conn.closed = True
+                _shutdown_close(sock)
+                return
+            older = list(listener.conns) if policy is MultiClientPolicy.DROP_OLD else []
+        for old in older:
+            self._close_conn(old)
+        if name == "feedback":
+            self._register_feedback(conn)
+            return
+        with self._lock:
+            listener.conns.append(conn)
+        label = self._listeners["dashboard"].port
+        self._spawn(self._serve_text, f"fake-robot-{label}-{name}-{conn.conn_id}", conn)
+
+    # -- text ports ----------------------------------------------------------------------------
+
+    def _serve_text(self, conn: _Conn) -> None:
+        buffer = bytearray()
+        try:
+            conn.sock.settimeout(_POLL_S)
+            while not self._stop.is_set() and not conn.closed:
+                try:
+                    data = conn.sock.recv(4096)
+                except TimeoutError:
+                    continue
+                if not data:
+                    break
+                buffer += data
+                commands, overflow = extract_commands(buffer)
+                keep_open = True
+                for text in commands:
+                    if not self._handle_command(conn, text):
+                        keep_open = False
+                        break
+                if not keep_open or overflow:
+                    break
+        except OSError:
+            pass  # the connection was closed under us (stop, drop_connections)
+        finally:
+            self._close_conn(conn)
+
+    def _record(self, conn: _Conn, text: str, name: str) -> None:
+        port = "motion" if conn.port == "motion" else "dashboard"
+        with self._lock:
+            self._received.append(
+                ReceivedCommand(
+                    port=port,
+                    connection_id=conn.conn_id,
+                    text=text,
+                    name=name,
+                    time_ns=time.perf_counter_ns(),
+                )
+            )
+
+    def _handle_command(self, conn: _Conn, text: str) -> bool:
+        """Process one complete command. Returns False when the connection must be closed."""
+        name = command_name(text)
+        self._record(conn, text, name)
+        if conn.port == "motion":
+            with self._lock:
+                if name not in self._unmodelled:
+                    self._unmodelled.append(name)
+            return True
+        faults = self._faults
+        echo = format_echo(text, normalised=faults.echo_style is EchoStyle.NORMALISED)
+        mode = faults.tcp_mode
+        if mode is TcpModeFault.CLOSE_ON_CONNECT:
+            return False
+        if mode is TcpModeFault.ERROR_REPLY:
+            reply = f"-2,{{{_NOT_TCP_MODE_BODY}}},{echo};".encode("latin-1", "replace")
+            return self._send(conn, reply + faults.reply_suffix)
+        if mode is TcpModeFault.ERROR_REPLY_BARE:
+            return self._send(conn, f"-2,{{{_NOT_TCP_MODE_BODY}}}".encode("latin-1"))
+        if name in faults.silent_commands or "*" in faults.silent_commands:
+            return True
+        if name in faults.close_on_commands or "*" in faults.close_on_commands:
+            return False
+        delays = faults.reply_delay_by_command
+        delay = faults.reply_delay_s + delays.get(name, 0.0) + delays.get("*", 0.0)
+        if delay > 0.0:
+            self._stop.wait(delay)
+            if self._stop.is_set():
+                return False
+        raw = faults.raw_reply_by_command
+        if name in raw or "*" in raw:
+            return self._send(conn, raw[name] if name in raw else raw["*"])
+        forced = faults.error_id_by_command
+        if name in forced or "*" in forced:
+            error_id = forced[name] if name in forced else forced["*"]
+            reply = f"{error_id},{{}},{echo};".encode("latin-1", "replace")
+            return self._send(conn, reply + faults.reply_suffix)
+        if self._dispatcher.knows(name):
+            error_id, body = self._dispatcher.execute(name, split_args(text))
+        else:
+            error_id, body = -10000, ""
+            if name in UNMODELLED_DASHBOARD:
+                with self._lock:
+                    if name not in self._unmodelled:
+                        self._unmodelled.append(name)
+        reply = f"{error_id},{{{body}}},{echo};".encode("latin-1", "replace")
+        return self._send(conn, reply + faults.reply_suffix)
+
+    @staticmethod
+    def _send(conn: _Conn, data: bytes) -> bool:
+        try:
+            conn.sock.sendall(data)
+        except OSError:
+            return False
+        return True
+
+    # -- feedback ------------------------------------------------------------------------------
+
+    def _register_feedback(self, conn: _Conn) -> None:
+        listener = self._listeners["feedback"]
+        with self._tick_lock:
+            if not self._faults.feedback_silent:
+                junk = self._faults.feedback_junk_prefix_bytes
+                if junk > 0:
+                    conn.sock.settimeout(1.0)
+                    conn.sock.sendall(b"\x55" * junk)
+            conn.sock.setblocking(False)
+            with self._lock:
+                listener.conns.append(conn)
+
+    def _tick_loop(self) -> None:
+        period_s = self._config.feedback_period_s
+        t0 = time.perf_counter()
+        k = 0
+        previous_pose: tuple[float, ...] | None = None
+        while not self._stop.is_set():
+            wait_s = t0 + k * period_s - time.perf_counter()
+            if wait_s > 0.0 and self._stop.wait(wait_s):
+                break
+            with self._tick_lock:
+                previous_pose = self._tick(k, period_s, previous_pose)
+            k += 1
+
+    def _tick(
+        self, k: int, period_s: float, previous_pose: tuple[float, ...] | None
+    ) -> tuple[float, ...]:
+        state = self._state
+        with state.lock:
+            state.advance(period_s)
+            state.tick = k
+            joints = state.joints_deg
+            speeds = state.speeds_deg_s
+            mode = state.mode()
+            user_index = state.user_index
+            tool_index = state.tool_index
+            user = state.user_frames[user_index]
+            tool = state.tool_frames[tool_index]
+            enabled = state.enabled
+            dragging = state.dragging
+            moving = any(s != 0.0 for s in speeds)
+            alarm = bool(state.controller_alarms or any(state.servo_alarms))
+            di, do = state.digital_inputs, state.digital_outputs
+            ratio = state.speed_ratio
+            payload = state.payload
+            queue_running, paused = state.queue_running, state.paused
+        pose = self._model.fk(joints, tool=tool, user=user).as_tuple()
+        if previous_pose is None:
+            tcp_speed = (0.0,) * 6
+        else:
+            tcp_speed = tuple(
+                (c - p) / period_s if i < 3 else (((c - p) + 180.0) % 360.0 - 180.0) / period_s
+                for i, (c, p) in enumerate(zip(pose, previous_pose, strict=True))
+            )
+        if self._config.quaternion_populated:
+            quat = self._model.fk_quaternion(joints, tool=tool, user=user)
+        else:
+            quat = (0.0, 0.0, 0.0, 0.0)
+        timestamp_ms = self._clock_start_ms + round(k * period_s * 1000)
+        values = {
+            "digital_inputs": di,
+            "digital_outputs": do,
+            "robot_mode": mode,
+            "timestamp_ms": timestamp_ms,
+            "speed_scaling": ratio,
+            "v_main": 24.0,
+            "v_robot": 48.0,
+            "i_robot": 1.0,
+            "q_target_deg": joints,
+            "q_actual_deg": joints,
+            "qd_target_deg_s": speeds,
+            "qd_actual_deg_s": speeds,
+            "tool_vector_actual": pose,
+            "tool_vector_target": pose,
+            "tcp_speed_actual": tcp_speed,
+            "tcp_speed_target": tcp_speed,
+            "motor_temperatures": (35.0,) * 6,
+            "joint_modes": (8.0,) * 6,
+            "v_actual": (48.0,) * 6,
+            "hand_type": (1, 1, -1, 1),
+            "user_index": user_index,
+            "tool_index": tool_index,
+            "run_queued_cmd": int(queue_running),
+            "pause_cmd_flag": int(paused),
+            "velocity_ratio": 51,
+            "acceleration_ratio": 52,
+            "jerk_ratio": 53,
+            "xyz_velocity_ratio": 54,
+            "r_velocity_ratio": 55,
+            "xyz_acceleration_ratio": 56,
+            "r_acceleration_ratio": 57,
+            "xyz_jerk_ratio": 58,
+            "r_jerk_ratio": 59,
+            "brake_status": 0x3F if (enabled or dragging) else 0x00,
+            "enable_status": int(enabled),
+            "drag_status": int(dragging),
+            "running_status": int(enabled and moving),
+            "error_status": int(alarm),
+            "jog_status": 0,
+            "robot_type": self._config.robot_type,
+            "load_kg": payload[0],
+            "center_x_mm": payload[1],
+            "center_y_mm": payload[2],
+            "center_z_mm": payload[3],
+            "user_frame": user.as_tuple(),
+            "tool_frame": tool.as_tuple(),
+            "target_quaternion": quat,
+            "actual_quaternion": quat,
+        }
+        self._broadcast(build_packet(values))
+        return pose
+
+    def _broadcast(self, packet: bytes) -> None:
+        faults = self._faults
+        if faults.feedback_silent:
+            return
+        with self._lock:
+            conns = list(self._listeners["feedback"].conns)
+        for conn in conns:
+            conn.packets += 1
+            limit = faults.feedback_stop_after_packets
+            if limit is not None and conn.packets > limit:
+                continue
+            data = packet
+            bad_size = faults.feedback_bad_size_every
+            corrupt = faults.feedback_corrupt_every
+            make_bad_size = bool(bad_size) and conn.packets % (bad_size or 1) == 0
+            make_corrupt = bool(corrupt) and conn.packets % (corrupt or 1) == 0
+            if make_bad_size or make_corrupt:
+                buf = bytearray(packet)
+                if make_bad_size:
+                    struct.pack_into("<H", buf, 0, PACKET_SIZE + 1)
+                if make_corrupt:
+                    struct.pack_into("<Q", buf, 48, 0)
+                data = bytes(buf)
+            try:
+                sent = conn.sock.send(data)
+            except OSError:  # includes BlockingIOError: a full buffer closes the connection
+                self._close_conn(conn)
+                continue
+            if sent != len(data):
+                self._close_conn(conn)
+                continue
+            with self._lock:
+                self._packets_sent += 1
