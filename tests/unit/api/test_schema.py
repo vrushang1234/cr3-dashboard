@@ -106,7 +106,7 @@ UNIONS = [
     "TelemetryServerMessage",
     "ControlClientMessage",
     "ControlServerMessage",
-]  # noqa: E501
+]
 
 
 @pytest.fixture(scope="module")
@@ -156,7 +156,7 @@ def test_errors_use_error_response(document: dict[str, Any], route: tuple[Any, .
     op = operation(document, route[1], route[2])
     error_statuses = [
         s for s in op["responses"] if s in ("4XX", "5XX") or (s.isdigit() and int(s) >= 400)
-    ]  # noqa: E501
+    ]
     assert {"4XX", "5XX"} <= set(error_statuses) or len(error_statuses) >= 2
     for status in error_statuses:
         assert "ErrorResponse" in json.dumps(op["responses"][status]), (route[1:3], status)
@@ -219,7 +219,7 @@ def test_request_models_reject_unknown_fields(document: dict[str, Any]) -> None:
         "StopRequest",
         "SpeedRequest",
         "Confirmed",
-    ):  # noqa: E501
+    ):
         assert schemas[name].get("additionalProperties") is False, name
 
 

@@ -41,7 +41,7 @@ REQUESTS: list[tuple[str, dict[str, Any]]] = [
 @pytest.mark.parametrize(("name", "fields"), REQUESTS, ids=[n for n, _ in REQUESTS])
 def test_a_valid_request_is_accepted_and_an_unknown_field_refused(
     name: str, fields: dict[str, Any]
-) -> None:  # noqa: E501
+) -> None:
     model = getattr(models, name)
     ok(model, **fields)
     bad(model, **fields, surprise=1)
@@ -190,7 +190,7 @@ def test_cartesian_steps_refused(axis: str, step: float) -> None:
         {"direction": 2},
         {"extra": 1},
         {"kind": "other"},
-    ],  # noqa: E501
+    ],
 )
 def test_cartesian_step_other_fields(change: dict[str, Any]) -> None:
     body = {"kind": "cartesian_step", "frame": "base", "axis": "x", "direction": 1, "step": 1}

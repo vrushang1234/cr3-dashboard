@@ -37,7 +37,8 @@ def test_a_healthy_stream_is_fresh(core_factory: CoreFactory) -> None:
 
 
 def test_a_backlog_burst_counts_once_publishes_the_last_packet_and_records_every_packet(
-    core_factory: CoreFactory, tmp_path: Path
+    core_factory: CoreFactory,
+    tmp_path: Path,  # noqa: ARG001
 ) -> None:
     rig = core_factory()
     ready(rig)
@@ -70,7 +71,9 @@ def test_a_backlog_burst_counts_once_publishes_the_last_packet_and_records_every
     with Path(final.path).open(encoding="utf-8", newline="") as handle:
         rows = list(csv.DictReader(handle))
     seqs = [int(r["packet_seq"]) for r in rows]
-    assert seqs == list(range(seqs[0], seqs[0] + len(seqs)))  # the recorder was offered every packet
+    assert seqs == list(
+        range(seqs[0], seqs[0] + len(seqs))
+    )  # the recorder was offered every packet
     assert final.dropped_rows == 0
     # The burst's superseded packets were recorded but never published.
     missed = [s for s in seqs if s not in published]
@@ -120,7 +123,8 @@ def test_plot_samples_follow_the_packets(core_factory: CoreFactory) -> None:
     newer = rig.core.plot_samples(seqs[-1] - 5)
     assert all(s.packet_seq > seqs[-1] - 5 for s in newer)
     sample = samples[-1]
-    assert len(sample.q_actual_deg) == 6 and len(sample.motor_temperatures) == 6
+    assert len(sample.q_actual_deg) == 6
+    assert len(sample.motor_temperatures) == 6
     assert sample.t_rx_ns > 0
 
 
