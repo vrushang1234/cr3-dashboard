@@ -23,9 +23,13 @@ test(`heartbeats stay under 250 ms apart for 20 s under load and ${String(THROTT
 }) => {
   test.setTimeout(120_000);
   await openGallery(page);
-  await expect.poll(() => page.evaluate(() => window.__cr3Gallery?.demoRunning())).toBe(true);
+  // 30 s, not the default 10 s: on GPU-less Windows runners the first frames with two
+  // software-rendered WebGL views take far longer than anywhere else.
   await expect
-    .poll(() => page.evaluate(() => window.__cr3Gallery?.arm()?.status()), { timeout: 30_000 })
+    .poll(() => page.evaluate(() => window.__cr3Gallery?.demoRunning()), { timeout: 30_000 })
+    .toBe(true);
+  await expect
+    .poll(() => page.evaluate(() => window.__cr3Gallery?.arm()?.status()), { timeout: 60_000 })
     .toBe('ready');
 
   const cdp = await context.newCDPSession(page);

@@ -89,7 +89,7 @@ test('renders the CR3, changes with the joints, and reports the flange position'
   await openGallery(page);
   await page.evaluate(() => window.__cr3Gallery?.setDemo(false));
   await expect
-    .poll(() => page.evaluate(() => window.__cr3Gallery?.arm()?.status()), { timeout: 30_000 })
+    .poll(() => page.evaluate(() => window.__cr3Gallery?.arm()?.status()), { timeout: 60_000 })
     .toBe('ready');
   const host = page.locator('[data-testid="arm-viewer-light"] .arm-viewer__host');
   await host.scrollIntoViewIfNeeded();

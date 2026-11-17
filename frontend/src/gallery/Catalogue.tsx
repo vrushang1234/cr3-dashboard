@@ -39,6 +39,8 @@ export interface CatalogueProps {
   angleRef: Ref<LivePlotHandle>;
   speedRef: Ref<LivePlotHandle>;
   armRef: Ref<ArmViewer3DHandle>;
+  /** False mounts no WebGL view (gallery query `arm3d=off`), for tests that do not need one. */
+  show3d?: boolean;
 }
 
 interface PoseRow {
@@ -58,6 +60,7 @@ export function Catalogue({
   angleRef,
   speedRef,
   armRef,
+  show3d = true,
 }: CatalogueProps): ReactElement {
   const [toggle, setToggle] = useState(true);
   const [speed, setSpeed] = useState(25);
@@ -257,7 +260,11 @@ export function Catalogue({
 
         <Panel title="3D view" actions={<Badge>ArmViewer3D</Badge>}>
           <div data-testid={`arm-viewer-${theme}`}>
-            <ArmViewer3D ref={armRef} label={`Robot arm, 3D view (${theme})`} />
+            {show3d ? (
+              <ArmViewer3D ref={armRef} label={`Robot arm, 3D view (${theme})`} />
+            ) : (
+              <p>3D view not mounted (arm3d=off).</p>
+            )}
           </div>
         </Panel>
 

@@ -60,7 +60,7 @@ for (const size of SIZES) {
     test.use({ viewport: size });
 
     test('Stop is visible, enabled, uncovered and clickable', async ({ page }) => {
-      await openGallery(page);
+      await openGallery(page, { with3d: false });
       await expectStopUsable(page);
       // Still true after scrolling the panel grid to the bottom.
       await page.locator('main').evaluate((m) => {
@@ -72,7 +72,7 @@ for (const size of SIZES) {
     test('Stop is visible, enabled, uncovered and clickable with a ConfirmDialog open', async ({
       page,
     }) => {
-      await openGallery(page);
+      await openGallery(page, { with3d: false });
       await page.evaluate(() => window.__cr3Gallery?.openDialog());
       const dialog = page.getByTestId('confirm-dialog');
       await expect(dialog).toBeVisible();

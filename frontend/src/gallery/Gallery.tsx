@@ -15,6 +15,9 @@ import './gallery.css';
 
 /** Development gallery: every component in both themes, driven by local demo data. */
 export function Gallery(): ReactElement {
+  // `?arm3d=off` mounts no WebGL views: browser tests that do not test 3D use it, because
+  // software-rendered WebGL starves the page on GPU-less Windows runners.
+  const show3d = new URLSearchParams(window.location.search).get('arm3d') !== 'off';
   const feed = useMemo(() => new DemoFeed(), []);
   const [demo, setDemo] = useState(true);
   const [dialog, setDialog] = useState(false);
@@ -121,6 +124,7 @@ export function Gallery(): ReactElement {
           angleRef={lightAngles}
           speedRef={lightSpeeds}
           armRef={lightArm}
+          show3d={show3d}
         />
       </div>
       <div className="span-6">
@@ -130,6 +134,7 @@ export function Gallery(): ReactElement {
           angleRef={darkAngles}
           speedRef={darkSpeeds}
           armRef={darkArm}
+          show3d={show3d}
         />
       </div>
       <ConfirmDialog

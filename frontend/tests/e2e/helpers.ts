@@ -1,8 +1,13 @@
 import { expect, type Page } from '@playwright/test';
 import type { HoldEvent } from '../../src/gallery/testApi.ts';
 
-export async function openGallery(page: Page): Promise<void> {
-  await page.goto('/gallery.html');
+/**
+ * Opens the gallery. `with3d: false` (`?arm3d=off`) mounts no WebGL views: only the arm and
+ * timing tests need them, and on GPU-less Windows runners software WebGL starves the page so
+ * badly that unrelated tests time out.
+ */
+export async function openGallery(page: Page, opts: { with3d?: boolean } = {}): Promise<void> {
+  await page.goto(opts.with3d === false ? '/gallery.html?arm3d=off' : '/gallery.html');
   await page.waitForFunction(() => window.__cr3Gallery !== undefined);
 }
 

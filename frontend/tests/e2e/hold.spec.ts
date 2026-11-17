@@ -16,7 +16,7 @@ import {
 } from './helpers.ts';
 
 test.beforeEach(async ({ page }) => {
-  await openGallery(page);
+  await openGallery(page, { with3d: false });
   await page.evaluate(() => window.__cr3Gallery?.setDemo(false)); // quiet page for these tests
 });
 
