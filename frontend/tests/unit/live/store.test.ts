@@ -504,3 +504,69 @@ describe('pings and the self-test', () => {
     expect(h.store.getConnection().timeSynced).toBe(true);
   });
 });
+
+describe('control lock (Phase 2)', () => {
+  const lock = {
+    available: true,
+    holder_client_id: 'client-1',
+    holder_label: 'Tab',
+    since_ms: 1,
+  };
+
+  it('keeps the newest control_state per robot and tells its topic', async () => {
+    const h = setup();
+    await goLive(h);
+    const heard = vi.fn();
+    h.store.subscribe('control:cr3', heard);
+    expect(h.store.getControl('cr3')).toBeNull();
+    h.ctl().receive({
+      type: 'control_state',
+      robot_id: 'cr3',
+      lock,
+      you_hold: true,
+      code: null,
+      message: '',
+    });
+    expect(h.store.getControl('cr3')).toEqual({ lock, youHold: true, code: null, message: '' });
+    expect(heard).toHaveBeenCalledTimes(1);
+    h.ctl().receive({
+      type: 'control_state',
+      robot_id: 'cr3',
+      lock: { ...lock, holder_client_id: 'other', holder_label: 'Bench' },
+      you_hold: false,
+      code: 'lock_held',
+      message: 'Bench has control.',
+    });
+    expect(h.store.getControl('cr3')?.youHold).toBe(false);
+    expect(h.store.getControl('cr3')?.code).toBe('lock_held');
+    expect(heard).toHaveBeenCalledTimes(2);
+  });
+
+  it('sends one message per call, never repeats it and never queues', async () => {
+    const h = setup();
+    await goLive(h);
+    const before = h.ctl().sent.length;
+    h.store.requestLock('cr3');
+    h.store.takeOver('cr3');
+    h.store.releaseLock('cr3');
+    const sent = h.ctl().sent.slice(before);
+    expect(sent.map((m) => [m.type, m.robot_id])).toEqual([
+      ['lock_request', 'cr3'],
+      ['take_over', 'cr3'],
+      ['lock_release', 'cr3'],
+    ]);
+    expect(sent.every((m) => typeof m.t_ms === 'number')).toBe(true);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(h.ctl().sent.filter((m) => m.type === 'take_over')).toHaveLength(1);
+  });
+
+  it('sends nothing while the control socket is not open, and does not queue it', async () => {
+    const h = setup();
+    h.store.start();
+    await vi.advanceTimersByTimeAsync(0);
+    h.store.requestLock('cr3');
+    h.ctl().open();
+    h.ctl().receive(controlWelcome());
+    expect(h.ctl().sent.filter((m) => m.type === 'lock_request')).toHaveLength(0);
+  });
+});

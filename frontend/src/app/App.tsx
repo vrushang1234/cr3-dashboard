@@ -10,6 +10,10 @@ import { LogPanel } from '../panels/log/LogPanel.tsx';
 import { SelfTestPanel } from '../panels/log/SelfTestPanel.tsx';
 import { PlotsPanel } from '../panels/plots/PlotsPanel.tsx';
 import { RecordPanel } from '../panels/record/RecordPanel.tsx';
+import { useControlAccess, hasPower } from '../panels/control/access.ts';
+import { ExternalBanner, StopStatus } from '../panels/control/Banners.tsx';
+import { ControlPanel } from '../panels/control/ControlPanel.tsx';
+import { EstopOverlay, StopRegion } from '../panels/control/StopControl.tsx';
 import { SimulatorPanel } from '../panels/simulator/SimulatorPanel.tsx';
 import { StatusPanel } from '../panels/status/StatusPanel.tsx';
 import { ViewerPanel } from '../panels/viewer/ViewerPanel.tsx';
@@ -90,7 +94,6 @@ function TopBarStatus({ robot }: { robot: RobotDescriptor }): ReactElement {
                 ? '-'
                 : `${String(s.feedback.robot_mode)} ${s.feedback.robot_mode_name}`,
             speed: s.feedback === null ? null : s.feedback.speed_ratio_percent,
-            lockAvailable: s.control.lock.available,
           },
     5,
   );
@@ -121,11 +124,7 @@ function TopBarStatus({ robot }: { robot: RobotDescriptor }): ReactElement {
           <span data-testid="topbar-speed-ratio" data-stale={String(stale)} className="topbar-text">
             Speed {view.speed === null ? '-' : `${String(view.speed)}%`}
           </span>
-          {!view.lockAvailable && (
-            <span data-testid="topbar-control" className="topbar-text">
-              Monitoring only
-            </span>
-          )}
+          <TopBarControl robot={robot} />
         </>
       )}
       {robot.simulated && (
@@ -134,6 +133,30 @@ function TopBarStatus({ robot }: { robot: RobotDescriptor }): ReactElement {
         </span>
       )}
     </>
+  );
+}
+
+/** Who holds control of the robot (`topbar-control`); "Monitoring only" before Phase 2. */
+function TopBarControl({ robot }: { robot: RobotDescriptor }): ReactElement {
+  const access = useControlAccess(robot);
+  if (!hasPower(robot) || !access.available) {
+    return (
+      <span data-testid="topbar-control" data-you-hold="false" className="topbar-text">
+        Monitoring only
+      </span>
+    );
+  }
+  let text = 'Nobody has control';
+  if (access.youHold) text = 'You have control';
+  else if (!access.free) text = `Controlled by ${access.holderLabel ?? 'another tab'}`;
+  return (
+    <span
+      data-testid="topbar-control"
+      data-you-hold={String(access.youHold)}
+      className="topbar-text"
+    >
+      {text}
+    </span>
   );
 }
 
@@ -181,10 +204,14 @@ function Dashboard({ bootstrap }: { bootstrap: Bootstrap }): ReactElement | null
         </>
       }
       stop={
-        <p className="stop-note" data-testid="stop-region">
-          Monitoring only. This dashboard is not controlling the robot. To stop the robot use the
-          physical E-stop.
-        </p>
+        bootstrap.robots.some(hasPower) ? (
+          <StopRegion />
+        ) : (
+          <p className="stop-note" data-testid="stop-region">
+            Monitoring only. This dashboard is not controlling the robot. To stop the robot use the
+            physical E-stop.
+          </p>
+        )
       }
       banners={
         <>
@@ -197,9 +224,12 @@ function Dashboard({ bootstrap }: { bootstrap: Bootstrap }): ReactElement | null
             </div>
           )}
           <RobotBanner key={robot.id} robot={robot} />
+          {hasPower(robot) && <ExternalBanner key={`external-${robot.id}`} robot={robot} />}
+          {hasPower(robot) && <StopStatus key={`stopstatus-${robot.id}`} robot={robot} />}
         </>
       }
     >
+      {hasPower(robot) && <ControlPanel key={`control-${robot.id}`} robot={robot} />}
       {hasCapability(robot, 'monitor') && <StatusPanel key={`status-${robot.id}`} robot={robot} />}
       <ViewerPanel key={`viewer-${robot.id}`} robot={robot} />
       <PlotsPanel key={`plots-${robot.id}`} robot={robot} />
@@ -208,6 +238,9 @@ function Dashboard({ bootstrap }: { bootstrap: Bootstrap }): ReactElement | null
       <DiagnosticsPanel />
       <SelfTestPanel />
       {robot.simulated && <SimulatorPanel key={`sim-${robot.id}`} robot={robot} />}
+      {bootstrap.robots.filter(hasPower).map((r) => (
+        <EstopOverlay key={`estop-${r.id}`} robot={r} many={bootstrap.robots.length > 1} />
+      ))}
     </AppShell>
   );
 }

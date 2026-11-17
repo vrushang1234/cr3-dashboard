@@ -3,6 +3,7 @@ import { API_SCHEMA_SHA256 } from '../api/schemaHash.ts';
 import type {
   Bootstrap,
   ControlServerMessage,
+  ControlState,
   Event,
   Health,
   PlotMessage,
@@ -27,7 +28,22 @@ export interface ConnectionStatus {
   lastPongAgeMs: number | null;
 }
 
-export type Topic = 'connection' | 'events' | 'bootstrap' | `state:${string}` | `stale:${string}`;
+/** The newest `control_state` message for one robot: who holds the lock, and whether it is this tab. */
+export interface ControlView {
+  lock: ControlState['lock'];
+  youHold: boolean;
+  /** Set when the message answers a refused request of this tab. */
+  code: ControlState['code'];
+  message: string;
+}
+
+export type Topic =
+  | 'connection'
+  | 'events'
+  | 'bootstrap'
+  | `state:${string}`
+  | `stale:${string}`
+  | `control:${string}`;
 
 export interface LiveStore {
   /** Bootstrap, then both sockets. */
@@ -41,6 +57,12 @@ export interface LiveStore {
   /** Oldest first; at most 5000 kept. */
   getEvents(): readonly Event[];
   getSelfTestRunning(): boolean;
+  /** The newest `control_state` for a robot, or null before the first one. */
+  getControl(robotId: string): ControlView | null;
+  /** Each sends one message on the control socket and never repeats it; nothing is queued. */
+  requestLock(robotId: string): void;
+  takeOver(robotId: string): void;
+  releaseLock(robotId: string): void;
   subscribe(topic: Topic, listener: () => void): () => void;
   /** Every message, not throttled. */
   onState(robotId: string, listener: (state: RobotState) => void): () => void;
@@ -135,6 +157,7 @@ export function createLiveStore(api: ApiClient, options: LiveStoreOptions = {}):
   let connection: ConnectionStatus | null = null;
 
   const states = new Map<string, RobotState>();
+  const controls = new Map<string, ControlView>();
   const lastStateAt = new Map<string, number>();
   const staleNow = new Map<string, boolean>();
   let events: readonly Event[] = [];
@@ -593,6 +616,15 @@ export function createLiveStore(api: ApiClient, options: LiveStoreOptions = {}):
         else connection = buildConnection();
         return;
       }
+      case 'control_state':
+        controls.set(message.robot_id, {
+          lock: message.lock,
+          youHold: message.you_hold,
+          code: message.code,
+          message: message.message,
+        });
+        emit(`control:${message.robot_id}`);
+        return;
       default:
         return;
     }
@@ -635,6 +667,16 @@ export function createLiveStore(api: ApiClient, options: LiveStoreOptions = {}):
     isStale: (robotId) => staleNow.get(robotId) ?? true,
     getEvents: () => events,
     getSelfTestRunning: () => selfTestRunning,
+    getControl: (robotId) => controls.get(robotId) ?? null,
+    requestLock: (robotId) => {
+      sendControl({ type: 'lock_request', robot_id: robotId });
+    },
+    takeOver: (robotId) => {
+      sendControl({ type: 'take_over', robot_id: robotId });
+    },
+    releaseLock: (robotId) => {
+      sendControl({ type: 'lock_release', robot_id: robotId });
+    },
     subscribe: (topic, listener) => addTo(topics, topic, listener),
     onState: (robotId, listener) => addTo(stateListeners, robotId, listener),
     onPlot: (robotId, listener) => addTo(plotListeners, robotId, listener),

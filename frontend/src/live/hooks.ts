@@ -3,7 +3,7 @@ import type { ReactElement, ReactNode } from 'react';
 import { useSyncExternalStore } from 'react';
 import type { ApiClient } from '../api/client.ts';
 import type { Bootstrap, Event, RobotState } from '../api/types.ts';
-import type { ConnectionStatus, LiveStore } from './store.ts';
+import type { ConnectionStatus, ControlView, LiveStore } from './store.ts';
 
 const LiveStoreContext = createContext<LiveStore | null>(null);
 const ApiContext = createContext<ApiClient | null>(null);
@@ -62,6 +62,15 @@ export function useStale(robotId: string): boolean {
   return useSyncExternalStore(
     (listener) => store.subscribe(`stale:${robotId}`, listener),
     () => store.isStale(robotId),
+  );
+}
+
+/** The newest `control_state` of a robot (who holds control), or null before the first. */
+export function useControl(robotId: string): ControlView | null {
+  const store = useLiveStore();
+  return useSyncExternalStore(
+    (listener) => store.subscribe(`control:${robotId}`, listener),
+    () => store.getControl(robotId),
   );
 }
 

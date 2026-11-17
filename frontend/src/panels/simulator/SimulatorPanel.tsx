@@ -4,6 +4,7 @@ import type { RobotDescriptor, SimControl, SimResult } from '../../api/types.ts'
 import { Button, Toggle } from '../../components/controls.tsx';
 import { Banner, Panel } from '../../components/display.tsx';
 import { useApi } from '../../live/hooks.ts';
+import { hasPower } from '../control/access.ts';
 import './simulator.css';
 
 export interface SimulatorPanelProps {
@@ -19,6 +20,8 @@ export function SimulatorPanel({ robot }: SimulatorPanelProps): ReactElement | n
   const [unplugged, setUnplugged] = useState(false);
   const [alarm, setAlarm] = useState(false);
   const [feedbackPaused, setFeedbackPaused] = useState(false);
+  const [drift, setDrift] = useState(false);
+  const [stopIgnored, setStopIgnored] = useState(false);
 
   if (!robot.simulated) return null;
 
@@ -139,6 +142,74 @@ export function SimulatorPanel({ robot }: SimulatorPanelProps): ReactElement | n
             Drop feedback connection
           </Button>
         </div>
+        {hasPower(robot) && (
+          <div className="sim-row" data-testid="sim-phase2">
+            <Button
+              data-testid="sim-estop-press"
+              onClick={() => {
+                void run({ op: 'press_estop', args: {} });
+              }}
+            >
+              Press the E-stop
+            </Button>
+            <Button
+              data-testid="sim-estop-release"
+              onClick={() => {
+                void run({ op: 'release_estop', args: {} });
+              }}
+            >
+              Release the E-stop
+            </Button>
+            <Button
+              data-testid="sim-external-disable"
+              onClick={() => {
+                void run({ op: 'set_power', args: { powered: true, enabled: false } });
+              }}
+            >
+              Disable from outside
+            </Button>
+            <Button
+              data-testid="sim-external-speed"
+              onClick={() => {
+                void run({ op: 'set_speed_ratio', args: { percent: 77 } });
+              }}
+            >
+              Change speed from outside
+            </Button>
+            <span data-testid="sim-drift">
+              <Toggle
+                label="Arm drifts"
+                checked={drift}
+                onChange={(on) => {
+                  void run({
+                    op: 'set_joint_speeds',
+                    args: {
+                      speeds_deg_s: Array.from({ length: robot.joint_count }, (_, i) =>
+                        on && i === 0 ? 5 : 0,
+                      ),
+                    },
+                  }).then((ok) => {
+                    if (ok) setDrift(on);
+                  });
+                }}
+              />
+            </span>
+            <span data-testid="sim-stop-ignored">
+              <Toggle
+                label="Robot ignores reset and disable"
+                checked={stopIgnored}
+                onChange={(on) => {
+                  void run(
+                    { op: 'set_fault', args: { name: 'reset_ignored', value: on } },
+                    { op: 'set_fault', args: { name: 'disable_ignored', value: on } },
+                  ).then((ok) => {
+                    if (ok) setStopIgnored(on);
+                  });
+                }}
+              />
+            </span>
+          </div>
+        )}
         {error !== null && (
           <Banner kind="warning" title="Simulator request failed">
             {error}

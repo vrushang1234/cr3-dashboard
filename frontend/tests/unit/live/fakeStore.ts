@@ -1,5 +1,5 @@
 import type { Bootstrap, Event, PlotMessage, RobotState } from '../../../src/api/types.ts';
-import type { ConnectionStatus, LiveStore, Topic } from '../../../src/live/store.ts';
+import type { ConnectionStatus, ControlView, LiveStore, Topic } from '../../../src/live/store.ts';
 import { bootstrap as makeBootstrap } from './fixtures.ts';
 
 /** A LiveStore for panel tests: the test sets values and calls the matching `emit`. */
@@ -17,6 +17,8 @@ export class FakeLiveStore implements LiveStore {
   stale = new Map<string, boolean>();
   events: readonly Event[] = [];
   selfTestRunning = false;
+  controls = new Map<string, ControlView>();
+  lockCalls: string[] = [];
   plotsWanted = new Map<string, boolean>();
   visibility: { plotsVisible: boolean; viewerVisible: boolean } | null = null;
   private readonly topics = new Map<string, Set<() => void>>();
@@ -39,6 +41,20 @@ export class FakeLiveStore implements LiveStore {
   isStale = (robotId: string): boolean => this.stale.get(robotId) ?? false;
   getEvents = (): readonly Event[] => this.events;
   getSelfTestRunning = (): boolean => this.selfTestRunning;
+  getControl = (robotId: string): ControlView | null => this.controls.get(robotId) ?? null;
+  requestLock = (robotId: string): void => {
+    this.lockCalls.push(`lock_request ${robotId}`);
+  };
+  takeOver = (robotId: string): void => {
+    this.lockCalls.push(`take_over ${robotId}`);
+  };
+  releaseLock = (robotId: string): void => {
+    this.lockCalls.push(`lock_release ${robotId}`);
+  };
+  setControl(robotId: string, view: ControlView): void {
+    this.controls.set(robotId, view);
+    this.emit(`control:${robotId}`);
+  }
 
   subscribe(topic: Topic, listener: () => void): () => void {
     return add(this.topics, topic, listener);

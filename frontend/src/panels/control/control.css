@@ -1,0 +1,130 @@
+/* The Stop region's content. The region itself (position, size) is the shell's. */
+.stop-region {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+.stop-unconfirmed {
+  position: absolute;
+  top: calc(100% + var(--space-2));
+  right: 0;
+  width: 22em;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 2px solid var(--status-critical);
+  border-radius: var(--radius-2);
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-bold);
+}
+
+/* Beneath the Stop region (z 1000), above the dialog layer (z 900). */
+.estop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 950;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-5);
+  background: var(--color-bg);
+  color: var(--color-text);
+  outline: none;
+}
+
+.estop-overlay__box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+  max-width: 36em;
+  text-align: center;
+}
+
+.estop-overlay__title {
+  margin: 0;
+  font-size: var(--text-2xl);
+}
+
+.estop-overlay__robot {
+  margin: 0;
+  color: var(--color-text-secondary);
+}
+
+.estop-overlay__text {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: var(--weight-bold);
+}
+
+/* The control panel. */
+.control-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.control-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.control-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--color-border);
+}
+
+.control-section__title {
+  margin: 0;
+  font-size: var(--text-md);
+}
+
+.control-hint,
+.control-note {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.control-speed {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-width: 28em;
+}
+
+.control-progress {
+  width: 16em;
+  height: 0.6em;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-2);
+  background: var(--color-surface-sunken);
+  overflow: hidden;
+}
+
+.control-progress__bar {
+  height: 100%;
+  background: var(--color-accent);
+}
+
+.control-payload {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-3);
+}
+
+.control-payload .text-field {
+  min-width: 8em;
+}
+
+.control-confirm-text {
+  margin: 0;
+}
