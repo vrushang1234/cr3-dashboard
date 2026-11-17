@@ -83,7 +83,7 @@ function changedShare(a: { data: number[] }, b: { data: number[] }): number {
   return changed / (a.data.length / 4);
 }
 
-test('renders the CR3, changes with the joints, and reports the flange position', async ({
+test('@gpu renders the CR3, changes with the joints, and reports the flange position', async ({
   page,
 }) => {
   await openGallery(page);

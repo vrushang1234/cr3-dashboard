@@ -16,8 +16,7 @@ import {
 } from './helpers.ts';
 
 test.beforeEach(async ({ page }) => {
-  await openGallery(page, { with3d: false });
-  await page.evaluate(() => window.__cr3Gallery?.setDemo(false)); // quiet page for these tests
+  await openGallery(page, { with3d: false, demo: false }); // quiet page for these tests
 });
 
 test('starts on pointer down, beats while held', async ({ page }) => {

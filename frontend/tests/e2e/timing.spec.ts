@@ -17,7 +17,7 @@ const THROTTLE = process.env.CI === undefined ? 4 : 2;
 // count: a mean interval of at most 200 ms.
 const MIN_COUNT_FRACTION = 0.5;
 
-test(`heartbeats stay under 250 ms apart for 20 s under load and ${String(THROTTLE)}x CPU throttling`, async ({
+test(`@gpu heartbeats stay under 250 ms apart for 20 s under load and ${String(THROTTLE)}x CPU throttling`, async ({
   page,
   context,
 }) => {

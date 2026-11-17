@@ -17,14 +17,23 @@ Requires Node 26 (`.nvmrc`, `engines`). Install with `npm ci`.
 | `npm run format` / `format:check` | Prettier: rewrite / check.                                                          |
 | `npm test`                        | Unit tests (Vitest, jsdom), including the design checks.                            |
 | `npm run e2e`                     | Builds the gallery into `build-gallery/` and runs the Playwright tests against it.  |
+| `npm run e2e:gpu`                 | The `@gpu` browser tests on a machine with a real GPU (see below).                  |
 | `npm run design-report`           | Prints every contrast and palette check with its measured value.                    |
 
 ### Browser tests
 
 `npm run e2e` uses Playwright's Chromium when it is installed (`npx playwright install chromium`,
 as on CI), otherwise the local Google Chrome (`channel: 'chrome'`); set `PW_CHANNEL` to choose.
-Chrome is started with SwiftShader (`--use-angle=swiftshader --enable-unsafe-swiftshader`) so
-WebGL works without a GPU. The preview server runs on 127.0.0.1:5210 and is stopped by
+Tests whose title contains `@gpu` (`arm.spec.ts`: 3D rendering; `timing.spec.ts`: heartbeat
+rhythm under the 125 Hz demo stream and two WebGL views) need WebGL. The Playwright projects:
+`software` runs every other test with the GPU disabled; `gpu-software` runs the `@gpu` tests on
+SwiftShader (CPU WebGL) and is left out on a Windows CI runner (no GPU, tens of minutes); it runs
+on Linux CI. `PW_SKIP_GPU=1` / `PW_GPU_SOFTWARE=1` drop / force it. On CI the run is bounded: 60 s
+per test, 8 minutes in total, stop after 5 failures.
+
+On the Windows PC with its GPU, run the `@gpu` tests on the real GPU with
+`npm run e2e:gpu` (from `frontend/`; it builds the gallery, then runs the `gpu-hardware` project
+with Chrome's default GPU rendering). Run it after changes to the 3D view or the plots. The preview server runs on 127.0.0.1:5210 and is stopped by
 Playwright after the run.
 
 ## Structure

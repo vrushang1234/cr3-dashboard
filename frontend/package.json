@@ -20,6 +20,7 @@
     "format:check": "prettier --check .",
     "test": "vitest run",
     "e2e": "vite build --mode gallery && playwright test",
+    "e2e:gpu": "vite build --mode gallery && node tests/run-e2e-gpu.ts",
     "design-report": "node tools/design-checks.ts"
   },
   "dependencies": {

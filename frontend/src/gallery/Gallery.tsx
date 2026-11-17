@@ -19,7 +19,10 @@ export function Gallery(): ReactElement {
   // software-rendered WebGL starves the page on GPU-less Windows runners.
   const show3d = new URLSearchParams(window.location.search).get('arm3d') !== 'off';
   const feed = useMemo(() => new DemoFeed(), []);
-  const [demo, setDemo] = useState(true);
+  // `?demo=off` starts with the demo stream paused (tests that need a quiet page).
+  const [demo, setDemo] = useState(
+    () => new URLSearchParams(window.location.search).get('demo') !== 'off',
+  );
   const [dialog, setDialog] = useState(false);
   const [stops, setStops] = useState(0);
   const stopsRef = useRef(0);
