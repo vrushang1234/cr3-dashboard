@@ -41,7 +41,8 @@ ruff format --check .   # formatting; `ruff format .` rewrites the files
 python -m pytest        # tests
 ```
 
-- ruff and pytest are configured in `pyproject.toml`. `third_party/` is never linted or formatted.
+- ruff and pytest are configured in `pyproject.toml`. `third_party/` is never linted or formatted,
+  and the formatter leaves Markdown files alone.
 - Every warning raised during a test is an error.
 - Each test has a 60 second limit. Override it for one test with `@pytest.mark.timeout(seconds)`.
 - Markers: `slow` (takes more than a few seconds), `soak` (long-running), `e2e` (needs a browser).

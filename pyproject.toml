@@ -58,6 +58,10 @@ force-exclude = true
 [tool.ruff.format]
 # Matches .gitattributes: every text file is LF on every platform.
 line-ending = "lf"
+# The formatter covers Python sources only. This ruff version would otherwise
+# also rewrite the Python code blocks inside Markdown documents, such as the
+# specifications, which are laid out by hand and are not source code.
+exclude = ["*.md"]
 
 [tool.ruff.lint]
 select = [
