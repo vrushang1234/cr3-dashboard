@@ -11,6 +11,7 @@ import pytest
 from tests.simproc import SimProcess
 from tests.support import (
     DEFAULT_JOINTS_DEG,
+    check_reported_pid,
     connect,
     exchange,
     read_packets,
@@ -38,7 +39,7 @@ def test_json_line_reports_bound_ports_and_pid() -> None:
         ports = {hello["dashboard_port"], hello["motion_port"], hello["feedback_port"]}
         assert len(ports) == 3
         assert all(isinstance(p, int) and p > 0 for p in ports)
-        assert hello["pid"] == process.proc.pid
+        check_reported_pid(hello["pid"], process.proc.pid)
         with connect("127.0.0.1", hello["dashboard_port"]) as sock:
             assert exchange(sock, "RobotMode()") == b"0,{4},RobotMode();"
     finally:

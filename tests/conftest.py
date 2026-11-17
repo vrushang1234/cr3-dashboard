@@ -17,6 +17,7 @@ from backend.core.events import EventBus
 from backend.core.robot_core import DOBOT_CR_V3_DRIVER, RobotCore
 from backend.sim import FakeRobot, FakeRobotConfig
 from tests.coreutil import config_document, make_config, robot_entry
+from tests.serverutil import ServerRig, build_server, stop_server
 
 FakeRobotFactory = Callable[..., FakeRobot]
 
@@ -108,6 +109,7 @@ def core_factory(tmp_path: Path, fake_robot_factory: FakeRobotFactory) -> Iterat
         robot_extra: dict[str, Any] | None = None,
         document_extra: dict[str, Any] | None = None,
         fake_config: FakeRobotConfig | None = None,
+        idle_disable_s: float | None = None,
     ) -> CoreRig:
         fake = fake if fake is not None else fake_robot_factory(fake_config)
         folder = tmp_path / f"cfg{len(rigs)}"
@@ -124,6 +126,9 @@ def core_factory(tmp_path: Path, fake_robot_factory: FakeRobotFactory) -> Iterat
         )
         document = config_document(robots=[entry], **(document_extra or {}))
         config = make_config(folder, document)
+        if idle_disable_s is not None:  # the schema's minimum is 60 s; tests shorten it
+            server = config.server.model_copy(update={"idle_disable_s": idle_disable_s})
+            config = config.model_copy(update={"server": server})
         events = EventBus()
         data_dir = tmp_path / "data"
         core = DOBOT_CR_V3_DRIVER.create(
@@ -144,3 +149,30 @@ def core_factory(tmp_path: Path, fake_robot_factory: FakeRobotFactory) -> Iterat
     yield make
     for rig in rigs:
         rig.core.stop()
+
+
+# -- the API server on fake robots ----------------------------------------------------------------
+
+ServerFactory = Callable[..., ServerRig]
+
+
+@pytest.fixture
+def server_factory(tmp_path: Path) -> Iterator[ServerFactory]:
+    """Build real servers (uvicorn in a thread) on fake robots; every one is stopped afterwards."""
+    rigs: list[ServerRig] = []
+
+    def make(**kwargs: Any) -> ServerRig:
+        kwargs.setdefault("fake_config", FakeRobotConfig(time_scale=20.0))
+        rig = build_server(tmp_path / f"server{len(rigs)}", **kwargs)
+        rigs.append(rig)
+        return rig
+
+    yield make
+    for rig in rigs:
+        stop_server(rig)
+
+
+@pytest.fixture(params=[1, 2], ids=["one-robot", "two-robots"])
+def server(request: pytest.FixtureRequest, server_factory: ServerFactory) -> ServerRig:
+    """A running server with one or with two fake robots (`PLAN.md` item 47)."""
+    return server_factory(robots=request.param)

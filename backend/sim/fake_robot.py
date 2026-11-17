@@ -84,6 +84,7 @@ class FakeRobot:
         """A consistent copy of the state."""
         state = self._state
         with state.lock:
+            state.settle()
             joints = state.joints_deg
             tool = state.tool_frames[state.tool_index]
             user = state.user_frames[state.user_index]
@@ -169,6 +170,18 @@ class FakeRobot:
 
     def set_speed_ratio(self, percent: float) -> None:
         self._state.set_speed_ratio(percent)
+
+    def press_estop(self) -> None:
+        """The physical E-stop: powered off, disabled, controller alarm 116 (which ClearError
+        cannot remove until `release_estop`)."""
+        self._state.press_estop()
+
+    def release_estop(self) -> None:
+        self._state.release_estop()
+
+    def set_queue(self, *, running: bool, paused: bool) -> None:
+        """Set the command queue flags directly, as if done from DobotStudio Pro."""
+        self._state.set_queue(running=running, paused=paused)
 
     def set_demo_motion(self, enabled: bool) -> None:
         """Joints follow `initial + 5 deg * sin(2 pi t / T_j)`; False stops it."""

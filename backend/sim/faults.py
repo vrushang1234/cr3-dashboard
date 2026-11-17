@@ -84,6 +84,17 @@ class Faults:
         self.feedback_pause_s: float = 0.0
         self.feedback_delay_s: float = 0.0
         self.feedback_timestamp_frozen: bool = False
+        # power, enable, alarms (fake-robot.md section 8)
+        self.power_on_reply_delayed: bool = False
+        self.enable_ignored: bool = False
+        self.enable_raises_alarms: tuple[int, ...] = ()
+        self.queue_stopped_after_enable: bool = False
+        self.payload_not_reported: bool = False
+        self.disable_closes_connection: bool = False
+        self.disable_ignored: bool = False
+        self.reset_ignored: bool = False
+        self.reset_stops_queue: bool = False
+        self.persistent_alarms: frozenset[int] = frozenset()
         # field name (as in protocol.md 6.2) -> value written into every packet instead
         self.feedback_field_overrides: dict[str, object] = {}
 

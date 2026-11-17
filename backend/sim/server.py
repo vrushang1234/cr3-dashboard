@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 
 from backend.sim.commands import (
     UNMODELLED_DASHBOARD,
+    CloseConnection,
     Dispatcher,
     command_name,
     extract_commands,
@@ -124,7 +125,15 @@ class RobotServer:
         self._last_timestamp_ms = 0
         self._demo_started_k: int | None = None
         self._next_k = 0
-        self._dispatcher = Dispatcher(state, model, faults, self._sleep)
+        self._dispatcher = Dispatcher(
+            state,
+            model,
+            faults,
+            self._sleep,
+            time_scale=config.time_scale,
+            studio_speed_ratio=config.studio_speed_ratio,
+            stopped=self._stop.is_set,
+        )
 
     # -- public ------------------------------------------------------------------------------
 
@@ -399,7 +408,10 @@ class RobotServer:
             reply = f"{error_id},{{}},{echo};".encode("latin-1", "replace")
             return self._send(conn, reply + faults.reply_suffix)
         if self._dispatcher.knows(name):
-            error_id, body = self._dispatcher.execute(name, split_args(text))
+            try:
+                error_id, body = self._dispatcher.execute(name, split_args(text))
+            except CloseConnection:
+                return False
         else:
             error_id, body = -10000, ""
             if name in UNMODELLED_DASHBOARD:
@@ -495,6 +507,7 @@ class RobotServer:
         if self._demo_started_k is not None:
             self._apply_demo_speeds(k, period_s)
         with state.lock:
+            state.settle()
             state.advance(period_s)
             state.tick = k
             joints = state.joints_deg
@@ -512,6 +525,7 @@ class RobotServer:
             ratio = state.speed_ratio
             payload = state.payload
             queue_running, paused = state.queue_running, state.paused
+        reported = (0.0,) * 4 if self._faults.payload_not_reported else payload
         pose = self._model.fk(joints, tool=tool, user=user).as_tuple()
         if previous_pose is None:
             tcp_speed = (0.0,) * 6
@@ -573,10 +587,10 @@ class RobotServer:
             "error_status": int(alarm),
             "jog_status": 0,
             "robot_type": self._config.robot_type,
-            "load_kg": payload[0],
-            "center_x_mm": payload[1],
-            "center_y_mm": payload[2],
-            "center_z_mm": payload[3],
+            "load_kg": reported[0],
+            "center_x_mm": reported[1],
+            "center_y_mm": reported[2],
+            "center_z_mm": reported[3],
             "user_frame": user.as_tuple(),
             "tool_frame": tool.as_tuple(),
             "target_quaternion": quat,

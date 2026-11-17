@@ -111,6 +111,11 @@ def _convert_fault(name: str, default: object, value: object) -> object:
             raise ControlError(f"{value!r} is not a value of {type(default).__name__}") from exc
     if isinstance(default, bool):
         return _flag(value, name)
+    if name in ("persistent_alarms", "enable_raises_alarms"):
+        if not isinstance(value, list):
+            raise ControlError(f"{name} is an array of alarm ids")
+        ids = [_integer(v, "alarm id") for v in value]
+        return frozenset(ids) if name == "persistent_alarms" else tuple(ids)
     if isinstance(default, frozenset):
         if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
             raise ControlError(f"{name} is an array of strings")
@@ -191,6 +196,15 @@ def handle_request(robot: FakeRobot, op: str, args: Mapping[str, Any]) -> Any:
             raise ControlError("kind is 'user' or 'tool'")
         pose = _numbers(args.get("pose"), "pose", 6)
         robot.define_frame(kind, _integer(args.get("index"), "index"), Pose(*pose))
+    elif op == "press_estop":
+        robot.press_estop()
+    elif op == "release_estop":
+        robot.release_estop()
+    elif op == "set_queue":
+        robot.set_queue(
+            running=_flag(args.get("running"), "running"),
+            paused=_flag(args.get("paused"), "paused"),
+        )
     elif op in ("set_listening", "drop_connections"):
         port = args.get("port")
         if port not in ("dashboard", "motion", "feedback"):

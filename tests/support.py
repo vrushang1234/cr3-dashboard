@@ -12,6 +12,7 @@ import io
 import json
 import socket
 import struct
+import sys
 import time
 import zipfile
 from collections.abc import Callable, Mapping, Sequence
@@ -314,3 +315,18 @@ def run_preflight(
         if "report.json" in members:
             report = json.loads(members["report.json"].decode("utf-8"))
     return PreflightRun(code, out, err, zip_path, report, members)
+
+
+def check_reported_pid(reported: object, popen_pid: int) -> None:
+    """The pid a child program reports about itself.
+
+    On Windows a virtual environment's `python.exe` is a launcher that starts the real
+    interpreter as its own child, so the pid the program reports is not `Popen.pid`. There the
+    value is only checked to be a positive integer (the listening ports it reports are proof that
+    its process is alive); elsewhere it must be exactly `Popen.pid`.
+    """
+    assert isinstance(reported, int)
+    assert not isinstance(reported, bool)
+    assert reported > 0
+    if sys.platform != "win32":
+        assert reported == popen_pid

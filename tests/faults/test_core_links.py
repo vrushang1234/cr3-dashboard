@@ -97,30 +97,44 @@ def test_a_closed_port_is_refused_and_recovers(core_factory: CoreFactory, port: 
 
 
 def test_retry_delays_are_0_2_0_5_1_2_2_seconds(core_factory: CoreFactory) -> None:
+    """The back-off is the wait between the end of one failed attempt and the next attempt.
+
+    On Windows a connect to a closed port takes about 2 s to fail, so attempts are far apart in
+    wall-clock time. The test therefore measures, for each failed attempt, the time from the
+    moment the failure was published to the published `next_attempt_ns` (both on the
+    `perf_counter_ns` clock), which is independent of how long the connect itself took.
+    """
     rig = core_factory(start=False)
     rig.fake.set_listening("dashboard", False)
-    stamps: dict[int, float] = {}
+    first_seen: dict[int, tuple[int, int]] = {}
     stop = threading.Event()
 
     def poll() -> None:
         while not stop.is_set():
-            attempts = snap(rig).dashboard.attempts
-            stamps.setdefault(attempts, time.perf_counter())
+            link = snap(rig).dashboard
+            seen_ns = time.perf_counter_ns()
+            if link.next_attempt_ns is not None and link.attempts not in first_seen:
+                first_seen[link.attempts] = (seen_ns, link.next_attempt_ns)
             time.sleep(0.001)
 
     thread = threading.Thread(target=poll, daemon=True)
     thread.start()
     rig.core.start()
     try:
-        wait_until(lambda: max(stamps) >= 6, 15.0, "six failed attempts")
+        # six failures take up to 6 x 2 s of connecting plus 5.7 s of waiting on Windows
+        wait_until(
+            lambda: len(first_seen) >= 6,
+            40.0,
+            "six failed attempts",
+        )
     finally:
         stop.set()
         thread.join(timeout=3)
-    delays = [stamps[n + 1] - stamps[n] for n in range(1, 6)]
-    for got, want in zip(delays, (0.2, 0.5, 1.0, 2.0, 2.0), strict=True):
-        assert got == pytest.approx(want, abs=0.15), delays
-    s = snap(rig)
-    assert s.dashboard.next_attempt_ns is not None
+    waits = [(nxt - seen) / 1e9 for _, (seen, nxt) in sorted(first_seen.items())][:5]
+    for got, want in zip(waits, (0.2, 0.5, 1.0, 2.0, 2.0), strict=True):
+        # `seen` is when the poll first saw the failure, at most a few ms after it happened
+        assert want - 0.15 <= got <= want + 0.05, waits
+    assert snap(rig).dashboard.next_attempt_ns is not None
 
 
 def test_the_two_links_recover_independently(core_factory: CoreFactory) -> None:

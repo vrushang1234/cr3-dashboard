@@ -13,6 +13,7 @@ import pytest
 from backend.core.platform_support import FileLock, user_state_dir
 from backend.session.instance_lock import InstanceLocks, ServerInfo, running_server
 from tests.childproc import hold_file_lock, hold_instance
+from tests.support import wait_until
 
 
 @pytest.fixture(autouse=True)
@@ -53,7 +54,9 @@ def test_killing_the_holder_frees_the_lock(tmp_path: Path) -> None:
     lock = FileLock(path)
     assert lock.acquire() is False
     child.kill()
-    assert lock.acquire() is True
+    # On Windows the child is the launcher's child: killing the launcher closes the pipe the real
+    # interpreter reads, and it then exits and releases the lock a moment later.
+    wait_until(lock.acquire, 10.0, "the killed holder's lock to become free")
     assert lock.held is True
     lock.release()
     assert lock.held is False
@@ -155,10 +158,11 @@ def test_a_second_process_on_the_same_data_dir_gets_the_holders_info(tmp_path: P
         assert running_server(data_dir) == holder
     finally:
         child.kill()
-    # the crash left server.json behind; the lock decides, so a new server can start
-    assert running_server(data_dir) is None
+    # the crash left server.json behind; the lock decides, so a new server can start (on Windows
+    # the real interpreter ends a moment after its launcher, so wait for the lock with a deadline)
+    wait_until(lambda: running_server(data_dir) is None, 10.0, "the holder to be gone")
     locks = InstanceLocks(data_dir, need_robot_lock=False)
-    assert locks.acquire() is None
+    wait_until(lambda: locks.acquire() is None, 10.0, "the instance lock")
     locks.release()
 
 

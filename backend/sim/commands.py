@@ -13,6 +13,7 @@ from backend.sim.state import RobotState
 __all__ = [
     "CANONICAL_NAMES",
     "UNMODELLED_DASHBOARD",
+    "CloseConnection",
     "Dispatcher",
     "extract_commands",
     "format_echo",
@@ -52,12 +53,6 @@ CANONICAL_NAMES: dict[str, str] = {
 # Defined in protocol.md 4.2 to 4.4 but not implemented by this build of the fake robot.
 UNMODELLED_DASHBOARD: frozenset[str] = frozenset(
     {
-        "poweron",
-        "enablerobot",
-        "disablerobot",
-        "clearerror",
-        "resetrobot",
-        "continue",
         "startdrag",
         "stopdrag",
         "modbuscreate",
@@ -142,6 +137,10 @@ def _fmt_list(values: tuple[float, ...] | list[float]) -> str:
     return ",".join(fmt(v) for v in values)
 
 
+class CloseConnection(Exception):
+    """The command takes effect and the connection is closed without a reply."""
+
+
 class _Reject(Exception):
     """A command fails with this ErrorID and an empty body."""
 
@@ -174,7 +173,14 @@ class Dispatcher:
         model: ArmModel,
         faults: Faults,
         sleep: Callable[[float], None],
+        *,
+        time_scale: float = 1.0,
+        studio_speed_ratio: float = 50.0,
+        stopped: Callable[[], bool] = lambda: False,
     ) -> None:
+        self._time_scale = time_scale
+        self._studio_speed_ratio = studio_speed_ratio
+        self._stopped = stopped
         self._state = state
         self._model = model
         self._faults = faults
@@ -187,6 +193,12 @@ class Dispatcher:
             "positivesolution": self._positive_solution,
             "inversesolution": self._inverse_solution,
             "getterminal485": self._get_terminal485,
+            "poweron": self._power_on,
+            "enablerobot": self._enable_robot,
+            "disablerobot": self._disable_robot,
+            "clearerror": self._clear_error,
+            "resetrobot": self._reset_robot,
+            "continue": self._continue,
         }
 
     def knows(self, name: str) -> bool:
@@ -194,6 +206,7 @@ class Dispatcher:
 
     def execute(self, name: str, args: list[str]) -> tuple[int, str]:
         """Run a known command; returns (ErrorID, body)."""
+        self._state.settle()
         try:
             return 0, self._handlers[name](args)
         except _Reject as rejection:
@@ -325,3 +338,76 @@ class Dispatcher:
         out = list(solution)
         out[0] += self._faults.ik_joint_offset_deg
         return _fmt_list(out)
+
+    # -- power, enable, alarms (fake-robot.md section 8) --------------------------------------
+
+    def _power_on(self, args: list[str]) -> str:
+        self._no_args(args)
+        if self._state.begin_power_on(10.0 / self._time_scale) and (
+            self._faults.power_on_reply_delayed
+        ):
+            while self._state.powering_on and not self._stopped():
+                self._sleep(0.005)
+                self._state.settle()
+        return ""
+
+    def _enable_robot(self, args: list[str]) -> str:
+        if len(args) not in (0, 1, 4):
+            raise _Reject(-20000)
+        faults = self._faults
+        state = self._state
+        if faults.enable_ignored:
+            return ""
+        with state.lock:
+            unavailable = (
+                not state.powered
+                or state.powering_on
+                or bool(state.controller_alarms or any(state.servo_alarms))
+            )
+        if unavailable:
+            raise _Reject(-1)
+        values = [_number(a, k) for k, a in enumerate(args, 1)]
+        for k, value in enumerate(values, 1):
+            if (k == 1 and not 0.0 <= value <= 3.0) or (k > 1 and not -500.0 <= value <= 500.0):
+                raise _Reject(-(40000 + k))
+        if faults.enable_raises_alarms:
+            for alarm in faults.enable_raises_alarms:
+                state.add_controller_alarm(alarm)
+            return ""
+        with state.lock:
+            if len(values) == 4:
+                state.payload = (values[0], values[1], values[2], values[3])
+            state.speed_ratio = self._studio_speed_ratio
+            state.speeds_deg_s = (0.0,) * 6
+            state.queue_running = not faults.queue_stopped_after_enable
+            state.begin_enable(1.0 / self._time_scale)
+        return ""
+
+    def _disable_robot(self, args: list[str]) -> str:
+        self._no_args(args)
+        if self._faults.disable_ignored:
+            return ""
+        self._state.begin_disable(0.3 / self._time_scale)
+        if self._faults.disable_closes_connection:
+            raise CloseConnection
+        return ""
+
+    def _clear_error(self, args: list[str]) -> str:
+        self._no_args(args)
+        self._state.clear_errors(frozenset(self._faults.persistent_alarms))
+        return ""
+
+    def _reset_robot(self, args: list[str]) -> str:
+        self._no_args(args)
+        if self._faults.reset_ignored:
+            return ""
+        with self._state.lock:
+            self._state.speeds_deg_s = (0.0,) * 6
+            if self._faults.reset_stops_queue:
+                self._state.queue_running = False
+        return ""
+
+    def _continue(self, args: list[str]) -> str:
+        self._no_args(args)
+        self._state.set_queue(running=True, paused=False)
+        return ""
