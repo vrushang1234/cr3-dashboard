@@ -599,3 +599,26 @@ These settle points the implementer found open. They are binding for the tests.
 - Result counts are counts of checks. Percentiles use the nearest-rank method.
 - Number formatting with six decimals round-trips to within 5.1e-7 of the value, not exactly;
   tests use that tolerance.
+
+## Rulings after the Milestone 1 review (2026-11-17)
+
+Binding for the code and the tests.
+
+- **C12 near a joint limit.** The controller's own limits can be tighter than the datasheet, so the
+  probe uses a conservative table: J1 170, J2 125, J3 145, J4 170, J5 170, J6 170 deg. If any
+  `|q0[j]| + 5` is above its entry, C12 is skipped with code `kinematics.skipped_near_limit`,
+  status INFO, message "Skipped because joint {j} is within 5 deg of a conservative limit
+  ({limit} deg). Straight-line motion stays unknown until the probe is run from a pose away from
+  the limits." and `decision_32` is `"unknown"`. The edge rule of step 4 uses the same table in
+  place of 170 and 150.
+- **C12 state after the probe unknown.** If `RobotMode()` or `GetErrorID()` cannot be read after
+  the probe, C12 adds `kinematics.state_unknown`, status WARN, message "The robot's state after the
+  probe could not be read. Check DobotStudio Pro for alarms. Straight-line motion will be
+  unavailable.", does not report `kinematics.ok`, and `decision_32` is `"not_usable"`.
+- **Ports.** `--dashboard-port` and `--feedback-port` may not be 30003 and may not be equal;
+  either is a usage error (exit 2) before any connection.
+- **Transcript.** A request that was never written to the socket is recorded with outcome
+  `send_failed`, never `closed`.
+- **Comparing orientations.** C08, C12 and any other check that compares two orientations compares
+  the rotations (the angle of the relative rotation), not the three angles one by one, so two
+  descriptions of the same rotation near `ry = +/-90 deg` agree.
