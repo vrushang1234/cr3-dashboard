@@ -6,14 +6,18 @@ bus and the fake robot's public API.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
+from backend.core.capabilities import ALL_CAPABILITIES, Capability
 from backend.core.drivers import Command, CommandResult
 from backend.core.events import Event
+from backend.core.registry import DeviceRegistry
 from backend.core.snapshot import RobotSnapshot
 from backend.core.state_machine import CommandKind, RobotState
-from backend.sim import FakeRobotConfig
+from backend.sim import FakeRobot, FakeRobotConfig
 from tests.conftest import CoreRig
+from tests.coreutil import config_document, make_config, robot_entry
 from tests.support import wait_until
 
 # Slow operations of the fake robot run 20 times faster; every timing assertion that depends on
@@ -90,6 +94,37 @@ def to_enabled(rig: CoreRig, robot_id: str = "r0") -> None:
 
 def received_names(rig: CoreRig) -> list[str]:
     return [r.name for r in rig.fake.received()]
+
+
+def make_registry(
+    tmp_path: Path,
+    fakes: list[FakeRobot],
+    *,
+    grants: dict[str, frozenset[Capability]] | None = None,
+    simulated: frozenset[str] | None = None,
+) -> DeviceRegistry:
+    """A device registry over fake robots r0, r1, ... (all granted and simulated by default)."""
+    entries = [
+        robot_entry(
+            f"r{i}",
+            "127.0.0.1",
+            address={
+                "dashboard_port": f.dashboard_port,
+                "motion_port": f.motion_port,
+                "feedback_port": f.feedback_port,
+            },
+            alarm_refresh_s=0.5,
+        )
+        for i, f in enumerate(fakes)
+    ]
+    config = make_config(tmp_path / "cfg", config_document(robots=entries))
+    ids = [f"r{i}" for i in range(len(fakes))]
+    return DeviceRegistry(
+        config,
+        grants=grants if grants is not None else dict.fromkeys(ids, ALL_CAPABILITIES),
+        simulated=simulated if simulated is not None else frozenset(ids),
+        data_dir=tmp_path / "data",
+    )
 
 
 def sent_to_robot(rig: CoreRig, since: int = 0) -> list[str]:
