@@ -511,12 +511,14 @@ Phases 0–4 are built by an agent team. The roles are separated on purpose, so 
 
 | Model | Used for |
 |---|---|
-| Fable | Specifications (architect); the safety-critical code: motion loop, safety layer, state machine, robot core |
-| Opus | Substantial but conventional work: protocol layer, fake robot, server API, frontend, fault-injection and property tests |
-| Sonnet | Straightforward work: packaging, scripts, guides, routine unit tests, wiring UI panels to a fixed contract |
+| Fable | Specifications only (architect) |
+| Opus | The safety-critical code (motion loop, safety layer, state machine, concurrent robot core) and the reviewer |
+| Sonnet | The default for everything else: protocol code, fake robot, server API, tools, frontend panels, tests |
 | Haiku | Mechanical chores: renames, formatting, checklist conversions |
 
-The reviewer runs on a different model from the one that wrote the code under review, so a blind spot is less likely to be shared.
+A task moves up a tier only after the cheaper model has failed its acceptance criteria.
+
+The reviewer runs on a different model from the one that wrote the code under review where it can, so a blind spot is less likely to be shared.
 
 Rules of the build:
 
