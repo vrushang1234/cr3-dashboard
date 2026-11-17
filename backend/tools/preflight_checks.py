@@ -418,10 +418,14 @@ class Preflight:
             "kinematics.too_slow",
             "kinematics.command_error",
             "kinematics.alarm_raised",
+            "kinematics.state_unknown",
         }
-        not_usable.add("kinematics.state_unknown")
-        if not_usable.intersection(result.codes()):
+        codes = set(result.codes())
+        if not_usable.intersection(codes):
             return "not_usable"
+        if "kinematics.ok" not in codes:
+            # For example skipped near a joint limit: the probe never ran, so nothing is known.
+            return "unknown"
         return "usable"
 
     # -----------------------------------------------------------------------------------------
