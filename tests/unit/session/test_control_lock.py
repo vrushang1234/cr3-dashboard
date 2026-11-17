@@ -65,7 +65,8 @@ def test_a_free_lock_is_not_handed_to_a_connected_tab_by_itself(locks: ControlLo
     locks.on_connect("b", "tab-b", t(1))
     result = locks.release("r0", "a", t(2))
     assert result.ok is True
-    assert result.change is not None and result.change.how == "released"
+    assert result.change is not None
+    assert result.change.how == "released"
     assert locks.view("r0").holder_client_id is None
     assert locks.tick(t(100)) == ()
     assert locks.view("r0").holder_client_id is None  # until someone requests it

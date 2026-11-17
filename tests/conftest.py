@@ -108,6 +108,7 @@ def core_factory(tmp_path: Path, fake_robot_factory: FakeRobotFactory) -> Iterat
         robot_extra: dict[str, Any] | None = None,
         document_extra: dict[str, Any] | None = None,
         fake_config: FakeRobotConfig | None = None,
+        idle_disable_s: float | None = None,
     ) -> CoreRig:
         fake = fake if fake is not None else fake_robot_factory(fake_config)
         folder = tmp_path / f"cfg{len(rigs)}"
@@ -124,6 +125,9 @@ def core_factory(tmp_path: Path, fake_robot_factory: FakeRobotFactory) -> Iterat
         )
         document = config_document(robots=[entry], **(document_extra or {}))
         config = make_config(folder, document)
+        if idle_disable_s is not None:  # the schema's minimum is 60 s; tests shorten it
+            server = config.server.model_copy(update={"idle_disable_s": idle_disable_s})
+            config = config.model_copy(update={"server": server})
         events = EventBus()
         data_dir = tmp_path / "data"
         core = DOBOT_CR_V3_DRIVER.create(

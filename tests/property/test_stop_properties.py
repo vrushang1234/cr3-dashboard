@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from itertools import pairwise
+
 from hypothesis import given
 from hypothesis import strategies as st
 
@@ -47,7 +49,7 @@ def test_the_phase_only_moves_forward_or_to_at_rest(
     _, trace = drive(first_inputs, steps)
     order = {name: i for i, name in enumerate(PHASES)}
     ranks = [order[phase] for phase, _, _ in trace]
-    for before, after in zip(ranks, ranks[1:], strict=False):
+    for before, after in pairwise(ranks):
         assert after >= before
     # at_rest is final until clear
     at_rest = order["at_rest"]
