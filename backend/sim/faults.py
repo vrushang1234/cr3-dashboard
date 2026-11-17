@@ -72,7 +72,7 @@ class Faults:
         self.fk_offset_mm: tuple[float, float, float] = (0.0, 0.0, 0.0)
         self.ik_joint_offset_deg: float = 0.0
         self.kinematics_delay_s: float = 0.0
-        # from the second InverseSolution on, answer with the elbow-flipped configuration of the same pose
+        # from the second InverseSolution on: the elbow-flipped configuration
         self.ik_other_branch: bool = False
         # feedback
         self.feedback_silent: bool = False
