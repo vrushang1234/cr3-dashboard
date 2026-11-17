@@ -1421,6 +1421,16 @@ class Preflight:
                 f"The probe stopped at its first error: {stopped.command} gave {stopped.detail}. "
                 f"{counter[0]} commands had been sent." + STRAIGHT_LINE_UNAVAILABLE,
             )
+        fk_mismatch = fk_errors is not None and (
+            fk_errors[0] > KIN_POSITION_MM or fk_errors[1] > KIN_ANGLE_DEG
+        )
+        ik_mismatch = ik_error is not None and ik_error > KIN_JOINT_DEG
+        too_slow = (fk_median is not None and fk_median > KIN_MEDIAN_LIMIT_MS) or (
+            ik_median is not None and ik_median > KIN_MEDIAN_LIMIT_MS
+        )
+        not_usable = (
+            fk_mismatch or ik_mismatch or bool(bad_roundtrips) or too_slow or stopped is not None
+        )
         raised = self._raised_alarms(mode_before, alarms_before, mode_after, alarms_after)
         if raised is not None:
             result.add(
@@ -1429,7 +1439,7 @@ class Preflight:
                 f"The robot raised an alarm during the probe: {raised}. It has not been cleared, "
                 "because this tool never changes the robot.",
             )
-        else:
+        elif not not_usable:
             worst_position = max(
                 [fk_errors[0]] if fk_errors is not None else [],
                 default=0.0,

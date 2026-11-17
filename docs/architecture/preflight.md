@@ -345,7 +345,7 @@ At most 146 kinematics commands are sent (2 + 4 x 12 x 3).
 | `kinematics.too_slow` | WARN | the median reply time of either command is above 10.0 ms | "The kinematics commands are too slow for planning: median {fk} ms forward and {ik} ms inverse (10 ms allowed)." |
 | `kinematics.command_error` | WARN | the stop rule fired | "The probe stopped at its first error: {command} gave {detail}. {n} commands had been sent." |
 | `kinematics.alarm_raised` | FAIL | the state after the probe has an alarm id that the state before did not, or the mode became 9 | "The robot raised an alarm during the probe: {alarms}. It has not been cleared, because this tool never changes the robot." |
-| `kinematics.ok` | PASS | none of the FAIL findings | "The robot's kinematics commands agree with its reported pose within {p} mm and {a} deg over {n} poses. Median reply time {fk} ms forward, {ik} ms inverse." |
+| `kinematics.ok` | PASS | none of the other C12 findings except `kinematics.other_branch` | "The robot's kinematics commands agree with its reported pose within {p} mm and {a} deg over {n} poses. Median reply time {fk} ms forward, {ik} ms inverse." |
 
 The report also sets `decision_32`, by finding code rather than by status:
 
@@ -579,3 +579,23 @@ One object per line:
 | `echo` | `exact`, `name_only`, `missing`, `mismatch`, or null |
 
 A command refused by the allow-list never reaches the socket and does not appear in the transcript.
+
+## Orchestrator's rulings (2026-11-17)
+
+These settle points the implementer found open. They are binding for the tests.
+
+- `kinematics.ok` is reported only when none of `fk_mismatch`, `ik_mismatch`, `roundtrip_mismatch`,
+  `too_slow`, `command_error` or `alarm_raised` is. Where `docs/tasks/M1-phase0.md` lists the first
+  five of these as FAIL, this document wins: they are WARN.
+- The allow-list refuses anything that is not exactly one request: embedded `;`, whitespace, or
+  more than one bracket pair raise `CommandNotAllowed` before the socket is touched.
+- C11: fewer than 10 packets on the first connection is `first_dropped`; fewer than 10 on the
+  second is `second_rejected`; if the first connection was already closed, C11 is skipped as a
+  dependency.
+- C03: a timeout or a close after partial bytes is `tcp_mode.bad_reply`.
+- C12: a failed `RobotMode()` or `GetErrorID()` before the probe is `kinematics.command_error`,
+  and no kinematics command is sent.
+- `skipped.internal_error` marks checks never run after an internal error (exit 70).
+- Result counts are counts of checks. Percentiles use the nearest-rank method.
+- Number formatting with six decimals round-trips to within 5.1e-7 of the value, not exactly;
+  tests use that tolerance.
