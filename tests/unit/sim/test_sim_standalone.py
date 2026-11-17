@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.support import connect, exchange, read_packets
+from tests.support import check_reported_pid, connect, exchange, read_packets
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -49,12 +49,13 @@ def test_standalone_prints_one_json_line_and_serves() -> None:
         assert proc.stdout is not None
         line = proc.stdout.readline()
         assert line.endswith("\n")
-        assert json.loads(line) == {
+        hello = json.loads(line)
+        check_reported_pid(hello.pop("pid"), proc.pid)
+        assert hello == {
             "host": "127.0.0.1",
             "dashboard_port": dashboard,
             "motion_port": motion,
             "feedback_port": feedback,
-            "pid": proc.pid,
         }
         with connect("127.0.0.1", dashboard) as sock:
             assert exchange(sock, "RobotMode()") == b"0,{4},RobotMode();"
