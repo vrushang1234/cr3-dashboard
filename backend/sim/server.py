@@ -580,6 +580,8 @@ class RobotServer:
             "target_quaternion": quat,
             "actual_quaternion": quat,
         }
+        if self._faults.feedback_field_overrides:
+            values.update(self._faults.feedback_field_overrides)
         return pose, build_packet(values)
 
     def _broadcast(self, packet: bytes) -> None:

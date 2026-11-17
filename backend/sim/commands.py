@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
 from collections.abc import Callable
 
@@ -305,10 +306,16 @@ class Dispatcher:
         )
         solution: tuple[float, ...] | None = None
         if not failing:
-            try:
-                solution = self._model.ik(Pose(*values), seed, tool=tool, user=user)
-            except KinematicsError:
-                solution = None
+            if self._faults.ik_other_branch and call_number >= 2:
+                # the elbow-flipped configuration reaches the same pose
+                flipped = (seed[0], seed[1], -seed[2], seed[3], seed[4], seed[5])
+                with contextlib.suppress(KinematicsError):
+                    solution = self._model.ik(Pose(*values), flipped, tool=tool, user=user)
+            if solution is None:
+                try:
+                    solution = self._model.ik(Pose(*values), seed, tool=tool, user=user)
+                except KinematicsError:
+                    solution = None
         if self._faults.kinematics_delay_s > 0.0:
             self._sleep(self._faults.kinematics_delay_s)
         if solution is None:
