@@ -1,0 +1,95 @@
+"""Failure-injection switches and the enums used by the fake robot's configuration."""
+
+from __future__ import annotations
+
+import threading
+from enum import Enum
+
+__all__ = ["EchoStyle", "Faults", "IkFailureMode", "MultiClientPolicy", "TcpModeFault"]
+
+
+class TcpModeFault(Enum):
+    """How the dashboard port behaves when the controller is "not in TCP mode"."""
+
+    NONE = "none"
+    CLOSE_ON_CONNECT = "close_on_connect"
+    ERROR_REPLY = "error_reply"
+    ERROR_REPLY_BARE = "error_reply_bare"
+
+
+class MultiClientPolicy(Enum):
+    """What happens when a connection arrives while another is open on the same port."""
+
+    ALLOW = "allow"
+    CLOSE_NEW = "close_new"
+    DROP_OLD = "drop_old"
+
+
+class EchoStyle(Enum):
+    """How the echo at the end of a reply is spelled."""
+
+    EXACT = "exact"
+    NORMALISED = "normalised"
+
+
+class IkFailureMode(Enum):
+    """What an InverseSolution failure does besides the error reply."""
+
+    ERROR_ONLY = "error_only"
+    ERROR_AND_ALARM = "error_and_alarm"
+
+
+class Faults:
+    """Switches for failure injection (fake-robot.md section 6).
+
+    Assign attributes at any time from the test thread; the servers read the current value each
+    time they need it. Names in sets and dictionary keys are lower-case command names; the key
+    ``"*"`` means every command.
+    """
+
+    def __init__(self) -> None:
+        object.__setattr__(self, "_counter_lock", threading.Lock())
+        object.__setattr__(self, "_ik_calls", 0)
+        self.reset()
+
+    def reset(self) -> None:
+        """Restore every attribute to its default."""
+        # dashboard
+        self.tcp_mode: TcpModeFault = TcpModeFault.NONE
+        self.reply_delay_s: float = 0.0
+        self.reply_delay_by_command: dict[str, float] = {}
+        self.silent_commands: frozenset[str] = frozenset()
+        self.close_on_commands: frozenset[str] = frozenset()
+        self.raw_reply_by_command: dict[str, bytes] = {}
+        self.error_id_by_command: dict[str, int] = {}
+        self.echo_style: EchoStyle = EchoStyle.EXACT
+        self.reply_suffix: bytes = b""
+        self.error_id_list_spaces: bool = False
+        self.dashboard_multi_client: MultiClientPolicy = MultiClientPolicy.ALLOW
+        self.ik_failure: IkFailureMode = IkFailureMode.ERROR_ONLY
+        self.ik_fail_always: bool = False
+        self.ik_fail_after_calls: int | None = None
+        self.fk_offset_mm: tuple[float, float, float] = (0.0, 0.0, 0.0)
+        self.ik_joint_offset_deg: float = 0.0
+        self.kinematics_delay_s: float = 0.0
+        # feedback
+        self.feedback_silent: bool = False
+        self.feedback_stop_after_packets: int | None = None
+        self.feedback_junk_prefix_bytes: int = 0
+        self.feedback_corrupt_every: int | None = None
+        self.feedback_bad_size_every: int | None = None
+        self.feedback_multi_client: MultiClientPolicy = MultiClientPolicy.ALLOW
+
+    def __setattr__(self, name: str, value: object) -> None:
+        object.__setattr__(self, name, value)
+        if name == "ik_fail_after_calls":
+            # "the n-th InverseSolution since the value was set": restart the count.
+            with self._counter_lock:
+                object.__setattr__(self, "_ik_calls", 0)
+
+    def next_ik_call_number(self) -> int:
+        """Count one InverseSolution call and return its number (1, 2, ...)."""
+        with self._counter_lock:
+            n: int = self._ik_calls + 1
+            object.__setattr__(self, "_ik_calls", n)
+            return n
