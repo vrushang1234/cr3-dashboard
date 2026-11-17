@@ -24,6 +24,7 @@ from backend.core.snapshot import (
     AlarmView,
     ControlView,
     FeedbackView,
+    LinkState,
     LinkStatus,
     RobotSnapshot,
     link_message,
@@ -204,7 +205,8 @@ class StateBuilder:
         return models.FeedbackInfo(
             packet_seq=view.packet_seq,
             age_ms=max((now_ns - view.t_rx_ns) / _NS_PER_MS, 0.0),
-            fresh=is_fresh(view, now_ns),
+            # core.md 5: after the stream is lost the kept view is not fresh.
+            fresh=snapshot.feedback_link.state is LinkState.UP and is_fresh(view, now_ns),
             lag_ms=view.lag_ms,
             rate_hz=snapshot.health.packet_rate_hz,
             controller_time_ms=packet.timestamp_ms,

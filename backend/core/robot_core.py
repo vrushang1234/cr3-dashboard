@@ -910,7 +910,15 @@ class RobotCore:
                 },
             )
         self._carry_out_stop_locked(actions, now_ns)
-        sent = self._power and self._links["dashboard"].state is LinkState.UP
+        # api.md 5.4: false without ``power`` or when the robot is not connected. Connected is
+        # both links up (core.md 7.2, D1); the dashboard link alone can still read up for a
+        # while after the robot has gone, because a closed idle connection is noticed only on
+        # the next exchange (M4 section 7.1: ``power`` and the dashboard link up).
+        sent = (
+            self._power
+            and self._links["dashboard"].state is LinkState.UP
+            and self._links["feedback"].state is LinkState.UP
+        )
         return _Admission(True, data={"sent_to_robot": sent})
 
     def plot_samples(self, after_seq: int, *, limit: int = 500) -> tuple[PlotSample, ...]:
@@ -1036,12 +1044,20 @@ class RobotCore:
                 )
             )
 
+    def _fresh_locked(self, view: FeedbackView | None, now_ns: int) -> bool:
+        """``is_fresh`` while the feedback stream is up; false once it is lost (core.md 5).
+
+        The last view is kept after the stream is lost so the operator still sees it, but no
+        decision may be taken on it: for up to 100 ms after a loss F1 alone would still pass.
+        """
+        return self._links["feedback"].state is LinkState.UP and is_fresh(view, now_ns)
+
     def _at_rest_locked(
         self, view: FeedbackView | None, control: _ControlRecord, now_ns: int
     ) -> bool:
         rest_since = self._rest_since_ns
         return (
-            is_fresh(view, now_ns)
+            self._fresh_locked(view, now_ns)
             and control.motion is None
             and rest_since is not None
             and now_ns - rest_since >= _REST_TIME_NS
@@ -1271,7 +1287,7 @@ class RobotCore:
         control = self._control
         return GuardFacts(
             dashboard_up=self._links["dashboard"].state is LinkState.UP,
-            feedback_fresh=is_fresh(view, now_ns),
+            feedback_fresh=self._fresh_locked(view, now_ns),
             at_rest=self._at_rest_locked(view, control, now_ns),
             enable_status=view.packet.enable_status if view is not None else 0,
             stop_latched=control.stop.latched,
@@ -1347,7 +1363,7 @@ class RobotCore:
 
     def _motionless_locked(self, now_ns: int) -> bool | None:
         """The reader's rest rule without its "no stream" clause; ``None``: feedback not fresh."""
-        if not is_fresh(self._view, now_ns):
+        if not self._fresh_locked(self._view, now_ns):
             return None
         rest_since = self._rest_since_ns
         return rest_since is not None and now_ns - rest_since >= _REST_TIME_NS
@@ -1555,7 +1571,7 @@ class RobotCore:
         step = pending.operation.advance(
             OperationFacts(
                 now_ns=now_ns,
-                fresh=is_fresh(view, now_ns),
+                fresh=self._fresh_locked(view, now_ns),
                 dashboard_up=self._links["dashboard"].state is LinkState.UP,
                 robot_mode=packet.robot_mode if packet is not None else 0,
                 enable_status=packet.enable_status if packet is not None else 0,
@@ -1605,7 +1621,7 @@ class RobotCore:
     def _detect_external_locked(self, now_ns: int) -> None:
         """Latched external control (core.md 6.2), judged on fresh feedback only."""
         view = self._view
-        if view is None or not is_fresh(view, now_ns):
+        if view is None or not self._fresh_locked(view, now_ns):
             return
         packet = view.packet
         control = self._control
@@ -2189,6 +2205,8 @@ class RobotCore:
             if (
                 self._control is not control_before
                 or self._outbox
+                or self._at_rest_locked(self._view, self._control, now_ns)
+                is not (self._control_view is not None and self._control_view.at_rest)
                 or now_ns - self._last_publish_ns >= REPUBLISH_AFTER_S * _NS_PER_S
             ):
                 self._publish_locked(now_ns)
