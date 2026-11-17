@@ -1,0 +1,156 @@
+"""Latched detection of external control (core.md 6.2, M4 section 5).
+
+While this session has the arm enabled, the server expects the robot to change only as its own
+commands cause. ``ExternalDetector`` watches for the four observations of core.md 6.2 and reports
+one of them once it has held, with no alarm, for ``EXTERNAL_CONFIRM_MS``; an emergency stop must
+read as an alarm, not as a change made elsewhere. The detector is pure: the core feeds it facts
+every supervisor cycle and carries out the latch it reports. It reads no clock.
+
+| Observation (core.md 6.2)                                     | Reason                  |
+|---------------------------------------------------------------|-------------------------|
+| ``enable_status`` 1 to 0, or mode 5/7 to 4 or 3               | disabled_elsewhere      |
+| ``speed_scaling`` differs from the value recorded at enable   | speed_ratio_changed     |
+| ``drag_status`` 0 to 1 that this server did not start         | drag_started_elsewhere  |
+| mode 7 with no stream of ours, outside the settle time        | moved_elsewhere         |
+
+A pending ``disable`` operation explains the first row, a pending ``enable`` the second. Nothing is
+reported while ``session_enabled`` is false or an alarm is present (``error_status == 1`` or mode
+9), and an observation in progress is then forgotten.
+"""
+
+from dataclasses import dataclass
+from typing import Final
+
+from backend.core.operations import OperationKind
+
+__all__ = [
+    "DISABLED_ELSEWHERE",
+    "DRAG_STARTED_ELSEWHERE",
+    "EXTERNAL_CONFIRM_MS",
+    "MOVED_ELSEWHERE",
+    "SPEED_RATIO_CHANGED",
+    "ExternalDetector",
+    "ExternalFacts",
+]
+
+EXTERNAL_CONFIRM_MS: Final[int] = 100
+"""An observation latches only if it still holds, with no alarm, this long after it was first
+seen (M4 section 2)."""
+
+DISABLED_ELSEWHERE: Final = "disabled_elsewhere"
+SPEED_RATIO_CHANGED: Final = "speed_ratio_changed"
+DRAG_STARTED_ELSEWHERE: Final = "drag_started_elsewhere"
+MOVED_ELSEWHERE: Final = "moved_elsewhere"
+
+# Row order of core.md 6.2; when several observations mature on one call the first is reported.
+_ROW_ORDER: Final = (
+    DISABLED_ELSEWHERE,
+    SPEED_RATIO_CHANGED,
+    DRAG_STARTED_ELSEWHERE,
+    MOVED_ELSEWHERE,
+)
+
+_NS_PER_MS: Final[int] = 1_000_000
+_ENABLED_MODES: Final[frozenset[int]] = frozenset({5, 7})
+_DISABLED_MODES: Final[frozenset[int]] = frozenset({3, 4})
+_MODE_RUNNING: Final[int] = 7
+_MODE_ERROR: Final[int] = 9
+
+
+@dataclass(frozen=True, slots=True)
+class ExternalFacts:
+    """What the core knows at one supervisor cycle. ``now_ns`` is ``time.perf_counter_ns()``."""
+
+    now_ns: int
+    session_enabled: bool
+    robot_mode: int
+    enable_status: int
+    error_status: int
+    drag_status: int
+    speed_scaling: float
+    recorded_speed_scaling: float | None  # recorded when the enable operation finished
+    drag_ours: bool
+    stream_active: bool
+    in_settle_time: bool
+    explaining_operation: OperationKind | None  # the pending operation, if any
+
+
+@dataclass(frozen=True, slots=True)
+class _Previous:
+    robot_mode: int
+    enable_status: int
+    drag_status: int
+
+
+class ExternalDetector:
+    """Reports a latched external-control reason once. Not thread-safe: one owner."""
+
+    def __init__(self) -> None:
+        self._previous: _Previous | None = None
+        self._first_seen_ns: dict[str, int] = {}
+        self._reported: bool = False
+
+    def update(self, facts: ExternalFacts) -> str | None:
+        """One supervisor cycle. Returns a reason of core.md 6.2 once, when it latches, else None.
+
+        After a report it returns ``None`` until ``reset``.
+        """
+        previous = self._previous
+        self._previous = _Previous(facts.robot_mode, facts.enable_status, facts.drag_status)
+        if self._reported:
+            return None
+        alarm = facts.error_status == 1 or facts.robot_mode == _MODE_ERROR
+        if not facts.session_enabled or alarm:
+            self._first_seen_ns.clear()
+            return None
+
+        for reason in _ROW_ORDER:
+            seen, holds, explained = _observe(reason, facts, previous)
+            if explained or not holds:
+                self._first_seen_ns.pop(reason, None)
+            elif seen and reason not in self._first_seen_ns:
+                self._first_seen_ns[reason] = facts.now_ns
+
+        confirm_ns = EXTERNAL_CONFIRM_MS * _NS_PER_MS
+        for reason in _ROW_ORDER:
+            first_ns = self._first_seen_ns.get(reason)
+            if first_ns is not None and facts.now_ns - first_ns >= confirm_ns:
+                self._reported = True
+                self._first_seen_ns.clear()
+                return reason
+        return None
+
+    def reset(self) -> None:
+        """Forget everything: at session reset and at acknowledge."""
+        self._previous = None
+        self._first_seen_ns.clear()
+        self._reported = False
+
+
+def _observe(
+    reason: str, facts: ExternalFacts, previous: _Previous | None
+) -> tuple[bool, bool, bool]:
+    """``(seen now, still holds, explained)`` for one row of core.md 6.2.
+
+    ``seen`` starts an observation; ``holds`` keeps one that has started.
+    """
+    if reason == DISABLED_ELSEWHERE:
+        holds = facts.enable_status == 0 or facts.robot_mode in _DISABLED_MODES
+        seen = previous is not None and (
+            (previous.enable_status == 1 and facts.enable_status == 0)
+            or (previous.robot_mode in _ENABLED_MODES and facts.robot_mode in _DISABLED_MODES)
+        )
+        return seen, holds, facts.explaining_operation is OperationKind.DISABLE
+    if reason == SPEED_RATIO_CHANGED:
+        recorded = facts.recorded_speed_scaling
+        holds = recorded is not None and facts.speed_scaling != recorded
+        return holds, holds, facts.explaining_operation is OperationKind.ENABLE
+    if reason == DRAG_STARTED_ELSEWHERE:
+        holds = facts.drag_status == 1 and not facts.drag_ours
+        seen = holds and previous is not None and previous.drag_status == 0
+        return seen, holds, False
+    # MOVED_ELSEWHERE
+    holds = (
+        facts.robot_mode == _MODE_RUNNING and not facts.stream_active and not facts.in_settle_time
+    )
+    return holds, holds, False
