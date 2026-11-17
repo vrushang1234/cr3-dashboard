@@ -227,17 +227,14 @@ def test_while_powering_on_every_command_but_the_daggered_ones_is_busy(
         CommandKind.MOTION_STOP,
         CommandKind.SAVE_POINT,
     }
-    phase_2 = [
-        k
-        for k in (
-            CommandKind.CLEAR_STOP,
-            CommandKind.POWER_ON,
-            CommandKind.ENABLE,
-            CommandKind.DISABLE,
-            CommandKind.AUTO_DISABLE,
-            CommandKind.CLEAR_ERROR,
-        )
-    ]
+    phase_2 = (
+        CommandKind.CLEAR_STOP,
+        CommandKind.POWER_ON,
+        CommandKind.ENABLE,
+        CommandKind.DISABLE,
+        CommandKind.AUTO_DISABLE,
+        CommandKind.CLEAR_ERROR,
+    )
     assert snap(rig).control.operation is not None
     for kind in phase_2:
         assert kind not in daggers
