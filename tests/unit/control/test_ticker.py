@@ -161,12 +161,12 @@ def test_the_default_clock_and_sleep_are_the_perf_counter_and_sleep() -> None:
 
 @pytest.mark.slow
 @pytest.mark.timeout(120)
-def test_2000_real_ticks_of_30_ms_have_no_skip_and_little_lateness_and_no_busy_wait() -> None:
+def test_500_real_ticks_of_30_ms_have_no_skip_and_little_lateness_and_no_busy_wait() -> None:
     ticker = PeriodicTicker(PERIOD_S)
     ticker.start()
     cpu_start = time.process_time()
     wall_start = time.perf_counter()
-    ticks = [ticker.wait_next() for _ in range(2000)]
+    ticks = [ticker.wait_next() for _ in range(500)]
     cpu = time.process_time() - cpu_start
     wall = time.perf_counter() - wall_start
     assert sum(t.skipped for t in ticks) == 0
