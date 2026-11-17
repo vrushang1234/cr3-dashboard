@@ -1,1 +1,1 @@
-"""Session layer: origin protection, instance locks, control lock, heartbeats, tokens, phase lock."""
+"""Session layer: origin protection, locks, heartbeats, tokens, phase lock."""

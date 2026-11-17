@@ -1,1 +1,1 @@
-"""Server core: configuration, device registry, per-robot core, state machine, storage, recording, logs."""
+"""Server core: configuration, registry, per-robot core, state machine, storage, logs."""
