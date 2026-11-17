@@ -14,7 +14,7 @@ from backend.core.drivers import Command, CommandResult
 from backend.core.events import Event
 from backend.core.registry import DeviceRegistry
 from backend.core.snapshot import RobotSnapshot
-from backend.core.state_machine import CommandKind, RobotState
+from backend.core.state_machine import CommandKind, RobotState, StateInputs, derive_state
 from backend.sim import FakeRobot, FakeRobotConfig
 from tests.conftest import CoreRig
 from tests.coreutil import config_document, make_config, robot_entry
@@ -39,6 +39,38 @@ def command(
 
 def submit(rig: CoreRig, kind: CommandKind, robot_id: str = "r0", **params: Any) -> CommandResult:
     return rig.core.submit(command(kind, robot_id, **params))
+
+
+def derived_state(rig: CoreRig) -> RobotState:
+    """The state the derivation of core.md 7.2 gives for the inputs readable from the snapshot."""
+    s = snap(rig)
+    packet = s.feedback.packet if s.feedback is not None else None
+    assert packet is not None
+    control = s.control
+    return derive_state(
+        StateInputs(
+            dashboard=s.dashboard,
+            feedback_link=s.feedback_link,
+            robot_type_ok=packet.robot_type == 3,
+            robot_mode=packet.robot_mode,
+            error_status=packet.error_status,
+            run_queued_cmd=packet.run_queued_cmd,
+            session_enabled=control.session_enabled,
+            stop_latched=control.stop.latched,
+            stop_cause=control.stop.cause,
+            external_latched=control.external_latched,
+            external_reason=control.external_reason,
+            drag_ours=control.drag_ours,
+            stream_active=control.motion is not None,
+            queue_move_active=False,
+            in_settle_time=False,
+        )
+    )[0]
+
+
+def wait_state_is_derived(rig: CoreRig, timeout_s: float = 5.0) -> None:
+    """After a fault the published state equals the derivation from the published inputs."""
+    wait_until(lambda: snap(rig).state is derived_state(rig), timeout_s, "state == derivation")
 
 
 def wait_at_rest(rig: CoreRig, timeout_s: float = 5.0) -> None:
@@ -69,14 +101,14 @@ def operation_events(rig: CoreRig, kind: str | None = None) -> list[Event]:
     return out
 
 
-def wait_operation_end(rig: CoreRig, kind: str, timeout_s: float = 8.0) -> Event:
-    """The `succeeded` or `failed` event of the first operation of `kind` that has ended."""
+def wait_operation_end(rig: CoreRig, kind: str, timeout_s: float = 8.0, nth: int = 0) -> Event:
+    """The `succeeded` or `failed` event of the `nth` (from 0) operation of `kind` that ended."""
 
-    def ended() -> bool:
-        return any(e.data["what"] in ("succeeded", "failed") for e in operation_events(rig, kind))
+    def ended_events() -> list[Event]:
+        return [e for e in operation_events(rig, kind) if e.data["what"] in ("succeeded", "failed")]
 
-    wait_until(ended, timeout_s, f"{kind} operation to end")
-    return next(e for e in operation_events(rig, kind) if e.data["what"] in ("succeeded", "failed"))
+    wait_until(lambda: len(ended_events()) > nth, timeout_s, f"{kind} operation to end")
+    return ended_events()[nth]
 
 
 def wait_no_operation(rig: CoreRig, timeout_s: float = 8.0) -> None:
