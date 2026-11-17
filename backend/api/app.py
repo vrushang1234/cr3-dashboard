@@ -4,6 +4,7 @@
 and the WebSocket machinery starts itself on the first connection.
 """
 
+import asyncio
 import contextlib
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Final
@@ -11,7 +12,7 @@ from typing import Any, Final
 from fastapi import FastAPI, Request
 from starlette.responses import Response
 
-from backend.api import routes_ops, routes_server
+from backend.api import routes_control, routes_ops, routes_server
 from backend.api.middleware import ApiError, GuardMiddleware, install_exception_handlers
 from backend.api.routes_later import not_implemented_handler
 from backend.api.runtime import ServerRuntime
@@ -20,6 +21,8 @@ from backend.api.static import serve_ui
 from backend.api.ws_control import ControlHub, SelfTestProbes, control_endpoint
 from backend.api.ws_telemetry import TelemetryHub, WsConn, telemetry_endpoint
 from backend.session.clients import Channel, ClientRegistry
+from backend.session.control_lock import ControlLocks
+from backend.session.tokens import TokenStore
 
 __all__ = ["WebContext", "create_app"]
 
@@ -41,8 +44,26 @@ _IMPLEMENTED: Final[dict[tuple[str, str], Handler]] = {
     ("GET", "/selftest"): routes_ops.get_selftest,
     ("POST", "/selftest"): routes_ops.start_selftest,
     ("GET", "/config"): routes_server.get_config,
+    ("POST", "/stop"): routes_control.stop,
+    ("POST", "/robots/{id}/clear-stop"): routes_control.clear_stop,
+    ("POST", "/robots/{id}/confirmations"): routes_control.confirmations,
+    ("POST", "/robots/{id}/power-on"): routes_control.power_on,
+    ("POST", "/robots/{id}/enable"): routes_control.enable,
+    ("POST", "/robots/{id}/disable"): routes_control.disable,
+    ("POST", "/robots/{id}/clear-errors"): routes_control.clear_errors,
+    ("PUT", "/robots/{id}/speed"): routes_control.set_speed,
+    ("POST", "/robots/{id}/external-control/acknowledge"): routes_control.acknowledge_external,
+    ("PUT", "/robots/{id}/config/payload"): routes_control.put_payload,
     ("POST", "/sim/{id}/control"): routes_ops.sim_control,
 }
+
+
+def _power_reason(runtime: ServerRuntime, robot_id: str) -> str | None:
+    """None when the robot's ``power`` capability is available, else why it is not."""
+    for item in runtime.descriptors[robot_id].capabilities:
+        if item.name == "power":
+            return None if item.available else (item.reason or "phase_locked")
+    return "phase_locked"
 
 
 class WebContext:
@@ -51,6 +72,17 @@ class WebContext:
     def __init__(self, runtime: ServerRuntime) -> None:
         self.runtime = runtime
         self.clients = ClientRegistry()
+        # The control lock exists for a robot whose `power` capability is available
+        # (`session.md` 5); any other robot refuses every request with the capability's reason.
+        self.locks = ControlLocks(
+            {robot_id: _power_reason(runtime, robot_id) for robot_id in runtime.registry.robot_ids}
+        )
+        self.tokens = TokenStore()
+        self.config_lock = asyncio.Lock()
+        # The state builder shows the lock and the operation's start as server time.
+        runtime.state_builder = routes_control.ControlStateBuilder(
+            runtime.config, start_ns=runtime.server_start_ns, locks=self.locks
+        )
         self.connections: set[WsConn] = set()
         self.probes = SelfTestProbes()
         self.telemetry = TelemetryHub(self)
@@ -73,6 +105,7 @@ class WebContext:
     async def shutdown(self) -> None:
         """Stop the background tasks."""
         await self.selftest.stop()
+        await self.control.stop()
         await self.telemetry.stop()
 
 

@@ -1,11 +1,15 @@
-"""``/ws/control``: the handshake, pings (time sync and the self-test probe), page reports.
+"""``/ws/control``: the handshake, pings (time sync and the self-test probe), page reports,
+and the control lock (``session.md`` 5, ``api.md`` 6.3).
 
-Phase 1 implements ``hello``, ``ping``, ``selftest_report`` and ``control_state`` (never
-available). The lock messages are answered ``not_implemented`` with phase 2 and the motion
-messages with phase 3 (``api.md`` 3 and 6.3).
+``hello`` takes the lock of every robot whose lock is free; ``lock_request``, ``take_over`` and
+``lock_release`` change it; every change is sent as ``control_state`` to every control
+connection and published as a ``control_lock`` event. A connection that has sent nothing for
+``CONTROL_SILENCE_S`` is closed (4408) so that a frozen tab cannot keep the lock. The motion
+messages are answered ``not_implemented`` with phase 3.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
@@ -16,10 +20,14 @@ from pydantic import TypeAdapter, ValidationError
 from starlette.websockets import WebSocket
 
 from backend.api import models
+from backend.api.routes_control import lock_info, publish_lock_change
 from backend.api.routes_server import CONTROL_SETTINGS
 from backend.api.ws_telemetry import ConnectionClosing, WsConn, handshake
+from backend.core.drivers import Command
 from backend.core.selftest import WebProbeResults
+from backend.core.state_machine import CommandKind, RobotState
 from backend.session.clients import ClientRegistry, ClockOffset
+from backend.session.control_lock import CONTROL_SILENCE_S, LockChange, LockResult
 
 if TYPE_CHECKING:
     from backend.api.app import WebContext
@@ -38,10 +46,15 @@ _GRACE_S: Final = 1.5
 _PRESENCE_S: Final = 2.0
 _REPORT_PRESENCE_S: Final = 2.5
 
+_LOCK_TICK_S: Final = 0.05
+_REFUSAL_TEXT: Final[dict[str, str]] = {
+    "lock_held": "Another tab holds control of this robot.",
+    "not_lock_holder": "You do not hold control of this robot.",
+    "halt_failed": "The arm did not come to rest in time.",
+    "phase_locked": "This function is locked until the earlier phase has passed on this robot.",
+    "not_implemented": "This function arrives with a later phase.",
+}
 _LATER_PHASE: Final[dict[str, int]] = {
-    "lock_request": 2,
-    "take_over": 2,
-    "lock_release": 2,
     "motion_start": 3,
     "motion_heartbeat": 3,
     "motion_stop": 3,
@@ -179,27 +192,177 @@ class SelfTestProbes:
 class _ControlClient:
     """What the client registry holds for a control connection."""
 
-    def __init__(self, conn: WsConn) -> None:
+    def __init__(self, conn: WsConn, clock: ClockOffset) -> None:
         self.conn = conn
+        self.clock = clock
+        self.last_rx_ns = time.perf_counter_ns()
 
 
 class ControlHub:
-    """Serves every control connection."""
+    """Serves every control connection and keeps the control locks current."""
 
     def __init__(self, ctx: WebContext) -> None:
         self._ctx = ctx
+        self._live: dict[str, _ControlClient] = {}  # client id -> its current connection
+        self._take_overs: dict[str, str] = {}  # robot id -> requester client id
+        self._task: asyncio.Task[None] | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
 
-    def _lock_state(self, robot_id: str) -> models.ControlState:
-        return models.ControlState(
-            type="control_state",
-            robot_id=robot_id,
-            lock=models.LockInfo(
-                available=False, holder_client_id=None, holder_label=None, since_ms=None
-            ),
-            you_hold=False,
-            code=None,
-            message="The control lock is not available yet. It arrives with Phase 2.",
+    # ------------------------------------------------------------------ life cycle
+
+    def ensure_started(self) -> None:
+        """Start the lock tick (every 50 ms) on the running loop."""
+        loop = asyncio.get_running_loop()
+        if self._task is None or self._task.done() or self._loop is not loop:
+            self._loop = loop
+            self._task = loop.create_task(self._run(), name="cr3-control-lock-tick")
+
+    async def stop(self) -> None:
+        """Stop the lock tick."""
+        task, self._task = self._task, None
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    def holds(self, robot_id: str, client_id: str) -> bool:
+        """``session.md`` 5: the client holds the lock and has an open, time-synced connection."""
+        client = self._live.get(client_id)
+        return self._ctx.locks.holds(
+            robot_id,
+            client_id,
+            connected=client is not None and not client.conn.closing.is_set(),
+            synced=client is not None and client.clock.synced,
         )
+
+    # ------------------------------------------------------------------ lock tick
+
+    async def _run(self) -> None:
+        while True:
+            await asyncio.sleep(_LOCK_TICK_S)
+            try:
+                await self._tick()
+            except Exception:  # noqa: BLE001 - the tick must keep running whatever fails
+                _log.exception("control lock tick failed")
+
+    async def _tick(self) -> None:
+        ctx = self._ctx
+        registry = ctx.runtime.registry
+        now_ns = time.perf_counter_ns()
+        for change in ctx.locks.tick(now_ns):
+            await self._changed(change)
+        for robot_id, requester in tuple(self._take_overs.items()):
+            snapshot = registry.snapshot(robot_id)
+            stream_active = (
+                snapshot.control.motion is not None or snapshot.state is RobotState.STREAMING
+            )
+            try:
+                result = ctx.locks.poll_take_over(
+                    robot_id,
+                    at_rest=snapshot.control.at_rest,
+                    stream_active=stream_active,
+                    now_ns=now_ns,
+                )
+            except RuntimeError:
+                del self._take_overs[robot_id]
+                continue
+            if result is None:
+                continue
+            del self._take_overs[robot_id]
+            if result.ok and result.change is not None:
+                await self._changed(result.change)
+                continue
+            if result.code == "halt_failed":
+                # The arm did not come to rest in time: Stop for that robot (latched).
+                self._submit_for(
+                    robot_id,
+                    CommandKind.STOP,
+                    {"reason": "take over: the arm did not stop"},
+                    requester,
+                )
+            await self._send_to(
+                requester,
+                robot_id,
+                code=result.code,
+                message="The take over failed: the arm did not come to rest in time. "
+                "Stop was applied. Control stays where it was.",
+            )
+
+    def _submit_for(
+        self, robot_id: str, kind: CommandKind, params: dict[str, Any], client_id: str
+    ) -> bool:
+        try:
+            result = self._ctx.runtime.registry.submit(
+                Command(
+                    robot_id=robot_id,
+                    kind=kind,
+                    params=params,
+                    origin="operator",
+                    client_id=client_id,
+                )
+            )
+        except Exception:  # noqa: BLE001 - a failing submit must not end the tick
+            _log.exception("could not submit %s for %s", kind.value, robot_id)
+            return False
+        return result.accepted
+
+    # ------------------------------------------------------------------ control_state
+
+    def _state(
+        self,
+        robot_id: str,
+        viewer_id: str,
+        *,
+        code: str | None = None,
+        message: str | None = None,
+    ) -> models.ControlState:
+        ctx = self._ctx
+        view = ctx.locks.view(robot_id)
+        if message is None:
+            if not view.available:
+                message = "The control lock is not available for this robot."
+            elif view.holder_label is None:
+                message = "Nobody holds control of this robot."
+            elif view.holder_client_id == viewer_id:
+                message = "You hold control of this robot."
+            else:
+                message = f"{view.holder_label} holds control of this robot."
+        return models.ControlState.model_validate(
+            {
+                "type": "control_state",
+                "robot_id": robot_id,
+                "lock": lock_info(ctx.runtime.state_builder, view),
+                "you_hold": view.available and view.holder_client_id == viewer_id,
+                "code": code,
+                "message": message,
+            }
+        )
+
+    async def _send_to(
+        self,
+        client_id: str,
+        robot_id: str,
+        *,
+        code: str | None = None,
+        message: str | None = None,
+    ) -> None:
+        client = self._live.get(client_id)
+        if client is None:
+            return
+        with contextlib.suppress(ConnectionClosing):
+            await client.conn.send_model(
+                self._state(robot_id, client_id, code=code, message=message)
+            )
+
+    async def _broadcast(self, robot_id: str, *, skip: str | None = None) -> None:
+        targets = [cid for cid in tuple(self._live) if cid != skip]
+        await asyncio.gather(*(self._send_to(cid, robot_id) for cid in targets))
+
+    async def _changed(self, change: LockChange, *, skip: str | None = None) -> None:
+        publish_lock_change(self._ctx, change)
+        await self._broadcast(change.robot_id, skip=skip)
+
+    # ------------------------------------------------------------------ a connection
 
     async def serve(self, ws: WebSocket, hello: models.ControlHello) -> None:
         """Run one control connection after its ``hello``."""
@@ -214,7 +377,8 @@ class ControlHub:
             conn.request_close(4400, "bad_message", "The hello message has a bad t_ms.")
             await conn.finish()
             return
-        holder = _ControlClient(conn)
+        self.ensure_started()
+        holder = _ControlClient(conn, clock)
         previous = ctx.clients.connect(hello.client_id, "control", holder)
         if isinstance(previous, _ControlClient):
             previous.conn.request_close(
@@ -234,17 +398,25 @@ class ControlHub:
                     selftest_running=runtime.selftest.status().running,
                 )
             )
+            self._live[hello.client_id] = holder
+            changes = ctx.locks.on_connect(
+                hello.client_id, ClientRegistry.label(hello.client_id), time.perf_counter_ns()
+            )
             for robot_id in runtime.registry.robot_ids:
-                await conn.send_model(self._lock_state(robot_id))
+                await conn.send_model(self._state(robot_id, hello.client_id))
+            for change in changes:
+                await self._changed(change, skip=hello.client_id)
             ctx.client_event("connected", hello.client_id, "control")
             announced = True
             receiver = asyncio.create_task(
-                self._receiver(conn, clock, key), name="cr3-control-recv"
+                self._receiver(conn, clock, key, holder, hello.client_id),
+                name="cr3-control-recv",
             )
             closer = asyncio.create_task(conn.closing.wait(), name="cr3-control-close")
+            silence = asyncio.create_task(self._silence(conn, holder), name="cr3-control-silence")
             try:
                 done, _ = await asyncio.wait(
-                    {receiver, closer}, return_when=asyncio.FIRST_COMPLETED
+                    {receiver, closer, silence}, return_when=asyncio.FIRST_COMPLETED
                 )
                 if (
                     receiver in done
@@ -255,25 +427,46 @@ class ControlHub:
                     conn.request_close(1011, "internal", "The server met an unexpected error.")
                 conn.request_close(1000, None)
             finally:
-                for task in (receiver, closer):
+                for task in (receiver, closer, silence):
                     task.cancel()
-                await asyncio.gather(receiver, closer, return_exceptions=True)
+                await asyncio.gather(receiver, closer, silence, return_exceptions=True)
         except ConnectionClosing:
             pass
         finally:
             ctx.connections.discard(conn)
             ctx.probes.connection_closed(key)
             was_current = ctx.clients.disconnect(hello.client_id, "control", holder)
+            if was_current:
+                # A connection that a newer one replaced does not start the grace period.
+                if self._live.get(hello.client_id) is holder:
+                    del self._live[hello.client_id]
+                ctx.locks.on_disconnect(hello.client_id, time.perf_counter_ns())
             if announced and was_current:
                 ctx.client_event("disconnected", hello.client_id, "control")
             await conn.finish()
 
-    async def _receiver(self, conn: WsConn, clock: ClockOffset, key: int) -> None:
+    @staticmethod
+    async def _silence(conn: WsConn, client: _ControlClient) -> None:
+        """Close the connection once it has sent nothing for ``CONTROL_SILENCE_S``."""
+        while True:
+            quiet_s = (time.perf_counter_ns() - client.last_rx_ns) / 1e9
+            remaining_s = CONTROL_SILENCE_S - quiet_s
+            if remaining_s <= 0.0:
+                conn.request_close(
+                    4408, "slow_client", "Nothing was received from this tab for 5 seconds."
+                )
+                return
+            await asyncio.sleep(remaining_s)
+
+    async def _receiver(
+        self, conn: WsConn, clock: ClockOffset, key: int, client: _ControlClient, client_id: str
+    ) -> None:
         runtime = self._ctx.runtime
         try:
             while True:
                 message = await conn.ws.receive()
                 rx_ns = time.perf_counter_ns()
+                client.last_rx_ns = rx_ns
                 if message["type"] == "websocket.disconnect":
                     conn.gone = True
                     return
@@ -307,10 +500,58 @@ class ControlHub:
                     self._ctx.probes.note_report(key, rx_ns, parsed)
                 elif isinstance(parsed, models.ControlHello):
                     await self._error(conn, "bad_message", "The hello message was already sent.")
+                elif isinstance(parsed, models.LockRequest | models.TakeOver | models.LockRelease):
+                    await self._lock_message(conn, client_id, parsed)
                 else:
                     await self._later_phase(conn, parsed)
         except ConnectionClosing:
             return
+
+    async def _lock_message(
+        self,
+        conn: WsConn,  # noqa: ARG002 - kept so every handler has the same shape
+        client_id: str,
+        parsed: models.LockRequest | models.TakeOver | models.LockRelease,
+    ) -> None:
+        ctx = self._ctx
+        robot_id = parsed.robot_id
+        if robot_id not in ctx.runtime.registry.robot_ids:
+            await self._send_error_to(client_id, "unknown_robot", robot_id)
+            return
+        now_ns = time.perf_counter_ns()
+        locks = ctx.locks
+        if isinstance(parsed, models.LockRequest):
+            result = locks.request(robot_id, client_id, now_ns)
+        elif isinstance(parsed, models.LockRelease):
+            result = locks.release(robot_id, client_id, now_ns)
+        else:
+            result = locks.begin_take_over(robot_id, client_id, now_ns)
+            if result.ok:
+                # Halt first; the tick passes the lock on once the arm is at rest.
+                self._submit_for(robot_id, CommandKind.HALT, {}, client_id)
+                self._take_overs[robot_id] = client_id
+                await self._send_to(
+                    client_id,
+                    robot_id,
+                    message="Taking over: waiting for the arm to come to rest.",
+                )
+                return
+        await self._lock_answer(client_id, robot_id, result)
+
+    async def _send_error_to(self, client_id: str, code: str, robot_id: str) -> None:
+        client = self._live.get(client_id)
+        if client is not None:
+            await self._error(client.conn, code, f"There is no robot called {robot_id}.", robot_id)
+
+    async def _lock_answer(self, client_id: str, robot_id: str, result: LockResult) -> None:
+        if result.ok and result.change is not None:
+            await self._changed(result.change)
+        elif result.ok:
+            await self._send_to(client_id, robot_id)
+        else:
+            await self._send_to(
+                client_id, robot_id, code=result.code, message=_REFUSAL_TEXT.get(result.code or "")
+            )
 
     async def _later_phase(self, conn: WsConn, parsed: Any) -> None:
         robot_id: str = parsed.robot_id
