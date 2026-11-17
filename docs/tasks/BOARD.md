@@ -30,7 +30,9 @@ Status values: `todo`, `in progress`, `in review`, `done`, `blocked`.
 | T1.2b | Fake robot, read-only part: dashboard, feedback, failure injection (`backend/sim/`) | tester | T0.3, T1.2a | in progress |
 | T1.3 | Preflight tool and diagnostics zip (`backend/tools/preflight.py`); Phase 0 section of `docs/robot-day.md` | implementer | T1.1 | merged; awaiting the tester's suite |
 | T1.4 | Tests for M1: unit, property-based, integration against the fake robot, fault injection | tester | T0.3 | in progress |
-| T1.5 | Review of M1 | reviewer | T1.1–T1.4 integrated | todo |
+| T1.5 | Review of M1 | reviewer | T1.1–T1.4 integrated | done: ready for the robot once F2 and F3 are closed |
+| F2 | M1 review fixes in the product code (`preflight.md`, rulings after the review) | implementer | T1.5 | in progress |
+| F3 | M1 review test gaps: edge-skip rule, sockets closed on every path, exit codes 70 and 130, allow-list on fault paths, the finding codes with no test, the new rulings | tester | F2 | todo |
 | T2.0 | Specifications for M2 and M3: core, state machine, session, API contract for all phases, tools, UI wiring (`docs/tasks/M2-phase1-server.md`, `M3-phase1-ui.md`) | architect | T0.3 | done |
 | T2.1-T2.5 | M2 wave A: config and storage, state machine and tracker, session basics, API models, ticker | implementer | T2.0 | in progress |
 | T4.0 | Specifications for Phases 2-4 (`motion.md`, `gripper.md`, `M4`, `M5`, `M6` task files) | architect | T2.0 | done |

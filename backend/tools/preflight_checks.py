@@ -37,7 +37,7 @@ from backend.tools.preflight_report import CHECKS, CheckResult, Status
 from backend.tools.rotation import (
     euler_to_quaternion,
     quaternion_error,
-    wrapped_difference_deg,
+    rotation_angle_between_deg,
 )
 
 __all__ = ["Options", "Preflight"]
@@ -68,8 +68,9 @@ KIN_ANGLE_DEG: Final[float] = 0.01
 KIN_JOINT_DEG: Final[float] = 0.01
 KIN_MEDIAN_LIMIT_MS: Final[float] = 10.0
 KIN_STEPS_DEG: Final[tuple[float, ...]] = (0.5, 1.0, 2.0, 5.0)
-KIN_RANGE_EDGE_DEG: Final[float] = 170.0
-KIN_RANGE_EDGE_J3_DEG: Final[float] = 150.0
+# Conservative joint limits (deg) for J1 to J6; the controller's own limits may be tighter.
+KIN_JOINT_LIMITS_DEG: Final[tuple[float, ...]] = (170.0, 125.0, 145.0, 170.0, 170.0, 170.0)
+KIN_LIMIT_MARGIN_DEG: Final[float] = 5.0
 FRAME_INDEX_MAX: Final[int] = 9
 GRIPPER_RS485: Final[tuple[int, str, int]] = (115200, "N", 1)
 UNSUPPORTED_COMMAND_ID: Final[int] = -10000
@@ -142,8 +143,8 @@ def _position_error_mm(a: Sequence[float], b: Sequence[float]) -> float:
 
 
 def _angle_error_deg(a: Sequence[float], b: Sequence[float]) -> float:
-    """Largest absolute wrapped difference of the three angles of two poses, deg."""
-    return max(abs(wrapped_difference_deg(a[i], b[i])) for i in range(3, 6))
+    """Angle of the relative rotation between the orientations of two poses, deg."""
+    return rotation_angle_between_deg(a[3:6], b[3:6])
 
 
 def _joint_error_deg(a: Sequence[float], b: Sequence[float]) -> float:
@@ -417,9 +418,14 @@ class Preflight:
             "kinematics.too_slow",
             "kinematics.command_error",
             "kinematics.alarm_raised",
+            "kinematics.state_unknown",
         }
-        if not_usable.intersection(result.codes()):
+        codes = set(result.codes())
+        if not_usable.intersection(codes):
             return "not_usable"
+        if "kinematics.ok" not in codes:
+            # For example skipped near a joint limit: the probe never ran, so nothing is known.
+            return "unknown"
         return "usable"
 
     # -----------------------------------------------------------------------------------------
@@ -1280,6 +1286,17 @@ class Preflight:
                 f"Skipped because the active user frame {user} or tool frame {tool} is above 9.",
             )
             return
+        for joint, angle_deg in enumerate(packet.q_actual_deg):
+            limit_deg = KIN_JOINT_LIMITS_DEG[joint]
+            if abs(angle_deg) + KIN_LIMIT_MARGIN_DEG > limit_deg:
+                result.add(
+                    "kinematics.skipped_near_limit",
+                    "INFO",
+                    f"Skipped because joint {joint + 1} is within 5 deg of a conservative limit "
+                    f"({_num(limit_deg, 0)} deg). Straight-line motion stays unknown until the "
+                    "probe is run from a pose away from the limits.",
+                )
+                return
         self._run_probe(result, packet)
 
     def _run_probe(self, result: CheckResult, packet: FeedbackPacket) -> None:
@@ -1431,7 +1448,15 @@ class Preflight:
         not_usable = (
             fk_mismatch or ik_mismatch or bool(bad_roundtrips) or too_slow or stopped is not None
         )
+        state_unknown = mode_after is None or alarms_after is None
         raised = self._raised_alarms(mode_before, alarms_before, mode_after, alarms_after)
+        if state_unknown:
+            result.add(
+                "kinematics.state_unknown",
+                "WARN",
+                "The robot's state after the probe could not be read. Check DobotStudio Pro for "
+                "alarms. Straight-line motion will be unavailable.",
+            )
         if raised is not None:
             result.add(
                 "kinematics.alarm_raised",
@@ -1439,7 +1464,7 @@ class Preflight:
                 f"The robot raised an alarm during the probe: {raised}. It has not been cleared, "
                 "because this tool never changes the robot.",
             )
-        elif not not_usable:
+        elif not not_usable and not state_unknown:
             worst_position = max(
                 [fk_errors[0]] if fk_errors is not None else [],
                 default=0.0,
@@ -1499,7 +1524,7 @@ class Preflight:
         neighbours: list[dict[str, Any]] = details["neighbours"]
         for step_deg in KIN_STEPS_DEG:
             for joint in range(6):
-                edge_deg = KIN_RANGE_EDGE_J3_DEG if joint == 2 else KIN_RANGE_EDGE_DEG
+                edge_deg = KIN_JOINT_LIMITS_DEG[joint]
                 for sign in (1.0, -1.0):
                     q_new = list(q0)
                     q_new[joint] = q0[joint] + sign * step_deg

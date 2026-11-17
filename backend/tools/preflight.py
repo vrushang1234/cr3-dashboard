@@ -200,13 +200,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         console.line(f"This tool needs Python 3.14. Found {_python_version_text()}.")
         return EXIT_WRONG_PYTHON
 
-    arguments = _parser().parse_args(list(sys.argv[1:] if argv is None else argv))
+    parser = _parser()
+    arguments = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
 
     t0_ns = time.perf_counter_ns()
     started = datetime.now(UTC)
     out_dir = (
         arguments.out if arguments.out is not None else REPOSITORY_ROOT / "data" / "diagnostics"
     )
+    if 30003 in (arguments.dashboard_port, arguments.feedback_port):
+        parser.error("port 30003 (the motion port) may not be used")
+    if arguments.dashboard_port == arguments.feedback_port:
+        parser.error("--dashboard-port and --feedback-port must differ")
     options = Options(
         host=arguments.host,
         dashboard_port=arguments.dashboard_port,
