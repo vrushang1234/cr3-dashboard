@@ -31,6 +31,7 @@ Status values: `todo`, `in progress`, `in review`, `done`, `blocked`.
 | T1.3 | Preflight tool and diagnostics zip (`backend/tools/preflight.py`) | implementer | T1.1 | todo |
 | T1.4 | Tests for M1: unit, property-based, integration against the fake robot, fault injection | tester | T0.3 | todo |
 | T1.5 | Review of M1 | reviewer | T1.1–T1.4 integrated | todo |
+| T3.0 | Frontend foundation: project, design system, components, hold-to-run, live plot, 3D arm view, gallery (`docs/tasks/T3.0-frontend-foundation.md`) | implementer (UI) | T0.1 | in progress |
 
 Tasks for M2 onward are added when the architect delivers their specifications.
 
