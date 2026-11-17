@@ -455,10 +455,12 @@ class RobotServer:
                 due = max(now + max(0.0, faults.feedback_delay_s), last_due, pause_until or 0.0)
                 pending.append((due, packet))
                 last_due = due
+            batch: list[bytes] = []
             while pending and pending[0][0] <= time.perf_counter():
-                _due, packet = pending.popleft()
-                with self._tick_lock:
-                    self._broadcast(packet)
+                batch.append(pending.popleft()[1])
+            if batch:
+                with self._tick_lock:  # a backlog goes out in one write, "at once"
+                    self._broadcast(batch)
             if pause_until is not None and not pending and time.perf_counter() >= pause_until:
                 pause_until = None
                 self._faults.feedback_pause_s = 0.0
@@ -584,29 +586,35 @@ class RobotServer:
             values.update(self._faults.feedback_field_overrides)
         return pose, build_packet(values)
 
-    def _broadcast(self, packet: bytes) -> None:
+    def _broadcast(self, packets: list[bytes]) -> None:
         faults = self._faults
         if faults.feedback_silent:
             return
         with self._lock:
             conns = list(self._listeners["feedback"].conns)
         for conn in conns:
-            conn.packets += 1
-            limit = faults.feedback_stop_after_packets
-            if limit is not None and conn.packets > limit:
+            chunks: list[bytes] = []
+            for packet in packets:
+                conn.packets += 1
+                limit = faults.feedback_stop_after_packets
+                if limit is not None and conn.packets > limit:
+                    continue
+                data = packet
+                bad_size = faults.feedback_bad_size_every
+                corrupt = faults.feedback_corrupt_every
+                make_bad_size = bool(bad_size) and conn.packets % (bad_size or 1) == 0
+                make_corrupt = bool(corrupt) and conn.packets % (corrupt or 1) == 0
+                if make_bad_size or make_corrupt:
+                    buf = bytearray(packet)
+                    if make_bad_size:
+                        struct.pack_into("<H", buf, 0, PACKET_SIZE + 1)
+                    if make_corrupt:
+                        struct.pack_into("<Q", buf, 48, 0)
+                    data = bytes(buf)
+                chunks.append(data)
+            if not chunks:
                 continue
-            data = packet
-            bad_size = faults.feedback_bad_size_every
-            corrupt = faults.feedback_corrupt_every
-            make_bad_size = bool(bad_size) and conn.packets % (bad_size or 1) == 0
-            make_corrupt = bool(corrupt) and conn.packets % (corrupt or 1) == 0
-            if make_bad_size or make_corrupt:
-                buf = bytearray(packet)
-                if make_bad_size:
-                    struct.pack_into("<H", buf, 0, PACKET_SIZE + 1)
-                if make_corrupt:
-                    struct.pack_into("<Q", buf, 48, 0)
-                data = bytes(buf)
+            data = b"".join(chunks)
             try:
                 sent = conn.sock.send(data)
             except OSError:  # includes BlockingIOError: a full buffer closes the connection
@@ -616,4 +624,4 @@ class RobotServer:
                 self._close_conn(conn)
                 continue
             with self._lock:
-                self._packets_sent += 1
+                self._packets_sent += len(chunks)
