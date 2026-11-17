@@ -22,10 +22,15 @@ if TYPE_CHECKING:
 __all__ = [
     "AlarmView",
     "ControlView",
+    "EndEffectorView",
     "FeedbackView",
     "HealthCounters",
     "LinkState",
     "LinkStatus",
+    "MotionKind",
+    "MotionView",
+    "OperationKind",
+    "OperationView",
     "PlotSample",
     "RobotSnapshot",
     "StopPhase",
@@ -161,6 +166,48 @@ class StopView:
     cause: str | None  # "operator", "tracking_error", "stalled", "stale_feedback", ...
 
 
+OperationKind = Literal[
+    "power_on", "enable", "disable", "clear_error", "clear_stop", "drag_start", "drag_stop"
+]
+MotionKind = Literal["joint_jog", "cartesian_step", "goto_joint", "goto_linear"]
+
+
+@dataclass(frozen=True, slots=True)
+class OperationView:
+    """The pending operation (core.md 7.4); the fields of the API's ``OperationInfo``."""
+
+    operation_id: str
+    kind: OperationKind
+    started_ms: float  # server time when the operation started
+    timeout_s: float
+
+
+@dataclass(frozen=True, slots=True)
+class MotionView:
+    """The active motion (M5); the fields of the API's ``MotionInfo``."""
+
+    motion_id: str
+    kind: MotionKind
+    status: Literal["running", "stopping"]
+    owner_client_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class EndEffectorView:
+    """The end effector's last known state; the fields of the API's ``EndEffectorState``.
+
+    Before Phase 4 every value is ``None`` and ``comms`` is ``"not_connected"``.
+    """
+
+    comms: Literal["ok", "failed", "not_connected"]
+    homed: bool | None
+    grasp: Literal["moving", "at_target", "holding", "dropped"] | None
+    opening_permille: int | None  # 0 closed .. 1000 open
+    target_permille: int | None
+    force_percent: int | None
+    age_ms: float | None
+
+
 @dataclass(frozen=True, slots=True)
 class ControlView:
     """The server's own control record as published."""
@@ -171,9 +218,8 @@ class ControlView:
     external_latched: bool
     external_reason: str | None
     speed_fraction: float  # 0.25 at server start
-    # The two records below are not specified yet (core.md 5 names them only); None until M4/M5.
-    operation: object | None  # OperationView: kind, id, t_start_ns, timeout_s
-    motion: object | None  # MotionView: motion id, kind, RUNNING or STOPPING
+    operation: OperationView | None
+    motion: MotionView | None
     drag_ours: bool
     at_rest: bool
 
@@ -227,7 +273,6 @@ class RobotSnapshot:
     feedback: FeedbackView | None  # the newest view; kept after a disconnect
     alarms: AlarmView
     control: ControlView
-    # EndEffectorView is not specified yet (core.md 5 names it only). None: none configured.
-    end_effector: object | None
+    end_effector: EndEffectorView | None  # None when none is configured
     recording: RecordingInfo | None  # the active recording
     health: HealthCounters
