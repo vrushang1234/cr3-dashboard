@@ -11,10 +11,26 @@ import os
 import signal
 import sys
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from ctypes import wintypes
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Final
+
+__all__ = [
+    "CONSOLE_EVENTS",
+    "CONSOLE_HANDLER_WAIT_S",
+    "CTRL_BREAK_EVENT",
+    "CTRL_CLOSE_EVENT",
+    "CTRL_C_EVENT",
+    "CTRL_LOGOFF_EVENT",
+    "CTRL_SHUTDOWN_EVENT",
+    "FileLock",
+    "KeepAwake",
+    "console_handler",
+    "install_exit_handlers",
+    "user_state_dir",
+]
 
 _log = logging.getLogger("cr3.platform")
 
@@ -90,6 +106,35 @@ def user_state_dir() -> Path:
 _ES_CONTINUOUS: Final = 0x80000000
 _ES_SYSTEM_REQUIRED: Final = 0x00000001
 
+if _WINDOWS:
+    # BOOL WINAPI HandlerRoutine(DWORD dwCtrlType)
+    _HANDLER_ROUTINE: Any = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)  # type: ignore[attr-defined]
+
+
+def _kernel32() -> Any:
+    """A private kernel32 handle with exact prototypes (Windows only).
+
+    A private ``WinDLL`` rather than the shared ``ctypes.windll.kernel32``, whose prototypes any
+    other package in the process may change. ``use_last_error`` keeps ``GetLastError`` for
+    ``ctypes.get_last_error()``.
+    """
+    kernel32: Any = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    # EXECUTION_STATE WINAPI SetThreadExecutionState(EXECUTION_STATE esFlags); 0 on failure.
+    kernel32.SetThreadExecutionState.argtypes = (wintypes.DWORD,)
+    kernel32.SetThreadExecutionState.restype = wintypes.DWORD
+    # BOOL WINAPI SetConsoleCtrlHandler(PHANDLER_ROUTINE HandlerRoutine, BOOL Add)
+    kernel32.SetConsoleCtrlHandler.argtypes = (_HANDLER_ROUTINE, wintypes.BOOL)
+    kernel32.SetConsoleCtrlHandler.restype = wintypes.BOOL
+    return kernel32
+
+
+def _set_execution_state(kernel32: Any, flags: int) -> None:
+    """``SetThreadExecutionState(flags)`` for the calling thread; logs a failure."""
+    if kernel32.SetThreadExecutionState(flags) == 0:
+        _log.warning(
+            "SetThreadExecutionState(0x%08X) failed (error %d)", flags, ctypes.get_last_error()
+        )
+
 
 class KeepAwake:
     """Keeps Windows from sleeping while wanted; a no-op (one INFO line) elsewhere.
@@ -132,60 +177,109 @@ class KeepAwake:
             thread.join(timeout=1.0)
 
     def _run(self) -> None:
-        kernel32: Any = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        # ES_CONTINUOUS state belongs to the thread that set it, so every call is made here.
+        kernel32 = _kernel32()
         applied = False
         with self._cond:
             while True:
                 if self._wanted != applied:
                     applied = self._wanted
                     flags = _ES_CONTINUOUS | (_ES_SYSTEM_REQUIRED if applied else 0)
-                    kernel32.SetThreadExecutionState(flags)
+                    _set_execution_state(kernel32, flags)
+                    _log.info("Keeping the PC awake." if applied else "The PC may sleep again.")
                 if self._closed:
                     break
-                self._cond.wait()
-        kernel32.SetThreadExecutionState(_ES_CONTINUOUS)
+                self._cond.wait()  # woken by set() and close(); no timeout, nothing is paced
+        _set_execution_state(kernel32, _ES_CONTINUOUS)
 
 
-_CONSOLE_EVENTS: Final = {
-    0: "ctrl_c",
-    1: "ctrl_break",
-    2: "console_close",
-    5: "logoff",
-    6: "shutdown",
-}
-_HANDLER_WAIT_S: Final = 4.5
-_handler_refs: list[Any] = []  # keeps the ctypes callback alive
+# The console control events of SetConsoleCtrlHandler (wincon.h) and the exit reason of each.
+CTRL_C_EVENT: Final = 0
+CTRL_BREAK_EVENT: Final = 1
+CTRL_CLOSE_EVENT: Final = 2
+CTRL_LOGOFF_EVENT: Final = 5
+CTRL_SHUTDOWN_EVENT: Final = 6
+CONSOLE_EVENTS: Final[Mapping[int, str]] = MappingProxyType(
+    {
+        CTRL_C_EVENT: "ctrl_c",
+        CTRL_BREAK_EVENT: "ctrl_break",
+        CTRL_CLOSE_EVENT: "console_close",
+        CTRL_LOGOFF_EVENT: "logoff",
+        CTRL_SHUTDOWN_EVENT: "shutdown",
+    }
+)
+CONSOLE_HANDLER_WAIT_S: Final = 4.5
+_handler_refs: list[Any] = []  # keeps the registered ctypes callbacks alive for the process
+
+
+def console_handler(
+    request_shutdown: Callable[[str], None],
+    wait_done: Callable[[float], bool],
+) -> Callable[[int], bool]:
+    """The console control handler of ``session.md`` 10.2, as a plain function of the event code.
+
+    For each of the five events it asks for the shutdown, then blocks until ``wait_done(4.5)``
+    returns (the sequence has finished or 4.5 s have passed) and answers True: Windows ends the
+    process as soon as the handler returns from a close, log-off or shutdown event. Any other
+    code answers False at once so that the next handler runs. It has no Windows dependency, so
+    it can be called directly on every platform; ``install_exit_handlers`` registers it.
+    """
+
+    def handle(event: int) -> bool:
+        reason = CONSOLE_EVENTS.get(event)
+        if reason is None:
+            return False
+        try:
+            request_shutdown(reason)
+        except Exception:  # noqa: BLE001 - let the default handling end the process instead
+            _log.exception("the shutdown could not be requested for console event %d", event)
+            return False
+        try:
+            wait_done(CONSOLE_HANDLER_WAIT_S)
+        except Exception:  # noqa: BLE001 - the shutdown was requested; that is what matters
+            _log.exception("waiting for the shutdown failed")
+        return True
+
+    return handle
+
+
+def _register_console_handler(handle: Callable[[int], bool]) -> None:
+    """``SetConsoleCtrlHandler(handle, TRUE)``; raises ``OSError`` if Windows refuses.
+
+    Windows calls the routine on a new thread of its own; ctypes takes the GIL for it. Handlers
+    run last registered first, so this one runs before the C runtime's (which would raise
+    ``KeyboardInterrupt``) and, by answering TRUE, keeps it from running at all.
+    """
+    kernel32 = _kernel32()
+
+    def routine(event: int) -> int:
+        return 1 if handle(int(event)) else 0
+
+    callback = _HANDLER_ROUTINE(routine)
+    _handler_refs.append(callback)  # a collected callback would crash the handler thread
+    if not kernel32.SetConsoleCtrlHandler(callback, True):
+        error = ctypes.get_last_error()
+        raise OSError(error, f"SetConsoleCtrlHandler failed (error {error})")
 
 
 def install_exit_handlers(
     request_shutdown: Callable[[str], None],
     wait_done: Callable[[float], bool],
-) -> None:
+) -> Callable[[int], bool]:
     """Route the system's exit requests to ``request_shutdown(reason)`` (``session.md`` 10.2).
 
-    Windows: the five console events; the handler asks for the shutdown, then blocks until
-    ``wait_done(4.5)`` returns, because Windows ends the process when the handler returns.
-    Elsewhere: ``SIGINT`` and ``SIGTERM`` (reasons ``ctrl_c`` and ``sigterm``). Call from the
-    main thread.
+    Windows: registers ``console_handler`` for the five console events. Elsewhere: ``SIGINT``
+    and ``SIGTERM`` (reasons ``ctrl_c`` and ``sigterm``). Call from the main thread. Returns the
+    console handler (registered with Windows only on Windows), so it can be called directly.
     """
+    handle = console_handler(request_shutdown, wait_done)
     if _WINDOWS:
-
-        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)  # type: ignore[attr-defined]
-        def handler(event: int) -> bool:
-            reason = _CONSOLE_EVENTS.get(event)
-            if reason is None:
-                return False
-            request_shutdown(reason)
-            wait_done(_HANDLER_WAIT_S)
-            return True
-
-        _handler_refs.append(handler)
-        if not ctypes.windll.kernel32.SetConsoleCtrlHandler(handler, True):  # type: ignore[attr-defined]
-            raise OSError("SetConsoleCtrlHandler failed")
-        return
+        _register_console_handler(handle)
+        return handle
 
     def on_signal(signum: int, _frame: Any) -> None:
         request_shutdown("ctrl_c" if signum == signal.SIGINT else "sigterm")
 
     signal.signal(signal.SIGINT, on_signal)
     signal.signal(signal.SIGTERM, on_signal)
+    return handle

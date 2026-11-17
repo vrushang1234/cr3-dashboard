@@ -13,12 +13,13 @@ import socket
 import sys
 from collections.abc import Callable, Generator, Sequence
 from pathlib import Path
+from typing import Final
 
 import uvicorn
 
 from backend import __version__
 from backend.api.app import create_app
-from backend.api.runtime import SHUTDOWN_BUDGET_S, RuntimeOptions, ServerRuntime
+from backend.api.runtime import RuntimeOptions, ServerRuntime
 from backend.core.config import (
     AddressConfig,
     Config,
@@ -47,6 +48,8 @@ from backend.tools._common import (
 __all__ = ["main"]
 
 _log = logging.getLogger("cr3.api.main")
+
+_CRASH_REASONS: Final = frozenset({"server_exit", "error"})  # exit 70; `start` restarts
 
 
 def _port(text: str) -> int:
@@ -108,6 +111,33 @@ def _start_fake_robots(config: Config) -> tuple[Config, dict[str, SimProcess]]:
         for process in processes.values():
             process.stop()
         raise
+
+
+def _serve(runtime: ServerRuntime, server: uvicorn.Server, sock: socket.socket) -> int:
+    """Install the exit handlers, serve, and end through the shutdown sequence (``session.md`` 10).
+
+    The web server ending by itself, and an unexpected error in the main thread, request the
+    shutdown too. The process waits for the sequence no longer than 4.5 s after the first
+    request, however long the web server took to stop.
+    """
+    reason = "server_exit"
+    try:
+        install_exit_handlers(runtime.request_shutdown, runtime.wait_shutdown)
+        try:
+            server.run(sockets=[sock])
+        except SystemExit as exc:
+            _log.error("the web server could not start (exit %s)", exc.code)
+    except KeyboardInterrupt:  # Ctrl+C before the handlers were in place
+        reason = "ctrl_c"
+    except Exception:  # noqa: BLE001 - whatever failed, the robots must still be shut down
+        _log.exception("the server's main thread failed")
+        reason = "error"
+    runtime.request_shutdown(reason)  # ignored when a signal or console event came first
+    if not runtime.wait_shutdown(runtime.exit_wait_s()):
+        _log.error("the shutdown sequence did not finish in time")
+    if runtime.exit_reason in _CRASH_REASONS:
+        return EXIT_INTERNAL
+    return runtime.exit_code
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -221,16 +251,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         runtime.add_shutdown_hook(stop_logging)
         runtime.start()
         handed_over = True  # the shutdown sequence now stops the fake robots and frees the rest
-        install_exit_handlers(runtime.request_shutdown, runtime.wait_shutdown)
-
-        # 8. Serve. A web server that ends by itself is a shutdown too.
-        try:
-            server.run(sockets=[sock])
-        except SystemExit as exc:
-            _log.error("the web server could not start (exit %s)", exc.code)
-        runtime.request_shutdown("server_exit")
-        runtime.wait_shutdown(SHUTDOWN_BUDGET_S + 0.5)
-        return runtime.exit_code if runtime.exit_reason != "server_exit" else EXIT_INTERNAL
+        return _serve(runtime, server, sock)
     except CoreError as exc:
         say(str(exc))
         return EXIT_FAILED

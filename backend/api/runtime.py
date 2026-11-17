@@ -24,10 +24,12 @@ from backend.api.schema import schema_sha256
 from backend.core.capabilities import Capability
 from backend.core.config import Config, config_to_json
 from backend.core.diagnostics import DiagnosticsContext
+from backend.core.drivers import Command
 from backend.core.platform_support import KeepAwake
 from backend.core.registry import DeviceRegistry, is_loopback
 from backend.core.selftest import SelfTest
 from backend.core.sim_process import SimProcess
+from backend.core.state_machine import CommandKind
 from backend.session.origin import new_token
 from backend.session.phase_lock import grant_for, load_phase_lock, passed_level
 from backend.tools.ui_build import (
@@ -44,9 +46,13 @@ _log = logging.getLogger("cr3.api.runtime")
 UiState = Literal["ok", "missing", "mismatch"]
 
 SHUTDOWN_BUDGET_S: Final = 4.0
+EXIT_WAIT_S: Final = 4.5  # the longest the process waits for the sequence (session.md 10.2)
+DISABLE_BUDGET_S: Final = 1.5  # step 4 of session.md 10.1
+_DISABLE_POLL_S: Final = 0.02
+_RETRY_DISABLE_CODES: Final = frozenset({"busy", "stop_in_progress"})
 _REGISTRY_STOP_S: Final = 2.0
 _SIM_STOP_S: Final = 2.5
-_AWAKE_PERIOD_S: Final = 0.5
+_AWAKE_PERIOD_S: Final = 0.2
 _INTERRUPT_REASONS: Final = frozenset({"ctrl_c", "ctrl_break"})
 
 
@@ -77,6 +83,7 @@ class ServerRuntime:
         self.config = config
         self.stopping = False
         self._reason: str | None = None
+        self._requested_at_s: float | None = None  # perf_counter() of the first request
         self._lock = threading.RLock()  # a signal handler may interrupt a holder
         self._requested = threading.Event()
         self._done = threading.Event()
@@ -260,6 +267,7 @@ class ServerRuntime:
             if self._reason is not None:
                 return
             self._reason = reason
+            self._requested_at_s = time.perf_counter()
             self.stopping = True
         self._requested.set()
 
@@ -267,29 +275,54 @@ class ServerRuntime:
         """Wait until the sequence has finished; True if it has."""
         return self._done.wait(timeout_s)
 
+    def exit_wait_s(self) -> float:
+        """Seconds left until ``EXIT_WAIT_S`` after the first shutdown request.
+
+        The full ``EXIT_WAIT_S`` before any request. The process waits no longer than this for
+        the sequence, however long the web server took to stop.
+        """
+        requested_at_s = self._requested_at_s
+        if requested_at_s is None:
+            return EXIT_WAIT_S
+        return max(requested_at_s + EXIT_WAIT_S - time.perf_counter(), 0.0)
+
     # ------------------------------------------------------------------ threads
 
     def _awake_main(self) -> None:
-        """Hold the PC awake while a recording or a self-test runs (``session.md`` 10.3)."""
-        while not self._aux_stop.wait(_AWAKE_PERIOD_S):
+        """Hold the PC awake while it is wanted (``session.md`` 10.3).
+
+        Paced with ``time.sleep`` to absolute ``perf_counter`` deadlines, not with a timed wait,
+        which rounds to about 15 ms on Windows.
+        """
+        next_s = time.perf_counter()
+        while not self._aux_stop.is_set():
             try:
                 self.keep_awake.set(self._awake_wanted())
             except Exception:  # noqa: BLE001 - a failing probe must not end the supervisor
                 _log.exception("keep-awake supervisor failed")
+            next_s += _AWAKE_PERIOD_S
+            now_s = time.perf_counter()
+            if next_s <= now_s:
+                next_s = now_s + _AWAKE_PERIOD_S
+            time.sleep(next_s - now_s)
 
     def _awake_wanted(self) -> bool:
+        """A robot is enabled by this session, a recording is active, or a self-test runs."""
+        if self.registry.any_session_enabled():
+            return True
         if self.selftest.status().running:
             return True
-        for robot_id in self.registry.robot_ids:
-            snapshot = self.registry.snapshot(robot_id)
-            if snapshot.recording is not None or snapshot.control.session_enabled:
-                return True
-        return False
+        return any(
+            self.registry.snapshot(robot_id).recording is not None
+            for robot_id in self.registry.robot_ids
+        )
 
     def _shutdown_main(self) -> None:
         self._requested.wait()
         begin = time.perf_counter()
-        deadline = begin + SHUTDOWN_BUDGET_S
+        requested_at_s = self._requested_at_s
+        deadline = (begin if requested_at_s is None else requested_at_s) + SHUTDOWN_BUDGET_S
+        _log.info("shutdown requested (%s)", self._reason, extra={"reason": self._reason})
         try:
             self._shutdown_sequence(deadline)
         except Exception:  # noqa: BLE001 - the sequence must finish whatever fails
@@ -308,8 +341,14 @@ class ServerRuntime:
                 listener()
             except Exception:  # noqa: BLE001 - one listener must not block the others
                 _log.exception("a shutdown listener failed")
-        # 2 to 5 (halt, leave drag mode, disable, release Modbus) belong to later phases; in this
-        # build nothing was ever commanded, so there is nothing to undo.
+        # 2. Halt any motion (M5); 3. leave drag mode this server started (M6). Nothing in this
+        # build can start motion or drag mode, so both return at once.
+        self._halt_all()
+        self._leave_drag_all()
+        # 4. Disable every arm whose state allows auto_disable.
+        self._disable_all(min(time.perf_counter() + DISABLE_BUDGET_S, deadline))
+        # 5. Release the Modbus master (M6). This build never creates one.
+        self._release_modbus_all()
         # 6. Stop recordings and the robot threads, the fake robots, then flush and release.
         self._aux_stop.set()
         sims = [
@@ -329,3 +368,106 @@ class ServerRuntime:
                 hook()
             except Exception:  # noqa: BLE001 - every hook must get its turn
                 _log.exception("a shutdown hook failed")
+
+    # ------------------------------------------------------------------ shutdown steps 2 to 5
+
+    def _halt_all(self) -> None:
+        """Step 2 (M5): planned stop of any motion. No motion exists before M5."""
+
+    def _leave_drag_all(self) -> None:
+        """Step 3 (M6): ``StopDrag()`` if this server started drag mode. None before M6."""
+
+    def _release_modbus_all(self) -> None:
+        """Step 5 (M6): ``ModbusClose``. No Modbus master exists before M6."""
+
+    def _disable_all(self, step_deadline: float) -> None:
+        """Step 4: per robot, in parallel, ``auto_disable`` with origin ``shutdown``.
+
+        Every command goes through the core's admission (``core.md`` 7.3), so an arm in drag
+        mode, streaming, paused, in error, under external control, or a robot without ``power``
+        is sent nothing. Abandoned at ``step_deadline``.
+        """
+        workers = [
+            threading.Thread(
+                target=self._disable_one,
+                args=(robot_id, step_deadline),
+                name=f"cr3-exit-disable-{robot_id}",
+                daemon=True,
+            )
+            for robot_id in self.registry.robot_ids
+        ]
+        for thread in workers:
+            thread.start()
+        for thread in workers:
+            thread.join(max(step_deadline - time.perf_counter(), 0.0))
+        late = [thread.name for thread in workers if thread.is_alive()]
+        if late:
+            _log.warning("shutdown step 4 overran its budget: %s", ", ".join(late))
+
+    def _disable_one(self, robot_id: str, step_deadline: float) -> None:
+        """Submit ``auto_disable`` and wait for ``enable_status == 0``, until ``step_deadline``.
+
+        A refusal of ``busy`` (another operation pending) or ``stop_in_progress`` (the Stop
+        sequence not yet at rest) is tried again every 20 ms, as the idle timer does, so the arm
+        is disabled as soon as its state allows. Any other refusal ends the step for this robot.
+        """
+        extra = {"robot_id": robot_id}
+        try:
+            unit = self.registry.unit(robot_id)
+            command = Command(
+                robot_id=robot_id,
+                kind=CommandKind.AUTO_DISABLE,
+                params=MappingProxyType({}),
+                origin="shutdown",
+                client_id=None,
+            )
+            submitted_ns: int | None = None
+            refused: str | None = None
+            next_s = time.perf_counter()
+            while True:
+                if submitted_ns is None:
+                    result = unit.submit(command)
+                    if result.accepted:
+                        submitted_ns = time.perf_counter_ns()
+                        _log.info("robot %s: disabling on exit", robot_id, extra=extra)
+                    elif result.code in _RETRY_DISABLE_CODES:
+                        refused = result.code
+                    else:
+                        _log.info(
+                            "robot %s: not disabled on exit (state %s, %s)",
+                            robot_id,
+                            result.state.value,
+                            result.code,
+                            extra=extra,
+                        )
+                        return
+                if submitted_ns is not None:
+                    view = unit.snapshot().feedback
+                    if (
+                        view is not None
+                        and view.t_rx_ns >= submitted_ns
+                        and view.packet.enable_status == 0
+                    ):
+                        _log.info("robot %s: disabled on exit", robot_id, extra=extra)
+                        return
+                next_s += _DISABLE_POLL_S
+                if next_s >= step_deadline:
+                    break
+                now_s = time.perf_counter()
+                if next_s > now_s:
+                    time.sleep(next_s - now_s)
+            if submitted_ns is None:
+                _log.warning(
+                    "robot %s: not disabled on exit; still refused (%s) at the end of the step",
+                    robot_id,
+                    refused,
+                    extra=extra,
+                )
+            else:
+                _log.warning(
+                    "robot %s: DisableRobot queued on exit, but enable_status 0 was not seen",
+                    robot_id,
+                    extra=extra,
+                )
+        except Exception:  # noqa: BLE001 - one robot must not keep the others from the sequence
+            _log.exception("robot %s: disable on exit failed", robot_id, extra=extra)
