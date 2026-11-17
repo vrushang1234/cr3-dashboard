@@ -24,6 +24,8 @@ export interface DataTableProps<Row> {
   virtualiseAbove?: number;
   hideCaption?: boolean;
   emptyText?: string;
+  /** Extra attributes for a row, for example `data-testid` (used by tests and by styling). */
+  rowAttributes?: (row: Row) => Readonly<Record<`data-${string}`, string>>;
 }
 
 /** A dense table with a sticky header. Large tables only render the rows in view. */
@@ -37,6 +39,7 @@ export function DataTable<Row>({
   virtualiseAbove = 200,
   hideCaption = false,
   emptyText = 'No rows',
+  rowAttributes,
 }: DataTableProps<Row>): ReactElement {
   const [scrollTop, setScrollTop] = useState(0);
   const virtual = rows.length > virtualiseAbove;
@@ -86,6 +89,7 @@ export function DataTable<Row>({
               key={rowKey(row, win.first + i)}
               aria-rowindex={win.first + i + 2}
               style={virtual ? { height: `${String(rowHeightPx)}px` } : undefined}
+              {...rowAttributes?.(row)}
             >
               {columns.map((c) => (
                 <td key={c.key} className={c.align === 'right' ? 'is-right' : undefined}>

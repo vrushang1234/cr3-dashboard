@@ -1,0 +1,92 @@
+.status-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.status-joints {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.status-joint {
+  display: grid;
+  grid-template-columns: 5em 9em minmax(10em, 1fr) 7em 6em 7em;
+  align-items: center;
+  gap: var(--space-3);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.status-joint__name {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font-weight: var(--weight-medium);
+}
+
+.status-tcp {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-4);
+}
+
+.status-frames {
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  align-self: center;
+}
+
+.status-flags,
+.status-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.status-link {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.status-link__message {
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.status-io {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(22em, 1fr));
+  gap: var(--space-4);
+}
+
+.status-alarms__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.status-alarms__head h3 {
+  margin: 0;
+  font-size: var(--text-md);
+}
+
+.status-health {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-5);
+  margin: 0;
+}
+
+.status-health dt {
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+}
+
+.status-health dd {
+  margin: 0;
+  font-size: var(--text-md);
+}
