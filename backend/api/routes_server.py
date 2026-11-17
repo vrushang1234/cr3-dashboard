@@ -210,6 +210,6 @@ async def get_config(request: Request) -> Response:
         models.ConfigView(
             path=runtime.config_path_text,
             config=runtime.config_json,
-            restart_pending=False,
+            restart_pending=runtime.restart_pending,
         )
     )

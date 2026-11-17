@@ -20,8 +20,9 @@ from pydantic import TypeAdapter, ValidationError
 from starlette.websockets import WebSocket
 
 from backend.api import models
-from backend.api.routes_control import lock_info, publish_lock_change
+from backend.api.routes_control import publish_lock_change
 from backend.api.routes_server import CONTROL_SETTINGS
+from backend.api.routes_views import lock_info
 from backend.api.ws_telemetry import ConnectionClosing, WsConn, handshake
 from backend.core.drivers import Command
 from backend.core.selftest import WebProbeResults

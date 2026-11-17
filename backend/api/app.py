@@ -80,9 +80,7 @@ class WebContext:
         self.tokens = TokenStore()
         self.config_lock = asyncio.Lock()
         # The state builder shows the lock and the operation's start as server time.
-        runtime.state_builder = routes_control.ControlStateBuilder(
-            runtime.config, start_ns=runtime.server_start_ns, locks=self.locks
-        )
+        runtime.state_builder.attach_locks(self.locks)
         self.connections: set[WsConn] = set()
         self.probes = SelfTestProbes()
         self.telemetry = TelemetryHub(self)

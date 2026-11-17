@@ -145,6 +145,8 @@ class ServerRuntime:
         self.descriptors: Mapping[str, models.RobotDescriptor] = MappingProxyType(descriptors)
         self.config_json: dict[str, Any] = config_to_json(config)
         self.config_path_text = str(options.config_path.resolve())
+        # True once a saved change is waiting for the next start (`ConfigView.restart_pending`).
+        self.restart_pending = False
         self.selftest = SelfTest(self.registry, data_dir=options.data_dir)
         self.keep_awake = KeepAwake()
 

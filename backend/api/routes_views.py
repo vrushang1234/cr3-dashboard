@@ -30,12 +30,14 @@ from backend.core.snapshot import (
 )
 from backend.core.tracker import is_fresh
 from backend.robot.modes import robot_mode_name
+from backend.session.control_lock import ControlLocks, LockView
 
 __all__ = [
     "SPEED_FRACTION_AT_START",
     "SPEED_FRACTION_MIN",
     "StateBuilder",
     "event_model",
+    "lock_info",
     "plain",
     "recording_model",
     "robot_descriptor",
@@ -149,14 +151,33 @@ def robot_descriptor(
 # --------------------------------------------------------------------------- state
 
 
+def lock_info(builder: StateBuilder, view: LockView) -> models.LockInfo:
+    """The API form of a lock (``since_ms`` is server time)."""
+    return models.LockInfo(
+        available=view.available,
+        holder_client_id=view.holder_client_id,
+        holder_label=view.holder_label,
+        since_ms=None if view.since_ns is None else builder.server_ms(view.since_ns),
+    )
+
+
 class StateBuilder:
-    """Builds ``RobotState`` models from snapshots, with the server's clock and configuration."""
+    """Builds ``RobotState`` models from snapshots, with the server's clock and configuration.
+
+    It also fills in what only the web layer knows: the control lock (once the web layer has
+    attached its locks) and the start time of the pending operation as server time (the core
+    keeps it as raw ``perf_counter`` milliseconds)."""
 
     def __init__(self, config: Config, *, start_ns: int) -> None:
         self._start_ns = start_ns
+        self._locks: ControlLocks | None = None
         self._robots: Mapping[str, RobotConfig] = MappingProxyType(
             {robot.id: robot for robot in config.robots}
         )
+
+    def attach_locks(self, locks: ControlLocks) -> None:
+        """Show each robot's control lock in the states this builder makes."""
+        self._locks = locks
 
     def server_ms(self, t_ns: int) -> float:
         """Server time in milliseconds for a ``perf_counter_ns`` reading."""
@@ -297,6 +318,15 @@ class StateBuilder:
         health["plot_samples_dropped"] += extra_plot_drops
         end_effector = snapshot.end_effector
         recording = snapshot.recording
+        control = self._control(snapshot.control)
+        update: dict[str, Any] = {}
+        if self._locks is not None:
+            update["lock"] = lock_info(self, self._locks.view(snapshot.robot_id))
+        if control.operation is not None:
+            started_ns = round(control.operation.started_ms * _NS_PER_MS)
+            update["operation"] = control.operation.model_copy(
+                update={"started_ms": self.server_ms(started_ns)}
+            )
         return {
             "robot_id": snapshot.robot_id,
             "seq": snapshot.seq,
@@ -311,7 +341,7 @@ class StateBuilder:
             if snapshot.feedback is None
             else self._feedback(snapshot.feedback, snapshot, now_ns),
             "alarms": self._alarms(snapshot.alarms, now_ns),
-            "control": self._control(snapshot.control),
+            "control": control.model_copy(update=update),
             "end_effector": None
             if end_effector is None
             else models.EndEffectorState.model_validate(dataclasses.asdict(end_effector)),

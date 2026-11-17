@@ -30,28 +30,24 @@ from backend.api.routes_server import (
     refusal_error,
     require_robot,
 )
-from backend.api.routes_views import StateBuilder
 from backend.core.config import Config, RobotConfig, config_to_json
 from backend.core.drivers import Command, CommandResult
 from backend.core.errors import StorageError
-from backend.core.snapshot import RobotSnapshot
 from backend.core.state_machine import CommandKind
 from backend.core.storage import backup_file, write_atomic
-from backend.session.control_lock import ControlLocks, LockChange, LockView
+from backend.session.control_lock import LockChange
 from backend.session.tokens import Binding, confirmation_message, params_digest
 
 if TYPE_CHECKING:
     from backend.api.app import WebContext
 
 __all__ = [
-    "ControlStateBuilder",
     "acknowledge_external",
     "clear_errors",
     "clear_stop",
     "confirmations",
     "disable",
     "enable",
-    "lock_info",
     "power_on",
     "publish_lock_change",
     "put_payload",
@@ -65,46 +61,6 @@ POWER_PHASE: Final = 2
 _CLIENT_HEADER: Final = "x-cr3-client"
 _EXAMPLE_NAME: Final = "config.example.yaml"
 _NS_PER_MS: Final = 1_000_000.0
-
-
-# --------------------------------------------------------------------------- the lock in views
-
-
-def lock_info(builder: StateBuilder, view: LockView) -> models.LockInfo:
-    """The API form of a lock (``since_ms`` is server time)."""
-    return models.LockInfo(
-        available=view.available,
-        holder_client_id=view.holder_client_id,
-        holder_label=view.holder_label,
-        since_ms=None if view.since_ns is None else builder.server_ms(view.since_ns),
-    )
-
-
-class ControlStateBuilder(StateBuilder):
-    """A ``StateBuilder`` that fills in what only the web layer knows: the control lock, and the
-    start time of the pending operation as server time (the core keeps it as raw
-    ``perf_counter`` milliseconds)."""
-
-    def __init__(self, config: Config, *, start_ns: int, locks: ControlLocks) -> None:
-        super().__init__(config, start_ns=start_ns)
-        self._locks = locks
-
-    def state_arguments(
-        self, snapshot: RobotSnapshot, now_ns: int, *, extra_plot_drops: int = 0
-    ) -> dict[str, Any]:
-        arguments = super().state_arguments(snapshot, now_ns, extra_plot_drops=extra_plot_drops)
-        control: models.ControlInfo = arguments["control"]
-        update: dict[str, Any] = {
-            "lock": lock_info(self, self._locks.view(snapshot.robot_id)),
-        }
-        operation = control.operation
-        if operation is not None:
-            started_ns = round(operation.started_ms * _NS_PER_MS)
-            update["operation"] = operation.model_copy(
-                update={"started_ms": self.server_ms(started_ns)}
-            )
-        arguments["control"] = control.model_copy(update=update)
-        return arguments
 
 
 def publish_lock_change(ctx: WebContext, change: LockChange) -> None:
@@ -458,6 +414,7 @@ async def put_payload(request: Request) -> Response:
             raise ApiError(
                 "storage_error", str(exc), robot_id=robot_id, details={"path": str(exc.path)}
             ) from None
+    ctx.runtime.restart_pending = True
     ctx.runtime.registry.events.publish(
         kind="config",
         robot_id=robot_id,
