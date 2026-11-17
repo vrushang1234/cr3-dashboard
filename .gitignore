@@ -12,6 +12,7 @@ dist/
 # Node / frontend
 node_modules/
 frontend/dist/
+frontend/build-gallery/
 frontend/.vite/
 playwright-report/
 test-results/
