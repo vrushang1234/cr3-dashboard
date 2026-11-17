@@ -54,6 +54,7 @@ def test_standalone_prints_one_json_line_and_serves() -> None:
             "dashboard_port": dashboard,
             "motion_port": motion,
             "feedback_port": feedback,
+            "pid": proc.pid,
         }
         with connect("127.0.0.1", dashboard) as sock:
             assert exchange(sock, "RobotMode()") == b"0,{4},RobotMode();"

@@ -169,3 +169,7 @@ class FakeRobot:
 
     def set_speed_ratio(self, percent: float) -> None:
         self._state.set_speed_ratio(percent)
+
+    def set_demo_motion(self, enabled: bool) -> None:
+        """Joints follow `initial + 5 deg * sin(2 pi t / T_j)`; False stops it."""
+        self._server.set_demo_motion(enabled)

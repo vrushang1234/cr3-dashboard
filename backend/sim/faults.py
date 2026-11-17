@@ -79,6 +79,9 @@ class Faults:
         self.feedback_corrupt_every: int | None = None
         self.feedback_bad_size_every: int | None = None
         self.feedback_multi_client: MultiClientPolicy = MultiClientPolicy.ALLOW
+        self.feedback_pause_s: float = 0.0
+        self.feedback_delay_s: float = 0.0
+        self.feedback_timestamp_frozen: bool = False
 
     def __setattr__(self, name: str, value: object) -> None:
         object.__setattr__(self, name, value)

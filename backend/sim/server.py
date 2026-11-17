@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import contextlib
+import math
 import os
 import select
 import socket
 import struct
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -29,6 +31,8 @@ from backend.sim.state import RobotState
 
 __all__ = ["RobotServer"]
 
+_DEMO_PERIODS_S = (11.0, 13.0, 17.0, 19.0, 23.0, 29.0)
+_DEMO_AMPLITUDE_DEG = 5.0
 _PORTS: tuple[PortName, ...] = ("dashboard", "motion", "feedback")
 _POLL_S = 0.1
 _NOT_TCP_MODE_BODY = "not tcp mode or system is starting"
@@ -115,6 +119,10 @@ class RobotServer:
         self._packets_sent = 0
         self._started = False
         self._clock_start_ms = 0
+        self._frozen_timestamp_ms: int | None = None
+        self._last_timestamp_ms = 0
+        self._demo_started_k: int | None = None
+        self._next_k = 0
         self._dispatcher = Dispatcher(state, model, faults, self._sleep)
 
     # -- public ------------------------------------------------------------------------------
@@ -409,18 +417,63 @@ class RobotServer:
         t0 = time.perf_counter()
         k = 0
         previous_pose: tuple[float, ...] | None = None
+        pending: deque[tuple[float, bytes]] = deque()  # (send time, packet), in tick order
+        last_due = 0.0
+        pause_until: float | None = None
         while not self._stop.is_set():
-            wait_s = t0 + k * period_s - time.perf_counter()
+            next_tick = t0 + k * period_s
+            next_due = pending[0][0] if pending else next_tick
+            wait_s = min(next_tick, next_due) - time.perf_counter()
             if wait_s > 0.0 and self._stop.wait(wait_s):
                 break
-            with self._tick_lock:
-                previous_pose = self._tick(k, period_s, previous_pose)
-            k += 1
+            now = time.perf_counter()
+            if now >= next_tick:
+                with self._tick_lock:
+                    previous_pose, packet = self._tick(k, period_s, previous_pose)
+                k += 1
+                faults = self._faults
+                if pause_until is None and faults.feedback_pause_s > 0.0:
+                    pause_until = now + faults.feedback_pause_s
+                due = max(now + max(0.0, faults.feedback_delay_s), last_due, pause_until or 0.0)
+                pending.append((due, packet))
+                last_due = due
+            while pending and pending[0][0] <= time.perf_counter():
+                _due, packet = pending.popleft()
+                with self._tick_lock:
+                    self._broadcast(packet)
+            if pause_until is not None and not pending and time.perf_counter() >= pause_until:
+                pause_until = None
+                self._faults.feedback_pause_s = 0.0
+
+    def set_demo_motion(self, enabled: bool) -> None:
+        """Start or stop the demo motion (fake-robot.md T2.6); stopping zeroes the speeds."""
+        with self._state.lock:
+            if enabled:
+                if self._demo_started_k is None:
+                    self._demo_started_k = self._next_k
+            else:
+                self._demo_started_k = None
+                self._state.speeds_deg_s = (0.0,) * 6
+
+    def _apply_demo_speeds(self, k: int, period_s: float) -> None:
+        """Joint j follows base + 5 deg * sin(2 pi t / T_j): set the mean speed over this tick."""
+        started = self._demo_started_k or 0
+        t_s = (k - started) * period_s
+        speeds = tuple(
+            _DEMO_AMPLITUDE_DEG
+            * (math.sin(2 * math.pi * (t_s + period_s) / p) - math.sin(2 * math.pi * t_s / p))
+            / period_s
+            for p in _DEMO_PERIODS_S
+        )
+        self._state.set_joint_speeds(speeds)
 
     def _tick(
         self, k: int, period_s: float, previous_pose: tuple[float, ...] | None
-    ) -> tuple[float, ...]:
+    ) -> tuple[tuple[float, ...], bytes]:
         state = self._state
+        self._next_k = k + 1
+        if self._demo_started_k is not None:
+            self._apply_demo_speeds(k, period_s)
         with state.lock:
             state.advance(period_s)
             state.tick = k
@@ -452,6 +505,13 @@ class RobotServer:
         else:
             quat = (0.0, 0.0, 0.0, 0.0)
         timestamp_ms = self._clock_start_ms + round(k * period_s * 1000)
+        if self._faults.feedback_timestamp_frozen:
+            if self._frozen_timestamp_ms is None:
+                self._frozen_timestamp_ms = self._last_timestamp_ms or timestamp_ms
+            timestamp_ms = self._frozen_timestamp_ms
+        else:
+            self._frozen_timestamp_ms = None
+        self._last_timestamp_ms = timestamp_ms
         values = {
             "digital_inputs": di,
             "digital_outputs": do,
@@ -502,8 +562,7 @@ class RobotServer:
             "target_quaternion": quat,
             "actual_quaternion": quat,
         }
-        self._broadcast(build_packet(values))
-        return pose
+        return pose, build_packet(values)
 
     def _broadcast(self, packet: bytes) -> None:
         faults = self._faults
