@@ -1,0 +1,128 @@
+[build-system]
+requires = ["setuptools>=84"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cr3-dashboard"
+dynamic = ["version"]
+description = "Control dashboard for a Dobot CR3 robot arm: server, robot protocol layer, simulator and tools."
+requires-python = "==3.14.*"
+classifiers = [
+    "Private :: Do Not Upload",
+    "Programming Language :: Python :: 3.14",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+]
+# Lower bounds only. The exact, hashed pins live in requirements.lock and
+# requirements-dev.lock; see docs/development.md for how to regenerate them.
+dependencies = [
+    "fastapi>=0.163.1",
+    "uvicorn>=0.54.0",
+    "websockets>=17.4",
+    "pydantic>=2.14.3",
+    "pyyaml>=6.0.3",
+    "ruckig>=0.19.4",
+    "numpy>=2.5.5",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-timeout>=2.4.0",
+    "hypothesis>=6.170.15",
+    "ruff>=0.17.5",
+    "httpx>=0.28.1",
+]
+
+[tool.setuptools.dynamic]
+version = { attr = "backend.__version__" }
+
+# Only `backend` and its subpackages are importable packages. `frontend`,
+# `tests`, `docs` and `third_party` are not packages and are never installed.
+[tool.setuptools.packages.find]
+include = ["backend", "backend.*"]
+namespaces = false
+
+# --------------------------------------------------------------------------
+# ruff
+# --------------------------------------------------------------------------
+
+[tool.ruff]
+target-version = "py314"
+line-length = 100
+# Vendor files must stay byte for byte, so they are neither linted nor
+# formatted, even when a path under third_party/ is passed explicitly.
+extend-exclude = ["third_party"]
+force-exclude = true
+
+[tool.ruff.format]
+# Matches .gitattributes: every text file is LF on every platform.
+line-ending = "lf"
+
+[tool.ruff.lint]
+select = [
+    "E",      # pycodestyle errors
+    "W",      # pycodestyle warnings
+    "F",      # pyflakes
+    "I",      # import sorting
+    "B",      # likely bugs
+    "UP",     # modern syntax for the target Python
+    "SIM",    # simplifications
+    "RUF",    # ruff's own checks, including unused `noqa`
+    "C4",     # comprehensions
+    "PT",     # pytest style
+    "PIE",    # miscellaneous lints
+    "RET",    # return statements
+    "PTH",    # pathlib instead of os.path (the code runs on Windows and Linux)
+    "ARG",    # unused arguments
+    "PLC",    # pylint conventions
+    "PLE",    # pylint errors
+    "PLW",    # pylint warnings
+    "ANN",    # type hints on every function (project convention: everything public)
+    "ASYNC",  # blocking calls inside async functions stall the server's event loop
+    "BLE",    # a bare `except Exception` must re-raise or log, never swallow
+    "DTZ",    # no naive datetimes in logs, recordings or diagnostics
+    "ISC",    # a missing comma in a list of command names silently joins two strings
+    "LOG",    # logging misuse, including calls on the root logger
+    "NPY",    # deprecated numpy APIs and unseeded legacy random
+    "PGH",    # no blanket `noqa` or `type: ignore`; name the rule being silenced
+    "T10",    # no leftover debugger breakpoints
+    "TID251", # banned APIs, listed below
+]
+ignore = [
+    "ANN401", # `Any` is legitimate for decoded JSON and YAML values
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests do not need annotations on every test function and fixture.
+"tests/**" = ["ANN"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"time.monotonic".msg = "Use time.perf_counter for intervals (CLAUDE.md, Conventions)."
+"time.monotonic_ns".msg = "Use time.perf_counter_ns for intervals (CLAUDE.md, Conventions)."
+
+# --------------------------------------------------------------------------
+# pytest
+# --------------------------------------------------------------------------
+
+[tool.pytest.ini_options]
+minversion = "9.2"
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = [
+    "-ra",
+    "--strict-markers",
+    "--strict-config",
+    # Soak tests are deselected by default; run them with `-m soak`.
+    "-m",
+    "not soak",
+]
+# Every warning is an error, including exceptions escaping from threads.
+filterwarnings = ["error"]
+# pytest-timeout: default limit per test, in seconds.
+timeout = 60
+markers = [
+    "slow: takes more than a few seconds",
+    "soak: long-running, excluded by default (run with `-m soak`)",
+    "e2e: needs a browser",
+]

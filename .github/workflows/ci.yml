@@ -1,0 +1,118 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer run for the same branch, tag or pull request cancels the older one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# The same bash scripts run on Linux and on Windows (Git Bash).
+defaults:
+  run:
+    shell: bash
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  # Lint findings show up as annotations on the commit or pull request.
+  RUFF_OUTPUT_FORMAT: github
+
+jobs:
+  backend:
+    name: Backend (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.14
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Create the virtual environment
+        run: |
+          python -m venv .venv
+          # venv puts its scripts in "Scripts" on Windows and in "bin" elsewhere.
+          if [ -f .venv/Scripts/activate ]; then
+            echo "VENV_ACTIVATE=.venv/Scripts/activate" >> "$GITHUB_ENV"
+          else
+            echo "VENV_ACTIVATE=.venv/bin/activate" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install from the hashed lock
+        run: |
+          source "$VENV_ACTIVATE"
+          python -c "import sys; assert sys.prefix != sys.base_prefix, 'not inside the virtual environment'; print(sys.version)"
+          python -m pip install --require-hashes -r requirements-dev.lock
+          python -m pip check
+
+      - name: Lint (ruff check)
+        run: |
+          source "$VENV_ACTIVATE"
+          ruff check .
+
+      - name: Formatting (ruff format --check)
+        run: |
+          source "$VENV_ACTIVATE"
+          ruff format --check .
+
+      - name: Tests (pytest)
+        run: |
+          source "$VENV_ACTIVATE"
+          python -m pytest
+
+  # The UI does not exist yet. `hashFiles` returns an empty string while
+  # frontend/package.json is missing, so every Node step is skipped until then.
+  frontend:
+    name: Frontend (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Report that there is no frontend yet
+        if: ${{ hashFiles('frontend/package.json') == '' }}
+        run: |
+          echo "::notice title=Frontend skipped::frontend/package.json does not exist yet, so the build and test steps were skipped."
+
+      - name: Set up Node.js 26
+        if: ${{ hashFiles('frontend/package.json') != '' }}
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+          package-manager-cache: false
+
+      - name: Install from the lockfile (npm ci)
+        if: ${{ hashFiles('frontend/package.json') != '' }}
+        working-directory: frontend
+        run: npm ci
+
+      - name: Build
+        if: ${{ hashFiles('frontend/package.json') != '' }}
+        working-directory: frontend
+        run: npm run build
+
+      - name: Tests
+        if: ${{ hashFiles('frontend/package.json') != '' }}
+        working-directory: frontend
+        run: npm test
