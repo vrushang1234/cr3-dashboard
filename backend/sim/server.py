@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import contextlib
+import math
 import os
 import select
 import socket
 import struct
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -29,8 +31,11 @@ from backend.sim.state import RobotState
 
 __all__ = ["RobotServer"]
 
+_DEMO_PERIODS_S = (11.0, 13.0, 17.0, 19.0, 23.0, 29.0)
+_DEMO_AMPLITUDE_DEG = 5.0
 _PORTS: tuple[PortName, ...] = ("dashboard", "motion", "feedback")
 _POLL_S = 0.1
+_SLEEP_SLICE_S = 0.02
 _NOT_TCP_MODE_BODY = "not tcp mode or system is starting"
 
 
@@ -115,6 +120,10 @@ class RobotServer:
         self._packets_sent = 0
         self._started = False
         self._clock_start_ms = 0
+        self._frozen_timestamp_ms: int | None = None
+        self._last_timestamp_ms = 0
+        self._demo_started_k: int | None = None
+        self._next_k = 0
         self._dispatcher = Dispatcher(state, model, faults, self._sleep)
 
     # -- public ------------------------------------------------------------------------------
@@ -157,6 +166,12 @@ class RobotServer:
                 break
             for thread in alive:
                 thread.join(max(0.0, deadline - time.perf_counter()))
+        # Whatever happened above, no socket may be left for the garbage collector to close.
+        self._close_listeners()
+        with self._lock:
+            leftovers = [c for listener in self._listeners.values() for c in listener.conns]
+        for conn in leftovers:
+            self._close_conn(conn)
         self._started = False
 
     def set_listening(self, port: PortName, listening: bool) -> None:
@@ -211,7 +226,21 @@ class RobotServer:
     # -- plumbing ----------------------------------------------------------------------------
 
     def _sleep(self, seconds: float) -> None:
-        self._stop.wait(seconds)
+        """Sleep `seconds` (ends early if the robot stops), in `time.sleep` slices."""
+        self._sleep_until(time.perf_counter() + seconds)
+
+    def _sleep_until(self, deadline: float) -> bool:
+        """Sleep to the `perf_counter` deadline; True if the robot was stopped first.
+
+        `Event.wait` rounds to about 15 ms on Windows, so it is not used for pacing.
+        """
+        while True:
+            remaining = deadline - time.perf_counter()
+            if remaining <= 0.0:
+                return self._stop.is_set()
+            if self._stop.is_set():
+                return True
+            time.sleep(min(remaining, _SLEEP_SLICE_S))
 
     def _spawn(self, target: Callable[..., None], name: str, *args: object) -> None:
         thread = threading.Thread(target=target, args=args, name=name, daemon=True)
@@ -359,10 +388,8 @@ class RobotServer:
             return False
         delays = faults.reply_delay_by_command
         delay = faults.reply_delay_s + delays.get(name, 0.0) + delays.get("*", 0.0)
-        if delay > 0.0:
-            self._stop.wait(delay)
-            if self._stop.is_set():
-                return False
+        if delay > 0.0 and self._sleep_until(time.perf_counter() + delay):
+            return False
         raw = faults.raw_reply_by_command
         if name in raw or "*" in raw:
             return self._send(conn, raw[name] if name in raw else raw["*"])
@@ -409,18 +436,64 @@ class RobotServer:
         t0 = time.perf_counter()
         k = 0
         previous_pose: tuple[float, ...] | None = None
+        pending: deque[tuple[float, bytes]] = deque()  # (send time, packet), in tick order
+        last_due = 0.0
+        pause_until: float | None = None
         while not self._stop.is_set():
-            wait_s = t0 + k * period_s - time.perf_counter()
-            if wait_s > 0.0 and self._stop.wait(wait_s):
+            next_tick = t0 + k * period_s
+            next_due = pending[0][0] if pending else next_tick
+            if self._sleep_until(min(next_tick, next_due)):
                 break
-            with self._tick_lock:
-                previous_pose = self._tick(k, period_s, previous_pose)
-            k += 1
+            now = time.perf_counter()
+            if now >= next_tick:
+                with self._tick_lock:
+                    previous_pose, packet = self._tick(k, period_s, previous_pose)
+                k += 1
+                faults = self._faults
+                if pause_until is None and faults.feedback_pause_s > 0.0:
+                    pause_until = now + faults.feedback_pause_s
+                due = max(now + max(0.0, faults.feedback_delay_s), last_due, pause_until or 0.0)
+                pending.append((due, packet))
+                last_due = due
+            batch: list[bytes] = []
+            while pending and pending[0][0] <= time.perf_counter():
+                batch.append(pending.popleft()[1])
+            if batch:
+                with self._tick_lock:  # a backlog goes out in one write, "at once"
+                    self._broadcast(batch)
+            if pause_until is not None and not pending and time.perf_counter() >= pause_until:
+                pause_until = None
+                self._faults.feedback_pause_s = 0.0
+
+    def set_demo_motion(self, enabled: bool) -> None:
+        """Start or stop the demo motion (fake-robot.md T2.6); stopping zeroes the speeds."""
+        with self._state.lock:
+            if enabled:
+                if self._demo_started_k is None:
+                    self._demo_started_k = self._next_k
+            else:
+                self._demo_started_k = None
+                self._state.speeds_deg_s = (0.0,) * 6
+
+    def _apply_demo_speeds(self, k: int, period_s: float) -> None:
+        """Joint j follows base + 5 deg * sin(2 pi t / T_j): set the mean speed over this tick."""
+        started = self._demo_started_k or 0
+        t_s = (k - started) * period_s
+        speeds = tuple(
+            _DEMO_AMPLITUDE_DEG
+            * (math.sin(2 * math.pi * (t_s + period_s) / p) - math.sin(2 * math.pi * t_s / p))
+            / period_s
+            for p in _DEMO_PERIODS_S
+        )
+        self._state.set_joint_speeds(speeds)
 
     def _tick(
         self, k: int, period_s: float, previous_pose: tuple[float, ...] | None
-    ) -> tuple[float, ...]:
+    ) -> tuple[tuple[float, ...], bytes]:
         state = self._state
+        self._next_k = k + 1
+        if self._demo_started_k is not None:
+            self._apply_demo_speeds(k, period_s)
         with state.lock:
             state.advance(period_s)
             state.tick = k
@@ -452,6 +525,13 @@ class RobotServer:
         else:
             quat = (0.0, 0.0, 0.0, 0.0)
         timestamp_ms = self._clock_start_ms + round(k * period_s * 1000)
+        if self._faults.feedback_timestamp_frozen:
+            if self._frozen_timestamp_ms is None:
+                self._frozen_timestamp_ms = self._last_timestamp_ms or timestamp_ms
+            timestamp_ms = self._frozen_timestamp_ms
+        else:
+            self._frozen_timestamp_ms = None
+        self._last_timestamp_ms = timestamp_ms
         values = {
             "digital_inputs": di,
             "digital_outputs": do,
@@ -502,32 +582,39 @@ class RobotServer:
             "target_quaternion": quat,
             "actual_quaternion": quat,
         }
-        self._broadcast(build_packet(values))
-        return pose
+        if self._faults.feedback_field_overrides:
+            values.update(self._faults.feedback_field_overrides)
+        return pose, build_packet(values)
 
-    def _broadcast(self, packet: bytes) -> None:
+    def _broadcast(self, packets: list[bytes]) -> None:
         faults = self._faults
         if faults.feedback_silent:
             return
         with self._lock:
             conns = list(self._listeners["feedback"].conns)
         for conn in conns:
-            conn.packets += 1
-            limit = faults.feedback_stop_after_packets
-            if limit is not None and conn.packets > limit:
+            chunks: list[bytes] = []
+            for packet in packets:
+                conn.packets += 1
+                limit = faults.feedback_stop_after_packets
+                if limit is not None and conn.packets > limit:
+                    continue
+                data = packet
+                bad_size = faults.feedback_bad_size_every
+                corrupt = faults.feedback_corrupt_every
+                make_bad_size = bool(bad_size) and conn.packets % (bad_size or 1) == 0
+                make_corrupt = bool(corrupt) and conn.packets % (corrupt or 1) == 0
+                if make_bad_size or make_corrupt:
+                    buf = bytearray(packet)
+                    if make_bad_size:
+                        struct.pack_into("<H", buf, 0, PACKET_SIZE + 1)
+                    if make_corrupt:
+                        struct.pack_into("<Q", buf, 48, 0)
+                    data = bytes(buf)
+                chunks.append(data)
+            if not chunks:
                 continue
-            data = packet
-            bad_size = faults.feedback_bad_size_every
-            corrupt = faults.feedback_corrupt_every
-            make_bad_size = bool(bad_size) and conn.packets % (bad_size or 1) == 0
-            make_corrupt = bool(corrupt) and conn.packets % (corrupt or 1) == 0
-            if make_bad_size or make_corrupt:
-                buf = bytearray(packet)
-                if make_bad_size:
-                    struct.pack_into("<H", buf, 0, PACKET_SIZE + 1)
-                if make_corrupt:
-                    struct.pack_into("<Q", buf, 48, 0)
-                data = bytes(buf)
+            data = b"".join(chunks)
             try:
                 sent = conn.sock.send(data)
             except OSError:  # includes BlockingIOError: a full buffer closes the connection
@@ -537,4 +624,4 @@ class RobotServer:
                 self._close_conn(conn)
                 continue
             with self._lock:
-                self._packets_sent += 1
+                self._packets_sent += len(chunks)

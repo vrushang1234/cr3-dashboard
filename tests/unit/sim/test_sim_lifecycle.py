@@ -8,7 +8,7 @@ import pytest
 
 from backend.sim import FakeRobot, FakeRobotConfig
 from tests.conftest import FakeRobotFactory
-from tests.support import connect, exchange, wait_until
+from tests.support import connect, connect_refused, exchange, wait_until
 
 
 def fake_threads() -> list[threading.Thread]:
@@ -16,13 +16,7 @@ def fake_threads() -> list[threading.Thread]:
 
 
 def refused(host: str, port: int) -> bool:
-    try:
-        socket.create_connection((host, port), timeout=1.0).close()
-    except ConnectionRefusedError:
-        return True
-    except OSError:
-        return False
-    return False
+    return connect_refused(host, port)
 
 
 def test_ports_are_ephemeral_distinct_and_listening(fake_robot: FakeRobot) -> None:
@@ -64,12 +58,14 @@ def test_stop_releases_ports_and_threads() -> None:
     ports = (robot.dashboard_port, robot.motion_port, robot.feedback_port)
     client = connect(robot.host, robot.dashboard_port)
     feedback = connect(robot.host, robot.feedback_port)
-    robot.stop()
-    assert fake_threads() == []
-    for port in ports:
-        assert refused("127.0.0.1", port), port
-    client.close()
-    feedback.close()
+    try:
+        robot.stop()
+        assert fake_threads() == []
+        for port in ports:
+            assert refused("127.0.0.1", port), port
+    finally:
+        client.close()
+        feedback.close()
 
 
 def test_stop_is_idempotent_and_context_manager_stops() -> None:
@@ -87,12 +83,14 @@ def test_stop_returns_within_two_seconds_with_clients_connected() -> None:
     clients = [connect(robot.host, robot.dashboard_port) for _ in range(3)]
     clients.append(connect(robot.host, robot.feedback_port))
     clients.append(connect(robot.host, robot.motion_port))
-    start = time.perf_counter()
-    robot.stop()
-    assert time.perf_counter() - start < 2.0
-    assert fake_threads() == []
-    for client in clients:
-        client.close()
+    try:
+        start = time.perf_counter()
+        robot.stop()
+        assert time.perf_counter() - start < 2.0
+        assert fake_threads() == []
+    finally:
+        for client in clients:
+            client.close()
 
 
 def test_start_and_stop_50_times_in_a_row() -> None:
@@ -124,7 +122,7 @@ def test_set_listening_refuses_and_resumes_on_the_same_port(
 ) -> None:
     number = getattr(fake_robot, f"{port}_port")
     fake_robot.set_listening(port, False)  # type: ignore[arg-type]
-    wait_until(lambda: refused(fake_robot.host, number), what="refusal")
+    wait_until(lambda: refused(fake_robot.host, number), timeout_s=20.0, what="refusal")
     fake_robot.set_listening(port, True)  # type: ignore[arg-type]
     assert getattr(fake_robot, f"{port}_port") == number
     socket.create_connection((fake_robot.host, number), timeout=1.0).close()

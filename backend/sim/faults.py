@@ -72,6 +72,8 @@ class Faults:
         self.fk_offset_mm: tuple[float, float, float] = (0.0, 0.0, 0.0)
         self.ik_joint_offset_deg: float = 0.0
         self.kinematics_delay_s: float = 0.0
+        # from the second InverseSolution on: the elbow-flipped configuration
+        self.ik_other_branch: bool = False
         # feedback
         self.feedback_silent: bool = False
         self.feedback_stop_after_packets: int | None = None
@@ -79,6 +81,11 @@ class Faults:
         self.feedback_corrupt_every: int | None = None
         self.feedback_bad_size_every: int | None = None
         self.feedback_multi_client: MultiClientPolicy = MultiClientPolicy.ALLOW
+        self.feedback_pause_s: float = 0.0
+        self.feedback_delay_s: float = 0.0
+        self.feedback_timestamp_frozen: bool = False
+        # field name (as in protocol.md 6.2) -> value written into every packet instead
+        self.feedback_field_overrides: dict[str, object] = {}
 
     def __setattr__(self, name: str, value: object) -> None:
         object.__setattr__(self, name, value)

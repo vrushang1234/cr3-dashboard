@@ -202,11 +202,26 @@ def read_to_eof(sock: socket.socket, timeout_s: float = 2.0) -> bytes:
         sock.settimeout(remaining)
         try:
             chunk = sock.recv(65536)
-        except ConnectionResetError:
+        except ConnectionResetError, ConnectionAbortedError:
             return data
         if not chunk:
             return data
         data += chunk
+
+
+def connect_refused(host: str, port: int, timeout_s: float = 5.0) -> bool:
+    """True if a connection to the port fails because nothing listens there.
+
+    On Windows a connect to a closed port can take about 2 s and surface as a timeout, so a
+    timeout counts as a refusal here (CLAUDE.md, Conventions).
+    """
+    try:
+        socket.create_connection((host, port), timeout=timeout_s).close()
+    except ConnectionRefusedError, TimeoutError:
+        return True
+    except OSError as exc:
+        return getattr(exc, "winerror", None) in (10060, 10061)
+    return False
 
 
 def wait_until(

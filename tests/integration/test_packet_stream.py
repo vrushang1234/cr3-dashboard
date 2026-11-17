@@ -134,7 +134,7 @@ def test_connect_refused(fake_robot: FakeRobot) -> None:
     fake_robot.set_listening("feedback", False)
     with pytest.raises(ConnectFailed) as info:
         stream(fake_robot).connect()
-    assert info.value.reason == "refused"
+    assert info.value.reason in ("refused", "timeout")  # Windows may report a refusal as a timeout
 
 
 def test_a_new_resynchroniser_after_every_connect(fake_robot: FakeRobot) -> None:
