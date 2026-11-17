@@ -371,7 +371,7 @@ def test_log_file_is_json_lines_with_the_fields_of_core_md_11(
 def test_logging_from_a_worker_thread_does_no_formatting_on_that_thread(
     tmp_path: Path,
     isolated_logging: None,
-    monkeypatch: pytest.MonkeyPatch,  # noqa: ARG001
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     flush = configure_logging(tmp_path / "data", console_level="warning")
     formatted_on: set[str] = set()
