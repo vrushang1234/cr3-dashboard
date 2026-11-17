@@ -14,8 +14,14 @@ import pytest
 
 from backend.core.capabilities import Capability
 from backend.core.drivers import Command
-from backend.core.snapshot import LinkState, RobotSnapshot
-from backend.core.state_machine import CommandKind, RobotState, StateInputs, derive_state
+from backend.core.snapshot import LinkState, RobotSnapshot, StopPhase
+from backend.core.state_machine import (
+    COMMAND_CAPABILITY,
+    CommandKind,
+    RobotState,
+    StateInputs,
+    derive_state,
+)
 from backend.sim import FakeRobot
 from tests.conftest import CoreFactory, CoreRig, FakeRobotFactory
 from tests.support import wait_until
@@ -301,16 +307,11 @@ def test_one_alarms_event_per_change_and_polls_do_not_flood_the_log(
 
 # -- criterion 10 ---------------------------------------------------------------------------------
 
-PHASE_2_TO_4 = [
+# Phase 2 (M4) implemented the `power` capability; what is left are the Phase 3 and 4 commands.
+PHASE_3_AND_4 = [
     k
     for k in CommandKind
-    if k
-    not in (
-        CommandKind.REFRESH_ALARMS,
-        CommandKind.STOP,
-        CommandKind.MOTION_HEARTBEAT,
-        CommandKind.MOTION_STOP,
-    )
+    if COMMAND_CAPABILITY[k] not in (None, Capability.MONITOR, Capability.POWER)
 ]
 
 
@@ -321,7 +322,7 @@ def test_every_later_phase_command_is_not_implemented_and_changes_nothing(
     wait_for_state(rig, RobotState.DISABLED)
     rig.fake.clear_received()
     before = rig.core.snapshot().control
-    for kind in PHASE_2_TO_4:
+    for kind in PHASE_3_AND_4:
         result = rig.core.submit(command(kind, "r0"))
         assert (result.accepted, result.code) == (False, "not_implemented"), kind
         assert result.operation_id is None
@@ -356,18 +357,38 @@ def test_commands_without_capability_and_refresh_alarms_are_accepted(
     )
 
 
-def test_stop_sets_the_latch_and_phase_1_clears_it_once_the_arm_is_at_rest(
+def test_stop_without_power_phase_clears_the_latch_itself_once_the_arm_is_at_rest(
     core_factory: CoreFactory,
 ) -> None:
-    rig = core_factory(robot_id="r0")
+    """The Phase 1 rule applies only to a robot whose `power` capability is not available."""
+    rig = core_factory(
+        robot_id="r0",
+        granted=frozenset({Capability.MONITOR, Capability.RECORD}),
+        simulated=False,
+    )
     wait_for_state(rig, RobotState.DISABLED)
     result = rig.core.submit(command(CommandKind.STOP))
     assert result.accepted is True
     assert result.code is None
-    # Nothing can clear the latch before Phase 2, so the Phase 1 server does it once the arm rests.
+    assert result.state is not None
+    # Nothing can clear the latch without Phase 2, so the server does it once the arm rests.
     wait_until(lambda: not rig.core.snapshot().control.stop.latched, 3.0, "latch cleared at rest")
     assert rig.core.snapshot().state is RobotState.DISABLED
     assert {r.name for r in rig.fake.received()} <= READ_ONLY  # a stop sends nothing in Phase 1
+
+
+def test_stop_with_power_phase_keeps_the_latch_until_clear_stop(
+    core_factory: CoreFactory,
+) -> None:
+    rig = core_factory(robot_id="r0")
+    wait_for_state(rig, RobotState.DISABLED)
+    assert rig.core.submit(command(CommandKind.STOP)).accepted is True
+    assert rig.core.snapshot().control.stop.latched is True
+    wait_until(lambda: rig.core.snapshot().control.stop.phase is StopPhase.AT_REST, 3.0, "at_rest")
+    time.sleep(0.3)
+    assert rig.core.snapshot().control.stop.latched is True  # only clear_stop releases it
+    assert rig.core.submit(command(CommandKind.CLEAR_STOP)).accepted is True
+    wait_until(lambda: not rig.core.snapshot().control.stop.latched, 3.0, "latch cleared")
 
 
 def test_refresh_alarms_is_refused_while_the_dashboard_is_down(core_factory: CoreFactory) -> None:
@@ -407,15 +428,15 @@ def test_without_monitor_the_unit_opens_no_socket_and_reports_phase_locked(
     rig.core.stop()
 
 
-def test_capability_statuses_of_a_simulated_core_in_m2(core_factory: CoreFactory) -> None:
+def test_capability_statuses_of_a_simulated_core_in_m4(core_factory: CoreFactory) -> None:
     rig = core_factory()
     statuses = {s.capability: s for s in rig.core.capability_statuses()}
     assert [s.capability for s in rig.core.capability_statuses()] == list(Capability)
-    for cap in (Capability.MONITOR, Capability.RECORD):
+    for cap in (Capability.MONITOR, Capability.RECORD, Capability.POWER):
         assert statuses[cap].available
         assert statuses[cap].reason is None
     for cap in Capability:
-        if cap not in (Capability.MONITOR, Capability.RECORD):
+        if cap not in (Capability.MONITOR, Capability.RECORD, Capability.POWER):
             assert statuses[cap].implemented is False
             assert statuses[cap].reason == "not_implemented"
             assert statuses[cap].unlocked is True  # a simulated robot has everything unlocked
