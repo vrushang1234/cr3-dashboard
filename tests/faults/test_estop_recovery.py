@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import time
 
+import pytest
+
 from backend.core.snapshot import StopPhase
 from backend.core.state_machine import CommandKind, RobotState
 from backend.sim import FakeRobotConfig
@@ -94,7 +96,8 @@ def test_after_the_button_is_released_three_commands_recover_the_arm(
 def test_estop_while_enabling_fails_the_enable_and_the_same_recovery_works(
     core_factory: CoreFactory,
 ) -> None:
-    rig = core_factory(robot_id="r0", fake_config=FAST)
+    # enabling takes 0.5 s here, so the button is pressed while the enable is under way
+    rig = core_factory(robot_id="r0", fake_config=FakeRobotConfig(time_scale=2.0))
     wait_for_state(rig, RobotState.DISABLED)
     assert enable(rig).accepted
     rig.fake.press_estop()
@@ -108,6 +111,7 @@ def test_estop_while_enabling_fails_the_enable_and_the_same_recovery_works(
     recover(rig)
 
 
+@pytest.mark.slow
 def test_estop_during_a_stop_sequence_ends_it_and_recovery_clears_the_latch(
     core_factory: CoreFactory,
 ) -> None:

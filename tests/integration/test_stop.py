@@ -200,6 +200,7 @@ def test_a_drifting_arm_gets_reset_robot_1_5_s_after_the_latch_and_then_rests(
     assert phase(rig) is StopPhase.AT_REST
 
 
+@pytest.mark.slow
 def test_with_reset_ignored_disable_robot_follows_1_0_s_later(rigs: list[CoreRig]) -> None:
     rig = rigs[0]
     to_enabled(rig)
@@ -218,6 +219,7 @@ def test_with_reset_ignored_disable_robot_follows_1_0_s_later(rigs: list[CoreRig
     assert count(rig, "disablerobot") == 1
 
 
+@pytest.mark.slow
 def test_with_both_ignored_estop_required_comes_1_5_s_after_the_disable(
     rigs: list[CoreRig],
 ) -> None:
@@ -259,6 +261,7 @@ def test_the_stop_disable_is_a_session_reset_and_fails_a_pending_operation_with_
     assert snap(rig).control.stop.latched is True
 
 
+@pytest.mark.slow
 def test_ruling_an_unarmed_sequence_arms_itself_when_the_arm_is_seen_moving(
     core_factory: CoreFactory,
 ) -> None:

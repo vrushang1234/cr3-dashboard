@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
+import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
@@ -27,6 +28,7 @@ def drain(client: WsClient, seconds: float) -> list[int]:
     suppress_health_check=[HealthCheck.function_scoped_fixture],
 )
 @given(st.lists(step, min_size=1, max_size=8))
+@pytest.mark.slow
 def test_a_client_sees_every_event_once_in_order_or_is_told_to_reset(
     server_factory: ServerFactory, steps: list[tuple[str, Any]]
 ) -> None:

@@ -111,7 +111,12 @@ def build_server(
     config = make_config(config_dir, config_document(robots=entries, **(document_extra or {})))
     data_dir = tmp_path / "data"
     data_dir.mkdir(exist_ok=True)
-    port = free_port()
+    # The listening socket is bound first and kept, so no other process can take the port
+    # between choosing it and serving on it (tests run in parallel on one machine).
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(64)
+    port = int(listener.getsockname()[1])
     options = RuntimeOptions(
         config=config,
         config_path=config_dir / "config.yaml",
@@ -126,9 +131,7 @@ def build_server(
     app = create_app(runtime)
     rig = ServerRig(runtime, app, port, fakes, data_dir, robot_ids=ids)
     if serve:
-        sock = socket.socket()
-        sock.bind(("127.0.0.1", port))
-        sock.listen(64)
+        sock = listener
         server = uvicorn.Server(
             uvicorn.Config(app, log_level="warning", lifespan="off", ws_ping_interval=None)
         )
@@ -139,6 +142,8 @@ def build_server(
         wait_until(lambda: server.started, 10.0, "uvicorn started")
         rig.uvicorn_server = server
         rig.thread = thread
+    else:
+        listener.close()
     for robot_id in ids if wait_links else []:
         wait_until(
             lambda rid=robot_id: runtime.registry.snapshot(rid).dashboard.state.value == "up",

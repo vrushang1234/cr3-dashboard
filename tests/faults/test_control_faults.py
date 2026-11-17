@@ -60,6 +60,7 @@ def enabled(core_factory: CoreFactory) -> CoreRig:
 # -- enable --------------------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_enable_ignored_fails_at_the_10_s_timeout_and_the_state_is_derived(
     disabled: CoreRig,
 ) -> None:
@@ -151,6 +152,7 @@ def test_a_reported_payload_gives_no_mismatch_notice(disabled: CoreRig) -> None:
 # -- disable -------------------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_disable_ignored_fails_at_5_s_with_the_arm_still_enabled(enabled: CoreRig) -> None:
     epoch = snap(enabled).control.session_epoch
     enabled.fake.faults.disable_ignored = True

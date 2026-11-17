@@ -91,7 +91,7 @@ def test_a_paused_queue_is_not_disabled_until_its_state_allows(core_factory: Cor
     wait_for_state(rig, RobotState.ENABLED_UNCLAIMED)
     rig.fake.set_queue(running=True, paused=True)
     wait_for_state(rig, RobotState.PAUSED)
-    wait_idle_over(rig)
+    wait_idle_over()
     assert disables(rig) == 0
     rig.fake.set_queue(running=True, paused=False)
     wait_until(lambda: disables(rig) == 1, 3.0, "disable as soon as the state allows")
@@ -100,7 +100,7 @@ def test_a_paused_queue_is_not_disabled_until_its_state_allows(core_factory: Cor
 def test_a_disabled_arm_is_left_alone(core_factory: CoreFactory) -> None:
     rig = core_factory(robot_id="r0", fake_config=FAST, idle_disable_s=IDLE_S)
     wait_for_state(rig, RobotState.DISABLED)
-    wait_idle_over(rig)
+    wait_idle_over()
     assert disables(rig) == 0
     assert idle_notices(rig) == []
 
@@ -115,7 +115,7 @@ def test_a_robot_without_the_power_capability_is_never_sent_anything(
         granted=frozenset({Capability.MONITOR, Capability.RECORD}),
         simulated=False,
     )
-    wait_idle_over(rig)
+    wait_idle_over()
     assert {r.name for r in rig.fake.received()} <= {"robotmode", "geterrorid"}
     assert snap(rig).control.session_enabled is False
 
