@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import threading
+import time
 from collections.abc import Mapping, Sequence
 from typing import Literal
 
@@ -59,6 +60,13 @@ class RobotState:
         self.user_index = 0
         self.tool_index = 0
         self.tick = 0
+        # Phase 2 (fake-robot.md 8): timed transitions, applied by `settle`.
+        self.powering_on = False
+        self.estop = False
+        self.enabled_since_clear_error = False
+        self._power_on_done_at: float | None = None
+        self._enable_done_at: float | None = None
+        self._disable_done_at: float | None = None
 
     # -- validation -------------------------------------------------------------------------
 
@@ -85,6 +93,7 @@ class RobotState:
         if enabled and not powered:
             raise ValueError("a robot cannot be enabled while powered off")
         with self.lock:
+            self._cancel_pending()
             self.powered = powered
             self.enabled = enabled
 
@@ -164,6 +173,81 @@ class RobotState:
         with self.lock:
             self.speed_ratio = value
 
+    # -- power, enable, alarms and the E-stop (fake-robot.md section 8) ------------------------
+
+    def _cancel_pending(self) -> None:
+        self.powering_on = False
+        self._power_on_done_at = None
+        self._enable_done_at = None
+        self._disable_done_at = None
+
+    def settle(self) -> None:
+        """Apply every transition whose time has come (perf_counter deadlines)."""
+        with self.lock:
+            now = time.perf_counter()
+            if self._power_on_done_at is not None and now >= self._power_on_done_at:
+                self.powering_on = False
+                self._power_on_done_at = None
+                self.powered = True
+                self.enabled = False
+            if self._enable_done_at is not None and now >= self._enable_done_at:
+                self._enable_done_at = None
+                if self.powered and not self.estop:
+                    self.enabled = True
+            if self._disable_done_at is not None and now >= self._disable_done_at:
+                self._disable_done_at = None
+                self.enabled = False
+
+    def begin_power_on(self, duration_s: float) -> bool:
+        """Start powering on; False (and nothing changes) if powered, powering on or E-stopped."""
+        with self.lock:
+            if self.powered or self.powering_on or self.estop:
+                return False
+            self.powering_on = True
+            self._power_on_done_at = time.perf_counter() + duration_s
+            return True
+
+    def begin_enable(self, duration_s: float) -> None:
+        with self.lock:
+            self._disable_done_at = None
+            self._enable_done_at = time.perf_counter() + duration_s
+            self.enabled_since_clear_error = True
+
+    def begin_disable(self, duration_s: float) -> None:
+        with self.lock:
+            self._enable_done_at = None
+            self._disable_done_at = time.perf_counter() + duration_s
+            self.speeds_deg_s = (0.0,) * 6
+
+    def clear_errors(self, persistent: frozenset[int]) -> None:
+        """ClearError: remove every alarm not persistent and not held by the E-stop."""
+        with self.lock:
+            keep = persistent | ({116} if self.estop else frozenset())
+            self.controller_alarms = tuple(a for a in self.controller_alarms if a in keep)
+            self.servo_alarms = tuple(  # type: ignore[assignment]
+                tuple(a for a in ids if a in keep) for ids in self.servo_alarms
+            )
+            self.enabled_since_clear_error = False
+
+    def press_estop(self) -> None:
+        with self.lock:
+            self._cancel_pending()
+            self.estop = True
+            self.powered = False
+            self.enabled = False
+            self.dragging = False
+            self.speeds_deg_s = (0.0,) * 6
+            self.add_controller_alarm(116)
+
+    def release_estop(self) -> None:
+        with self.lock:
+            self.estop = False
+
+    def set_queue(self, *, running: bool, paused: bool) -> None:
+        with self.lock:
+            self.queue_running = running
+            self.paused = paused
+
     # -- derived values ------------------------------------------------------------------------
 
     def is_moving(self) -> bool:
@@ -172,6 +256,7 @@ class RobotState:
 
     def mode(self) -> int:
         with self.lock:
+            self.settle()
             return derive_mode(self)
 
     def advance(self, period_s: float) -> None:
@@ -198,6 +283,8 @@ def derive_mode(state: RobotState) -> int:
     """The robot mode, first matching rule of fake-robot.md section 3 (caller holds the lock)."""
     if state.controller_alarms or any(state.servo_alarms):
         return 9
+    if state.powering_on:
+        return 1
     if not state.powered:
         return 3
     if state.dragging:
