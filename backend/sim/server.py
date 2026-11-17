@@ -35,6 +35,7 @@ _DEMO_PERIODS_S = (11.0, 13.0, 17.0, 19.0, 23.0, 29.0)
 _DEMO_AMPLITUDE_DEG = 5.0
 _PORTS: tuple[PortName, ...] = ("dashboard", "motion", "feedback")
 _POLL_S = 0.1
+_SLEEP_SLICE_S = 0.02
 _NOT_TCP_MODE_BODY = "not tcp mode or system is starting"
 
 
@@ -165,6 +166,12 @@ class RobotServer:
                 break
             for thread in alive:
                 thread.join(max(0.0, deadline - time.perf_counter()))
+        # Whatever happened above, no socket may be left for the garbage collector to close.
+        self._close_listeners()
+        with self._lock:
+            leftovers = [c for listener in self._listeners.values() for c in listener.conns]
+        for conn in leftovers:
+            self._close_conn(conn)
         self._started = False
 
     def set_listening(self, port: PortName, listening: bool) -> None:
@@ -219,7 +226,21 @@ class RobotServer:
     # -- plumbing ----------------------------------------------------------------------------
 
     def _sleep(self, seconds: float) -> None:
-        self._stop.wait(seconds)
+        """Sleep `seconds` (ends early if the robot stops). Absolute deadline, `time.sleep` slices."""
+        self._sleep_until(time.perf_counter() + seconds)
+
+    def _sleep_until(self, deadline: float) -> bool:
+        """Sleep to the `perf_counter` deadline; True if the robot was stopped first.
+
+        `Event.wait` rounds to about 15 ms on Windows, so it is not used for pacing.
+        """
+        while True:
+            remaining = deadline - time.perf_counter()
+            if remaining <= 0.0:
+                return self._stop.is_set()
+            if self._stop.is_set():
+                return True
+            time.sleep(min(remaining, _SLEEP_SLICE_S))
 
     def _spawn(self, target: Callable[..., None], name: str, *args: object) -> None:
         thread = threading.Thread(target=target, args=args, name=name, daemon=True)
@@ -368,8 +389,7 @@ class RobotServer:
         delays = faults.reply_delay_by_command
         delay = faults.reply_delay_s + delays.get(name, 0.0) + delays.get("*", 0.0)
         if delay > 0.0:
-            self._stop.wait(delay)
-            if self._stop.is_set():
+            if self._sleep_until(time.perf_counter() + delay):
                 return False
         raw = faults.raw_reply_by_command
         if name in raw or "*" in raw:
@@ -423,8 +443,7 @@ class RobotServer:
         while not self._stop.is_set():
             next_tick = t0 + k * period_s
             next_due = pending[0][0] if pending else next_tick
-            wait_s = min(next_tick, next_due) - time.perf_counter()
-            if wait_s > 0.0 and self._stop.wait(wait_s):
+            if self._sleep_until(min(next_tick, next_due)):
                 break
             now = time.perf_counter()
             if now >= next_tick:

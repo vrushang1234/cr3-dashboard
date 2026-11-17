@@ -46,7 +46,7 @@ def statuses(**kwargs: object) -> dict[Capability, CapabilityStatus]:
 def test_the_enum_and_phase_table() -> None:
     assert [c.value for c in Capability] == [name for name, _ in TABLE]
     assert {c.value: phase for c, phase in CAPABILITY_PHASE.items()} == dict(TABLE)
-    assert ALL_CAPABILITIES == frozenset(Capability)
+    assert frozenset(Capability) == ALL_CAPABILITIES
 
 
 def test_all_nine_come_back_in_table_order() -> None:
@@ -74,16 +74,15 @@ def test_not_implemented_comes_first() -> None:
     assert result[Capability.MONITOR].implemented is True
     assert result[Capability.MONITOR].reason == "phase_locked"
     assert result[Capability.POWER].reason == "not_implemented"
-    assert (
-        result[Capability.POWER].available is False
-        and result[Capability.POWER].implemented is False
-    )
+    assert result[Capability.POWER].available is False
+    assert result[Capability.POWER].implemented is False
 
 
 def test_phase_locked_when_not_granted() -> None:
     result = statuses(granted=frozenset({Capability.MONITOR, Capability.RECORD}), passed=0)
     for cap in (Capability.MONITOR, Capability.RECORD):
-        assert result[cap].unlocked and result[cap].available
+        assert result[cap].unlocked
+        assert result[cap].available
     for cap in ORDER[2:]:
         status = result[cap]
         assert (status.unlocked, status.available, status.reason) == (False, False, "phase_locked")
@@ -99,7 +98,8 @@ def test_gripper_needs_an_end_effector_after_the_other_reasons() -> None:
     result = statuses(has_end_effector=False)
     assert result[Capability.GRIPPER].reason == "no_end_effector"
     assert result[Capability.GRIPPER].available is False
-    assert result[Capability.GRIPPER].implemented and result[Capability.GRIPPER].unlocked
+    assert result[Capability.GRIPPER].implemented
+    assert result[Capability.GRIPPER].unlocked
     assert result[Capability.DRAG].available
     locked = statuses(has_end_effector=False, granted=frozenset())
     assert locked[Capability.GRIPPER].reason == "phase_locked"

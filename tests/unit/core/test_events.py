@@ -22,7 +22,8 @@ def test_sequence_starts_at_one_and_has_no_gaps() -> None:
     assert bus.last_seq == 0
     seqs = [bus.publish(kind="notice", message=f"m{i}") for i in range(10)]
     assert seqs == list(range(1, 11))
-    assert bus.last_seq == 10 and bus.first_seq == 1
+    assert bus.last_seq == 10
+    assert bus.first_seq == 1
 
 
 def test_event_fields() -> None:
@@ -35,7 +36,8 @@ def test_event_fields() -> None:
         data={"port": "dashboard", "n": [1, 2]},
     )
     events, overflow = bus.since(0)
-    assert overflow is False and len(events) == 1
+    assert overflow is False
+    assert len(events) == 1
     event = events[0]
     assert isinstance(event, Event)
     assert (event.seq, event.robot_id, event.level, event.kind, event.message) == (
@@ -46,7 +48,8 @@ def test_event_fields() -> None:
         "up",
     )
     assert event.data["port"] == "dashboard"
-    assert event.utc.tzinfo is not None and event.utc.utcoffset() == timedelta(0)
+    assert event.utc.tzinfo is not None
+    assert event.utc.utcoffset() == timedelta(0)
     assert isinstance(event.t_ns, int)
 
 
@@ -54,7 +57,8 @@ def test_defaults() -> None:
     bus = EventBus()
     bus.publish(kind="notice", message="x")
     event = bus.since(0)[0][0]
-    assert event.robot_id is None and event.level == "info"
+    assert event.robot_id is None
+    assert event.level == "info"
     assert dict(event.data) == {}
 
 
@@ -113,9 +117,11 @@ def test_since_overflow_when_the_start_has_left_the_ring() -> None:
     assert overflow is True
     assert [e.seq for e in events] == list(range(16, 26))
     events, overflow = bus.since(14)  # event 15 is gone
-    assert overflow is True and events[0].seq == 16
+    assert overflow is True
+    assert events[0].seq == 16
     events, overflow = bus.since(15)  # the next one wanted, 16, is the oldest still there
-    assert overflow is False and [e.seq for e in events] == list(range(16, 26))
+    assert overflow is False
+    assert [e.seq for e in events] == list(range(16, 26))
     assert bus.since(25) == ((), False)
 
 
@@ -124,7 +130,8 @@ def test_the_ring_holds_exactly_its_capacity() -> None:
     for i in range(100):
         bus.publish(kind="notice", message=str(i))
     events, overflow = bus.since(0, limit=1000)
-    assert overflow is True and len(events) == 7
+    assert overflow is True
+    assert len(events) == 7
     assert [e.seq for e in events] == list(range(94, 101))
 
 
@@ -150,7 +157,8 @@ def test_sequence_has_no_gaps_under_four_publishing_threads() -> None:
     for seqs in returned:
         assert seqs == sorted(seqs)  # each thread's own calls are ordered
     events, overflow = bus.since(0, limit=10_000)
-    assert overflow is False and len(events) == 4 * per_thread
+    assert overflow is False
+    assert len(events) == 4 * per_thread
     assert [e.seq for e in events] == list(range(1, 4 * per_thread + 1))
     # the ring order is the sequence order, and each thread's messages are in publication order
     for index in range(4):

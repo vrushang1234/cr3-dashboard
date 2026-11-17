@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import time
 
 import pytest
@@ -113,7 +114,7 @@ def test_missed_deadlines_are_skipped_never_sent_in_a_burst() -> None:
     assert ticks[0].index == late.index + 4
     assert ticks[0].skipped == 3
     assert [t.skipped for t in ticks[1:]] == [0, 0, 0, 0]
-    assert [b.woke_ns - a.woke_ns for a, b in zip(ticks, ticks[1:], strict=False)] == [P] * 4
+    assert [b.woke_ns - a.woke_ns for a, b in itertools.pairwise(ticks)] == [P] * 4
     assert first.skipped == 0
 
 
@@ -141,7 +142,7 @@ def test_no_two_ticks_are_closer_than_half_a_period_under_random_delays() -> Non
         if rng.random() < 0.3:
             fake.extra_ns = [round(rng.uniform(0, 4) * P)]
         ticks.append(ticker.wait_next())
-    for a, b in zip(ticks, ticks[1:], strict=False):
+    for a, b in itertools.pairwise(ticks):
         assert b.index > a.index
         assert b.woke_ns - a.woke_ns >= P // 2
         assert b.skipped == b.index - a.index - 1

@@ -238,7 +238,8 @@ def test_a_corrupt_file_is_renamed_and_the_newest_valid_backup_is_loaded(
     write_versioned(path, doc(1, value=2), kind="things", data_dir=data_dir, backup=True)
     path.write_bytes(content)
     result, used = read(path, data_dir)
-    assert result is not None and result["format_version"] == 1
+    assert result is not None
+    assert result["format_version"] == 1
     assert used is not None
     assert (data_dir / "backups" / "things" / used).exists()
     assert not path.exists() or path.read_bytes() != content  # the bad file is out of the way
@@ -305,7 +306,8 @@ def test_write_versioned_round_trips(tmp_path: Path) -> None:
     second = write_versioned(
         path, doc(1, items=[]), kind="things", data_dir=tmp_path / "d", backup=True
     )
-    assert second is not None and second.parent == tmp_path / "d" / "backups" / "things"
+    assert second is not None
+    assert second.parent == tmp_path / "d" / "backups" / "things"
     assert (
         json.loads(second.read_text(encoding="utf-8")) == document
     )  # the backup holds the old one

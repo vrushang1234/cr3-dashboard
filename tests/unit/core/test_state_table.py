@@ -726,7 +726,8 @@ def test_only_not_needed_has_an_empty_message_and_every_message_is_plain_ascii()
         message.encode("ascii")
         assert "safe" not in message.lower()
         assert (message == "") == (reason == "not_needed")
-        assert "{" not in message and "}" not in message
+        assert "{" not in message
+        assert "}" not in message
 
 
 STATE_FIXED = {

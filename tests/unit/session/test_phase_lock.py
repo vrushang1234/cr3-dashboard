@@ -96,7 +96,9 @@ def test_a_simulated_robot_has_everything(passed: int | None) -> None:
 
 def test_no_file_means_readable_and_none(tmp_path: Path) -> None:
     lock = load_phase_lock(tmp_path)
-    assert lock.readable is True and lock.problem is None and lock.records == ()
+    assert lock.readable is True
+    assert lock.problem is None
+    assert lock.records == ()
     assert passed_level(lock, make_robot(tmp_path / "cfg")) is None
     assert not phase_lock_path(tmp_path).exists()
     assert not (tmp_path / "backups").exists()
@@ -105,7 +107,8 @@ def test_no_file_means_readable_and_none(tmp_path: Path) -> None:
 def test_a_valid_file_is_read(tmp_path: Path) -> None:
     write_raw(tmp_path, json.dumps(good_document()))
     lock = load_phase_lock(tmp_path)
-    assert lock.readable and lock.problem is None
+    assert lock.readable
+    assert lock.problem is None
     assert len(lock.records) == 1
     record = lock.records[0]
     assert (record.robot_id, record.host, record.passed) == ("cr3", "192.168.5.11", 1)
@@ -115,7 +118,8 @@ def test_a_valid_file_is_read(tmp_path: Path) -> None:
 def test_a_null_passed_is_none(tmp_path: Path) -> None:
     write_raw(tmp_path, json.dumps(good_document(passed=None, history=[])))
     lock = load_phase_lock(tmp_path)
-    assert lock.readable and lock.records[0].passed is None
+    assert lock.readable
+    assert lock.records[0].passed is None
     assert passed_level(lock, make_robot(tmp_path / "cfg")) is None
 
 
@@ -183,7 +187,8 @@ def test_an_unreadable_invalid_or_newer_file_fails_closed_and_is_never_touched(
     before = snapshot_of(tmp_path)
     lock = load_phase_lock(tmp_path)
     assert lock.readable is False, label
-    assert isinstance(lock.problem, str) and lock.problem
+    assert isinstance(lock.problem, str)
+    assert lock.problem
     assert lock.records == ()
     for robot in robots:
         assert passed_level(lock, robot) is None
@@ -194,7 +199,8 @@ def test_an_unreadable_invalid_or_newer_file_fails_closed_and_is_never_touched(
 def test_load_phase_lock_never_raises_for_a_directory_in_the_way(tmp_path: Path) -> None:
     phase_lock_path(tmp_path).mkdir(parents=True)
     lock = load_phase_lock(tmp_path)
-    assert lock.readable is False and lock.records == ()
+    assert lock.readable is False
+    assert lock.records == ()
 
 
 def test_phase_lock_record_types() -> None:
@@ -218,7 +224,8 @@ def test_write_phase_lock_round_trips_and_keeps_a_backup(tmp_path: Path) -> None
     second = PhaseRecord("cr3", "192.168.5.11", 1, tuple(HISTORY))
     write_phase_lock(tmp_path, [second])
     lock = load_phase_lock(tmp_path)
-    assert lock.readable and lock.records[0].passed == 1
+    assert lock.readable
+    assert lock.records[0].passed == 1
     assert [dict(h) for h in lock.records[0].history] == HISTORY
     backups = list((tmp_path / "backups" / "phase-lock").iterdir())
     assert len(backups) == 1

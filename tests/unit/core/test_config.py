@@ -530,7 +530,8 @@ def test_config_to_json_is_plain_json_with_the_names_of_2_1(tmp_path: Path) -> N
         "feedback_port": 30004,
     }
     assert robot["payload"] == {"mass_kg": 1.3, "center_mm": [0.0, 0.0, 60.0]}
-    assert robot["joint_limits_deg"] is None and robot["end_effector"] is None
+    assert robot["joint_limits_deg"] is None
+    assert robot["end_effector"] is None
 
 
 def test_with_addresses_replaces_only_the_named_robots(tmp_path: Path) -> None:
@@ -549,7 +550,8 @@ def test_with_addresses_replaces_only_the_named_robots(tmp_path: Path) -> None:
     assert new.robots[0].address.feedback_port == 41003
     assert new.robots[1].address == config.robots[1].address
     assert config.robots[0].address.host == "192.168.5.11"  # the original is unchanged
-    assert new.robots[0].id == "cr3" and new.server == config.server
+    assert new.robots[0].id == "cr3"
+    assert new.server == config.server
 
 
 def test_config_is_frozen(tmp_path: Path) -> None:

@@ -73,10 +73,12 @@ def test_dashboard_port_closed(fake_robot: FakeRobot, tmp_path: Path) -> None:
     )
     assert set(run.codes("C02")) <= set(accepted)
     expect(run, "C02", "FAIL")
-    assert run.finding("C02", "dashboard.refused")["message"] == (
-        f"The robot at {fake_robot.host} refused a connection on port {fake_robot.dashboard_port}. "
-        "Check that the robot is powered on and has finished starting."
-    )
+    if "dashboard.refused" in run.codes("C02"):
+        assert run.finding("C02", "dashboard.refused")["message"] == (
+            f"The robot at {fake_robot.host} refused a connection on port "
+            f"{fake_robot.dashboard_port}. Check that the robot is powered on and has finished "
+            "starting."
+        )
     for check_id in DEPENDENT_ON_DASHBOARD:
         expect(run, check_id, "SKIP", "skipped.dependency")
     # the feedback checks still run

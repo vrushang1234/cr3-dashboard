@@ -110,7 +110,9 @@ def test_channels_and_labels() -> None:
 
 def test_connect_counts_per_channel() -> None:
     registry = ClientRegistry()
-    assert registry.count() == 0 and registry.client_count() == 0 and not registry.attended
+    assert registry.count() == 0
+    assert registry.client_count() == 0
+    assert not registry.attended
     assert registry.connect("aaaa-1", "telemetry", "ws1") is None
     assert registry.connect("aaaa-1", "control", "ws2") is None
     assert registry.connect("bbbb-2", "telemetry", "ws3") is None
@@ -118,7 +120,8 @@ def test_connect_counts_per_channel() -> None:
     assert registry.count("control") == 1
     assert registry.count() == 3
     assert registry.client_count() == 2
-    assert registry.has_client("aaaa-1") and not registry.has_client("cccc-3")
+    assert registry.has_client("aaaa-1")
+    assert not registry.has_client("cccc-3")
     assert registry.attended
     assert sorted(registry.labels()) == ["tab-aaaa", "tab-bbbb"]
 
@@ -146,7 +149,8 @@ def test_disconnect_of_a_replaced_connection_does_not_remove_its_successor() -> 
     assert registry.disconnect("aaaa-1", "control", "new") is True
     assert registry.count("control") == 0
     assert not registry.attended
-    assert registry.client_count() == 0 and registry.labels() == ()
+    assert registry.client_count() == 0
+    assert registry.labels() == ()
 
 
 def test_disconnect_of_an_unknown_connection_is_false() -> None:
@@ -163,6 +167,8 @@ def test_a_client_stays_while_any_channel_is_open() -> None:
     registry.connect("aaaa-1", "telemetry", "t")
     registry.connect("aaaa-1", "control", "c")
     registry.disconnect("aaaa-1", "telemetry", "t")
-    assert registry.has_client("aaaa-1") and registry.attended and registry.client_count() == 1
+    assert registry.has_client("aaaa-1")
+    assert registry.attended
+    assert registry.client_count() == 1
     registry.disconnect("aaaa-1", "control", "c")
     assert not registry.has_client("aaaa-1")

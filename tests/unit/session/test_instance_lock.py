@@ -135,7 +135,8 @@ def test_acquire_returns_none_on_success_and_server_json_is_written_and_removed(
         "started_utc",
     ):
         assert key in document
-    assert document["pid"] == 4242 and document["port"] == 8000
+    assert document["pid"] == 4242
+    assert document["port"] == 8000
     assert "token" not in json.dumps(document).lower()
     assert (data_dir / "state" / "server.lock").exists()
     locks.release()
@@ -257,5 +258,6 @@ def test_release_twice_and_before_acquire_are_harmless(tmp_path: Path) -> None:
 
 def test_server_info_json_round_trip() -> None:
     document = info().to_json()
-    assert document["pid"] == 4242 and document["sim"] is False
+    assert document["pid"] == 4242
+    assert document["sim"] is False
     assert json.loads(json.dumps(document)) == document

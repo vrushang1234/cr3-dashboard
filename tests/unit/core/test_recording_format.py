@@ -40,7 +40,8 @@ def test_there_are_56_columns_in_the_order_of_10_1() -> None:
     assert units["qd_actual_deg_s_j1"] == "deg/s"
     assert units["i_actual_j2"] == "unspecified"
     assert units["m_actual_j6"] == "unspecified"
-    assert units["tcp_x_mm"] == "mm" and units["tcp_rz_deg"] == "deg"
+    assert units["tcp_x_mm"] == "mm"
+    assert units["tcp_rz_deg"] == "deg"
     assert units["host_time_s"] == "s"
 
 
@@ -83,7 +84,16 @@ def test_every_value_is_formatted_as_specified() -> None:
         + f4(packet["tool_vector_actual"])
         + [f"{v:.2f}" for v in packet["motor_temperatures"]]  # type: ignore[attr-defined]
         + [f"{packet['speed_scaling']:.1f}"]
-        + [str(packet[k]) for k in ("enable_status", "error_status", "drag_status", "running_status", "run_queued_cmd")]
+        + [
+            str(packet[k])
+            for k in (
+                "enable_status",
+                "error_status",
+                "drag_status",
+                "running_status",
+                "run_queued_cmd",
+            )
+        ]
         + [str(packet["brake_status"])]
         + ["00000000000000ff", "8000000000000001"]
     )
@@ -109,10 +119,15 @@ def test_first_row_has_time_zero_and_hex_masks_are_sixteen_lower_case_digits() -
     fields = row_of(view, view.t_rx_ns)
     assert fields[1] == "0.000000"
     for mask in fields[-2:]:
-        assert len(mask) == 16 and mask == mask.lower() and int(mask, 16) >= 0
+        assert len(mask) == 16
+        assert mask == mask.lower()
+        assert int(mask, 16) >= 0
 
 
-@pytest.mark.parametrize(("delta_ns", "expected"), [(0, "0.000000"), (8_000_000, "0.008000"), (10_000_000_000, "10.000000")])
+@pytest.mark.parametrize(
+    ("delta_ns", "expected"),
+    [(0, "0.000000"), (8_000_000, "0.008000"), (10_000_000_000, "10.000000")],
+)
 def test_host_time_is_seconds_since_the_first_row(delta_ns: int, expected: str) -> None:
     view, _ = literal_view()
     assert row_of(view, view.t_rx_ns - delta_ns)[1] == expected
@@ -122,4 +137,5 @@ def test_a_row_is_ascii_with_no_quoting() -> None:
     view, _ = literal_view()
     text = format_row(view, 0)
     text.encode("ascii")
-    assert '"' not in text and text.count("\n") <= 1
+    assert '"' not in text
+    assert text.count("\n") <= 1
