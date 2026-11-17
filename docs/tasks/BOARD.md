@@ -1,0 +1,62 @@
+# Task board
+
+Maintained by the orchestrator. A task is **done** only when its acceptance criteria are met, its
+tests pass when the orchestrator runs them, and the reviewer's findings on it are resolved.
+
+Status values: `todo`, `in progress`, `in review`, `done`, `blocked`.
+
+## Milestones
+
+| Milestone | Delivers | Tag | Status |
+|---|---|---|---|
+| M0 | Foundations: rules, vendor data, packaging, lock files, CI | — | in progress |
+| M1 | Phase 0: robot protocol layer (read-only), fake robot (read-only part), preflight tool | `phase-0` | in progress |
+| M2 | Phase 1 server: core, state machine, API contract for all phases, recording, diagnostics, tools | — | todo |
+| M3 | Phase 1 UI: status, plots, 3D view, recording, log | `phase-1` | todo |
+| M4 | Phase 2: power, enable/disable, errors, Stop, control lock, confirmations | `phase-2` | todo |
+| M5 | Phase 3: motion loop, jog, plan check, Cartesian steps | `phase-3` | todo |
+| M6 | Phase 4: points, hold-to-run go-to, drag mode, gripper | `phase-4` | todo |
+| M7 | Hardening: two-robot CI, soak test, guides, robot-day runbook, full review | — | todo |
+
+## Tasks
+
+| ID | Task | Owner | Depends on | Status |
+|---|---|---|---|---|
+| T0.1 | Record rule changes; git hygiene; vendor data with licences and checksums; shared environment | orchestrator | — | done |
+| T0.2 | Packaging (`pyproject.toml`), hashed lock files, ruff and pytest config, CI on Windows and Linux, vendor-checksum test | implementer | T0.1 | todo |
+| T0.3 | Specifications for M1: conventions, protocol, fake robot, preflight, M1 task specs | architect | — | in progress |
+| T1.1 | Robot protocol layer, read-only (`backend/robot/`) | implementer | T0.3 | todo |
+| T1.2a | Fake-robot kinematics from the CR3 URDF (`backend/sim/kinematics.py`) | tester | T0.1 | todo |
+| T1.2b | Fake robot, read-only part: dashboard, feedback, failure injection (`backend/sim/`) | tester | T0.3, T1.2a | todo |
+| T1.3 | Preflight tool and diagnostics zip (`backend/tools/preflight.py`) | implementer | T1.1 | todo |
+| T1.4 | Tests for M1: unit, property-based, integration against the fake robot, fault injection | tester | T0.3 | todo |
+| T1.5 | Review of M1 | reviewer | T1.1–T1.4 integrated | todo |
+
+Tasks for M2 onward are added when the architect delivers their specifications.
+
+## Acceptance criteria written by the orchestrator
+
+Tasks specified before the architect's documents exist. All other criteria are in `docs/tasks/M*.md`.
+
+### T0.2 Packaging, lock files, CI
+
+- `pyproject.toml` declares the project, `requires-python == 3.14.*`, the runtime and development dependencies, and the ruff and pytest configuration. No package is installed from anywhere but PyPI.
+- `requirements.lock` (runtime) and `requirements-dev.lock` (runtime plus development) pin every package, including transitive ones, with `--hash` entries. `pip install --require-hashes -r requirements-dev.lock` succeeds in a fresh Python 3.14 environment on Linux.
+- The locks contain builds for both Linux and Windows on Python 3.14 (hashes for both platforms' files).
+- `ruff check .` and `ruff format --check .` pass. `python -m pytest` passes and collects at least the vendor-checksum test.
+- `tests/unit/test_third_party_sources.py` recomputes the SHA-256 of every file listed in `third_party/SOURCES.md` and fails on any mismatch, any listed file that is missing, and any unlisted file under `third_party/dobot/`.
+- `.github/workflows/ci.yml` runs on every push and pull request, on `ubuntu-latest` and `windows-latest`, with Python 3.14 and Node 26: install from the hashed lock, `ruff check`, `ruff format --check`, `pytest`. Third-party actions are pinned to full commit ids. The frontend job is present but skipped until `frontend/package.json` exists.
+- Nothing in the change names or refers to the reference folder.
+
+### T1.2a Fake-robot kinematics
+
+- `backend/sim/kinematics.py` provides exactly the interface listed in `docs/tasks/kinematics-interface.md`.
+- `ArmModel.from_urdf` reads `third_party/dobot/ros-6axis/cr3_robot.urdf` with the standard library's XML parser and finds six revolute joints in chain order with their limits; it raises a clear error for a file that is not a six-joint serial chain.
+- Forward kinematics agrees, to 1e-9 mm and 1e-9 deg, with an independent calculation written in the tests (homogeneous transforms composed directly from the URDF's joint origins and axes, written without calling the module's own helpers).
+- For 2,000 random joint vectors inside the limits (fixed seed), `ik(fk(q), seed=q + noise)` with noise up to 2 deg per joint returns a solution whose forward kinematics matches the pose within 1e-6 mm and 1e-6 deg.
+- `ik` returns the solution nearest the seed: starting from a seed equal to the true joints it returns those joints within 1e-6 deg.
+- `ik` raises `NoSolution` for a pose beyond reach (for example 2 m from the base) within its iteration limit, and never returns joints outside the limits.
+- Rotation helpers: matrix ↔ Euler and matrix ↔ quaternion round trips hold to 1e-9 for 10,000 random rotations away from gimbal lock; at gimbal lock (`ry = ±90 deg`) the functions return finite values that reproduce the same matrix; quaternions are unit length with `w >= 0`.
+- Tool and user frames: `fk(q, tool=T, user=U)` equals `U⁻¹ · fk(q) · T` computed independently in the tests.
+- Every public function has type hints and a docstring stating units and frames. `ruff check` passes. No I/O other than reading the URDF. numpy is allowed.
+- Median time over 1,000 calls: `fk` under 0.2 ms, `ik` under 10 ms, on this machine.

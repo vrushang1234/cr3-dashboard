@@ -1,0 +1,19 @@
+# Text files are stored with LF and checked out with LF on every platform,
+# so Linux and Windows run byte-identical sources.
+* text=auto eol=lf
+
+# Windows command scripts must have CRLF line endings to run correctly.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Vendor files are kept byte for byte so their recorded checksums hold everywhere.
+third_party/** -text
+
+# Binary assets.
+*.STL binary
+*.stl binary
+*.png binary
+*.ico binary
+*.pdf binary
+*.zip binary
+*.bin binary
