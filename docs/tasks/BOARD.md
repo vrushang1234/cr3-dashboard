@@ -92,3 +92,13 @@ These override `motion.md`, `gripper.md` and the M4-M6 task files where they dif
 - `reach_mm` 200 and the acceleration and threshold defaults are provisional until the Phase 3 characterisation run on the robot.
 - If the feedback quaternion is not populated on the real robot, orientation-changing straight-line moves stay refused until another verifier is specified.
 - T2.7 as built is accepted. In Phase 1 an accepted `stop` sets the latch; because nothing can clear it before Phase 2, the Phase 1 server clears the latch itself once the arm is at rest. `snapshot()` must stay under 1 ms at the median, not at the maximum. Detection of the bare "not in TCP mode" reply may take up to 5 s mid-session.
+
+## Orchestrator's rulings on M4 packages (2026-11-17)
+
+- T4.1, T4.2, T4.3 and T4.4 as built are accepted, with the rulings below.
+- **Stop sequence arming.** A sequence that was unarmed when the latch was set becomes armed as soon as fresh feedback shows the arm moving, and then escalates on the normal schedule counted from that moment. An arm that is seen moving after Stop is never left without escalation.
+- **Latched external-control reasons** are named `drag_started_during_session` and `moved_during_session`; the derived-state reasons keep `drag_started_elsewhere` and `moved_elsewhere`.
+- `disable_robot` that is the first request on a fresh channel and sees a clean close raises `NotInTcpMode`; the core treats that as "no reply" for a disable and confirms from feedback.
+- Outside `disable`, a `no_reply` to an operation's own command fails the operation with `link_lost`. When the feedback link drops, the session reset fails the pending operation with `link_lost` (T4.6).
+- `OperationKind` the Enum (operations) maps to the snapshot's literal through `.value` (T4.6).
+- Control lock: while a take-over is pending, the current holder may still command (the halt is what stops it); a token used on a different robot is void with `other_action`; the web layer must not call `on_disconnect` for a client whose connection was replaced.
