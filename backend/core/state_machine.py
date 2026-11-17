@@ -563,7 +563,12 @@ _FIXED_MESSAGES: Final[Mapping[RobotState, str]] = MappingProxyType(
 
 # Reasons that only the latched detection of core.md 6.2 produces.
 _LATCHED_ONLY_REASONS: Final[frozenset[str]] = frozenset(
-    {"disabled_elsewhere", "speed_ratio_changed"}
+    {
+        "disabled_elsewhere",
+        "speed_ratio_changed",
+        "drag_started_during_session",
+        "moved_during_session",
+    }
 )
 
 
