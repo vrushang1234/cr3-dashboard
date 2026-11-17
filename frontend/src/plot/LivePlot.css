@@ -1,0 +1,128 @@
+.liveplot {
+  margin: 0;
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.liveplot__bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control-height-sm);
+}
+
+.liveplot__legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.liveplot__legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 var(--space-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-1);
+  background: transparent;
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+}
+
+.liveplot__legend-item:hover {
+  border-color: var(--color-border-strong);
+}
+
+/* A hidden series: key hollowed out and label struck through, not just dimmed. */
+.liveplot__legend-item[aria-pressed='false'] {
+  color: var(--color-text-muted);
+  text-decoration: line-through;
+}
+
+.liveplot__legend-item[aria-pressed='false'] .liveplot__key {
+  opacity: 0.35;
+}
+
+.liveplot__key {
+  display: inline-block;
+  flex: none;
+  width: 14px;
+  height: 3px;
+  border-radius: 2px;
+}
+
+.liveplot__single {
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.liveplot__unit {
+  margin-left: auto;
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+}
+
+.liveplot__canvas-wrap {
+  position: relative;
+  min-width: 0;
+  cursor: crosshair;
+}
+
+.liveplot__canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.liveplot__tip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 2;
+  min-width: 9em;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-1);
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-2);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.liveplot__tip[hidden] {
+  display: none;
+}
+
+.liveplot__tip-time {
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+}
+
+.liveplot__tip-row {
+  display: grid;
+  grid-template-columns: 14px auto auto;
+  align-items: center;
+  justify-content: start;
+  gap: 6px;
+}
+
+.liveplot__tip-row strong {
+  color: var(--color-text);
+  text-align: right;
+}
+
+.liveplot__tip-name {
+  color: var(--color-text-secondary);
+}

@@ -1,0 +1,7 @@
+dist/
+build-gallery/
+node_modules/
+playwright-report/
+test-results/
+.scratch/
+package-lock.json

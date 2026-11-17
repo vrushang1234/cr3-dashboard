@@ -1,0 +1,234 @@
+/*
+ * Design tokens. This file is the single source of every colour, spacing, radius, type and
+ * elevation value in the UI. `tests/unit/design-contrast.test.ts` parses it and checks the
+ * contrast of every text and component pair listed there, in both themes, plus the
+ * colour-vision-deficiency separation of the plot palette.
+ *
+ * The light theme is a cool, paper-like instrument panel. The dark theme is its own design for
+ * a dim bench, not an inversion: surfaces step up in lightness with elevation, text is
+ * slightly warm-free off-white, and accents and status colours are re-stepped for a dark
+ * surface.
+ *
+ * A subtree can be pinned to one theme with data-theme="light" or data-theme="dark" (the
+ * gallery shows both side by side). With no attribute on <html>, the OS preference decides.
+ */
+
+:root {
+  /* Type */
+  --font-sans:
+    system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans', 'Liberation Sans', Arial, sans-serif;
+  --text-xs: 0.75rem; /* 12px: axis ticks, captions */
+  --text-sm: 0.8125rem; /* 13px: dense table rows, labels */
+  --text-md: 0.875rem; /* 14px: body */
+  --text-lg: 1rem; /* 16px: readout values */
+  --text-xl: 1.25rem; /* 20px: panel headline values */
+  --text-2xl: 1.5rem; /* 24px: Stop */
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-bold: 650;
+  --leading-tight: 1.2;
+  --leading-normal: 1.4;
+
+  /* Spacing (4 px grid, with a 2 px half step for dense rows) */
+  --space-0: 2px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+
+  /* Radius */
+  --radius-1: 3px;
+  --radius-2: 6px;
+  --radius-round: 999px;
+
+  /* Sizes */
+  --control-height: 32px;
+  --control-height-sm: 26px;
+  --topbar-height: 64px;
+  --stop-width: 176px;
+  --focus-width: 2px;
+}
+
+/* Light theme ------------------------------------------------------------------------------ */
+:root,
+[data-theme='light'] {
+  color-scheme: light;
+  --color-bg: #e9ecef;
+  --color-surface: #f8f9fa;
+  --color-surface-raised: #ffffff;
+  --color-surface-sunken: #eef0f2;
+  --color-border: #d3d8dd;
+  --color-border-strong: #6c7682;
+  --color-text: #14181d;
+  --color-text-secondary: #3f4852;
+  --color-text-muted: #56606b;
+  --color-accent: #1d5fc2;
+  --color-accent-hover: #174fa3;
+  --color-text-on-accent: #ffffff;
+  --color-focus: #1d5fc2;
+  --color-selected-bg: #dce8fa;
+  --color-backdrop: rgb(20 24 29 / 0.45);
+  --color-grid: #dfe3e7;
+  --color-axis: #8a939d;
+  --color-lamp-on: #1d5fc2;
+  --color-meter-track: #dfe3e7;
+  --color-meter-fill: #1d5fc2;
+  --color-meter-zone: #e9d7b3;
+
+  --status-good: #17692c;
+  --status-good-bg: #e2f2e6;
+  --status-warning: #7d5300;
+  --status-warning-bg: #fbf0d6;
+  --status-serious: #a8410d;
+  --status-serious-bg: #fde7dc;
+  --status-critical: #b3261e;
+  --status-critical-bg: #fbe3e1;
+  --status-info: #1d5fc2;
+  --status-info-bg: #e3edfb;
+  --status-neutral: #3f4852;
+  --status-neutral-bg: #e4e8ec;
+
+  --color-stop-bg: #b3261e;
+  --color-stop-bg-hover: #9a1f18;
+  --color-stop-text: #ffffff;
+  --color-stop-ring: #7a1712;
+
+  /* Plot series: fixed order, validated for colour-vision deficiency (all pairs). */
+  --series-1: #0351a4;
+  --series-2: #be6c41;
+  --series-3: #06a096;
+  --series-4: #985be4;
+  --series-5: #475d01;
+  --series-6: #920e68;
+
+  --viewer-bg: #eef0f2;
+  --viewer-grid: #c9cfd5;
+  --viewer-robot: #c4cad1;
+  --viewer-gripper: #4a535d;
+
+  --shadow-1: 0 1px 2px rgb(20 24 29 / 0.08);
+  --shadow-2: 0 8px 24px rgb(20 24 29 / 0.18), 0 2px 6px rgb(20 24 29 / 0.1);
+}
+
+/* Dark theme ------------------------------------------------------------------------------- */
+/* The same block appears twice: for the OS preference and for an explicit choice. The
+   contrast test asserts the two blocks are identical. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+    --color-bg: #0e1114;
+    --color-surface: #161a1f;
+    --color-surface-raised: #1d2228;
+    --color-surface-sunken: #12161a;
+    --color-border: #2b3138;
+    --color-border-strong: #76808b;
+    --color-text: #e7eaee;
+    --color-text-secondary: #b6bec7;
+    --color-text-muted: #959ea8;
+    --color-accent: #7aaeff;
+    --color-accent-hover: #9cc2ff;
+    --color-text-on-accent: #0b1220;
+    --color-focus: #7aaeff;
+    --color-selected-bg: #1d3254;
+    --color-backdrop: rgb(0 0 0 / 0.6);
+    --color-grid: #262c33;
+    --color-axis: #5d6670;
+    --color-lamp-on: #7aaeff;
+    --color-meter-track: #262c33;
+    --color-meter-fill: #7aaeff;
+    --color-meter-zone: #4a3b1c;
+
+    --status-good: #5fcf7a;
+    --status-good-bg: #14301d;
+    --status-warning: #f0c04a;
+    --status-warning-bg: #33290f;
+    --status-serious: #ff9257;
+    --status-serious-bg: #3a2114;
+    --status-critical: #ff7a72;
+    --status-critical-bg: #3d1a19;
+    --status-info: #7aaeff;
+    --status-info-bg: #18263b;
+    --status-neutral: #b6bec7;
+    --status-neutral-bg: #242a31;
+
+    --color-stop-bg: #c62a22;
+    --color-stop-bg-hover: #d9362d;
+    --color-stop-text: #ffffff;
+    --color-stop-ring: #ff8f87;
+
+    --series-1: #3064b5;
+    --series-2: #cb7c47;
+    --series-3: #1da89d;
+    --series-4: #af68f8;
+    --series-5: #5a6d00;
+    --series-6: #b03576;
+
+    --viewer-bg: #12161a;
+    --viewer-grid: #2f363e;
+    --viewer-robot: #9aa3ad;
+    --viewer-gripper: #3a424b;
+
+    --shadow-1: 0 1px 2px rgb(0 0 0 / 0.5);
+    --shadow-2: 0 10px 30px rgb(0 0 0 / 0.6), 0 2px 6px rgb(0 0 0 / 0.4);
+  }
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+  --color-bg: #0e1114;
+  --color-surface: #161a1f;
+  --color-surface-raised: #1d2228;
+  --color-surface-sunken: #12161a;
+  --color-border: #2b3138;
+  --color-border-strong: #76808b;
+  --color-text: #e7eaee;
+  --color-text-secondary: #b6bec7;
+  --color-text-muted: #959ea8;
+  --color-accent: #7aaeff;
+  --color-accent-hover: #9cc2ff;
+  --color-text-on-accent: #0b1220;
+  --color-focus: #7aaeff;
+  --color-selected-bg: #1d3254;
+  --color-backdrop: rgb(0 0 0 / 0.6);
+  --color-grid: #262c33;
+  --color-axis: #5d6670;
+  --color-lamp-on: #7aaeff;
+  --color-meter-track: #262c33;
+  --color-meter-fill: #7aaeff;
+  --color-meter-zone: #4a3b1c;
+
+  --status-good: #5fcf7a;
+  --status-good-bg: #14301d;
+  --status-warning: #f0c04a;
+  --status-warning-bg: #33290f;
+  --status-serious: #ff9257;
+  --status-serious-bg: #3a2114;
+  --status-critical: #ff7a72;
+  --status-critical-bg: #3d1a19;
+  --status-info: #7aaeff;
+  --status-info-bg: #18263b;
+  --status-neutral: #b6bec7;
+  --status-neutral-bg: #242a31;
+
+  --color-stop-bg: #c62a22;
+  --color-stop-bg-hover: #d9362d;
+  --color-stop-text: #ffffff;
+  --color-stop-ring: #ff8f87;
+
+  --series-1: #3064b5;
+  --series-2: #cb7c47;
+  --series-3: #1da89d;
+  --series-4: #af68f8;
+  --series-5: #5a6d00;
+  --series-6: #b03576;
+
+  --viewer-bg: #12161a;
+  --viewer-grid: #2f363e;
+  --viewer-robot: #9aa3ad;
+  --viewer-gripper: #3a424b;
+
+  --shadow-1: 0 1px 2px rgb(0 0 0 / 0.5);
+  --shadow-2: 0 10px 30px rgb(0 0 0 / 0.6), 0 2px 6px rgb(0 0 0 / 0.4);
+}

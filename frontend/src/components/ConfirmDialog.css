@@ -1,0 +1,62 @@
+.confirm-dialog {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  /* Keep the box clear of the top bar, where the Stop region lives. */
+  padding: calc(var(--topbar-height) + var(--space-4)) var(--space-4) var(--space-4);
+  pointer-events: auto;
+  color: var(--color-text);
+}
+
+.confirm-dialog__backdrop {
+  position: absolute;
+  inset: 0;
+  background: var(--color-backdrop);
+}
+
+.confirm-dialog__box {
+  position: relative;
+  width: min(480px, 100%);
+  max-height: 100%;
+  overflow: auto;
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-2);
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-2);
+}
+
+.confirm-dialog__box--warning {
+  border-top: 4px solid var(--status-warning);
+}
+
+.confirm-dialog__title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-bold);
+}
+
+.confirm-dialog__tone {
+  display: inline-flex;
+  color: var(--status-warning);
+  --icon-inner: var(--color-surface-raised);
+}
+
+.confirm-dialog__body {
+  margin-top: var(--space-2);
+  color: var(--color-text);
+}
+
+.confirm-dialog__body p + p {
+  margin-top: var(--space-2);
+}
+
+.confirm-dialog__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+}

@@ -1,0 +1,291 @@
+.field-label {
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+/* Button */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  height: var(--control-height);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-2);
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.btn--sm {
+  height: var(--control-height-sm);
+  padding: 0 var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--color-selected-bg);
+}
+
+.btn--primary {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-text-on-accent);
+}
+
+.btn--primary:hover:not(:disabled) {
+  background: var(--color-accent-hover);
+  border-color: var(--color-accent-hover);
+}
+
+.btn--ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--color-text-secondary);
+}
+
+.btn--ghost:hover:not(:disabled) {
+  border-color: var(--color-border-strong);
+}
+
+.btn:disabled {
+  cursor: not-allowed;
+  background: var(--color-surface-sunken);
+  border-color: var(--color-border);
+  border-style: dashed;
+  color: var(--color-text-muted);
+}
+
+.btn__icon {
+  display: inline-flex;
+}
+
+/* Toggle */
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control-height);
+  padding: 0 var(--space-1);
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.toggle:disabled {
+  cursor: not-allowed;
+  color: var(--color-text-muted);
+}
+
+.toggle__track {
+  position: relative;
+  width: 34px;
+  height: 18px;
+  border-radius: var(--radius-round);
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface-sunken);
+}
+
+.toggle__track[data-checked='true'] {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+}
+
+.toggle__thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--color-border-strong);
+  transition: transform 80ms linear;
+}
+
+.toggle__track[data-checked='true'] .toggle__thumb {
+  transform: translateX(16px);
+  background: var(--color-text-on-accent);
+}
+
+.toggle__state {
+  min-width: 2.2em;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  text-align: left;
+}
+
+/* Slider */
+.slider {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 160px;
+}
+
+.slider__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+
+.slider__value {
+  font-weight: var(--weight-medium);
+}
+
+.slider__input {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  height: 20px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.slider__input:disabled {
+  cursor: not-allowed;
+}
+
+.slider__input::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: var(--radius-round);
+  border: 1px solid var(--color-border-strong);
+  background: linear-gradient(
+    to right,
+    var(--color-accent) 0 var(--fill),
+    var(--color-surface-sunken) var(--fill) 100%
+  );
+}
+
+.slider__input::-moz-range-track {
+  height: 6px;
+  border-radius: var(--radius-round);
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface-sunken);
+}
+
+.slider__input::-moz-range-progress {
+  height: 6px;
+  border-radius: var(--radius-round);
+  background: var(--color-accent);
+}
+
+.slider__input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 16px;
+  height: 16px;
+  margin-top: -6px;
+  border-radius: 50%;
+  border: 2px solid var(--color-surface-raised);
+  background: var(--color-accent);
+  box-shadow: 0 0 0 1px var(--color-border-strong);
+}
+
+.slider__input::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--color-surface-raised);
+  background: var(--color-accent);
+  box-shadow: 0 0 0 1px var(--color-border-strong);
+}
+
+.slider[data-disabled='true'] .slider__input::-webkit-slider-thumb {
+  background: var(--color-text-muted);
+}
+
+/* Select */
+.select {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.select__input {
+  height: var(--control-height);
+  padding: 0 var(--space-6) 0 var(--space-2);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-2);
+  background-color: var(--color-surface-raised);
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+.select__input:disabled {
+  cursor: not-allowed;
+  color: var(--color-text-muted);
+  border-style: dashed;
+}
+
+/* Segmented control */
+.segmented {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.segmented__options {
+  display: inline-flex;
+  width: max-content;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-2);
+  overflow: hidden;
+  background: var(--color-surface-raised);
+}
+
+.segmented__option {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: calc(var(--control-height) - 2px);
+  padding: 0 var(--space-3);
+  color: var(--color-text-secondary);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  user-select: none;
+}
+
+.segmented--sm .segmented__option {
+  height: calc(var(--control-height-sm) - 2px);
+  padding: 0 var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.segmented__option + .segmented__option {
+  border-left: 1px solid var(--color-border-strong);
+}
+
+.segmented__option input {
+  position: absolute;
+  opacity: 0;
+  inset: 0;
+  margin: 0;
+  cursor: inherit;
+}
+
+/* Selected: filled and bold, so it reads without colour. */
+.segmented__option[data-checked='true'] {
+  background: var(--color-accent);
+  color: var(--color-text-on-accent);
+  font-weight: var(--weight-bold);
+}
+
+.segmented__option:has(input:focus-visible) {
+  outline: var(--focus-width) solid var(--color-focus);
+  outline-offset: -4px;
+}
+
+.segmented__option[data-checked='true']:has(input:focus-visible) {
+  outline-color: var(--color-text-on-accent);
+}
+
+.segmented:disabled .segmented__option {
+  cursor: not-allowed;
+  color: var(--color-text-muted);
+}

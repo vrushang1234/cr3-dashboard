@@ -1,0 +1,8 @@
+# Build output (production build and the gallery build used by the browser tests)
+dist/
+build-gallery/
+node_modules/
+playwright-report/
+test-results/
+# Local scratch work
+.scratch/

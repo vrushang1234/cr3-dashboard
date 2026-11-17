@@ -1,0 +1,111 @@
+.app-shell {
+  --z-dialog: 900;
+  --z-stop: 1000;
+  display: grid;
+  grid-template-rows: var(--topbar-height) minmax(0, 1fr);
+  height: 100vh;
+  height: 100dvh;
+  min-width: 1280px;
+  overflow: hidden;
+  background: var(--color-bg);
+}
+
+.app-shell__topbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-width: 0;
+  /* Reserve the Stop region's width plus a gap, so nothing is laid out beneath it. */
+  padding: 0 calc(var(--stop-width) + var(--space-4)) 0 var(--space-4);
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.app-shell__title {
+  flex: none;
+  font-size: var(--text-lg);
+  font-weight: var(--weight-bold);
+  white-space: nowrap;
+}
+
+.app-shell__status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  overflow: hidden;
+}
+
+.app-shell__controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-left: auto;
+  flex: none;
+}
+
+.app-shell__main {
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-3) var(--space-4) var(--space-5);
+}
+
+.app-shell__banners {
+  display: grid;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+
+.app-shell__grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: var(--space-3);
+  align-items: start;
+}
+
+/* Column spans for panels placed in the grid. */
+.span-3 {
+  grid-column: span 3;
+}
+.span-4 {
+  grid-column: span 4;
+}
+.span-5 {
+  grid-column: span 5;
+}
+.span-6 {
+  grid-column: span 6;
+}
+.span-7 {
+  grid-column: span 7;
+}
+.span-8 {
+  grid-column: span 8;
+}
+.span-12 {
+  grid-column: span 12;
+}
+
+/* Dialog layer: covers the page, below the Stop region. Empty unless a dialog is open. */
+.app-shell__dialog-layer {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-dialog);
+  pointer-events: none;
+}
+
+.app-shell__dialog-layer:empty {
+  display: none;
+}
+
+/* The Stop region: fixed, always on screen, above everything. */
+.app-shell__stop {
+  position: fixed;
+  top: 0;
+  right: 0;
+  z-index: var(--z-stop);
+  width: var(--stop-width);
+  height: var(--topbar-height);
+  padding: 6px var(--space-2) 6px 0;
+  background: var(--color-surface);
+}

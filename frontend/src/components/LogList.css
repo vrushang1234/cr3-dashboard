@@ -1,0 +1,76 @@
+.loglist {
+  position: relative;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-1);
+  background: var(--color-surface-sunken);
+}
+
+.loglist__scroll {
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.loglist__rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.loglist__row {
+  display: grid;
+  grid-template-columns: 7.5em 3.6em minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-2);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.loglist__time {
+  color: var(--color-text-muted);
+}
+
+.loglist__level {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--color-text-secondary);
+  font-weight: var(--weight-bold);
+  font-size: var(--text-xs);
+  --icon-inner: var(--color-surface-sunken);
+}
+
+.loglist__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.loglist__row--warning .loglist__level {
+  color: var(--status-warning);
+}
+
+.loglist__row--error .loglist__level {
+  color: var(--status-critical);
+}
+
+.loglist__row--command .loglist__text {
+  font-weight: var(--weight-medium);
+}
+
+.loglist__jump {
+  position: absolute;
+  right: var(--space-3);
+  bottom: var(--space-2);
+  height: var(--control-height-sm);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--color-accent);
+  border-radius: var(--radius-round);
+  background: var(--color-surface-raised);
+  color: var(--color-accent);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-bold);
+  box-shadow: var(--shadow-2);
+  cursor: pointer;
+}
