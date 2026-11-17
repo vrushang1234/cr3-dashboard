@@ -1,4 +1,4 @@
-"""T2.2 criteria 5 and 6: the feedback tracker of core.md 4.3 with constructed packets and clocks."""
+"""T2.2 criteria 5 and 6: the feedback tracker of core.md 4.3 with constructed packets and clocks."""  # noqa: E501
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ def feed(
     *,
     start_rx_ms: float = 1000.0,
     period_ms: float = 8.0,
-    offset_ms: float = 100.0,
+    offset_ms: float = 100.0,  # noqa: ARG001
     first_ts: int = 5000,
 ) -> list[FeedbackView]:
     """`count` packets, controller clock running at host speed, constant offset."""
@@ -285,7 +285,7 @@ def test_a_backlog_burst_ends_fresh_but_a_stream_delayed_throughout_does_not() -
     tracker = FeedbackTracker()
     tracker.new_connection()
     feed(tracker, 100)
-    # 25 packets generated over 200 ms arrive together: the oldest is 192 ms late, the newest on time
+    # 25 packets generated over 200 ms arrive together: the oldest is 192 ms late, the newest on time  # noqa: E501
     last_ts = 5000 + 99 * 8
     rx_ns = round((1000 + 99 * 8 + 200) * MS)
     burst = [tracker.accept(packet(last_ts + 8 * (i + 1)), rx_ns) for i in range(25)]

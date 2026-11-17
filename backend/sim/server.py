@@ -226,7 +226,7 @@ class RobotServer:
     # -- plumbing ----------------------------------------------------------------------------
 
     def _sleep(self, seconds: float) -> None:
-        """Sleep `seconds` (ends early if the robot stops). Absolute deadline, `time.sleep` slices."""
+        """Sleep `seconds` (ends early if the robot stops), in `time.sleep` slices."""
         self._sleep_until(time.perf_counter() + seconds)
 
     def _sleep_until(self, deadline: float) -> bool:
@@ -388,9 +388,8 @@ class RobotServer:
             return False
         delays = faults.reply_delay_by_command
         delay = faults.reply_delay_s + delays.get(name, 0.0) + delays.get("*", 0.0)
-        if delay > 0.0:
-            if self._sleep_until(time.perf_counter() + delay):
-                return False
+        if delay > 0.0 and self._sleep_until(time.perf_counter() + delay):
+            return False
         raw = faults.raw_reply_by_command
         if name in raw or "*" in raw:
             return self._send(conn, raw[name] if name in raw else raw["*"])

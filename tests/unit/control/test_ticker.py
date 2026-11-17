@@ -133,7 +133,7 @@ def test_every_skip_is_counted_exactly() -> None:
 
 
 def test_no_two_ticks_are_closer_than_half_a_period_under_random_delays() -> None:
-    import random
+    import random  # noqa: PLC0415
 
     rng = random.Random(1234)
     ticker, fake = make()

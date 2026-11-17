@@ -1,4 +1,4 @@
-"""T2.2 criteria 1, 3, 4, 7 against literal copies of core.md 7.2 and 7.3 and the messages of 4.2."""
+"""T2.2 criteria 1, 3, 4, 7 against literal copies of core.md 7.2 and 7.3 and the messages of 4.2."""  # noqa: E501
 
 from __future__ import annotations
 
@@ -698,18 +698,18 @@ def test_verdict_codes_are_none_exactly_when_allowed() -> None:
 # -- messages -------------------------------------------------------------------------------------
 
 LINK_TEXT = {
-    "phase_locked": "Phase 0 has not been passed on this robot, so the dashboard will not connect to it. Run the preflight tool, then mark Phase 0 as passed with the phase command.",
+    "phase_locked": "Phase 0 has not been passed on this robot, so the dashboard will not connect to it. Run the preflight tool, then mark Phase 0 as passed with the phase command.",  # noqa: E501
     "not_needed": "",
     "starting": "Connecting to the robot.",
-    "refused": "The robot at 192.168.5.11 refused a connection on port 29999. Check that the robot is powered on and has finished starting.",
-    "timeout": "No answer from 192.168.5.11 on port 29999. Check the network cable, that this PC has a 192.168.5.x address, and that the robot is powered on.",
-    "unreachable": "Could not connect to 192.168.5.11:29999. Check the network cable and this PC's network settings.",
-    "tcp_mode_closed": "The robot is not in TCP/IP mode, or another program has control. In DobotStudio Pro switch the robot to TCP/IP secondary development mode, then close DobotStudio Pro. The dashboard will connect by itself.",
-    "tcp_mode_reply": "The robot is not in TCP/IP mode, or another program has control. In DobotStudio Pro switch the robot to TCP/IP secondary development mode, then close DobotStudio Pro. The dashboard will connect by itself.",
-    "closed_by_robot": "The robot closed the connection on port 29999. Close DobotStudio Pro and any other program connected to the robot. Reconnecting.",
+    "refused": "The robot at 192.168.5.11 refused a connection on port 29999. Check that the robot is powered on and has finished starting.",  # noqa: E501
+    "timeout": "No answer from 192.168.5.11 on port 29999. Check the network cable, that this PC has a 192.168.5.x address, and that the robot is powered on.",  # noqa: E501
+    "unreachable": "Could not connect to 192.168.5.11:29999. Check the network cable and this PC's network settings.",  # noqa: E501
+    "tcp_mode_closed": "The robot is not in TCP/IP mode, or another program has control. In DobotStudio Pro switch the robot to TCP/IP secondary development mode, then close DobotStudio Pro. The dashboard will connect by itself.",  # noqa: E501
+    "tcp_mode_reply": "The robot is not in TCP/IP mode, or another program has control. In DobotStudio Pro switch the robot to TCP/IP secondary development mode, then close DobotStudio Pro. The dashboard will connect by itself.",  # noqa: E501
+    "closed_by_robot": "The robot closed the connection on port 29999. Close DobotStudio Pro and any other program connected to the robot. Reconnecting.",  # noqa: E501
     "reply_timeout": "The robot stopped answering on port 29999. Reconnecting.",
     "protocol_error": "The robot sent an answer this software does not understand. Reconnecting.",
-    "stream_stalled": "Status packets from the robot stopped. Check the network cable. Reconnecting.",
+    "stream_stalled": "Status packets from the robot stopped. Check the network cable. Reconnecting.",  # noqa: E501
     "stream_invalid": "The robot's status packets are not in the expected format. Reconnecting.",
     "shutdown": "The dashboard is shutting down.",
 }
@@ -734,7 +734,7 @@ STATE_FIXED = {
     S.POWERED_OFF: "The arm is powered off.",
     S.POWERING_ON: "The arm is starting up. This takes about 10 seconds.",
     S.DISABLED: "The arm is disabled; its brakes are on.",
-    S.ENABLED_UNCLAIMED: "The arm is enabled, but not by this dashboard session. Press Enable before moving it.",
+    S.ENABLED_UNCLAIMED: "The arm is enabled, but not by this dashboard session. Press Enable before moving it.",  # noqa: E501
     S.ENABLED_IDLE: "Ready.",
     S.STREAMING: "Moving.",
     S.QUEUE_MOVE: "Running a queued move.",

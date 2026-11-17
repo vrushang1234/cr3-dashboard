@@ -172,7 +172,8 @@ def test_running_server_takes_and_frees_the_lock(tmp_path: Path) -> None:
 
 
 def test_the_robot_lock_is_taken_only_when_asked(
-    tmp_path: Path, _redirect_robot_lock: Path
+    tmp_path: Path,
+    _redirect_robot_lock: Path,  # noqa: PT019
 ) -> None:
     holder = hold_file_lock(_redirect_robot_lock)
     try:
@@ -191,7 +192,8 @@ def test_the_robot_lock_is_taken_only_when_asked(
 
 
 def test_a_failed_robot_lock_does_not_leave_the_checkout_lock_held(
-    tmp_path: Path, _redirect_robot_lock: Path
+    tmp_path: Path,
+    _redirect_robot_lock: Path,  # noqa: PT019
 ) -> None:
     holder = hold_file_lock(_redirect_robot_lock)
     try:
@@ -222,7 +224,9 @@ def test_the_robot_lock_is_shared_between_data_directories(tmp_path: Path) -> No
 
 
 def test_the_environment_variable_redirects_the_robot_lock_and_warns(
-    tmp_path: Path, _redirect_robot_lock: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path,
+    _redirect_robot_lock: Path,
+    caplog: pytest.LogCaptureFixture,  # noqa: PT019
 ) -> None:
     with caplog.at_level(logging.DEBUG):
         locks = InstanceLocks(tmp_path / "d", need_robot_lock=True)

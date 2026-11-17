@@ -1,4 +1,4 @@
-"""T2.7 criterion 9: the dashboard worker's priority queue (core.md 4.4), tested on the queue itself."""
+"""T2.7 criterion 9: the dashboard worker's priority queue (core.md 4.4), tested on the queue itself."""  # noqa: E501
 
 from __future__ import annotations
 

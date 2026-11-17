@@ -1,4 +1,4 @@
-"""T2.3 criteria 1 and 2: browser-origin protection as a table of header combinations (session.md 2)."""
+"""T2.3 criteria 1 and 2: browser-origin protection as a table of header combinations (session.md 2)."""  # noqa: E501
 
 from __future__ import annotations
 

@@ -34,7 +34,7 @@ def test_a_failed_replace_leaves_the_old_content_and_no_partial_file(
     path = tmp_path / "a.bin"
     write_atomic(path, b"old")
 
-    def broken(src: Any, dst: Any) -> None:
+    def broken(src: Any, dst: Any) -> None:  # noqa: ARG001
         raise OSError("disk on fire")
 
     monkeypatch.setattr(os, "replace", broken)
@@ -50,7 +50,7 @@ def test_a_failed_first_write_leaves_no_file_under_the_final_name(
 ) -> None:
     path = tmp_path / "fresh.bin"
 
-    def broken(src: Any, dst: Any) -> None:
+    def broken(src: Any, dst: Any) -> None:  # noqa: ARG001
         raise OSError("no")
 
     monkeypatch.setattr(os, "replace", broken)
@@ -65,7 +65,7 @@ def test_a_failure_before_the_replace_leaves_the_old_content(
     path = tmp_path / "a.bin"
     write_atomic(path, b"old")
 
-    def broken(fd: int) -> None:
+    def broken(fd: int) -> None:  # noqa: ARG001
         raise OSError("fsync failed")
 
     monkeypatch.setattr(os, "fsync", broken)
@@ -100,7 +100,7 @@ def test_permission_error_that_never_clears_is_a_storage_error(
     write_atomic(path, b"old")
     calls: list[int] = []
 
-    def stuck(src: Any, dst: Any) -> None:
+    def stuck(src: Any, dst: Any) -> None:  # noqa: ARG001
         calls.append(1)
         raise PermissionError("held")
 

@@ -435,7 +435,7 @@ def core_threads(robot_id: str) -> list[str]:
 def open_fds() -> int | None:
     if not sys.platform.startswith("linux"):
         return None
-    return len(os.listdir("/proc/self/fd"))
+    return len(os.listdir("/proc/self/fd"))  # noqa: PTH208
 
 
 def test_threads_are_named_and_daemon(core_factory: CoreFactory) -> None:

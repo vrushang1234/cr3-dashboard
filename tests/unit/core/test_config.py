@@ -497,7 +497,7 @@ def test_tool_speed_cap_can_be_lowered_never_raised(tmp_path: Path) -> None:
 def test_load_config_opens_no_socket_and_resolves_no_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def forbidden(*args: object, **kwargs: object) -> None:
+    def forbidden(*args: object, **kwargs: object) -> None:  # noqa: ARG001
         raise AssertionError("load_config touched the network")
 
     monkeypatch.setattr(socket, "getaddrinfo", forbidden)

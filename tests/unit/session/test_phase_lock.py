@@ -1,4 +1,4 @@
-"""T2.3 criterion 5: the phase lock (session.md 8): levels table, fail closed, never writes on read."""
+"""T2.3 criterion 5: the phase lock (session.md 8): levels table, fail closed, never writes on read."""  # noqa: E501
 
 from __future__ import annotations
 
