@@ -1,0 +1,203 @@
+"""Driver interfaces, commands and the driver registry (core.md section 3).
+
+A robot driver is a factory registered under a name; it builds one robot unit per configured
+robot. Nothing above the driver names a Dobot type. An end-effector driver describes the end
+effector (core.md 3.3); in this build it implements nothing else.
+"""
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from types import MappingProxyType
+from typing import Any, Final, Literal, Protocol
+
+from backend.core.capabilities import Capability, CapabilityStatus
+from backend.core.config import Config, EndEffectorConfig, RobotConfig
+from backend.core.diagnostics import RobotDiagnostics
+from backend.core.events import EventBus
+from backend.core.models import RobotModelSpec
+from backend.core.recording import Recorder
+from backend.core.snapshot import PlotSample, RobotSnapshot
+from backend.core.state_machine import CommandKind, RobotState
+
+__all__ = [
+    "Command",
+    "CommandOrigin",
+    "CommandResult",
+    "DhAg145Driver",
+    "EndEffectorDescription",
+    "EndEffectorDriver",
+    "EndEffectorFeature",
+    "RobotDriver",
+    "RobotUnit",
+    "end_effector_driver",
+    "robot_driver",
+]
+
+CommandOrigin = Literal["operator", "idle_timer", "shutdown", "server"]
+EndEffectorFeature = Literal["home", "position", "force", "grasp_status"]
+
+
+@dataclass(frozen=True, slots=True)
+class Command:
+    """A command for one robot, as the web layer or the server hands it to the core."""
+
+    robot_id: str
+    kind: CommandKind
+    params: Mapping[str, Any]
+    origin: CommandOrigin
+    client_id: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class CommandResult:
+    """The outcome of admitting a command (core.md 7.3); not the robot's result."""
+
+    accepted: bool
+    code: str | None  # the refusal code; None when accepted
+    state: RobotState  # the robot's state when the command was decided
+    operation_id: str | None  # the operation it started, if any (M4)
+
+
+@dataclass(frozen=True, slots=True)
+class EndEffectorDescription:
+    """What an end effector offers (core.md 3.3); the fields of the API's descriptor."""
+
+    driver: str
+    kind: Literal["gripper"]
+    name: str
+    features: tuple[EndEffectorFeature, ...]
+    opening_min_permille: int  # 0 = fully closed
+    opening_max_permille: int  # 1000 = fully open
+    force_min_percent: int
+    force_max_percent: int
+
+
+class RobotUnit(Protocol):
+    """One configured robot as the registry and the API see it (core.md 3.2)."""
+
+    robot_id: str
+
+    def start(self) -> None:
+        """Start the unit's threads (none when ``monitor`` is not granted)."""
+        ...
+
+    def stop(self, *, timeout_s: float = 3.0) -> None:
+        """Stop every thread and close every socket of the unit within ``timeout_s``."""
+        ...
+
+    def snapshot(self) -> RobotSnapshot:
+        """The newest published snapshot; a plain reference read that never blocks."""
+        ...
+
+    def submit(self, command: Command) -> CommandResult:
+        """Admit or refuse a command; never blocks on robot I/O."""
+        ...
+
+    def plot_samples(self, after_seq: int, *, limit: int = 500) -> tuple[PlotSample, ...]:
+        """The plot samples with a ``packet_seq`` above ``after_seq``, oldest first."""
+        ...
+
+    def capability_statuses(self) -> tuple[CapabilityStatus, ...]:
+        """All nine capability statuses, in the order of core.md 3.1."""
+        ...
+
+    def recorder(self) -> Recorder:
+        """The unit's telemetry recorder."""
+        ...
+
+    def diagnostics_view(self) -> RobotDiagnostics:
+        """Copies of the diagnostic rings of core.md 12."""
+        ...
+
+
+class EndEffectorDriver(Protocol):
+    """An end-effector driver (core.md 3.3)."""
+
+    name: str
+    kind: Literal["gripper"]
+
+    def implemented(self) -> bool:
+        """True when this build implements the end effector's functions."""
+        ...
+
+    def describe(self, config: EndEffectorConfig) -> EndEffectorDescription:
+        """The features and ranges of the configured end effector."""
+        ...
+
+
+class RobotDriver(Protocol):
+    """A robot driver (core.md 3.2)."""
+
+    name: str
+
+    def models(self) -> Mapping[str, RobotModelSpec]:
+        """The robot models this driver supports, by model name."""
+        ...
+
+    def implemented(self) -> frozenset[Capability]:
+        """The capabilities this driver implements in this build."""
+        ...
+
+    def create(
+        self,
+        robot: RobotConfig,
+        *,
+        config: Config,
+        granted: frozenset[Capability],
+        simulated: bool,
+        events: EventBus,
+        data_dir: Path,
+        end_effector: EndEffectorDriver | None,
+    ) -> RobotUnit:
+        """Build the robot unit of one configured robot. Opens no socket."""
+        ...
+
+
+class DhAg145Driver:
+    """The DH Robotics AG-105-145 gripper (core.md 3.3). In this build: descriptor only."""
+
+    name: str = "dh_ag145"
+    kind: Literal["gripper"] = "gripper"
+
+    def implemented(self) -> bool:
+        """The gripper's functions arrive with Phase 4."""
+        return False
+
+    def describe(self, config: EndEffectorConfig) -> EndEffectorDescription:
+        """Opening 0 (closed) to 1000 (fully open) per mille, force 20 to 100 percent."""
+        return EndEffectorDescription(
+            driver=self.name,
+            kind=self.kind,
+            name=config.name,
+            features=("home", "position", "force", "grasp_status"),
+            opening_min_permille=0,
+            opening_max_permille=1000,
+            force_min_percent=20,
+            force_max_percent=100,
+        )
+
+
+_END_EFFECTOR_DRIVERS: Final[Mapping[str, EndEffectorDriver]] = MappingProxyType(
+    {"dh_ag145": DhAg145Driver()}
+)
+
+
+def robot_driver(name: str) -> RobotDriver:
+    """The robot driver registered under ``name``; ``KeyError`` for an unknown name."""
+    # Imported here: robot_core builds on the records of this module.
+    from backend.core.robot_core import DOBOT_CR_V3_DRIVER  # noqa: PLC0415
+
+    drivers: Mapping[str, RobotDriver] = {DOBOT_CR_V3_DRIVER.name: DOBOT_CR_V3_DRIVER}
+    try:
+        return drivers[name]
+    except KeyError:
+        raise KeyError(f"No robot driver is called {name!r}.") from None
+
+
+def end_effector_driver(name: str) -> EndEffectorDriver:
+    """The end-effector driver registered under ``name``; ``KeyError`` for an unknown name."""
+    try:
+        return _END_EFFECTOR_DRIVERS[name]
+    except KeyError:
+        raise KeyError(f"No end-effector driver is called {name!r}.") from None

@@ -11,9 +11,10 @@ import logging
 import threading
 import time
 from collections import deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import islice
 from types import MappingProxyType
 from typing import Any, Final, Literal
 
@@ -51,15 +52,6 @@ def _freeze(value: Any) -> Any:
         return MappingProxyType({str(key): _freeze(item) for key, item in value.items()})
     if isinstance(value, (list, tuple)):
         return tuple(_freeze(item) for item in value)
-    return value
-
-
-def _thaw(value: Any) -> Any:
-    """A plain ``dict``/``list`` copy of a frozen value, for the log record."""
-    if isinstance(value, Mapping):
-        return {key: _thaw(item) for key, item in value.items()}
-    if isinstance(value, tuple):
-        return [_thaw(item) for item in value]
     return value
 
 
@@ -123,7 +115,7 @@ class EventBus:
             "%s: %s",
             kind,
             text,
-            extra={"robot_id": robot_id, "data": _thaw(frozen), "event_seq": seq},
+            extra={"robot_id": robot_id, "data": frozen, "event_seq": seq},
         )
         return seq
 
@@ -134,24 +126,16 @@ class EventBus:
         cannot continue its history without a gap; the events returned then start at the oldest
         still held.
         """
-        if limit < 1:
-            return (), self._overflowed(after_seq)
         with self._lock:
             ring = self._ring
-            if not ring:
-                return (), after_seq + 1 < self._last_seq + 1 and after_seq < self._last_seq
-            first = ring[0].seq
+            first = self._first_seq_locked()
             overflowed = after_seq + 1 < first
             start = max(after_seq + 1, first)
-            if start > self._last_seq:
+            if limit < 1 or start > self._last_seq:
                 return (), overflowed
             index = start - first
-            selected: Sequence[Event] = [ring[i] for i in range(index, min(len(ring), index + limit))]
-        return tuple(selected), overflowed
-
-    def _overflowed(self, after_seq: int) -> bool:
-        with self._lock:
-            return after_seq + 1 < self._first_seq_locked()
+            selected = tuple(islice(ring, index, index + limit))
+        return selected, overflowed
 
     def _first_seq_locked(self) -> int:
         return self._ring[0].seq if self._ring else self._last_seq + 1
