@@ -388,7 +388,7 @@ def test_refresh_alarms_is_refused_while_the_dashboard_is_down(core_factory: Cor
 def test_without_monitor_the_unit_opens_no_socket_and_reports_phase_locked(
     core_factory: CoreFactory, fake_robot: FakeRobot
 ) -> None:
-    rig = core_factory(fake_robot, granted=frozenset(), simulated=False)
+    rig = core_factory(fake_robot, robot_id="r0", granted=frozenset(), simulated=False)
     time.sleep(0.5)
     snap = rig.core.snapshot()
     assert snap.state is RobotState.DISCONNECTED
