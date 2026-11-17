@@ -5,7 +5,7 @@ robot. Nothing above the driver names a Dobot type. An end-effector driver descr
 effector (core.md 3.3); in this build it implements nothing else.
 """
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -51,12 +51,17 @@ class Command:
 
 @dataclass(frozen=True, slots=True)
 class CommandResult:
-    """The outcome of admitting a command (core.md 7.3); not the robot's result."""
+    """The outcome of admitting a command (core.md 7.3); not the robot's result.
+
+    ``data`` carries plain values some commands return at once (M4 section 7.1): ``stop`` gives
+    ``{"sent_to_robot": bool}``, ``set_speed`` gives ``{"fraction": float}``.
+    """
 
     accepted: bool
     code: str | None  # the refusal code; None when accepted
     state: RobotState  # the robot's state when the command was decided
     operation_id: str | None  # the operation it started, if any (M4)
+    data: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,8 +154,13 @@ class RobotDriver(Protocol):
         events: EventBus,
         data_dir: Path,
         end_effector: EndEffectorDriver | None,
+        attendance: Callable[[], int] | None = None,
     ) -> RobotUnit:
-        """Build the robot unit of one configured robot. Opens no socket."""
+        """Build the robot unit of one configured robot. Opens no socket.
+
+        ``attendance`` returns the ``time.perf_counter_ns()`` of the last attendance touch
+        (session.md 9); without it the unit counts from its own construction.
+        """
         ...
 
 

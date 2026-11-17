@@ -67,6 +67,12 @@ class RobotDiagnostics:
     state_history: tuple[Mapping[str, Any], ...]  # last 500: t_ns, from, to, reason
     feedback_ring: tuple[RawPacketRecord, ...]  # up to 250, oldest first
     timing: Mapping[str, Any]  # the timing statistics of core.md 13.3 since server start
+    # M4 section 7.1: the last 20 changes of enable_status with packet bytes 1008-1039
+    # (t_ns, packet_seq, robot_mode, enable_status, status_bytes_hex), oldest first.
+    status_bytes: tuple[Mapping[str, Any], ...] = ()
+    # M4 section 7.1: the last 200 finished operations (id, kind, origin, client_id, start_ns,
+    # end_ns, outcome, code), oldest first.
+    operations: tuple[Mapping[str, Any], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,6 +237,12 @@ def _robot_members(
         metas = [_read_json(path) for path in sorted(directory.glob("*.meta.json"))]
         return _dumps(metas)
 
+    def status_bytes() -> str:
+        return _jsonl(_relative_ns(row, start_ns) for row in diag().status_bytes)
+
+    def operations() -> str:
+        return _jsonl(_relative_ns(row, start_ns) for row in diag().operations)
+
     emit(prefix + "descriptor.json", descriptor)
     emit(prefix + "snapshot.json", snapshot_json)
     emit(prefix + "exchanges.jsonl", exchanges)
@@ -239,6 +251,8 @@ def _robot_members(
     emit(prefix + "feedback_tail.json", tail_json)
     emit(prefix + "health.json", health)
     emit(prefix + "recordings.json", recordings)
+    emit(prefix + "status_bytes.jsonl", status_bytes)
+    emit(prefix + "operations.jsonl", operations)
 
 
 def _plain_packet(packet: Any) -> dict[str, Any] | None:

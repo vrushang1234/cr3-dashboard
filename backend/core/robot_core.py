@@ -5,22 +5,34 @@ Threads of one unit and what each owns (core.md 4.1):
 ==========================  ===================================================================
 ``cr3-fb-<id>``             the feedback ``PacketStream`` (port 30004); read cycles, tracker
 ``cr3-dash-<id>``           the dashboard ``TextChannel`` (port 29999); the job queue's worker
-``cr3-sup-<id>``            no socket; schedules link attempts and polls, republishes
+``cr3-sup-<id>``            no socket; schedules link attempts and polls, advances the pending
+                            operation and the Stop sequence, detects external control, runs the
+                            idle timer, republishes
+``cr3-stop-<id>``           with ``reserve_stop_connection`` and ``power``: a second dashboard
+                            ``TextChannel`` that carries ``STOP`` jobs only (M4 section 7.1)
 ``cr3-recinfo-<id>``        no socket; refreshes the active recording's figures (file stat)
 ==========================  ===================================================================
 
 The recorder's own writer thread (``cr3-rec-<id>``) belongs to ``Recorder``. A socket is
 connected, used and closed only by its owning thread. Every other thread reaches the unit through
 the state lock (held for microseconds, never across I/O, logging or a blocking call), the job
-queue's lock, or the rings lock. Lock order: state lock, then job-queue lock or rings lock; no
-thread takes the state lock while holding another of them. Control threads (the first three) do
-no file, JSON or logging-handler work; events are handed to the event bus after the state lock is
-released, in publication order.
+queues' locks, the exchange lock or the rings lock. Lock order: state lock, then a job-queue lock,
+the exchange lock or the rings lock; no thread takes the state lock while holding another of them.
+Control threads do no file, JSON or logging-handler work; events are handed to the event bus after
+the state lock is released, in publication order.
+
+The pure decision objects of Phase 2, ``Operation``, ``StopSequencer`` and ``ExternalDetector``,
+each have one owner; here that owner is the state lock: every call to them is made while holding
+it. Robot-changing commands reach a dashboard client only as jobs queued by admission (core.md
+7.3, which applies the phase lock) or by those objects, and the client itself carries the phase
+lock's allow-list (core.md 3.1). The motion port is never opened in this build.
 """
 
 import logging
+import math
 import threading
 import time
+import uuid
 from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
@@ -45,7 +57,9 @@ from backend.core.drivers import (
     EndEffectorDriver,
 )
 from backend.core.events import EventBus, EventLevel
+from backend.core.external import ExternalDetector, ExternalFacts
 from backend.core.models import ROBOT_MODELS, RobotModelSpec
+from backend.core.operations import Operation, OperationFacts, OperationKind
 from backend.core.recording import Recorder, RecordingInfo
 from backend.core.snapshot import (
     AlarmView,
@@ -79,9 +93,10 @@ from backend.core.tracker import (
     is_fresh,
 )
 from backend.robot.alarms import AlarmTable, DescribedAlarm
-from backend.robot.dashboard import ReadOnlyDashboard
+from backend.robot.dashboard import POWER_COMMANDS, ControlDashboard, ReadOnlyDashboard
 from backend.robot.errors import (
     AlarmTableError,
+    CommandNotAllowed,
     CommandRejected,
     ConnectFailed,
     ConnectionClosed,
@@ -92,15 +107,23 @@ from backend.robot.errors import (
     ReplyTimeout,
     TransportError,
 )
-from backend.robot.feedback import decode
+from backend.robot.feedback import FeedbackPacket, decode
 from backend.robot.modes import robot_mode_name, robot_type_name
 from backend.robot.transport import Exchange, PacketStream, TextChannel
 from backend.robot.wire import (
     ErrorIds,
     classify_echo,
+    clear_error_command,
+    command_name,
+    continue_command,
+    disable_robot_command,
+    enable_robot_command,
     get_error_id_command,
     parse_reply,
+    power_on_command,
+    reset_robot_command,
 )
+from backend.safety.stop import StopAction, StopInputs, StopSequencer
 
 __all__ = [
     "COMMAND_BOUND",
@@ -145,6 +168,16 @@ PLOT_RING: Final[int] = 1250
 RAW_RING: Final[int] = 250
 EXCHANGE_RING: Final[int] = 2000
 HISTORY_RING: Final[int] = 500
+OPERATION_RING: Final[int] = 200  # M4 section 7.1
+STATUS_BYTES_RING: Final[int] = 20  # M4 section 7.1
+
+# --- Phase 2 (core.md 2.1, 7.4; motion.md 2) -----------------------------------------------
+SPEED_FRACTION_MIN: Final[float] = 0.05
+SPEED_FRACTION_MAX: Final[float] = 1.0
+SPEED_FRACTION_AT_START: Final[float] = 0.25
+PAYLOAD_MASS_TOL_KG: Final[float] = 0.01  # gripper.md 10
+PAYLOAD_CENTER_TOL_MM: Final[float] = 0.1
+_STATUS_BYTES: Final = slice(1008, 1040)  # PLAN.md section 6, Phase 2
 
 # --- job queue bounds (core.md 4.4) ------------------------------------------------------------
 QUERY_BOUND: Final[int] = 64
@@ -155,9 +188,6 @@ _LAG_BIN_MS: Final[float] = 0.1
 _LAG_BINS: Final[int] = 2000
 
 _TCP_MODE_REASONS: Final[frozenset[str]] = frozenset({"tcp_mode_closed", "tcp_mode_reply"})
-_ALWAYS_ACCEPTED: Final[frozenset[CommandKind]] = frozenset(
-    {CommandKind.STOP, CommandKind.MOTION_HEARTBEAT, CommandKind.MOTION_STOP}
-)
 _WARNING_STATES: Final[frozenset[RobotState]] = frozenset(
     {
         RobotState.DISCONNECTED,
@@ -170,6 +200,54 @@ _WARNING_STATES: Final[frozenset[RobotState]] = frozenset(
 
 ExchangeOrigin = Literal["operator", "server", "poll"]
 Port = Literal["dashboard", "feedback", "motion"]
+DashboardChannel = Literal["main", "stop"]
+ReplyResult = Literal["ok", "rejected", "no_reply"]
+
+# Command kinds that start an operation, and the operation each starts (core.md 7.4).
+_OPERATION_OF: Final[Mapping[CommandKind, OperationKind]] = MappingProxyType(
+    {
+        CommandKind.POWER_ON: OperationKind.POWER_ON,
+        CommandKind.ENABLE: OperationKind.ENABLE,
+        CommandKind.DISABLE: OperationKind.DISABLE,
+        CommandKind.AUTO_DISABLE: OperationKind.DISABLE,
+        CommandKind.CLEAR_ERROR: OperationKind.CLEAR_ERROR,
+        CommandKind.CLEAR_STOP: OperationKind.CLEAR_STOP,
+    }
+)
+_OPERATION_WORDS: Final[Mapping[OperationKind, str]] = MappingProxyType(
+    {
+        OperationKind.POWER_ON: "Power on",
+        OperationKind.ENABLE: "Enable",
+        OperationKind.DISABLE: "Disable",
+        OperationKind.CLEAR_ERROR: "Clear errors",
+        OperationKind.CLEAR_STOP: "Clear Stop",
+        OperationKind.DRAG_START: "Drag start",
+        OperationKind.DRAG_STOP: "Drag stop",
+    }
+)
+_FAILURE_WORDS: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "timeout": "it was not confirmed in time",
+        "rejected": "the robot rejected a command",
+        "link_lost": "the connection to the robot was lost or the session was reset",
+        "alarm": "the robot has an alarm",
+        "busy": "the dashboard's command queue is full",
+    }
+)
+# Latched external-control reasons that differ from the derived ones (BOARD.md rulings on M4).
+_LATCHED_REASON: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "drag_started_elsewhere": "drag_started_during_session",
+        "moved_elsewhere": "moved_during_session",
+    }
+)
+_IDLE_STATES: Final[frozenset[RobotState]] = frozenset(
+    {RobotState.ENABLED_IDLE, RobotState.ENABLED_UNCLAIMED, RobotState.STOP_LATCHED}
+)
+_STOP_ESTOP_TEXT: Final[str] = (
+    "The arm has not stopped. Press the emergency stop button now. The dashboard's Stop did not "
+    "stop it."
+)
 
 
 def _now_ns() -> int:
@@ -192,11 +270,16 @@ class JobClass(IntEnum):
 
 @dataclass(frozen=True, slots=True)
 class Job:
-    """One request for the dashboard worker."""
+    """One request for the dashboard worker.
+
+    A job queued for an operation carries its ``operation_id``; it is dropped unsent once that
+    operation has ended, and its reply is reported to that operation only.
+    """
 
     job_class: JobClass
     command: str  # the request exactly as it will be sent
     origin: ExchangeOrigin
+    operation_id: str | None = None
 
 
 JobPutResult = Literal["queued", "merged", "dropped", "busy"]
@@ -295,6 +378,7 @@ class ExchangeRecord:
     exchange: Exchange
     error_id: int | None  # the parsed ErrorID; None if the reply could not be parsed
     echo: str | None  # EchoClass value; None if the reply could not be parsed
+    channel: DashboardChannel = "main"  # "stop": the reserved Stop connection (M4)
 
     @property
     def failed(self) -> bool:
@@ -304,9 +388,10 @@ class ExchangeRecord:
     def to_json(self) -> dict[str, Any]:
         """The keys of the preflight's ``transcript.jsonl`` plus ``origin`` and ``port``."""
         exchange = self.exchange
+        prefix = self.port if self.channel == "main" else f"{self.port}-stop"
         return {
             "seq": self.seq,
-            "connection": f"{self.port}-{self.connection}",
+            "connection": f"{prefix}-{self.connection}",
             "t_send_ns": exchange.t_send_ns,
             "t_done_ns": exchange.t_done_ns,
             "command": exchange.command,
@@ -332,7 +417,7 @@ class _ControlRecord:
     stop: StopView = _NO_STOP
     external_latched: bool = False
     external_reason: str | None = None
-    speed_fraction: float = 0.25
+    speed_fraction: float = SPEED_FRACTION_AT_START
     operation: OperationView | None = None
     motion: MotionView | None = None
     drag_ours: bool = False
@@ -344,6 +429,40 @@ class _PendingEvent:
     level: EventLevel
     message: str
     data: Mapping[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class _PendingOperation:
+    """The pending operation and who asked for it."""
+
+    operation: Operation
+    origin: Literal["operator", "idle_timer", "shutdown"]
+    exchange_origin: ExchangeOrigin
+    client_id: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class _Admission:
+    """What admission did with an allowed command."""
+
+    accepted: bool
+    code: str | None = None
+    operation_id: str | None = None
+    data: Mapping[str, Any] | None = None
+
+
+def _ascii(text: str) -> str:
+    """``text`` with every character outside printable ASCII replaced by ``?``."""
+    return "".join(char if " " <= char <= "~" else "?" for char in text)
+
+
+def _operation_origin(origin: str) -> Literal["operator", "idle_timer", "shutdown"]:
+    """The ``operation`` event's origin (api.md 7) for a command origin."""
+    if origin == "idle_timer":
+        return "idle_timer"
+    if origin == "shutdown":
+        return "shutdown"
+    return "operator"
 
 
 class _CoreRecorder(Recorder):
@@ -434,8 +553,14 @@ class RobotCore:
         alarm_table: AlarmTable,
         end_effector: EndEffectorDescription | None,
         poll_period_s: float,
+        idle_disable_s: float = 600.0,
+        attendance: Callable[[], int] | None = None,
     ) -> None:
-        """Build the unit; nothing is started and no socket is opened."""
+        """Build the unit; nothing is started and no socket is opened.
+
+        ``attendance`` returns the ``perf_counter_ns`` of the last attendance touch (the
+        registry's clock, session.md 9); without it the unit counts from its construction.
+        """
         self.robot_id: str = robot.id
         self._robot = robot
         self._spec = spec
@@ -448,6 +573,35 @@ class RobotCore:
         self._end_effector = end_effector
         self._poll_period_ns = round(poll_period_s * _NS_PER_S)
         self._monitor = Capability.MONITOR in granted
+        # The phase lock at the socket (core.md 3.1): without ``power`` in the grant the dashboard
+        # client is built with the read-only allow-list and nothing else is ever queued.
+        self._power = Capability.POWER in granted and Capability.POWER in implemented
+        self._reserve_stop = self._power and robot.reserve_stop_connection
+        payload = robot.payload
+        enable_text = enable_robot_command(
+            payload.mass_kg, payload.center_mm[0], payload.center_mm[1], payload.center_mm[2]
+        )
+        # The operations name their commands; each name maps to the exact request text.
+        self._operation_commands: Mapping[str, str] = MappingProxyType(
+            {
+                command_name(text): text
+                for text in (
+                    power_on_command(),
+                    enable_text,
+                    disable_robot_command(),
+                    clear_error_command(),
+                    continue_command(),
+                    get_error_id_command(),
+                )
+            }
+        )
+        self._disable_name = command_name(disable_robot_command())
+        self._error_id_name = command_name(get_error_id_command())
+        created_ns = _now_ns()
+        self._attendance: Callable[[], int] = (
+            attendance if attendance is not None else (lambda: created_ns)
+        )
+        self._idle_disable_ns = round(idle_disable_s * _NS_PER_S)
         self._host = robot.address.host
         self._ports: Mapping[Port, int] = MappingProxyType(
             {
@@ -470,7 +624,21 @@ class RobotCore:
         self._feedback_go = threading.Event()
         self._threads: tuple[threading.Thread, ...] = ()
         self._jobs = JobQueue()
+        self._stop_jobs = JobQueue()  # served by the reserved Stop connection only
+        self._stop_channel_up = False  # written under the state lock
         self._outbox: deque[_PendingEvent] = deque()
+        self._exchange_lock = threading.Lock()
+        self._local = threading.local()  # the exchange captured by each worker thread
+
+        # Phase 2 decision objects; every call to them is made under the state lock.
+        self._stop_sequencer = StopSequencer()
+        self._external = ExternalDetector()
+        self._pending: _PendingOperation | None = None
+        self._live_operation_id: str | None = None  # read by the workers without the lock
+        self._recorded_speed_scaling: float | None = None
+        self._replies: deque[tuple[str, str, ReplyResult]] = deque()  # (operation id, name, result)
+        self._idle_fired_for_ns: int | None = None  # the attendance time the idle timer acted on
+        self._disable_closed_link = False  # the main link ended on a disable's missing reply
 
         # State read by publication (written under the state lock).
         now_ns = _now_ns()
@@ -517,11 +685,12 @@ class RobotCore:
         self._packets_superseded = 0
         self._feedback_connections = 0
         self._dashboard_connections = 0
+        self._stop_connections = 0
+        self._last_enable_status: int | None = None
         self._exchanges_total = 0
         self._exchange_failures = 0
         self._exchange_seq = 0
         self._last_replies: dict[str, str] = {}
-        self._captured_exchange: Exchange | None = None
         self._alarm_flag: tuple[int, bool] | None = None
         self._last_cycle_rx_ns: int | None = None
         self._publish_gap_max_ns = 0
@@ -533,6 +702,8 @@ class RobotCore:
         self._raw_ring: deque[RawPacketRecord] = deque(maxlen=RAW_RING)
         self._exchange_ring: deque[ExchangeRecord] = deque(maxlen=EXCHANGE_RING)
         self._history_ring: deque[Mapping[str, Any]] = deque(maxlen=HISTORY_RING)
+        self._operation_ring: deque[Mapping[str, Any]] = deque(maxlen=OPERATION_RING)
+        self._status_ring: deque[Mapping[str, Any]] = deque(maxlen=STATUS_BYTES_RING)
 
         self._snapshot: RobotSnapshot | None = None
         with self._state_lock:
@@ -548,25 +719,35 @@ class RobotCore:
                 return
             self._stopping.clear()
             self._jobs.clear(keep_stop=False)
+            self._stop_jobs.clear(keep_stop=False)
             now_ns = _now_ns()
             with self._state_lock:
                 for port in ("dashboard", "feedback"):
                     self._set_link_locked(
                         port, LinkState.CONNECTING, "starting", now_ns, attempts=0, next_ns=None
                     )
+                # The speed slider starts at 25 % after every start (M4 T4.6 criterion 12).
+                self._control = replace(self._control, speed_fraction=SPEED_FRACTION_AT_START)
                 self._publish_locked(now_ns)
             self._flush_events()
             self._dashboard_go.set()
             self._feedback_go.set()
             rid = self.robot_id
-            self._threads = (
+            threads = [
                 threading.Thread(target=self._reader_main, name=f"cr3-fb-{rid}", daemon=True),
                 threading.Thread(target=self._worker_main, name=f"cr3-dash-{rid}", daemon=True),
                 threading.Thread(target=self._supervisor_main, name=f"cr3-sup-{rid}", daemon=True),
                 threading.Thread(
                     target=self._recording_main, name=f"cr3-recinfo-{rid}", daemon=True
                 ),
-            )
+            ]
+            if self._reserve_stop:
+                threads.append(
+                    threading.Thread(
+                        target=self._stop_worker_main, name=f"cr3-stop-{rid}", daemon=True
+                    )
+                )
+            self._threads = tuple(threads)
             for thread in self._threads:
                 thread.start()
 
@@ -578,6 +759,7 @@ class RobotCore:
             self._dashboard_go.set()
             self._feedback_go.set()
             self._jobs.wake()
+            self._stop_jobs.wake()
             reader = self._threads[0] if self._threads else None
             if reader is not None:
                 reader.join(max(deadline - time.perf_counter(), 0.0))
@@ -617,36 +799,119 @@ class RobotCore:
         kind = command.kind
         now_ns = _now_ns()
         with self._state_lock:
-            snapshot = self.snapshot()
-            state = snapshot.state
+            state = self.snapshot().state
             verdict = check_command(
                 kind,
                 state,
-                self._guard_facts_locked(now_ns),
+                self._guard_facts_locked(now_ns, command.params),
                 implemented=self._implemented,
                 granted=self._granted,
             )
             if not verdict.allowed:
                 return CommandResult(False, verdict.code, state, None)
-            if kind is CommandKind.REFRESH_ALARMS:
-                outcome = self._jobs.put(Job(JobClass.QUERY, get_error_id_command(), "operator"))
-                if outcome == "busy":
-                    return CommandResult(False, "busy", state, None)
-                return CommandResult(True, None, state, None)
-            if kind not in _ALWAYS_ACCEPTED:
-                # check_command refuses every command whose capability this build lacks;
-                # anything else reaching here has no effect built yet.
-                return CommandResult(False, "not_implemented", state, None)
-            if kind is CommandKind.STOP and not self._control.stop.latched:
-                self._control = replace(
-                    self._control,
-                    stop=StopView(latched=True, phase=StopPhase.PLANNED_STOP, cause="operator"),
-                )
+            control_before = self._control
+            admission = self._admit_locked(command, now_ns)
+            if self._control is not control_before or self._outbox:
                 self._publish_locked(now_ns)
-            # motion_heartbeat and motion_stop act only on the active motion; there is none.
             state = self.snapshot().state
         self._flush_events()
-        return CommandResult(True, None, state, None)
+        data = None if admission.data is None else MappingProxyType(dict(admission.data))
+        return CommandResult(
+            admission.accepted, admission.code, state, admission.operation_id, data
+        )
+
+    def _admit_locked(self, command: Command, now_ns: int) -> _Admission:
+        """Carry out an allowed command (core.md 7.4). Under the state lock; never blocks."""
+        kind = command.kind
+        params = command.params
+        if kind is CommandKind.REFRESH_ALARMS:
+            outcome = self._jobs.put(Job(JobClass.QUERY, get_error_id_command(), "operator"))
+            if outcome == "busy":
+                return _Admission(False, "busy")
+            return _Admission(True)
+        if kind is CommandKind.STOP:
+            return self._stop_locked(command, now_ns)
+        if kind in (CommandKind.MOTION_HEARTBEAT, CommandKind.MOTION_STOP, CommandKind.HALT):
+            # They act only on the active motion (and halt makes its planned stop); in this
+            # build no motion ever exists, so they have nothing to do.
+            return _Admission(True)
+        if kind is CommandKind.SET_SPEED:
+            fraction = params.get("fraction")
+            if (
+                isinstance(fraction, bool)
+                or not isinstance(fraction, int | float)
+                or not math.isfinite(fraction)
+                or not SPEED_FRACTION_MIN <= fraction <= SPEED_FRACTION_MAX
+            ):
+                return _Admission(False, "invalid_request")
+            value = float(fraction)
+            self._control = replace(self._control, speed_fraction=value)
+            return _Admission(True, data={"fraction": value})
+        if kind is CommandKind.ACKNOWLEDGE_EXTERNAL:
+            reason = self._control.external_reason
+            self._control = replace(self._control, external_latched=False, external_reason=None)
+            self._external.reset()
+            self._event(
+                "external",
+                "info",
+                "External control acknowledged; enable again to use the arm.",
+                {"what": "acknowledged", "reason": reason},
+            )
+            return _Admission(True)
+        operation_kind = _OPERATION_OF.get(kind)
+        if operation_kind is None:
+            # check_command refuses every command whose capability this build lacks;
+            # anything else reaching here has no effect built yet.
+            return _Admission(False, "not_implemented")
+        if kind is CommandKind.CLEAR_STOP:
+            # Guard G2 has passed: the sequence is at rest. Clear the latch, then the operation.
+            cause = self._stop_sequencer.status.cause
+            self._stop_sequencer.clear()
+            self._control = replace(self._control, stop=_NO_STOP)
+            self._event(
+                "stop",
+                "info",
+                "Stop cleared.",
+                {"what": "cleared", "phase": None, "cause": cause, "client_id": command.client_id},
+            )
+        elif operation_kind is OperationKind.DISABLE:
+            # disable and auto_disable reset the session before the disable is queued.
+            self._control = self._session_reset_locked(self._control, now_ns, "link_lost")
+        return self._start_operation_locked(operation_kind, command, now_ns)
+
+    def _stop_locked(self, command: Command, now_ns: int) -> _Admission:
+        """``stop``: latch now, before ``submit`` returns (core.md 7.4, motion.md 12)."""
+        control = self._control
+        first = not self._stop_sequencer.status.latched
+        actions = self._stop_sequencer.latch(
+            "operator",
+            StopInputs(
+                now_ns=now_ns,
+                stream_active=control.motion is not None,
+                motionless=self._motionless_locked(now_ns),
+                drag_ours=control.drag_ours,
+            ),
+        )
+        if first:
+            self._sync_stop_view_locked()
+            reason = command.params.get("reason")
+            words = "Stop latched"
+            if isinstance(reason, str) and reason:
+                words += f" ({_ascii(reason[:200])})"
+            self._event(
+                "stop",
+                "warning",
+                f"{words}.",
+                {
+                    "what": "latched",
+                    "phase": self._control.stop.phase.value if self._control.stop.phase else None,
+                    "cause": self._control.stop.cause,
+                    "client_id": command.client_id,
+                },
+            )
+        self._carry_out_stop_locked(actions, now_ns)
+        sent = self._power and self._links["dashboard"].state is LinkState.UP
+        return _Admission(True, data={"sent_to_robot": sent})
 
     def plot_samples(self, after_seq: int, *, limit: int = 500) -> tuple[PlotSample, ...]:
         """The samples with ``packet_seq > after_seq``, oldest first, at most ``limit``."""
@@ -679,11 +944,15 @@ class RobotCore:
             exchanges = tuple(record.to_json() for record in self._exchange_ring)
             history = tuple(dict(row) for row in self._history_ring)
             raw = tuple(self._raw_ring)
+            status_bytes = tuple(dict(row) for row in self._status_ring)
+            operations = tuple(dict(row) for row in self._operation_ring)
         return RobotDiagnostics(
             exchanges=exchanges,
             state_history=history,
             feedback_ring=raw,
             timing=self._timing_json(),
+            status_bytes=status_bytes,
+            operations=operations,
         )
 
     # ------------------------------------------------------------------ helpers for the API
@@ -799,14 +1068,27 @@ class RobotCore:
             in_settle_time=False,
         )
 
-    def _session_reset_locked(self, control: _ControlRecord) -> _ControlRecord:
-        """core.md 7.5: the latch and ``external_latched`` survive."""
+    def _session_reset_locked(
+        self, control: _ControlRecord, now_ns: int, code: Literal["link_lost", "alarm"]
+    ) -> _ControlRecord:
+        """core.md 7.5 "session reset"; returns the new record (the caller stores it).
+
+        The pending operation fails with ``code`` unless it is ``disable``; the latch and
+        ``external_latched`` survive; the external-control detector starts again.
+        """
+        operation = control.operation
+        pending = self._pending
+        if pending is not None and pending.operation.kind is not OperationKind.DISABLE:
+            self._finish_operation_locked(pending, "failed", code, now_ns)
+            operation = None
+        self._external.reset()
+        self._recorded_speed_scaling = None
         return replace(
             control,
             session_enabled=False,
             drag_ours=False,
             session_epoch=control.session_epoch + 1,
-            operation=None,
+            operation=operation,
             motion=None,
         )
 
@@ -817,20 +1099,28 @@ class RobotCore:
         state, reason = derive_state(self._inputs_locked(control))
 
         # Automatic transitions (core.md 7.5).
-        reset = False
+        lost: list[Port] = []
         for port in ("dashboard", "feedback"):
             up = self._links[port].state is LinkState.UP
             if self._prev_up[port] and not up:
-                reset = True
+                lost.append(port)
             self._prev_up[port] = up
-        if previous is not None and state is RobotState.ERROR and previous.state is not state:
-            reset = True
-        if reset:
-            control = self._session_reset_locked(control)
+        alarm = previous is not None and state is RobotState.ERROR and previous.state is not state
+        disable_closed = self._disable_closed_link
+        if "dashboard" in lost:
+            self._disable_closed_link = False
+        if lost == ["dashboard"] and disable_closed and not control.session_enabled:
+            # The disable reset the session when it was accepted, and the controller may close
+            # the connection on it or not answer it (protocol.md 4.2): this loss is that
+            # request's own outcome, not a new event. Counting it as a second reset would only
+            # raise the epoch again (M4 T4.6 criterion 2: the epoch rises by one).
+            pass
+        elif lost:
+            control = self._session_reset_locked(control, now_ns, "link_lost")
+        elif alarm:
+            control = self._session_reset_locked(control, now_ns, "alarm")
         view = self._view
         at_rest = self._at_rest_locked(view, control, now_ns)
-        if control.stop.latched and control.stop.phase is StopPhase.PLANNED_STOP and at_rest:
-            control = replace(control, stop=replace(control.stop, phase=StopPhase.AT_REST))
         if control is not self._control:
             self._control = control
             state, reason = derive_state(self._inputs_locked(control))
@@ -975,7 +1265,8 @@ class RobotCore:
             plot_samples_dropped=0,
         )
 
-    def _guard_facts_locked(self, now_ns: int) -> GuardFacts:
+    def _guard_facts_locked(self, now_ns: int, params: Mapping[str, Any]) -> GuardFacts:
+        """The guard facts; the session layer's facts travel in ``params`` (M4 section 7.1)."""
         view = self._view
         control = self._control
         return GuardFacts(
@@ -986,12 +1277,12 @@ class RobotCore:
             stop_latched=control.stop.latched,
             stop_at_rest=control.stop.phase is StopPhase.AT_REST,
             external_latched=control.external_latched,
-            operation_pending=control.operation is not None,
+            operation_pending=self._pending is not None,
             limits_configured=self._robot.joint_limits_deg is not None,
             gate_ready=False,
-            command_late=False,
-            confirmation_ok=False,
-            plan_ok=False,
+            command_late=params.get("late") is True,
+            confirmation_ok=params.get("confirmation_ok") is True,
+            plan_ok=params.get("plan_ok") is True,
             has_end_effector=self._end_effector is not None,
             end_effector_ok=False,
             gripper_homed=False,
@@ -1045,6 +1336,348 @@ class RobotCore:
             "lag_histogram_bin_ms": _LAG_BIN_MS,
             "lag_histogram": histogram,
         }
+
+    # ------------------------------------------------------------------ Phase 2 (core.md 7.4, 7.5)
+
+    def _event(self, kind: str, level: EventLevel, message: str, data: Mapping[str, Any]) -> None:
+        """Queue an event; it reaches the bus after the state lock is released."""
+        self._outbox.append(
+            _PendingEvent(kind=kind, level=level, message=message, data=MappingProxyType(data))
+        )
+
+    def _motionless_locked(self, now_ns: int) -> bool | None:
+        """The reader's rest rule without its "no stream" clause; ``None``: feedback not fresh."""
+        if not is_fresh(self._view, now_ns):
+            return None
+        rest_since = self._rest_since_ns
+        return rest_since is not None and now_ns - rest_since >= _REST_TIME_NS
+
+    def _sync_stop_view_locked(self) -> None:
+        """Publish the sequencer's status as the control record's ``StopView``."""
+        status = self._stop_sequencer.status
+        if not status.latched:
+            view = _NO_STOP
+        else:
+            view = StopView(
+                latched=True,
+                phase=None if status.phase is None else StopPhase(status.phase),
+                cause=status.cause,
+            )
+        if view != self._control.stop:
+            self._control = replace(self._control, stop=view)
+
+    def _can_send_stop_locked(self) -> bool:
+        """A Stop rung's command can be sent: ``power`` and a dashboard connection up."""
+        return self._power and (
+            self._links["dashboard"].state is LinkState.UP or self._stop_channel_up
+        )
+
+    def _queue_stop_job_locked(self, command: str) -> None:
+        """A ``STOP`` job: on the reserved connection when it is up, else on the main worker."""
+        job = Job(JobClass.STOP, command, "server")
+        if self._stop_channel_up:
+            self._stop_jobs.put(job)
+        else:
+            self._jobs.put(job)
+
+    def _carry_out_stop_locked(self, actions: tuple[StopAction, ...], now_ns: int) -> None:
+        """Carry out the Stop sequencer's actions (motion.md 12)."""
+        for action in actions:
+            if action is StopAction.SEND_RESET:
+                if self._can_send_stop_locked():
+                    self._queue_stop_job_locked(reset_robot_command())
+            elif action is StopAction.SEND_DISABLE:
+                # The disable rung is also a session reset (motion.md 12).
+                self._control = self._session_reset_locked(self._control, now_ns, "link_lost")
+                if self._can_send_stop_locked():
+                    self._queue_stop_job_locked(disable_robot_command())
+            # ABORT_STREAM: no stream exists before M5. SEND_STOP_DRAG: drag mode is never
+            # started by this build (M6), so drag_ours is always false and it is never returned.
+
+    def _advance_stop_locked(self, now_ns: int) -> None:
+        """One supervisor cycle of the Stop sequence."""
+        sequencer = self._stop_sequencer
+        before = sequencer.status
+        if not before.latched:
+            return
+        control = self._control
+        actions = sequencer.advance(
+            StopInputs(
+                now_ns=now_ns,
+                stream_active=control.motion is not None,
+                motionless=self._motionless_locked(now_ns),
+                drag_ours=control.drag_ours,
+            )
+        )
+        self._carry_out_stop_locked(actions, now_ns)
+        after = sequencer.status
+        if after.phase != before.phase:
+            self._sync_stop_view_locked()
+            if after.phase == StopPhase.AT_REST.value:
+                what, level, message = "at_rest", "info", "The arm is at rest after Stop."
+            elif after.phase == StopPhase.ESTOP_REQUIRED.value:
+                what, level, message = "escalated", "error", _STOP_ESTOP_TEXT
+            else:
+                what, level = "escalated", "warning"
+                message = f"The arm did not stop; Stop escalated to {after.phase}."
+            self._event(
+                "stop",
+                level,
+                message,
+                {"what": what, "phase": after.phase, "cause": after.cause, "client_id": None},
+            )
+        if not self._power and after.phase == StopPhase.AT_REST.value:
+            # Without ``power`` nothing can clear the latch, so the server clears it itself once
+            # the arm is at rest (BOARD.md, rulings on M4-M6).
+            sequencer.clear()
+            self._sync_stop_view_locked()
+            self._event(
+                "stop",
+                "info",
+                "Stop cleared: the arm is at rest.",
+                {"what": "cleared", "phase": None, "cause": after.cause, "client_id": None},
+            )
+
+    def _start_operation_locked(
+        self, kind: OperationKind, command: Command, now_ns: int
+    ) -> _Admission:
+        operation_id = uuid.uuid4().hex
+        operation = Operation(kind, operation_id=operation_id, now_ns=now_ns)
+        step = operation.begin()
+        origin = _operation_origin(command.origin)
+        pending = _PendingOperation(
+            operation=operation,
+            origin=origin,
+            exchange_origin="operator" if origin == "operator" else "server",
+            client_id=command.client_id,
+        )
+        self._pending = pending
+        self._live_operation_id = operation_id
+        self._control = replace(
+            self._control,
+            operation=OperationView(
+                operation_id=operation_id,
+                kind=kind.value,
+                started_ms=now_ns / _NS_PER_MS,
+                timeout_s=operation.timeout_s,
+            ),
+        )
+        self._operation_event_locked(pending, "started", None)
+        if not self._queue_operation_commands_locked(pending, step.send):
+            self._finish_operation_locked(pending, "failed", "busy", now_ns)
+            self._control = replace(self._control, operation=None)
+        return _Admission(True, operation_id=operation_id)
+
+    def _queue_operation_commands_locked(
+        self, pending: _PendingOperation, names: tuple[str, ...]
+    ) -> bool:
+        """Queue an operation's commands as ``COMMAND`` jobs; False if the queue is full."""
+        operation_id = pending.operation.operation_id
+        for name in names:
+            text = self._operation_commands[name.lower()]
+            job = Job(JobClass.COMMAND, text, pending.exchange_origin, operation_id)
+            if self._jobs.put(job) == "busy":
+                return False
+        return True
+
+    def _operation_event_locked(
+        self, pending: _PendingOperation, what: str, code: str | None
+    ) -> None:
+        operation = pending.operation
+        words = _OPERATION_WORDS[operation.kind]
+        level: EventLevel = "info"
+        if what == "started":
+            message = f"{words} started."
+        elif what == "succeeded":
+            message = f"{words} succeeded."
+        else:
+            level = "warning"
+            message = f"{words} failed: {_FAILURE_WORDS.get(code or '', code or 'unknown')}."
+            if operation.kind is OperationKind.CLEAR_ERROR and self._described:
+                remaining = "; ".join(alarm.summary() for alarm in self._described)
+                message += f" Alarms still present: {remaining}"
+        self._event(
+            "operation",
+            level,
+            _ascii(message),
+            {
+                "operation_id": operation.operation_id,
+                "op": operation.kind.value,
+                "what": what,
+                "code": code,
+                "client_id": pending.client_id,
+                "origin": pending.origin,
+            },
+        )
+
+    def _finish_operation_locked(
+        self,
+        pending: _PendingOperation,
+        outcome: Literal["succeeded", "failed"],
+        code: str | None,
+        now_ns: int,
+    ) -> None:
+        """End the pending operation: event and ring. The caller clears ``control.operation``."""
+        operation = pending.operation
+        self._pending = None
+        self._live_operation_id = None
+        row = MappingProxyType(
+            {
+                "id": operation.operation_id,
+                "kind": operation.kind.value,
+                "origin": pending.origin,
+                "client_id": pending.client_id,
+                "start_ns": operation.t_start_ns,
+                "end_ns": now_ns,
+                "outcome": outcome,
+                "code": code,
+            }
+        )
+        with self._rings_lock:
+            self._operation_ring.append(row)
+        self._operation_event_locked(pending, outcome, code)
+
+    def _advance_operation_locked(self, now_ns: int) -> None:
+        """One supervisor cycle of the pending operation (core.md 7.4)."""
+        pending = self._pending
+        replies: list[tuple[str, str]] = []
+        while True:
+            try:
+                operation_id, name, result = self._replies.popleft()
+            except IndexError:
+                break
+            if pending is not None and operation_id == pending.operation.operation_id:
+                replies.append((name, result))
+        if pending is None:
+            return
+        view = self._view
+        packet = view.packet if view is not None else None
+        step = pending.operation.advance(
+            OperationFacts(
+                now_ns=now_ns,
+                fresh=is_fresh(view, now_ns),
+                dashboard_up=self._links["dashboard"].state is LinkState.UP,
+                robot_mode=packet.robot_mode if packet is not None else 0,
+                enable_status=packet.enable_status if packet is not None else 0,
+                error_status=packet.error_status if packet is not None else 0,
+                run_queued_cmd=packet.run_queued_cmd if packet is not None else 0,
+                drag_status=packet.drag_status if packet is not None else 0,
+                replies=tuple(replies),
+            )
+        )
+        if step.done is None:
+            if step.send and not self._queue_operation_commands_locked(pending, step.send):
+                self._finish_operation_locked(pending, "failed", "busy", now_ns)
+                self._control = replace(self._control, operation=None)
+            return
+        self._finish_operation_locked(pending, step.done, step.code, now_ns)
+        control = replace(self._control, operation=None)
+        if step.done == "succeeded" and pending.operation.kind is OperationKind.ENABLE:
+            control = replace(control, session_enabled=True)
+            if packet is not None:
+                self._recorded_speed_scaling = packet.speed_scaling
+                self._check_payload_locked(packet)
+        self._control = control
+
+    def _check_payload_locked(self, packet: FeedbackPacket) -> None:
+        """gripper.md 10: compare the reported payload with what was sent; warn on a difference."""
+        payload = self._robot.payload
+        load_kg = packet.load_kg
+        sent_center = payload.center_mm
+        reported_center = (packet.center_x_mm, packet.center_y_mm, packet.center_z_mm)
+        if abs(load_kg - payload.mass_kg) <= PAYLOAD_MASS_TOL_KG and all(
+            abs(reported - sent) <= PAYLOAD_CENTER_TOL_MM
+            for reported, sent in zip(reported_center, sent_center, strict=True)
+        ):
+            return
+        self._event(
+            "notice",
+            "warning",
+            _ascii(
+                f"The robot reports a payload of {load_kg:.3f} kg at ({reported_center[0]:.1f}, "
+                f"{reported_center[1]:.1f}, {reported_center[2]:.1f}) mm, but "
+                f"{payload.mass_kg:.3f} kg at ({sent_center[0]:.1f}, {sent_center[1]:.1f}, "
+                f"{sent_center[2]:.1f}) mm was sent with Enable."
+            ),
+            {"code": "payload_mismatch"},
+        )
+
+    def _detect_external_locked(self, now_ns: int) -> None:
+        """Latched external control (core.md 6.2), judged on fresh feedback only."""
+        view = self._view
+        if view is None or not is_fresh(view, now_ns):
+            return
+        packet = view.packet
+        control = self._control
+        pending = self._pending
+        reason = self._external.update(
+            ExternalFacts(
+                now_ns=now_ns,
+                session_enabled=control.session_enabled,
+                robot_mode=packet.robot_mode,
+                enable_status=packet.enable_status,
+                error_status=packet.error_status,
+                drag_status=packet.drag_status,
+                speed_scaling=packet.speed_scaling,
+                recorded_speed_scaling=self._recorded_speed_scaling,
+                drag_ours=control.drag_ours,
+                stream_active=control.motion is not None,
+                in_settle_time=False,
+                explaining_operation=None if pending is None else pending.operation.kind,
+            )
+        )
+        if reason is None:
+            return
+        latched = _LATCHED_REASON.get(reason, reason)
+        # A planned stop of any stream (none before M5), a session reset, and the latch.
+        control = self._session_reset_locked(control, now_ns, "link_lost")
+        self._control = replace(control, external_latched=True, external_reason=latched)
+        detail = latched.replace("_", " ")
+        self._event(
+            "external",
+            "warning",
+            "Something other than this dashboard changed the robot "
+            f"({detail}). The dashboard is read-only until you acknowledge this and enable again.",
+            {"what": "detected", "reason": latched},
+        )
+
+    def _idle_due_locked(self, now_ns: int) -> int | None:
+        """session.md 9: the attendance time to act on if ``auto_disable`` is due, else None."""
+        if not self._power:
+            return None
+        attended_ns = self._attendance()
+        if self._idle_fired_for_ns == attended_ns:
+            return None
+        if now_ns - attended_ns < self._idle_disable_ns:
+            return None
+        if self.snapshot().state not in _IDLE_STATES:
+            return None
+        return attended_ns
+
+    def _idle_disable(self, attended_ns: int) -> None:
+        """Submit ``auto_disable`` (origin ``idle_timer``); on acceptance, the notice."""
+        result = self.submit(
+            Command(
+                robot_id=self.robot_id,
+                kind=CommandKind.AUTO_DISABLE,
+                params=MappingProxyType({}),
+                origin="idle_timer",
+                client_id=None,
+            )
+        )
+        if not result.accepted:
+            return  # refused in this state (or busy): checked again next cycle
+        self._idle_fired_for_ns = attended_ns
+        minutes = self._idle_disable_ns / _NS_PER_S / 60.0
+        self._events.publish(
+            kind="notice",
+            level="warning",
+            robot_id=self.robot_id,
+            message=(
+                f"No browser has been connected for {minutes:g} minutes. The arm has been disabled."
+            ),
+            data={"code": "idle_disable"},
+        )
 
     # ------------------------------------------------------------------ thread helpers
 
@@ -1164,11 +1797,26 @@ class RobotCore:
         views: list[FeedbackView] = []
         samples: list[PlotSample] = []
         raws: list[RawPacketRecord] = []
+        status_rows: list[Mapping[str, Any]] = []
         for raw in packets:
             packet = decode(raw)
             view = tracker.accept(packet, t_rx_ns)
             recorder.offer(view)
             views.append(view)
+            if packet.enable_status != self._last_enable_status:
+                # PLAN.md section 6, Phase 2: the status bytes at every change of enable_status.
+                self._last_enable_status = packet.enable_status
+                status_rows.append(
+                    MappingProxyType(
+                        {
+                            "t_ns": t_rx_ns,
+                            "packet_seq": view.packet_seq,
+                            "robot_mode": packet.robot_mode,
+                            "enable_status": packet.enable_status,
+                            "status_bytes_hex": raw[_STATUS_BYTES].hex(),
+                        }
+                    )
+                )
             samples.append(
                 PlotSample(
                     packet_seq=view.packet_seq,
@@ -1191,6 +1839,7 @@ class RobotCore:
         with self._rings_lock:
             self._plot_ring.extend(samples)
             self._raw_ring.extend(raws)
+            self._status_ring.extend(status_rows)
         count = len(views)
         self._packets_total += count
         if count >= 3:
@@ -1237,9 +1886,7 @@ class RobotCore:
             self._dashboard_connections += 1
             reason: str | None
             try:
-                reason = self._serve_dashboard(
-                    ReadOnlyDashboard(channel, reply_timeout_s=REPLY_TIMEOUT_S)
-                )
+                reason = self._serve_dashboard(self._dashboard_client(channel))
             except Exception:  # noqa: BLE001 - logged; the link is retried, the thread lives
                 _log.exception(
                     "the dashboard worker of robot %s failed",
@@ -1253,6 +1900,13 @@ class RobotCore:
             if reason is None or self._stopping.is_set():
                 break
             self._link_failed("dashboard", reason)
+
+    def _dashboard_client(self, channel: TextChannel) -> ReadOnlyDashboard:
+        """``ControlDashboard`` with the power commands when ``power`` is granted, else the
+        read-only client: the phase lock enforced at the socket (core.md 3.1)."""
+        if self._power:
+            return ControlDashboard(channel, extra_commands=POWER_COMMANDS)
+        return ReadOnlyDashboard(channel, reply_timeout_s=REPLY_TIMEOUT_S)
 
     def _serve_dashboard(self, client: ReadOnlyDashboard) -> str | None:
         """Bring the link up with ``RobotMode()``, then serve jobs. Returns the failure reason."""
@@ -1283,38 +1937,87 @@ class RobotCore:
             if job is None:
                 continue
             try:
-                self._run_job(client, job)
+                lost = self._run_job(client, job, "main")
             except NotInTcpMode as exc:
                 return "tcp_mode_closed" if exc.form == "closed" else "tcp_mode_reply"
-            except CommandRejected:
-                continue  # fails only this job; the link stays up
             except (TransportError, ProtocolError) as exc:
                 return _transport_reason(exc)
+            if lost is not None:
+                return lost
         return None
 
-    def _run_job(self, client: ReadOnlyDashboard, job: Job) -> None:
-        if job.command == get_error_id_command():
-            error_ids = self._exchange(client.get_error_ids, job.origin)
-            self._apply_alarms(error_ids)
-        else:
-            self._exchange(lambda: client.send(job.command), job.origin)
+    def _run_job(
+        self, client: ReadOnlyDashboard, job: Job, channel: DashboardChannel
+    ) -> str | None:
+        """Send one job and report its reply to its operation.
+
+        Returns a link reason when the request ended the connection without raising (a disable
+        that got no reply); raises ``NotInTcpMode``, ``TransportError`` or ``ProtocolError``
+        when the connection failed. A rejected or refused command fails only this job.
+        """
+        if job.operation_id is not None and job.operation_id != self._live_operation_id:
+            return None  # its operation has ended: nothing more is sent for it
+        name = command_name(job.command)
+        reply_name = job.command.split("(", 1)[0]
+        try:
+            if name == self._error_id_name:
+                error_ids = self._exchange(client.get_error_ids, job.origin, channel)
+                self._apply_alarms(error_ids)
+            elif name == self._disable_name and isinstance(client, ControlDashboard):
+                if self._exchange(client.disable_robot, job.origin, channel) == "no_reply":
+                    # The channel is closed now (protocol.md 4.2); confirmed from feedback.
+                    if channel == "main":
+                        self._disable_closed_link = True
+                    self._report_reply(job, reply_name, "no_reply")
+                    outcome = getattr(self._local, "last_outcome", None)
+                    return "reply_timeout" if outcome == "timeout" else "closed_by_robot"
+            else:
+                self._exchange(lambda: client.send(job.command), job.origin, channel)
+        except CommandRejected:
+            self._report_reply(job, reply_name, "rejected")
+            return None
+        except CommandNotAllowed:
+            # Never sent: the client's allow-list (the phase lock at the socket) refused it.
+            _log.warning(
+                "robot %s: the dashboard client refused %s; nothing was sent",
+                self.robot_id,
+                job.command,
+                extra={"robot_id": self.robot_id},
+            )
+            self._report_reply(job, reply_name, "rejected")
+            return None
+        except NotInTcpMode, TransportError, ProtocolError:
+            self._report_reply(job, reply_name, "no_reply")
+            raise
+        self._report_reply(job, reply_name, "ok")
+        return None
+
+    def _report_reply(self, job: Job, name: str, result: ReplyResult) -> None:
+        if job.operation_id is not None:
+            self._replies.append((job.operation_id, name, result))
 
     def _capture_exchange(self, exchange: Exchange) -> None:
-        """``TextChannel`` observer; runs on the worker thread inside ``request``."""
-        self._captured_exchange = exchange
+        """``TextChannel`` observer; runs on the requesting worker thread inside ``request``."""
+        self._local.captured = exchange
 
-    def _exchange[T](self, call: Callable[[], T], origin: ExchangeOrigin) -> T:
+    def _exchange[T](
+        self, call: Callable[[], T], origin: ExchangeOrigin, channel: DashboardChannel = "main"
+    ) -> T:
         """Run one dashboard request and record its exchange (core.md 4.4)."""
-        self._captured_exchange = None
+        local = self._local
+        local.captured = None
         try:
             return call()
         finally:
-            exchange = self._captured_exchange
-            self._captured_exchange = None
+            exchange: Exchange | None = getattr(local, "captured", None)
+            local.captured = None
             if exchange is not None:
-                self._record_exchange(exchange, origin)
+                local.last_outcome = exchange.outcome
+                self._record_exchange(exchange, origin, channel)
 
-    def _record_exchange(self, exchange: Exchange, origin: ExchangeOrigin) -> None:
+    def _record_exchange(
+        self, exchange: Exchange, origin: ExchangeOrigin, channel: DashboardChannel = "main"
+    ) -> None:
         error_id: int | None = None
         echo: str | None = None
         if exchange.outcome == "reply":
@@ -1325,21 +2028,27 @@ class RobotCore:
             else:
                 error_id = reply.error_id
                 echo = classify_echo(exchange.command, reply.echo).value
-        self._exchange_seq += 1
-        record = ExchangeRecord(
-            seq=self._exchange_seq,
-            robot_id=self.robot_id,
-            port="dashboard",
-            connection=self._dashboard_connections,
-            origin=origin,
-            exchange=exchange,
-            error_id=error_id,
-            echo=echo,
-        )
-        failed = record.failed
-        self._exchanges_total += 1
-        if failed:
-            self._exchange_failures += 1
+        with self._exchange_lock:
+            self._exchange_seq += 1
+            record = ExchangeRecord(
+                seq=self._exchange_seq,
+                robot_id=self.robot_id,
+                port="dashboard",
+                connection=(
+                    self._dashboard_connections if channel == "main" else self._stop_connections
+                ),
+                origin=origin,
+                exchange=exchange,
+                error_id=error_id,
+                echo=echo,
+                channel=channel,
+            )
+            failed = record.failed
+            self._exchanges_total += 1
+            if failed:
+                self._exchange_failures += 1
+            previous_reply = self._last_replies.get(exchange.command)
+            self._last_replies[exchange.command] = exchange.reply
         with self._rings_lock:
             self._exchange_ring.append(record)
         duration_ms = (exchange.t_done_ns - exchange.t_send_ns) / _NS_PER_MS
@@ -1364,8 +2073,6 @@ class RobotCore:
                 },
             },
         )
-        previous_reply = self._last_replies.get(exchange.command)
-        self._last_replies[exchange.command] = exchange.reply
         if origin == "poll" and not failed and previous_reply == exchange.reply:
             return
         self._outbox.append(
@@ -1422,37 +2129,156 @@ class RobotCore:
     # ------------------------------------------------------------------ supervisor
 
     def _supervisor_main(self) -> None:
+        """Every 20 ms (core.md 4.5), paced by ``time.sleep`` to absolute deadlines."""
+        period_ns = round(SUPERVISOR_PERIOD_S * _NS_PER_S)
+        next_ns = _now_ns() + period_ns
+        while not self._stopping.is_set():
+            now_ns = _now_ns()
+            if now_ns < next_ns:
+                time.sleep((next_ns - now_ns) / _NS_PER_S)
+                continue
+            # Missed deadlines are skipped, never run in a burst.
+            next_ns += period_ns
+            if next_ns <= now_ns:
+                next_ns = now_ns + period_ns
+            if self._stopping.is_set():
+                break
+            try:
+                self._supervise()
+            except Exception:  # noqa: BLE001 - logged; the supervisor must keep running
+                _log.exception(
+                    "the supervisor of robot %s failed",
+                    self.robot_id,
+                    extra={"robot_id": self.robot_id},
+                )
+
+    def _supervise(self) -> None:
+        """One supervisor cycle: links, polls, the operation, Stop, external control, idle."""
         go_events: Mapping[Port, threading.Event] = {
             "dashboard": self._dashboard_go,
             "feedback": self._feedback_go,
         }
-        while not self._stopping.wait(SUPERVISOR_PERIOD_S):
-            now_ns = _now_ns()
+        now_ns = _now_ns()
+        idle_for: int | None = None
+        with self._state_lock:
+            for port, go in go_events.items():
+                link = self._links[port]
+                due = link.next_attempt_ns
+                if link.state is LinkState.DOWN and due is not None and now_ns >= due:
+                    self._set_link_locked(
+                        port,
+                        LinkState.DOWN,
+                        link.reason,
+                        now_ns,
+                        attempts=link.attempts,
+                        next_ns=None,
+                    )
+                    go.set()
+            poll_ns = self._next_poll_ns
+            if (
+                poll_ns is not None
+                and now_ns >= poll_ns
+                and self._links["dashboard"].state is LinkState.UP
+            ):
+                self._jobs.put(Job(JobClass.POLL, get_error_id_command(), "poll"))
+                self._next_poll_ns = now_ns + self._poll_period_ns
+            control_before = self._control
+            self._advance_operation_locked(now_ns)
+            self._advance_stop_locked(now_ns)
+            self._detect_external_locked(now_ns)
+            if (
+                self._control is not control_before
+                or self._outbox
+                or now_ns - self._last_publish_ns >= REPUBLISH_AFTER_S * _NS_PER_S
+            ):
+                self._publish_locked(now_ns)
+            idle_for = self._idle_due_locked(now_ns)
+        self._flush_events()
+        if idle_for is not None:
+            self._idle_disable(idle_for)
+
+    # ------------------------------------------------------------------ reserved Stop connection
+
+    def _stop_worker_main(self) -> None:
+        """``reserve_stop_connection`` (M4 section 7.1): a second channel for ``STOP`` jobs only.
+
+        It connects only while the main dashboard link is up. While it is not connected, Stop
+        jobs go to the main worker. Its failures never change a ``LinkStatus``.
+        """
+        failures = 0
+        while not self._stopping.is_set():
+            if self._links["dashboard"].state is not LinkState.UP:
+                self._stopping.wait(_WAIT_SLICE_S)
+                continue
+            channel = TextChannel(
+                self._host,
+                self._ports["dashboard"],
+                connect_timeout_s=CONNECT_TIMEOUT_S,
+                observer=self._capture_exchange,
+            )
+            try:
+                channel.connect()
+            except ConnectFailed as exc:
+                failures += 1
+                _log.info(
+                    "robot %s: the reserved Stop connection could not connect (%s)",
+                    self.robot_id,
+                    exc.reason,
+                    extra={"robot_id": self.robot_id},
+                )
+                self._stopping.wait(_retry_delay_s(failures, exc.reason))
+                continue
+            self._stop_connections += 1
             with self._state_lock:
-                for port, go in go_events.items():
-                    link = self._links[port]
-                    due = link.next_attempt_ns
-                    if link.state is LinkState.DOWN and due is not None and now_ns >= due:
-                        self._set_link_locked(
-                            port,
-                            LinkState.DOWN,
-                            link.reason,
-                            now_ns,
-                            attempts=link.attempts,
-                            next_ns=None,
-                        )
-                        go.set()
-                poll_ns = self._next_poll_ns
-                if (
-                    poll_ns is not None
-                    and now_ns >= poll_ns
-                    and self._links["dashboard"].state is LinkState.UP
-                ):
-                    self._jobs.put(Job(JobClass.POLL, get_error_id_command(), "poll"))
-                    self._next_poll_ns = now_ns + self._poll_period_ns
-                if now_ns - self._last_publish_ns >= REPUBLISH_AFTER_S * _NS_PER_S:
-                    self._publish_locked(now_ns)
-            self._flush_events()
+                self._stop_channel_up = True
+            reason: str | None = None
+            try:
+                reason = self._serve_stop_channel(
+                    ControlDashboard(channel, extra_commands=POWER_COMMANDS)
+                )
+            except Exception:  # noqa: BLE001 - logged; the channel is retried, the thread lives
+                _log.exception(
+                    "the reserved Stop connection of robot %s failed",
+                    self.robot_id,
+                    extra={"robot_id": self.robot_id},
+                )
+                reason = "protocol_error"
+            finally:
+                channel.close()
+                with self._state_lock:
+                    # Under the state lock, so no Stop job is queued here after this point.
+                    self._stop_channel_up = False
+                    for job in self._stop_jobs.clear(keep_stop=False):
+                        self._jobs.put(job)
+            if reason is None or self._stopping.is_set():
+                break
+            failures = 1
+            _log.info(
+                "robot %s: the reserved Stop connection closed (%s); reconnecting",
+                self.robot_id,
+                reason,
+                extra={"robot_id": self.robot_id},
+            )
+            self._stopping.wait(_retry_delay_s(failures, reason))
+
+    def _serve_stop_channel(self, client: ControlDashboard) -> str | None:
+        """Serve ``STOP`` jobs until the channel fails (its reason) or the unit stops (None)."""
+        while not self._stopping.is_set():
+            job = self._stop_jobs.get(_WAIT_SLICE_S)
+            if job is None:
+                continue
+            try:
+                lost = self._run_job(client, job, "stop")
+            except NotInTcpMode as exc:
+                # A clean close on the first request of a fresh channel reads as "not in TCP
+                # mode"; for a disable it is only "no reply" (BOARD.md rulings on M4) and the
+                # Stop sequence confirms from feedback. Either way this channel reconnects.
+                return "tcp_mode_closed" if exc.form == "closed" else "tcp_mode_reply"
+            except (TransportError, ProtocolError) as exc:
+                return _transport_reason(exc)
+            if lost is not None:
+                return lost
+        return None
 
     # ------------------------------------------------------------------ recording figures
 
@@ -1490,8 +2316,8 @@ class DobotCrV3Driver:
         return MappingProxyType({"CR3": ROBOT_MODELS["CR3"]})
 
     def implemented(self) -> frozenset[Capability]:
-        """Monitoring and recording; the other capabilities arrive with Phases 2 to 4."""
-        return frozenset({Capability.MONITOR, Capability.RECORD})
+        """Monitoring, recording and power; the other capabilities arrive with Phases 3 and 4."""
+        return frozenset({Capability.MONITOR, Capability.RECORD, Capability.POWER})
 
     def create(
         self,
@@ -1503,6 +2329,7 @@ class DobotCrV3Driver:
         events: EventBus,
         data_dir: Path,
         end_effector: EndEffectorDriver | None,
+        attendance: Callable[[], int] | None = None,
     ) -> RobotCore:
         """Build the robot's core. Reads the alarm tables; opens no socket."""
         try:
@@ -1538,6 +2365,8 @@ class DobotCrV3Driver:
             alarm_table=alarm_table,
             end_effector=description,
             poll_period_s=robot.alarm_refresh_s,
+            idle_disable_s=config.server.idle_disable_s,
+            attendance=attendance,
         )
 
 

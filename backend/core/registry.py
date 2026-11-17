@@ -5,9 +5,11 @@ and never block on robot I/O.
 """
 
 import ipaddress
+import logging
 import threading
 import time
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 
@@ -23,8 +25,20 @@ from backend.core.drivers import (
 from backend.core.errors import UnknownRobot
 from backend.core.events import EventBus
 from backend.core.snapshot import RobotSnapshot
+from backend.core.state_machine import CommandKind, RobotState
 
-__all__ = ["DeviceRegistry", "is_loopback"]
+__all__ = ["DeviceRegistry", "StopResult", "is_loopback"]
+
+_log = logging.getLogger("cr3.core.registry")
+
+
+@dataclass(frozen=True, slots=True)
+class StopResult:
+    """What ``stop_all`` did for one robot (the API's ``StopRobotResult``)."""
+
+    robot_id: str
+    state: RobotState
+    sent_to_robot: bool
 
 
 def is_loopback(host: str) -> bool:
@@ -73,8 +87,12 @@ class DeviceRegistry:
                 events=self.events,
                 data_dir=data_dir,
                 end_effector=end_effector,
+                attendance=self._read_attendance,
             )
         self._units: Mapping[str, RobotUnit] = MappingProxyType(units)
+
+    def _read_attendance(self) -> int:
+        return self._attended_ns
 
     def start(self) -> None:
         """Start every unit."""
@@ -88,7 +106,7 @@ class DeviceRegistry:
             threading.Thread(
                 target=unit.stop,
                 kwargs={"timeout_s": timeout_s * 0.95},
-                name=f"cr3-stop-{robot_id}",
+                name=f"cr3-close-{robot_id}",  # cr3-stop-<id> is the reserved Stop connection
                 daemon=True,
             )
             for robot_id, unit in self._units.items()
@@ -112,6 +130,45 @@ class DeviceRegistry:
     def submit(self, command: Command) -> CommandResult:
         """Hand ``command`` to its robot's unit; raises ``UnknownRobot``."""
         return self.unit(command.robot_id).submit(command)
+
+    def stop_all(self, *, client_id: str | None, reason: str | None) -> tuple[StopResult, ...]:
+        """Submit ``stop`` to every unit, in configuration order (``POST /stop``).
+
+        Stop is accepted in every state and never waits for the robot. One unit failing does not
+        keep Stop from the others.
+        """
+        results: list[StopResult] = []
+        for robot_id, unit in self._units.items():
+            command = Command(
+                robot_id=robot_id,
+                kind=CommandKind.STOP,
+                params=MappingProxyType({"reason": reason}),
+                origin="operator",
+                client_id=client_id,
+            )
+            try:
+                result = unit.submit(command)
+            except Exception:  # noqa: BLE001 - Stop must still reach every other robot
+                _log.exception(
+                    "Stop could not be submitted to robot %s",
+                    robot_id,
+                    extra={"robot_id": robot_id},
+                )
+                results.append(StopResult(robot_id, unit.snapshot().state, sent_to_robot=False))
+                continue
+            data = result.data or {}
+            results.append(
+                StopResult(
+                    robot_id=robot_id,
+                    state=result.state,
+                    sent_to_robot=data.get("sent_to_robot") is True,
+                )
+            )
+        return tuple(results)
+
+    def any_session_enabled(self) -> bool:
+        """True while any robot is enabled by this server session (keep-awake, session.md 10.3)."""
+        return any(unit.snapshot().control.session_enabled for unit in self._units.values())
 
     def touch_attendance(self) -> None:
         """Record that a browser is present now (session.md 9)."""
