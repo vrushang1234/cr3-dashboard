@@ -245,7 +245,7 @@ The server listens on `127.0.0.1:8000` only. Nothing else on the network can rea
 ### Setup on the bench PC
 
 - Needs git, Python 3.14 and Node.js at pinned versions, all installable for the user's own account. The PC has internet access (user).
-- Setup is `git clone`, a standard Python `venv`, `pip install -r requirements.txt`, and a UI build with Node. Updating is `git pull` followed by the same install-and-build script.
+- Setup is `git clone`, a standard Python `venv`, `pip install --require-hashes -r requirements.lock`, and a UI build with Node. Updating is `git pull` followed by the same install-and-build script.
 - Scripts for setup/update and for starting the server are part of Phase 1.
 
 ### API

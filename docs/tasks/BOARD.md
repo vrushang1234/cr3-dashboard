@@ -23,7 +23,7 @@ Status values: `todo`, `in progress`, `in review`, `done`, `blocked`.
 | ID | Task | Owner | Depends on | Status |
 |---|---|---|---|---|
 | T0.1 | Record rule changes; git hygiene; vendor data with licences and checksums; shared environment | orchestrator | — | done |
-| T0.2 | Packaging (`pyproject.toml`), hashed lock files, ruff and pytest config, CI on Windows and Linux | implementer | T0.1 | in progress |
+| T0.2 | Packaging (`pyproject.toml`), hashed lock files, ruff and pytest config, CI on Windows and Linux | implementer | T0.1 | merged and verified locally; done when CI is green on GitHub |
 | T0.3 | Specifications for M1: conventions, protocol, fake robot, preflight, M1 task specs | architect | — | in progress |
 | T1.1 | Robot protocol layer, read-only (`backend/robot/`) | implementer | T0.3 | todo |
 | T1.2a | Fake-robot kinematics from the CR3 URDF (`backend/sim/kinematics.py`); vendor-checksum test | tester | T0.1 | in progress |

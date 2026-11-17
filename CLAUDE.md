@@ -17,7 +17,7 @@ The build is done by an agent team (`PLAN.md` section 11). If you are one of its
 
 - Stay inside the files your task names. The implementer owns `backend/` (except `backend/sim/`), `frontend/` and `scripts/`. The tester owns `backend/sim/` and `tests/`. The architect owns `docs/architecture/` and `docs/tasks/M*.md`. The reviewer changes nothing.
 - Build from the specification. If it is wrong, ambiguous or incomplete, stop and report it; do not guess, and do not quietly work around it.
-- Work in your own git worktree. Commit there; never push, never touch `main`.
+- Work in your own git worktree. Before anything else run `git merge --ff-only main`, because a new worktree can start behind the local `main`. Commit there; never push, never touch `main`.
 - This machine is not on the robot network. Never open a connection to `192.168.5.x`; everything is tested against the fake robot on localhost.
 - A task is finished only when its acceptance criteria are met and its tests pass. Report what you ran and the real output, including anything that failed or that you could not verify.
 
@@ -34,6 +34,9 @@ The build is done by an agent team (`PLAN.md` section 11). If you are one of its
 - Python 3.14 (pinned) in a standard `venv` with `pip`. The code must run on Windows and Linux.
 - Use `time.perf_counter` / `time.perf_counter_ns` for all timing, never `time.monotonic` or `time.time` for intervals.
 - Put units in names (`_deg`, `_mm`, `_s`, `_ms`). Type hints on everything public.
+- Always pass `encoding="utf-8"` when opening or reading text files; the default differs on Windows.
+- Tests never use `fastapi.testclient.TestClient` (it is deprecated with the pinned versions and warnings are errors). REST is tested through `httpx.AsyncClient` with `httpx.ASGITransport`; WebSockets are tested against a real server on localhost with the `websockets` client.
+- Install only from the hashed lock files (`requirements.lock`, `requirements-dev.lock`); see `docs/development.md`.
 - On this machine, run tools with the shared environment: `/home/vrushanganand/Desktop/cr3-dashboard/.venv/bin/python`, from the root of your own checkout.
 - Public vendor documents for reading are in `/home/vrushanganand/Desktop/cr3-dashboard/.vendor_docs/` (untracked).
 - Robot test results arrive as a diagnostics file the user uploads by hand; nothing is sent anywhere automatically.
