@@ -4,11 +4,19 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
 
 import pytest
 from hypothesis import settings
 
+from backend.core.capabilities import ALL_CAPABILITIES, Capability
+from backend.core.config import Config
+from backend.core.events import EventBus
+from backend.core.robot_core import DOBOT_CR_V3_DRIVER, RobotCore
 from backend.sim import FakeRobot, FakeRobotConfig
+from tests.coreutil import config_document, make_config, robot_entry
 
 FakeRobotFactory = Callable[..., FakeRobot]
 
@@ -65,3 +73,74 @@ def _no_leaked_fake_robot_threads() -> Iterator[None]:
         if t.name.startswith("fake-robot-") and t.name.split("-")[2] not in _PERSISTENT
     ]
     assert not leaked, f"fake robot threads outlived the test: {leaked}"
+
+
+# -- the server core on a fake robot -------------------------------------------------------------
+
+
+@dataclass
+class CoreRig:
+    """A `RobotCore` running against a fake robot, with the objects a test wants to look at."""
+
+    core: RobotCore
+    events: EventBus
+    fake: FakeRobot
+    config: Config
+    data_dir: Path
+
+
+CoreFactory = Callable[..., CoreRig]
+
+
+@pytest.fixture
+def core_factory(tmp_path: Path, fake_robot_factory: FakeRobotFactory) -> Iterator[CoreFactory]:
+    """Build a `RobotCore` on a fake robot (a new one unless given); every core is stopped."""
+    rigs: list[CoreRig] = []
+
+    def make(
+        fake: FakeRobot | None = None,
+        *,
+        robot_id: str = "cr3",
+        granted: frozenset[Capability] = ALL_CAPABILITIES,
+        simulated: bool = True,
+        start: bool = True,
+        alarm_refresh_s: float = 0.5,
+        robot_extra: dict[str, Any] | None = None,
+        document_extra: dict[str, Any] | None = None,
+        fake_config: FakeRobotConfig | None = None,
+    ) -> CoreRig:
+        fake = fake if fake is not None else fake_robot_factory(fake_config)
+        folder = tmp_path / f"cfg{len(rigs)}"
+        entry = robot_entry(
+            robot_id,
+            "127.0.0.1",
+            address={
+                "dashboard_port": fake.dashboard_port,
+                "motion_port": fake.motion_port,
+                "feedback_port": fake.feedback_port,
+            },
+            alarm_refresh_s=alarm_refresh_s,
+            **(robot_extra or {}),
+        )
+        document = config_document(robots=[entry], **(document_extra or {}))
+        config = make_config(folder, document)
+        events = EventBus()
+        data_dir = tmp_path / "data"
+        core = DOBOT_CR_V3_DRIVER.create(
+            config.robots[0],
+            config=config,
+            granted=granted,
+            simulated=simulated,
+            events=events,
+            data_dir=data_dir,
+            end_effector=None,
+        )
+        rig = CoreRig(core, events, fake, config, data_dir)
+        rigs.append(rig)
+        if start:
+            core.start()
+        return rig
+
+    yield make
+    for rig in rigs:
+        rig.core.stop()
