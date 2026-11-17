@@ -23,10 +23,10 @@ Status values: `todo`, `in progress`, `in review`, `done`, `blocked`.
 | ID | Task | Owner | Depends on | Status |
 |---|---|---|---|---|
 | T0.1 | Record rule changes; git hygiene; vendor data with licences and checksums; shared environment | orchestrator | — | done |
-| T0.2 | Packaging (`pyproject.toml`), hashed lock files, ruff and pytest config, CI on Windows and Linux, vendor-checksum test | implementer | T0.1 | todo |
+| T0.2 | Packaging (`pyproject.toml`), hashed lock files, ruff and pytest config, CI on Windows and Linux | implementer | T0.1 | in progress |
 | T0.3 | Specifications for M1: conventions, protocol, fake robot, preflight, M1 task specs | architect | — | in progress |
 | T1.1 | Robot protocol layer, read-only (`backend/robot/`) | implementer | T0.3 | todo |
-| T1.2a | Fake-robot kinematics from the CR3 URDF (`backend/sim/kinematics.py`) | tester | T0.1 | todo |
+| T1.2a | Fake-robot kinematics from the CR3 URDF (`backend/sim/kinematics.py`); vendor-checksum test | tester | T0.1 | in progress |
 | T1.2b | Fake robot, read-only part: dashboard, feedback, failure injection (`backend/sim/`) | tester | T0.3, T1.2a | todo |
 | T1.3 | Preflight tool and diagnostics zip (`backend/tools/preflight.py`) | implementer | T1.1 | todo |
 | T1.4 | Tests for M1: unit, property-based, integration against the fake robot, fault injection | tester | T0.3 | todo |
@@ -43,8 +43,7 @@ Tasks specified before the architect's documents exist. All other criteria are i
 - `pyproject.toml` declares the project, `requires-python == 3.14.*`, the runtime and development dependencies, and the ruff and pytest configuration. No package is installed from anywhere but PyPI.
 - `requirements.lock` (runtime) and `requirements-dev.lock` (runtime plus development) pin every package, including transitive ones, with `--hash` entries. `pip install --require-hashes -r requirements-dev.lock` succeeds in a fresh Python 3.14 environment on Linux.
 - The locks contain builds for both Linux and Windows on Python 3.14 (hashes for both platforms' files).
-- `ruff check .` and `ruff format --check .` pass. `python -m pytest` passes and collects at least the vendor-checksum test.
-- `tests/unit/test_third_party_sources.py` recomputes the SHA-256 of every file listed in `third_party/SOURCES.md` and fails on any mismatch, any listed file that is missing, and any unlisted file under `third_party/dobot/`.
+- `ruff check .` and `ruff format --check .` pass. `python -m pytest` runs with the configured options (strict markers, strict config, warnings as errors, a default per-test timeout).
 - `.github/workflows/ci.yml` runs on every push and pull request, on `ubuntu-latest` and `windows-latest`, with Python 3.14 and Node 26: install from the hashed lock, `ruff check`, `ruff format --check`, `pytest`. Third-party actions are pinned to full commit ids. The frontend job is present but skipped until `frontend/package.json` exists.
 - Nothing in the change names or refers to the reference folder.
 
@@ -60,3 +59,4 @@ Tasks specified before the architect's documents exist. All other criteria are i
 - Tool and user frames: `fk(q, tool=T, user=U)` equals `U⁻¹ · fk(q) · T` computed independently in the tests.
 - Every public function has type hints and a docstring stating units and frames. `ruff check` passes. No I/O other than reading the URDF. numpy is allowed.
 - Median time over 1,000 calls: `fk` under 0.2 ms, `ik` under 10 ms, on this machine.
+- `tests/unit/test_third_party_sources.py` recomputes the SHA-256 of every file listed in `third_party/SOURCES.md` and fails on any mismatch, any listed file that is missing, and any unlisted file under `third_party/dobot/`.
