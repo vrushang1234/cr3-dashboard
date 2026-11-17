@@ -1,0 +1,350 @@
+"""Diagnostics export: one zip for the whole server (core.md 12).
+
+``export_diagnostics`` runs on a worker thread of the web layer, never on a control thread. Each
+member is collected on its own: one that fails is listed in ``manifest.json`` under ``errors``,
+its traceback goes to ``internal_error.txt``, and the other members are still written. The zip is
+built in memory and written with the atomic write of ``backend.core.storage``, so it appears only
+under its final name.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import enum
+import io
+import json
+import platform
+import subprocess
+import traceback
+import zipfile
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Final
+
+import backend
+from backend.core.storage import write_atomic
+
+if TYPE_CHECKING:
+    from backend.core.registry import DeviceRegistry
+    from backend.core.snapshot import RobotSnapshot
+
+__all__ = [
+    "DiagnosticsContext",
+    "RawPacketRecord",
+    "RobotDiagnostics",
+    "export_diagnostics",
+]
+
+_STAMP_FORMAT: Final = "%Y%m%dT%H%M%SZ"
+_UTC_FORMAT: Final = "%Y-%m-%dT%H:%M:%SZ"
+_STATUS_BYTES: Final = slice(1008, 1040)
+_NS_PER_MS: Final = 1_000_000
+_EVENT_PAGE: Final = 1000
+_GIT_TIMEOUT_S: Final = 3.0
+
+
+@dataclass(frozen=True, slots=True)
+class RawPacketRecord:
+    """One entry of the raw packet ring (core.md 4.3 step 5): the packet bytes and their times."""
+
+    packet_seq: int
+    t_rx_ns: int  # raw time.perf_counter_ns()
+    lag_ms: float
+    data: bytes  # the 1440 bytes as received
+
+
+@dataclass(frozen=True, slots=True)
+class RobotDiagnostics:
+    """Copies of one robot's diagnostic rings (core.md 12), returned by ``diagnostics_view()``.
+
+    Every ``*_ns`` value is a raw ``time.perf_counter_ns()`` reading; the exporter subtracts the
+    server start. The mappings hold plain JSON values only.
+    """
+
+    exchanges: tuple[Mapping[str, Any], ...]  # oldest first; transcript keys plus origin and port
+    state_history: tuple[Mapping[str, Any], ...]  # last 500: t_ns, from, to, reason
+    feedback_ring: tuple[RawPacketRecord, ...]  # up to 250, oldest first
+    timing: Mapping[str, Any]  # the timing statistics of core.md 13.3 since server start
+
+
+@dataclass(frozen=True, slots=True)
+class DiagnosticsContext:
+    """What only the web layer knows, handed in as plain values (core.md 12)."""
+
+    config: Mapping[str, Any]  # the validated configuration as JSON, as in use
+    ui_build: Mapping[str, Any] | None  # the served build-info.json
+    instance_id: str
+    sim: bool
+    descriptors: Mapping[str, Mapping[str, Any]]  # robot id -> RobotDescriptor as JSON
+    server_start_ns: int  # time.perf_counter_ns() at server start
+    robot_state_json: Callable[[RobotSnapshot], Mapping[str, Any]]  # snapshot -> API RobotState
+
+
+def _plain(value: Any) -> Any:
+    """``json.dumps`` default for the records of ``backend.core``."""
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return {f.name: getattr(value, f.name) for f in dataclasses.fields(value)}
+    if isinstance(value, enum.Enum):
+        return value.value
+    if isinstance(value, Mapping):
+        return dict(value)
+    if isinstance(value, (set, frozenset)):
+        return sorted(value, key=str)
+    if isinstance(value, tuple | list):
+        return list(value)
+    if isinstance(value, bytes | bytearray):
+        return bytes(value).hex()
+    if isinstance(value, datetime):
+        return value.astimezone(UTC).strftime(_UTC_FORMAT)
+    return str(value)
+
+
+def _dumps(value: Any, *, indent: int | None = 1) -> str:
+    return json.dumps(value, ensure_ascii=True, default=_plain, indent=indent)
+
+
+def _jsonl(rows: Any) -> str:
+    return "".join(_dumps(row, indent=None) + "\n" for row in rows)
+
+
+def _relative_ns(row: Mapping[str, Any], start_ns: int) -> dict[str, Any]:
+    result = dict(row)
+    for key, value in row.items():
+        if key.endswith("_ns") and isinstance(value, int) and not isinstance(value, bool):
+            result[key] = value - start_ns
+    return result
+
+
+def _git_commit(root: Path) -> str | None:
+    try:
+        done = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=_GIT_TIMEOUT_S,
+            check=False,
+        )
+    except OSError, subprocess.SubprocessError:
+        return None
+    text = done.stdout.strip()
+    return text if done.returncode == 0 and len(text) >= 7 else None
+
+
+def _read_json(path: Path) -> Any:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _latest_selftest(data_dir: Path) -> Any:
+    files = sorted((data_dir / "selftest").glob("selftest-*.json"))
+    return _read_json(files[-1]) if files else None
+
+
+def _events(registry: DeviceRegistry, start_ns: int) -> str:
+    rows: list[dict[str, Any]] = []
+    after = 0
+    bus = registry.events
+    while True:
+        batch, _ = bus.since(after, limit=_EVENT_PAGE)
+        if not batch:
+            break
+        for event in batch:
+            rows.append(
+                {
+                    "seq": event.seq,
+                    "t_ms": (event.t_ns - start_ns) / _NS_PER_MS,
+                    "utc": event.utc.astimezone(UTC).strftime(_UTC_FORMAT),
+                    "robot_id": event.robot_id,
+                    "level": event.level,
+                    "kind": event.kind,
+                    "message": event.message,
+                    "data": event.data,
+                }
+            )
+        after = batch[-1].seq
+    return _jsonl(rows)
+
+
+def _robot_members(
+    robot_id: str,
+    registry: DeviceRegistry,
+    data_dir: Path,
+    context: DiagnosticsContext,
+    emit: Callable[[str, Callable[[], str | bytes]], None],
+) -> None:
+    """Add the ``robots/<id>/`` members. Each is collected through ``emit`` on its own."""
+    prefix = f"robots/{robot_id}/"
+    start_ns = context.server_start_ns
+    holder: dict[str, Any] = {}
+
+    def snap() -> RobotSnapshot:
+        if "snap" not in holder:
+            holder["snap"] = registry.unit(robot_id).snapshot()
+        return holder["snap"]
+
+    def diag() -> RobotDiagnostics:
+        if "diag" not in holder:
+            holder["diag"] = registry.unit(robot_id).diagnostics_view()
+        return holder["diag"]
+
+    def descriptor() -> str:
+        return _dumps(context.descriptors[robot_id])
+
+    def snapshot_json() -> str:
+        snapshot = snap()
+        ring = diag().feedback_ring
+        state = dict(context.robot_state_json(snapshot))
+        packet = snapshot.feedback.packet if snapshot.feedback is not None else None
+        state["packet"] = _plain_packet(packet)
+        state["status_bytes_hex"] = ring[-1].data[_STATUS_BYTES].hex() if ring else None
+        return _dumps(state)
+
+    def exchanges() -> str:
+        return _jsonl(_relative_ns(row, start_ns) for row in diag().exchanges)
+
+    def history() -> str:
+        return _jsonl(_relative_ns(row, start_ns) for row in diag().state_history)
+
+    def tail_bin() -> bytes:
+        return b"".join(record.data for record in diag().feedback_ring)
+
+    def tail_json() -> str:
+        packets = [
+            [record.packet_seq, record.t_rx_ns - start_ns, record.lag_ms]
+            for record in diag().feedback_ring
+        ]
+        return _dumps({"format_version": 1, "packets": packets}, indent=None)
+
+    def health() -> str:
+        snapshot = snap()
+        links = {
+            link.port: link
+            for link in (snapshot.dashboard, snapshot.feedback_link, snapshot.motion_link)
+        }
+        return _dumps({"health": snapshot.health, "links": links, "timing": diag().timing})
+
+    def recordings() -> str:
+        directory = data_dir / "recordings" / robot_id
+        metas = [_read_json(path) for path in sorted(directory.glob("*.meta.json"))]
+        return _dumps(metas)
+
+    emit(prefix + "descriptor.json", descriptor)
+    emit(prefix + "snapshot.json", snapshot_json)
+    emit(prefix + "exchanges.jsonl", exchanges)
+    emit(prefix + "state_history.jsonl", history)
+    emit(prefix + "feedback_tail.bin", tail_bin)
+    emit(prefix + "feedback_tail.json", tail_json)
+    emit(prefix + "health.json", health)
+    emit(prefix + "recordings.json", recordings)
+
+
+def _plain_packet(packet: Any) -> dict[str, Any] | None:
+    """Every ``FeedbackPacket`` field by name."""
+    if packet is None:
+        return None
+    return {f.name: getattr(packet, f.name) for f in dataclasses.fields(packet)}
+
+
+def export_diagnostics(
+    registry: DeviceRegistry,
+    *,
+    data_dir: Path,
+    context: DiagnosticsContext,
+    note: str | None,
+) -> Path:
+    """Write ``data/diagnostics/dashboard-<time>.zip`` and return its path."""
+    data_dir = Path(data_dir)
+    created = datetime.now(UTC)
+    start_ns = context.server_start_ns
+    contents: dict[str, str | bytes] = {}
+    errors: list[dict[str, str]] = []
+    tracebacks: list[str] = []
+
+    def emit(name: str, produce: Callable[[], str | bytes]) -> None:
+        try:
+            contents[name] = produce()
+        except Exception as exc:  # noqa: BLE001 - a failing member must not stop the export
+            errors.append({"member": name, "error": f"{type(exc).__name__}: {exc}"})
+            tracebacks.append(f"--- {name}\n{traceback.format_exc()}")
+
+    def optional_log(name: str) -> None:
+        path = data_dir / "logs" / name
+        if path.is_file():
+            emit(f"logs/{name}", path.read_bytes)
+
+    robot_ids = tuple(registry.robot_ids)
+    emit("config.json", lambda: _dumps(context.config))
+    emit("phase_lock.json", lambda: _dumps(_phase_lock(data_dir)))
+    emit("events.jsonl", lambda: _events(registry, start_ns))
+    emit("selftest.json", lambda: _dumps(_latest_selftest(data_dir)))
+    optional_log("server.jsonl")
+    optional_log("server.jsonl.1")
+    for robot_id in robot_ids:
+        _robot_members(robot_id, registry, data_dir, context, emit)
+
+    git_commit = _git_commit(Path(__file__).resolve().parents[2])
+
+    members = sorted(contents)
+    if tracebacks:
+        members.append("internal_error.txt")
+    members.append("manifest.json")
+    manifest = {
+        "format_version": 1,
+        "tool": {"name": "cr3-dashboard server", "version": backend.__version__},
+        "created_utc": created.strftime(_UTC_FORMAT),
+        "instance_id": context.instance_id,
+        "environment": {"python": platform.python_version(), "platform": platform.platform()},
+        "git_commit": git_commit,
+        "ui_build": context.ui_build,
+        "sim": context.sim,
+        "note": note,
+        "robots": list(robot_ids),
+        "members": members,
+        "errors": errors,
+    }
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("manifest.json", _dumps(manifest).encode("ascii"))
+        for name in sorted(contents):
+            content = contents[name]
+            archive.writestr(
+                name, content if isinstance(content, bytes) else content.encode("ascii")
+            )
+        if tracebacks:
+            archive.writestr("internal_error.txt", "\n".join(tracebacks).encode("utf-8"))
+
+    directory = data_dir / "diagnostics"
+    directory.mkdir(parents=True, exist_ok=True)
+    moment = created
+    while True:
+        path = directory / f"dashboard-{moment.strftime(_STAMP_FORMAT)}.zip"
+        if not path.exists():
+            break
+        moment += timedelta(seconds=1)
+    write_atomic(path, buffer.getvalue())
+    _announce(registry, path, created)
+    return path
+
+
+def _phase_lock(data_dir: Path) -> Any:
+    path = data_dir / "state" / "phase-lock.json"
+    return _read_json(path) if path.exists() else None
+
+
+def _announce(registry: DeviceRegistry, path: Path, created: datetime) -> None:
+    registry.events.publish(
+        kind="diagnostics",
+        message="Diagnostics file written.",
+        data={
+            "file": {
+                "name": path.name,
+                "path": str(path.resolve()),
+                "size_bytes": path.stat().st_size,
+                "created_utc": created.strftime(_UTC_FORMAT),
+            }
+        },
+    )
