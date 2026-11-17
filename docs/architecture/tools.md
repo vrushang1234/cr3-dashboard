@@ -1,0 +1,297 @@
+# Command-line tools
+
+Five tools the operator runs on the bench PC, and the server process they manage:
+`setup`, `update`, `start`, `doctor`, `phase` (`PLAN.md` section 10, items 35 and 41). All are
+built in M2. The preflight tool is specified in `preflight.md` and is unchanged.
+
+Contents: 1 common rules · 2 setup · 3 update · 4 start and the server process · 5 doctor ·
+6 phase · 7 the UI build and its swap · 8 wrappers
+
+## 1. Common rules
+
+- Each tool is a module `backend/tools/<name>.py` with `main(argv: Sequence[str] | None = None) -> int`,
+  run as `python -m backend.tools.<name>`. `main` returns the exit code and never calls `sys.exit`
+  (except `argparse` for invalid options).
+- **First check, before anything else:** `sys.version_info[:2] == (3, 14)`. Otherwise print
+  `This tool needs Python 3.14. Found <version>.` and return 3.
+- `setup` and `update` run **before the environment exists**, on the system's Python: they and
+  everything they import use the standard library only. `start`, `doctor` and `phase` run on the
+  environment's Python and may import `backend.core`, `backend.session` and `backend.robot`.
+  No tool imports `backend.sim`.
+- Console output is ASCII (`README.md` 5). One line per step or check, in the preflight's style:
+  `[PASS] D04 Node.js: v26.3.0.` Every failure line says what to do. No tool prints a traceback;
+  an unexpected error prints one line and returns 70, with the traceback appended to
+  `data/logs/tools.log`.
+- The repository root is `Path(backend.__file__).resolve().parent.parent`. Tools work from any
+  current directory.
+- External programs (`git`, `node`, `npm`, `pip`) are run through one function that tests can
+  replace. Their output is shown as it arrives. A missing program is a failed step, not a crash.
+- No tool sends anything to the robot except `doctor`, which sends `RobotMode()` only (section 5).
+  **On a machine that is not on the robot network, and in every test, `doctor` runs with
+  `--no-robot` or with a configuration that points at a fake robot.**
+
+| Exit code | Meaning | Tools |
+|---:|---|---|
+| 0 | done; for `doctor`, no check failed | all |
+| 1 | a step or check failed, or the tool refused | all |
+| 2 | invalid options | all |
+| 3 | wrong Python version | all |
+| 4 | the configuration is missing or invalid | `start`, `doctor`, `phase`, server |
+| 5 | a server is already running | `setup`, `update`, `start`, `phase`, server |
+| 6 | the server's port is in use by something else | `start`, server |
+| 7 | the UI build is missing or does not match the server | `start` |
+| 70 | unexpected internal error | all |
+| 130 | interrupted with Ctrl+C | all |
+
+"A server is running" means the checkout lock of the default data directory is held
+(`session.md` 3); the message names the pid and port from `server.json`.
+
+## 2. `setup`
+
+```
+python -m backend.tools.setup [--dev] [--skip-ui] [--recreate-venv]
+```
+
+Installs or repairs everything after a `git clone` or a pull. Safe to run again at any time.
+Steps, in order; a failed step stops the run with exit code 1 unless noted:
+
+| # | Step | Detail |
+|---:|---|---|
+| S1 | Python | the check of section 1. Also refuse (exit 1) when running from the repository's own `.venv`: "Run scripts\setup.bat (or scripts/setup.sh), which uses the system's Python." |
+| S2 | server not running | else exit 5 |
+| S3 | git | `git --version`; a missing git is a warning (only `update` needs it) |
+| S4 | Node.js | `node --version` must have the major version in `frontend/.nvmrc`; `npm --version` must work. Skipped with `--skip-ui`. Failure: "Install Node.js {major} from nodejs.org for your own account, then run this again." |
+| S5 | environment | create `.venv` with `python -m venv .venv` if it does not exist. If it exists with a Python other than 3.14: fail, unless `--recreate-venv`, which deletes and recreates it |
+| S6 | packages | `<venv python> -m pip install --require-hashes -r requirements.lock` (`requirements-dev.lock` with `--dev`), then `pip check` |
+| S7 | UI | `npm ci` in `frontend/`, then the build and swap of section 7. Skipped with `--skip-ui` |
+| S8 | configuration | if `config.yaml` does not exist, copy `config.example.yaml` to it and say so. Then validate it with the environment's Python; an invalid file is reported with its field messages and makes the run fail at the end, after S9 |
+| S9 | data directories | create `data/` and the folders of `core.md` 9 |
+| S10 | doctor | run `<venv python> -m backend.tools.doctor --no-robot` and show its report; its failures make the run fail |
+
+Last line: `Setup finished.` or `Setup did not finish: {n} step(s) failed.`
+
+## 3. `update`
+
+```
+python -m backend.tools.update [--to REF] [--no-fetch]
+```
+
+| # | Step | Detail |
+|---:|---|---|
+| U1 | Python | section 1 |
+| U2 | **server not running** | else exit 5: "Stop the dashboard before updating (close its window or press Ctrl+C in it)." Nothing has been changed |
+| U3 | clean checkout | `git status --porcelain --untracked-files=no` must be empty; else exit 1 listing the changed files |
+| U4 | record where we are | print `Now at {commit} ({tag or branch}). To come back: update --to {commit}` |
+| U5 | fetch | `git fetch --tags origin`, unless `--no-fetch` |
+| U6 | move | with `--to REF`: `git checkout --detach REF`. Without it, on a branch: `git pull --ff-only`. Without it, on a detached head: exit 1, "This checkout runs a fixed version. Say which one to move to: update --to phase-N." followed by the available `phase-*` tags |
+| U7 | install and build | run `<same python> -m backend.tools.setup` **as a new process**, so the code just checked out is what runs. Its exit code is the result |
+
+The PC runs a tag (`PLAN.md` item 38): moving forward is `update --to phase-2`, rolling back is
+`update --to phase-1`. If the UI build fails in U7 the previous build is still in place
+(section 7), but it no longer matches the server, so `start` refuses with exit 7 until `update`
+succeeds or is rolled back.
+
+## 4. `start` and the server process
+
+### 4.1 `start`
+
+```
+python -m backend.tools.start [--sim] [--config PATH] [--port N] [--data-dir DIR] [--ui-dir DIR]
+                              [--no-browser] [--no-restart]
+```
+
+`start` checks, then runs the server as a child process and watches over it.
+
+| # | Check | On failure |
+|---:|---|---|
+| T1 | Python; running from the repository's `.venv` | 3; or 1 "Run scripts\setup.bat first." |
+| T2 | configuration loads (`core.md` 2.4). With `--sim` and no `config.yaml`, `config.example.yaml` is used | 4, with every field message |
+| T3 | no server running on this data directory; without `--sim`, the robot lock is free | 5 |
+| T4 | `127.0.0.1:<port>` can be bound | 6: "Port {port} is in use by another program. Close it, or set server.port in config.yaml." |
+| T5 | the UI build (section 7): present, valid, and its `apiSchemaSha256` equals the server's; and, unless `--ui-dir` is given, its `gitCommit` equals the checkout's `HEAD` when both are known | 7: "The user interface is missing or out of date. Run scripts\update.bat (or scripts\setup.bat)." |
+| T6 | the phase-lock file reads (`session.md` 8) | not fatal: a warning; the server will lock every robot |
+
+Then:
+
+1. Start the child: `<same python> -m backend.api` with the same `--sim`, `--config`, `--port`,
+   `--data-dir`, `--ui-dir`.
+2. Poll `GET /api/v1/health` every 0.25 s for up to 20 s. When it answers, print
+   `Dashboard: http://localhost:{port}` and, on the first launch only and unless `--no-browser`,
+   open that address in the default browser.
+3. Wait for the child.
+
+| The child ended with | `start` does |
+|---|---|
+| 0, 130, or after `start` itself was asked to stop | exits with the same code |
+| 2, 3, 4, 5, 6 (a refusal to start) | exits with the same code; restarting would not help |
+| anything else (a crash) | prints "The dashboard server stopped unexpectedly (exit code {n}). Restarting ({k} of 5)." waits 2 s, and starts it again. After five restarts within 600 s, or with `--no-restart`, exits 70 |
+
+On Ctrl+C or a console close event `start` does not kill the child: the child receives the same
+event and runs its own shutdown (`session.md` 10). `start` waits for it for up to 6 s and exits
+with its code. On `SIGTERM` (not Windows) it forwards the signal to the child first.
+
+`--ui-dir DIR` serves a build from another folder (for UI development with a watching build). It
+changes nothing about origin protection.
+
+### 4.2 The server process, `python -m backend.api`
+
+```
+python -m backend.api [--sim] [--config PATH] [--port N] [--data-dir DIR] [--ui-dir DIR]
+```
+
+It can be run directly (tests do) and therefore repeats every check that protects the robot.
+Start-up order:
+
+1. Python version (3). Load and validate the configuration (4).
+2. Take the checkout lock; unless every robot is simulated, take the robot lock (5). Write
+   `server.json`.
+3. Configure logging (`core.md` 11).
+4. With `--sim`: start the fake-robot processes (`core.md` 3.5).
+5. Read the phase lock and compute each robot's grant (`session.md` 8).
+6. Draw the token and the instance id. Read the UI build (section 7) and compare schema hashes
+   (`api.md` 9).
+7. Build the registry and start it. Install the exit handlers (`session.md` 10).
+8. Bind `127.0.0.1:<port>` (6 if it cannot) and serve. `gc.freeze()`. Publish the `server`
+   event `started`.
+
+It listens on `127.0.0.1` only. It ends through the shutdown sequence of `session.md` 10.1 with
+exit code 0, or 130 after Ctrl+C. Any other way of ending is a crash, which `start` answers by
+restarting.
+
+## 5. `doctor`
+
+```
+python -m backend.tools.doctor [--config PATH] [--no-robot] [--json]
+```
+
+Checks the installation and says what to fix. It changes nothing. Statuses and the verdict are
+the preflight's (`preflight.md` 4): `PASS`, `WARN`, `FAIL`, `INFO`, `SKIP`. Exit code 1 if any
+check failed, else 0. `--json` prints one JSON object (`format_version` 1, `verdict`, `checks`
+with `id`, `title`, `status`, `message`) instead of the lines.
+
+| Id | Title | Passes when | Otherwise |
+|---|---|---|---|
+| D01 | Python | exactly 3.14, and it is the repository's `.venv` | FAIL: run the setup script |
+| D02 | Packages | every `name==version` in `requirements.lock` that applies to this platform is installed at that version | FAIL: run the setup script; names the first three that differ |
+| D03 | Version | INFO: server version, commit, tag if `HEAD` is exactly a tag, and whether tracked files are modified (WARN if they are) | WARN if git is missing |
+| D04 | Node.js | `node` has the major version of `frontend/.nvmrc` and `npm` runs | FAIL, or WARN if D05 passes (Node is only needed to build) |
+| D05 | User interface build | the checks of T5 | FAIL: run the update script |
+| D06 | Configuration | `config.yaml` exists and is valid; INFO line per robot | FAIL with the field messages; later robot checks are skipped |
+| D07 | Data directory | it can be written, and at least 2 GB are free | FAIL if not writable; WARN below 2 GB |
+| D08 | Server | INFO: "not running", or "running (process {pid}, port {port}, version {v})" when the checkout lock is held and `GET /api/v1/health` answers | FAIL if the lock is held but health does not answer within 2 s |
+| D09 | Port | the server is running, or `127.0.0.1:<port>` can be bound | FAIL as T4 |
+| D10 | Phase lock | the file is absent or valid; INFO line per robot: "cr3: Phase 1 passed; next to test: Phase 2" | FAIL if unreadable: every robot is locked until it is repaired |
+| D11 | Timer | `time.get_clock_info("perf_counter").resolution <= 1e-6`, and of 200 sleeps of 10 ms none overshoots by more than 5 ms | WARN |
+| D12 | Robot connection | for each robot: the dashboard and feedback ports accept a connection within 3.0 s | FAIL with the preflight's C02 message |
+| D13 | TCP mode | `RobotMode()` is answered | FAIL with the preflight's C03 messages for either not-in-TCP-mode form |
+| D14 | Status packets | a valid packet arrives within 1.0 s and its `robot_type` is the configured model's | FAIL with the preflight's C05 or C06 message |
+
+D12 to D14 are skipped with `--no-robot`; when D06 failed; and **when a server is running**
+("The dashboard is connected to the robot; look at its status there."), because only one program
+talks to the robot at a time. They use `ReadOnlyDashboard` and `PacketStream`, send nothing but
+`RobotMode()`, never open the motion port, and close every socket before returning. They run
+whatever the robot's phase level is: they are a subset of what the preflight does.
+
+## 6. `phase`
+
+```
+python -m backend.tools.phase status [--config PATH]
+python -m backend.tools.phase pass PHASE --robot ID [--note TEXT] [--config PATH]
+python -m backend.tools.phase revoke --robot ID --to (none|0|1|2|3) [--note TEXT] [--config PATH]
+```
+
+The only writer of the phase-lock file (`session.md` 8).
+
+**`status`** prints, per configured robot, the level, what it unlocks and what the next phase
+would unlock, and the history. It also explains a file that cannot be read. Exit 0 (1 if the file
+is unreadable).
+
+**`pass PHASE`** marks phase 0 to 4 as passed on one robot. It refuses, with exit 1 and nothing
+written, unless all of these hold:
+
+| Rule | Message when broken |
+|---|---|
+| the robot id is in the configuration | "There is no robot \"{id}\" in config.yaml." |
+| the phases go in order: the robot's level is exactly `PHASE - 1` (none for phase 0) | "Phase {n} cannot be marked as passed on {id}: the last phase passed there is {level}." |
+| no server is running (exit 5) | "Stop the dashboard first. The change takes effect when it is started again." |
+| standard input is a terminal (`sys.stdin.isatty()`) | "This command must be typed at the PC." |
+| the operator types the confirmation exactly | "Not confirmed. Nothing was changed." |
+
+Before asking, it prints what is about to be unlocked, for example:
+
+```
+Robot cr3 at 192.168.5.11
+Marking Phase 1 as passed will unlock: power on, enable, disable, clear errors, speed, Stop, control lock.
+Only do this after the Phase 1 robot test has passed on this robot.
+Type "cr3 phase 1 passed" to confirm:
+```
+
+The confirmation is the robot id, the word `phase`, the number and the word `passed`, separated by
+single spaces. On success it appends a history entry (`action` `pass`, the phase, the UTC time, the
+server version, the note), writes the file atomically with a backup (`core.md` 9), and prints
+`Phase {n} is now marked as passed on {id}. Start the dashboard to use it.`
+
+**`revoke`** lowers a robot's level, with the same refusals and the confirmation
+`{id} back to {level}`. It can only lower.
+
+If the file exists but cannot be read, `pass` and `revoke` refuse and `status` says: "Move
+{path} away (it is kept in data/backups/phase-lock/) and mark the phases again."; the tool itself
+never discards it.
+
+There is no option that skips the confirmation, the order or the terminal check.
+
+## 7. The UI build and its swap
+
+Built UIs live in the data directory, never in git:
+
+```
+data/ui/
+  current.json                  {"format_version": 1, "build_id": "...", "previous_build_id": "..." | null}
+  builds/<build id>/            index.html, build-info.json, assets/, ...
+```
+
+**The server serves `data/ui/builds/<build_id>/`** for the `build_id` in `current.json`, read
+once at start (or the folder given by `--ui-dir`).
+
+A build is **valid** when: `index.html` exists and contains `__CR3_SESSION_TOKEN__` exactly once;
+`build-info.json` is JSON with a non-empty `buildId` and an `apiSchemaSha256`; and every name in
+its `files` list exists.
+
+`setup` step S7:
+
+1. `npm ci` in `frontend/`.
+2. Build into a fresh temporary folder: `npm run build -- --outDir <data>/ui/builds/.tmp-<random>`.
+3. Check that the result is valid and that its `apiSchemaSha256` equals the hash of
+   `backend/api/openapi.json` in the checkout.
+4. Rename the temporary folder to `builds/<buildId>`.
+5. **Swap:** write `current.json` atomically (`core.md` 9) with the new `build_id` and the old one
+   as `previous_build_id`. This single file replacement is the swap.
+6. Delete every folder under `builds/` except the current and the previous build, and any stale
+   `.tmp-*` folder.
+
+If any of 1 to 4 fails, `current.json` is untouched and the temporary folder is deleted: **the
+last good build stays in place**. Because `setup` and `update` refuse to run while a server is
+running, a build is never replaced under a running server.
+
+## 8. Wrappers
+
+`scripts/` holds one `.bat` and one `.sh` per tool, each a few lines with no logic beyond finding
+Python. `.bat` files have CRLF line ends (`.gitattributes`); `.sh` files are executable and start
+with `#!/bin/sh`.
+
+| Wrapper | Runs | With |
+|---|---|---|
+| `setup`, `update`, `preflight` | `-m backend.tools.<name>` | the system's Python 3.14: `py -3.14` on Windows, `python3.14` elsewhere |
+| `start`, `doctor`, `phase` | `-m backend.tools.<name>` | the environment's Python: `.venv\Scripts\python.exe`, `.venv/bin/python` |
+
+Every wrapper: changes to the repository root (the parent of its own folder); passes all its
+arguments through; exits with the tool's exit code.
+
+- If the Python it needs is not found: the system wrappers print "Python 3.14 was not found.
+  Install it from python.org for your own account." and exit 3; the environment wrappers print
+  "Run scripts\setup.bat first." (`scripts/setup.sh`) and exit 1.
+- A `.bat` wrapper whose tool returned a non-zero code prints `Exit code {n}.` and runs `pause`, so
+  a window opened by double-click does not vanish with its message, unless the environment variable
+  `CR3_NO_PAUSE` is `1`.
+- `start.bat` is what the operator double-clicks. Closing its window is a normal way to stop the
+  dashboard (`session.md` 10.2).

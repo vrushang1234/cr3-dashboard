@@ -1,0 +1,918 @@
+# The server core
+
+Covers `backend/core/`: configuration, the device registry and driver interfaces, the per-robot
+core and its threads, the snapshot model, the single state machine, storage, telemetry recording,
+logs, diagnostics export and the timing self-test. It builds on `backend/robot/` exactly as
+`docs/tasks/M1-phase0.md` defines it and redefines none of it.
+
+Python signatures, file ownership and acceptance criteria are in `docs/tasks/M2-phase1-server.md`.
+Session rules (origin protection, locks, tokens, phase lock, shutdown) are in `session.md`; the
+HTTP and WebSocket contract is in `api.md`; the command-line tools are in `tools.md`.
+
+Each section is marked with the milestone that builds it: **[M2]** Phase 1 server, **[M4]** Phase 2,
+**[M5]** Phase 3, **[M6]** Phase 4. Later-milestone parts are specified here as far as needed to
+keep the design from changing; their numeric parameters are fixed in those milestones'
+specifications and are marked *provisional*.
+
+Contents: 1 rules · 2 configuration · 3 registry, drivers, capabilities · 4 per-robot core ·
+5 snapshot · 6 identity and external control · 7 state machine · 8 events · 9 storage ·
+10 recording · 11 logs · 12 diagnostics · 13 timing self-test
+
+## 1. Rules that hold for all of `backend/core` [M2]
+
+- **No dependence on the web layer** (`PLAN.md` section 10, item 15). Everything that crosses the
+  boundary between the core and `backend/api` is an immutable record of plain values (numbers,
+  strings, tuples, frozen dataclasses of those): commands in; snapshots, events, plot samples and
+  results out. No callbacks from core threads into the web layer, no shared mutable objects, no
+  asyncio in `backend/core`. The web layer **polls** (sections 5 and 8). This is what lets the core
+  move into its own process later without a redesign.
+- **Control threads** are the feedback reader, the dashboard worker, the supervisor and (M5) the
+  motion loop. They do no file, JSON, YAML, DNS or logging-handler work. They may append to bounded
+  in-memory queues, swap references, and take the state lock (section 4.6) for a few microseconds.
+- **Third-party imports** (decision; `README.md` section 3 is silent): `backend/core/config.py` and
+  `storage.py` may import `pydantic` and `yaml`. `backend/session` imports the standard library
+  only. `backend/api` may import `fastapi`, `starlette`, `uvicorn`, `pydantic`, `websockets`.
+  No other third-party import anywhere in `core`, `session`, `api`.
+- **`backend/core` never imports `backend/session`**; `backend/session` may import `backend/core`
+  (decision). What the core needs from the session layer (the capability grant, attendance) is
+  passed in as values.
+- **Garbage collector.** The server calls `gc.freeze()` once, after start-up has finished and
+  before the first client is served. It never disables collection. A `gc.callbacks` hook measures
+  every collection; the longest pause per generation is a health counter (section 13).
+- All threads are named `cr3-<role>-<robot id>` and are daemon threads; `stop()` still joins each
+  one with a timeout.
+
+## 2. Configuration [M2]
+
+`config.yaml` at the repository root is local and untracked. `config.example.yaml` is tracked and
+is exactly the text of section 2.3. The file is UTF-8 YAML, read with a safe loader that also
+**rejects duplicate keys**, and validated by pydantic models with unknown keys forbidden.
+
+### 2.1 Schema, format version 1
+
+| Field | Type | Default | Allowed | Meaning |
+|---|---|---|---|---|
+| `config_version` | int | required | exactly `1` | format version |
+| `server.host` | str | `127.0.0.1` | exactly `127.0.0.1` | listen address (`PLAN.md`: localhost only) |
+| `server.port` | int | `8000` | 1024–65535 | listen port |
+| `server.data_dir` | str | `data` | a path; relative means under the repository root | runtime data |
+| `server.idle_disable_s` | float | `600` | 60–3600 | disable after this long with no browser (`session.md` 9) |
+| `server.telemetry_hz` | int | `30` | 5–60 | rate of `state` messages |
+| `server.plot_batch_ms` | int | `100` | 50–500 | period of `plot` messages |
+| `server.console_log_level` | str | `info` | `debug`, `info`, `warning` | console only; the log file is always `debug` |
+| `limits.joint_speed_cap_deg_s` | float | `18.0` | 1.0–36.0 | joint speed cap; 36 is the ceiling built into the code |
+| `limits.tool_speed_cap_mm_s` | float | `250.0` | 10.0–250.0 | tool speed cap; config can lower it, never raise it |
+| `recording.max_duration_s` | float | `3600` | 10–14400 | a recording stops by itself after this long |
+| `recording.min_free_mb` | int | `500` | 100–100000 | a recording stops, or will not start, below this free disk space |
+| `robots` | list | required | 1–4 entries | the robots |
+| `robots[].id` | str | required | `^[a-z][a-z0-9_-]{0,31}$`, unique | robot id used in every route and message |
+| `robots[].name` | str | the id | 1–40 printable ASCII characters | display name |
+| `robots[].driver` | str | required | `dobot_cr_v3` | robot driver (section 3) |
+| `robots[].model` | str | required | a model of that driver: `CR3` | section 2.2 |
+| `robots[].address.host` | str | required | an IPv4 literal (no host names: no DNS at run time) | controller address |
+| `robots[].address.dashboard_port` | int | `29999` | 1–65535 | |
+| `robots[].address.motion_port` | int | `30003` | 1–65535 | |
+| `robots[].address.feedback_port` | int | `30004` | 1–65535 | the three ports of one robot are distinct |
+| `robots[].joint_limits_deg` | list or null | `null` | six `[lower, upper]` pairs; `lower < upper`; each inside the model's ceiling | the controller's soft limits, read by the user in DobotStudio Pro (decision 12). `null` means not read yet: travel is shown against the ceilings and every motion capability is unavailable (`limits_not_configured`) |
+| `robots[].joint_limit_margin_deg` | float | `3.0` | 0.5–20.0 | the dashboard stops this far inside each limit |
+| `robots[].payload.mass_kg` | float | `1.3` | 0–the model's maximum | sent with every enable (decision 25) |
+| `robots[].payload.center_mm` | list | `[0.0, 0.0, 60.0]` | three numbers, each within +/-500 | centre of mass |
+| `robots[].end_effector` | map or null | `null` | see below | |
+| `robots[].end_effector.driver` | str | required | `dh_ag145` | end-effector driver |
+| `robots[].end_effector.name` | str | `DH AG-105-145` | 1–40 printable ASCII | |
+| `robots[].end_effector.slave_id` | int | `1` | 1–247 | Modbus slave address |
+| `robots[].alarm_refresh_s` | float | `2.0` | 0.5–30.0 | slow refresh of `GetErrorID()` (section 4.4) |
+| `robots[].reserve_stop_connection` | bool | `false` | | keep a second dashboard connection for Stop-class commands; set only after Phase 0 check C10 reports `multi.dashboard.both_work` |
+| `simulator.time_scale` | float | `1.0` | 0.1–100 | passed to the fake robot |
+| `simulator.feedback_period_s` | float | `0.008` | 0.002–0.2 | |
+| `simulator.initial_powered` | bool | `true` | | |
+| `simulator.initial_enabled` | bool | `false` | | |
+| `simulator.studio_speed_ratio` | float | `50.0` | 1–100 | |
+| `simulator.demo_motion` | bool | `false` | | joints move slowly by themselves from the start |
+
+Every section except `config_version` and `robots` may be omitted. Cross-field rules: robot ids
+are unique; no two robots share `(host, dashboard_port)`, `(host, feedback_port)` or
+`(host, motion_port)`.
+
+The speed slider's start value (25 %) and its range are constants in the code, not configuration.
+
+### 2.2 Robot models
+
+Constants in `backend/core/models.py`. A config naming any other model is invalid.
+
+| Model | `robot_type` (`protocol.md` 8) | Joints | Limit ceilings, deg | Max payload | UI model |
+|---|---:|---:|---|---:|---|
+| `CR3` | 3 | 6 | J1, J2, J4, J5, J6: -360..360; J3: -155..155 | 3.0 kg | `cr3` |
+
+The ceilings are the datasheet ranges (decision; the vendor URDF gives +/-6.28 rad and
++/-2.705 rad, which round to the same numbers).
+
+### 2.3 `config.example.yaml`
+
+```yaml
+# cr3-dashboard configuration. Copy to config.yaml and edit; config.yaml is not tracked by git.
+# Field reference: docs/architecture/core.md section 2.
+config_version: 1
+
+server:
+  host: 127.0.0.1
+  port: 8000
+  idle_disable_s: 600
+
+limits:
+  joint_speed_cap_deg_s: 18.0
+  tool_speed_cap_mm_s: 250.0
+
+robots:
+  - id: cr3
+    name: CR3
+    driver: dobot_cr_v3
+    model: CR3
+    address:
+      host: 192.168.5.11
+    # The controller's joint limits, read in DobotStudio Pro. Leave null until they have been read.
+    # Example: [[-178.0, 178.0], [-135.0, 135.0], [-150.0, 150.0], [-178.0, 178.0], [-178.0, 178.0], [-360.0, 360.0]]
+    joint_limits_deg: null
+    payload:
+      mass_kg: 1.3
+      center_mm: [0.0, 0.0, 60.0]
+    end_effector:
+      driver: dh_ag145
+```
+
+### 2.4 Loading, errors, saving
+
+- `load_config(path)` returns a frozen `Config` or raises `ConfigError`. Every problem is reported,
+  one line each, in the form `{file name}: {field path}: {what is wrong}`, for example
+  `config.yaml: robots[0].address.host: "robot.local" is not an IPv4 address`. Field paths use the
+  names of section 2.1. A `config_version` above 1 is reported as
+  `config.yaml: config_version: 2 is newer than this software understands (1)`.
+- An invalid or missing file stops the server before it opens any socket (`tools.md`, exit code 4).
+- **With `--sim`** the config is loaded in the same way (from `config.example.yaml` if
+  `config.yaml` does not exist), then each robot's address is replaced by the address of a fake
+  robot the server itself started (section 3.5).
+- **Saving** (M4 and M5: payload, joint limits; `api.md` section 4) rewrites the whole file through
+  section 9 with a backup. The written file starts with the comment
+  `# Written by the dashboard on {UTC time}. Earlier versions are in data/backups/config/.`
+  Hand-written comments are not preserved (decision). A saved change takes effect at the next
+  server start, never in the running server (decision).
+
+## 3. Registry, drivers and capabilities [M2]
+
+### 3.1 Capabilities
+
+A capability is a named group of functions. The phase lock grants capabilities (`session.md` 8),
+the drivers say which ones this build implements, and the UI builds its panels from the result.
+
+| Capability | Introduced by phase | Covers |
+|---|---:|---|
+| `monitor` | 1 | connect, status, alarms, plots, 3D view, diagnostics |
+| `record` | 1 | telemetry recording |
+| `power` | 2 | power on, enable, disable, clear errors, speed, Stop and latch, control lock, automatic disable |
+| `jog` | 3 | joint hold-to-move jog (opens the motion port) |
+| `step` | 3 | Cartesian step jog |
+| `points` | 4 | saved points |
+| `goto` | 4 | hold-to-run go-to by joint and linear path |
+| `drag` | 4 | drag-mode toggle |
+| `gripper` | 4 | the end effector |
+
+For each robot and capability the registry publishes a `CapabilityStatus`:
+
+| Field | Meaning |
+|---|---|
+| `implemented` | the robot's driver (for `gripper`: the end-effector driver) implements it in this build |
+| `unlocked` | the capability is in the robot's grant (`session.md` 8); always true for a simulated robot |
+| `available` | `implemented and unlocked`, and for `gripper` an end effector is configured, and for `jog`, `step`, `goto` the joint limits are configured |
+| `reason` | when not available, the first that applies: `not_implemented`, `phase_locked`, `no_end_effector`, `limits_not_configured` |
+
+**The grant is enforced at the lowest layer**, not only checked on the way in:
+
+| Not granted | The core |
+|---|---|
+| `monitor` | never starts the robot's threads and never opens a socket to it |
+| `power` | builds its dashboard client with the read-only allow-list (`ReadOnlyDashboard`), so nothing else can reach the socket |
+| `jog` and `step` and `goto` | never opens the motion port |
+| `drag`, `gripper` | leaves `StartDrag`, `StopDrag` and the Modbus commands off the dashboard allow-list |
+
+In M2 the dashboard client is always `ReadOnlyDashboard` and the motion port is never opened,
+whatever the grant.
+
+### 3.2 Robot driver
+
+A robot driver is a factory registered under a name. `dobot_cr_v3` is the only one. Its interface
+(`RobotDriver`, `RobotUnit` in `docs/tasks/M2-phase1-server.md`) is what the registry and the API
+use; nothing above the driver names a Dobot type. A driver states its supported models, the
+capabilities it implements, and builds one **robot unit** per configured robot. A robot unit offers
+exactly: `start`, `stop`, `snapshot`, `submit`, `plot_samples`, its capability statuses, its
+recorder and a diagnostics view. `RobotCore` (section 4) is the Dobot robot unit.
+
+### 3.3 End-effector driver
+
+Registered under a name; `dh_ag145` is the only one. In M2 a driver provides only its descriptor
+(kind `gripper`, features, opening range 0–1000 per mille where **1000 is fully open**, force range
+20–100 %) and reports `implemented = false`. From M6 it also provides `poll`, `home`, `move` and
+`set_force`, each running on the dashboard worker thread against a register port the robot driver
+supplies (Modbus through the controller). The open/closed conversion lives in this driver only.
+
+### 3.4 Device registry
+
+One `DeviceRegistry` per server. It is built from the `Config`, the per-robot grants, the set of
+simulated robot ids and the data directory; it owns one robot unit per configured robot, the event
+bus (section 8) and the attendance clock (`session.md` 9). Its methods are thread-safe and never
+block on robot I/O. A robot whose grant lacks `monitor` gets a unit that never connects and whose
+snapshot is `DISCONNECTED` with reason `phase_locked`.
+
+### 3.5 Simulated robots
+
+A robot is **simulated** only when both hold: the server started its fake robot itself (`--sim`),
+and its address host is in `127.0.0.0/8`. Nothing in `config.yaml` and no other command-line
+option can mark a robot simulated (decision; otherwise a config edit would bypass the phase lock).
+Tests, which start fake robots in their own process, pass the set of simulated ids to the runtime
+directly; the loopback rule still applies to them.
+
+With `--sim` the server starts one child process per configured robot,
+`python -m backend.sim --host 127.0.0.1 --dashboard-port 0 --motion-port 0 --feedback-port 0
+--control-stdin` plus the options from the `simulator` section, reads the JSON line it prints, and
+uses those ports. The child is controlled through its standard input (the line protocol in
+`docs/tasks/M2-phase1-server.md` section 9) and exits when that pipe closes. `backend/core` never
+imports `backend.sim`; the two only share a pipe and three sockets.
+
+## 4. The per-robot core [M2]
+
+### 4.1 Threads
+
+| Thread | Owns | Does |
+|---|---|---|
+| feedback reader `cr3-fb-<id>` | the 30004 `PacketStream` | section 4.3 |
+| dashboard worker `cr3-dash-<id>` | the 29999 `TextChannel` | section 4.4 |
+| supervisor `cr3-sup-<id>` | no socket | section 4.5; runs every 20 ms |
+| recorder `cr3-rec-<id>` | the CSV file, only while recording | section 10 |
+| motion loop (M5) | the 30003 channel | `motion.md` |
+
+A socket is connected, used and closed only by its owning thread.
+
+### 4.2 Links
+
+Each port has a `LinkStatus`: `state` (`off`, `connecting`, `up`, `down`), `reason`, `since_ns`,
+`attempts` (consecutive failures) and `next_attempt_ns`.
+
+- The dashboard link is `up` when the connection is open **and** the first request on it,
+  `RobotMode()`, has been answered with ErrorID 0. The feedback link is `up` when the connection is
+  open **and** a valid packet has arrived on it. The motion link is `off` with reason `not_needed`
+  until M5.
+- Links connect and reconnect independently. After a failure the next attempt is made after
+  0.2, 0.5, 1.0, 2.0, 2.0, ... seconds, counted from the end of the failed attempt; after a
+  not-in-TCP-mode result always after 2.0 s. A link that reaches `up` resets the sequence.
+- **Losing the dashboard or the feedback link resets the session** (`PLAN.md` section 10, item 7):
+  section 7.5, "session reset".
+
+| `reason` | When | Message shown (`{host}`, `{port}` filled in) |
+|---|---|---|
+| `phase_locked` | grant lacks `monitor` | "Phase 0 has not been passed on this robot, so the dashboard will not connect to it. Run the preflight tool, then mark Phase 0 as passed with the phase command." |
+| `not_needed` | motion port before M5, or motion not granted | "" |
+| `starting` | before the first attempt | "Connecting to the robot." |
+| `refused` | `ConnectFailed("refused")` | "The robot at {host} refused a connection on port {port}. Check that the robot is powered on and has finished starting." |
+| `timeout` | `ConnectFailed("timeout")` | "No answer from {host} on port {port}. Check the network cable, that this PC has a 192.168.5.x address, and that the robot is powered on." |
+| `unreachable` | `ConnectFailed("unreachable")` | "Could not connect to {host}:{port}. Check the network cable and this PC's network settings." |
+| `tcp_mode_closed` | `NotInTcpMode("closed")` | "The robot is not in TCP/IP mode, or another program has control. In DobotStudio Pro switch the robot to TCP/IP secondary development mode, then close DobotStudio Pro. The dashboard will connect by itself." |
+| `tcp_mode_reply` | `NotInTcpMode("error_reply")` | the same text |
+| `closed_by_robot` | `ConnectionClosed` on a link that was up | "The robot closed the connection on port {port}. Close DobotStudio Pro and any other program connected to the robot. Reconnecting." |
+| `reply_timeout` | `ReplyTimeout` | "The robot stopped answering on port {port}. Reconnecting." |
+| `protocol_error` | `MalformedReply`, `EchoMismatch` | "The robot sent an answer this software does not understand. Reconnecting." |
+| `stream_stalled` | no byte for 0.25 s (1.0 s for the first) | "Status packets from the robot stopped. Check the network cable. Reconnecting." |
+| `stream_invalid` | bytes arrive but no valid packet for 1.0 s | "The robot's status packets are not in the expected format. Reconnecting." |
+| `shutdown` | the server is stopping | "The dashboard is shutting down." |
+
+### 4.3 Feedback reader
+
+One **read cycle**:
+
+1. `receive(timeout_s)` with the time left until the byte deadline. `None` means the deadline
+   passed: close, link `down` with `stream_stalled`.
+2. `drain(max_s=0.02)`: read without blocking everything else that is already waiting.
+3. The cycle's packets are those completed by step 1 followed by those of step 2, oldest first.
+   **All packets of one cycle share one receive time** `t_rx_ns`: the `t_ns` of the last chunk read
+   in the cycle. The byte deadline becomes that time plus 0.25 s.
+4. No packet completed: if the last valid packet (or the connection, if there has been none) is
+   more than 1.0 s old, close with `stream_invalid`; otherwise next cycle.
+5. Every packet, oldest first, is decoded and given to the tracker (below), then offered to the
+   recorder (section 10), appended to the plot buffer and appended, raw, to the diagnostics ring
+   (the last 250 packets).
+6. **Only the newest packet of the cycle is published** as the robot's state (section 4.6). A
+   cycle with three or more packets counts one `backlog_event`; every packet that was not the
+   newest of its cycle counts in `packets_superseded`.
+
+**Tracker.** For packet *k* of a connection, with `rx_ms = t_rx_ns / 1e6`:
+
+```
+off(k)  = rx_ms(k) - timestamp_ms(k)
+base(k) = min of off(j) over packets j of this connection received in the 30 s up to rx_ms(k)
+lag_ms(k) = off(k) - base(k)                       # >= 0
+controller_dt_ms(k) = timestamp_ms(k) - timestamp_ms(k-1)      # 0 for the first packet
+```
+
+- If `|controller_dt_ms(k) - (rx_ms(k) - rx_ms(k-1))| > 1000`, the controller's clock was set:
+  the window is emptied before packet *k* is added, and `clock_steps` is counted.
+- `controller_dt_ms <= 0` counts one `timestamp_regressions`.
+- A new connection starts with an empty window.
+
+**Freshness.** A packet's view is **fresh** at time `now_ns` when all three hold:
+
+| | Condition | Guards against |
+|---|---|---|
+| F1 | `now_ns - t_rx_ns <= 100 ms` | a silent stream |
+| F2 | `controller_dt_ms > 0` | a controller repeating a frozen packet |
+| F3 | `lag_ms <= 50` | old packets delivered late (a backlog) |
+
+Known limit: a delay that is constant from the first packet of a connection cannot be told from a
+clock offset and is not detected. Freshness is a function of the view and the clock
+(`is_fresh(view, now_ns)`), so every user of a snapshot evaluates it at its own time of use.
+
+**At rest.** The reader keeps `rest_since_ns`: the receive time of the oldest packet since which
+every packet had `max(|qd_actual_deg_s|) <= 0.5`. The arm is **at rest** when the view is fresh, no
+stream is active, and `now_ns - rest_since_ns >= 200 ms` (decision; *provisional*).
+
+### 4.4 Dashboard worker
+
+One request is outstanding at a time. Jobs wait in a priority queue; among equal priorities the
+order is first in, first out.
+
+| Priority | Class | Used for | From |
+|---:|---|---|---|
+| 0 | `STOP` | `ResetRobot`, `DisableRobot`, `StopDrag` issued by Stop, by its escalation or by shutdown | M4 |
+| 1 | `COMMAND` | operator commands and end-effector writes | M4 |
+| 2 | `QUERY` | alarm fetch on demand, planning queries (one job per request), end-effector reads | M2 |
+| 3 | `POLL` | the slow refresh | M2 |
+
+- A `STOP` job is taken next, ahead of everything queued, but waits for the request in flight to
+  finish or time out (at most 2.0 s; 1.0 s for Modbus; 15.0 s for `PowerOn`, during which the arm
+  is unpowered). With `reserve_stop_connection` a second connection and worker serve `STOP` jobs
+  only, so they never wait (M4).
+- Bounds: one pending `POLL` job per command (a second is dropped); `QUERY` 64; `COMMAND` 16; a
+  full class refuses the new job with `busy`. `STOP` jobs are never refused; a duplicate of a
+  pending one is merged.
+- In M2 the worker's only client is `ReadOnlyDashboard`. Its jobs are `GetErrorID()`: at once when
+  the link comes up, when `error_status` or `robot_mode == 9` changes in either direction, on the
+  `refresh_alarms` command (all `QUERY`), and every `alarm_refresh_s` (`POLL`). The slow refresh
+  doubles as the liveness check of the dashboard connection.
+- `NotInTcpMode` in either form: the worker closes the channel and marks the link `down`. Any other
+  `TransportError` or `ProtocolError`: the channel is already closed; link `down`.
+  `CommandRejected` leaves the link up and fails only that job.
+- Every exchange produces an `ExchangeRecord` (the transport's `Exchange` plus robot id, port,
+  connection number, origin `operator`, `server` or `poll`, the parsed ErrorID and the echo class).
+  It goes to the diagnostics ring (the last 2000), to the log (section 11) and to the event bus as
+  an `exchange` event, except that a `poll` exchange becomes an event only when it failed or its
+  reply differs from the previous reply to the same command (decision: polls must not flood the
+  operator's log).
+
+### 4.5 Supervisor
+
+Every 20 ms the supervisor: schedules link attempts (section 4.2); schedules the slow refresh;
+advances the pending operation (M4, section 7.4); runs the idle timer (M4, `session.md` 9); and
+republishes the snapshot if nothing else has in the last 100 ms, so link changes and staleness are
+seen while no packets arrive. It never touches a socket.
+
+### 4.6 Publication and the state lock
+
+All inputs of the state machine other than the feedback packet live in one immutable
+`ControlRecord`. One lock, the **state lock**, serialises: replacing the control record, command
+admission (section 7.3), and publication. Publication, under the lock: derive the state
+(section 7.2) from the newest view, the link statuses and the control record; apply the automatic
+transitions that follow (section 7.5); build a new `RobotSnapshot`; swap the reference. No I/O,
+logging or blocking call happens under the lock.
+
+Consequences that tests rely on: every snapshot is self-consistent (its `state` is exactly the
+derivation of its own other fields); `snapshot()` is a plain reference read that never blocks;
+`seq` increases by one per publication.
+
+## 5. Snapshot model [M2]
+
+Frozen dataclasses with slots, in `backend/core/snapshot.py`. `FeedbackPacket` is the M1 record,
+held by reference.
+
+```python
+@dataclass(frozen=True, slots=True)
+class FeedbackView:
+    packet: FeedbackPacket
+    packet_seq: int            # valid packets of this robot since server start: 1, 2, 3 ...
+    connection: int            # feedback connection number: 1, 2, 3 ...
+    t_rx_ns: int               # section 4.3
+    lag_ms: float
+    controller_dt_ms: int
+
+@dataclass(frozen=True, slots=True)
+class AlarmView:
+    error_ids: ErrorIds | None                 # None until the first GetErrorID() of this dashboard connection
+    described: tuple[DescribedAlarm, ...]
+    t_ns: int | None                           # when the reply arrived
+    flag_mismatch: bool                        # the list and error_status disagree (preflight C09 rule)
+
+@dataclass(frozen=True, slots=True)
+class StopView:
+    latched: bool
+    phase: StopPhase | None                    # PLANNED_STOP, RESET_ROBOT, DISABLE_ROBOT, ESTOP_REQUIRED, AT_REST
+    cause: str | None                          # "operator", "tracking_error", "stalled", "stale_feedback", ...
+
+@dataclass(frozen=True, slots=True)
+class ControlView:
+    session_enabled: bool                      # this server session's Enable has succeeded on this connection
+    session_epoch: int                         # +1 at every session reset; tokens are bound to it
+    stop: StopView
+    external_latched: bool
+    external_reason: str | None
+    speed_fraction: float                      # 0.25 at server start
+    operation: OperationView | None            # kind, id, t_start_ns, timeout_s
+    motion: MotionView | None                  # motion id, kind, RUNNING or STOPPING
+    drag_ours: bool
+    at_rest: bool
+
+@dataclass(frozen=True, slots=True)
+class HealthCounters:
+    packets_total: int
+    packet_rate_hz: float                      # valid packets in the last 1.0 s
+    resync_events: int
+    bytes_discarded: int
+    backlog_events: int
+    packets_superseded: int
+    timestamp_regressions: int
+    clock_steps: int
+    lag_ms_max_10s: float
+    feedback_connections: int
+    dashboard_connections: int
+    exchanges_total: int
+    exchange_failures: int
+    recorder_dropped_rows: int
+    plot_samples_dropped: int
+
+@dataclass(frozen=True, slots=True)
+class RobotSnapshot:
+    robot_id: str
+    seq: int
+    t_ns: int                                  # time.perf_counter_ns() at publication
+    state: RobotState
+    reason: str | None                         # section 7.2
+    message: str                               # plain words for the operator, ASCII, never empty
+    dashboard: LinkStatus
+    feedback_link: LinkStatus
+    motion_link: LinkStatus
+    feedback: FeedbackView | None              # the newest view; kept after a disconnect; None before the first packet
+    alarms: AlarmView
+    control: ControlView
+    end_effector: EndEffectorView | None       # None when none is configured
+    recording: RecordingInfo | None            # the active recording
+    health: HealthCounters
+```
+
+`feedback` keeps the last view after the stream is lost so the operator still sees the last known
+values; `is_fresh` is then false and the UI marks them stale. A reconnect does not clear it; the
+first packet of the new connection replaces it.
+
+**Plot samples.** Every valid packet also yields a `PlotSample(packet_seq, t_rx_ns, q_actual_deg,
+qd_actual_deg_s, i_actual, motor_temperatures)` in a ring of 1250 (10 s). `plot_samples(after_seq)`
+returns the samples with a higher `packet_seq`, oldest first.
+
+## 6. Identity and external control
+
+### 6.1 Robot identity [M2]
+
+`packet.robot_type` is compared with the configured model's `robot_type` on every packet. While
+they differ the state is `WRONG_ROBOT`: the core sends nothing but the read-only queries, every
+command except `refresh_alarms`, `stop` and `set_speed` is refused, and the message is
+"The robot reports type {value} ({name}), but the configuration says {model}. The dashboard stays
+read-only. Correct config.yaml and restart."
+
+### 6.2 External control
+
+Two controllers at once cannot be prevented, only detected. Detection has two parts.
+
+**Derived [M2].** Whenever the robot is in a mode this server cannot have caused, the state is
+`EXTERNAL_CONTROL` for as long as that lasts (section 7.2, rules D8, D10, D12, D16). Nothing is
+latched; when the mode returns to an ordinary one the state follows.
+
+**Latched [M4].** While `session_enabled` is true the server expects the robot to change only as
+its own commands cause. Any of the following without a pending operation that explains it sets
+`external_latched` with the reason shown, ends any motion with a planned stop, and resets the
+session:
+
+| Observation | `external_reason` |
+|---|---|
+| `enable_status` 1 to 0, or mode 5/7 to 4 or 3, with no alarm | `disabled_elsewhere` |
+| `speed_scaling` differs from the value recorded when the enable operation finished | `speed_ratio_changed` |
+| `drag_status` 0 to 1 that this server did not start | `drag_started_elsewhere` |
+| mode 7 with no stream of ours, outside the 0.5 s settle time after one | `moved_elsewhere` |
+
+An alarm is never external control: it leads to `ERROR`. The latch is cleared only by the
+`acknowledge_external` command. The message is "Something other than this dashboard changed the
+robot ({detail}). The dashboard is read-only until you acknowledge this and enable again."
+
+## 7. The state machine
+
+There is one state per robot. It is **derived**, never stored: a pure function of the link
+statuses, the newest feedback packet and the control record (section 7.2). Commands do not set the
+state; they are admitted or refused by the table of section 7.3, start operations (section 7.4),
+and the state follows from what the robot then reports. The complete table and the derivation are
+built and tested in M2; the effects of Phase 2–4 commands are built in their milestones, and until
+then those commands are refused with `not_implemented`.
+
+### 7.1 States
+
+| State | Short | Meaning |
+|---|---|---|
+| `DISCONNECTED` | DISC | the dashboard or the feedback link is not up |
+| `NOT_IN_TCP_MODE` | NTCP | the dashboard link is down because the controller refuses TCP control |
+| `WRONG_ROBOT` | WRONG | section 6.1 |
+| `ERROR` | ERR | the robot has an alarm |
+| `EXTERNAL_CONTROL` | EXT | section 6.2 |
+| `POWERED_OFF` | POFF | robot mode 3 |
+| `POWERING_ON` | PON | robot mode 1 |
+| `DISABLED` | DIS | robot mode 4 |
+| `ENABLED_UNCLAIMED` | EUNC | enabled, but not by this server session; Enable must be pressed before any motion |
+| `ENABLED_IDLE` | IDLE | enabled by this session, at the operator's disposal |
+| `STREAMING` | STRM | the motion loop is sending targets |
+| `QUEUE_MOVE` | QMOV | a queue move is running. Reserved for the fallback of decision 32; **nothing in this build enters it** |
+| `DRAG` | DRAG | drag mode started by this server |
+| `PAUSED` | PAUS | the controller's command queue is paused or not running |
+| `STOP_LATCHED` | LATCH | the robot is enabled and the Stop latch is set |
+
+`WRONG_ROBOT`, `POWERING_ON` and `ENABLED_UNCLAIMED` are additions to the list in `PLAN.md`
+section 10, item 5 (decision): each has a different set of allowed commands from every listed state.
+
+The Stop latch is a flag of its own (`control.stop.latched`). It can be set in any state.
+`STOP_LATCHED` is the state only when the robot would otherwise be usable; in `ERROR`, `DISABLED`
+and the others the flag is set underneath and takes effect when the robot is next enabled.
+
+### 7.2 Derivation
+
+The first rule that applies gives the state and the `reason`. `mode` is `packet.robot_mode`.
+
+| Rule | Condition | State | `reason` |
+|---|---|---|---|
+| D1 | the dashboard link or the feedback link is not `up` | `NOT_IN_TCP_MODE` if the dashboard link's reason is `tcp_mode_closed` or `tcp_mode_reply`, else `DISCONNECTED` | the reason of the dashboard link if it is not up, else of the feedback link |
+| D2 | `packet.robot_type` is not the model's | `WRONG_ROBOT` | — |
+| D3 | `mode == 9` or `packet.error_status == 1` | `ERROR` | — |
+| D4 | `external_latched` | `EXTERNAL_CONTROL` | `external_reason` |
+| D5 | `mode == 3` | `POWERED_OFF` | — |
+| D6 | `mode == 1` | `POWERING_ON` | — |
+| D7 | `mode == 4` | `DISABLED` | — |
+| D8 | `mode` not in 5, 6, 7, 10 | `EXTERNAL_CONTROL` | `mode_brake_open` (2), `mode_recording` (8), `mode_jog` (11), else `mode_unknown` |
+| D9 | the Stop latch is set | `STOP_LATCHED` | the latch's cause |
+| D10 | `mode == 6` | `DRAG` if `drag_ours`, else `EXTERNAL_CONTROL` | — / `drag_started_elsewhere` |
+| D11 | `mode == 10`, or `session_enabled` and `packet.run_queued_cmd == 0` | `PAUSED` | — |
+| D12 | not `session_enabled` | `ENABLED_UNCLAIMED` if `mode == 5`, else `EXTERNAL_CONTROL` | — / `moved_elsewhere` |
+| D13 | a stream is active | `STREAMING` | — |
+| D14 | a queue move is active | `QUEUE_MOVE` | — |
+| D15 | `mode == 5` | `ENABLED_IDLE` | — |
+| D16 | `mode == 7` (no stream) | `ENABLED_IDLE` within 0.5 s after a stream of ours ended, else `EXTERNAL_CONTROL` | — / `moved_elsewhere` |
+
+Notes: the state does not change merely because feedback is momentarily not fresh; after 0.25 s of
+silence the link goes down and D1 applies. `mode` and `enable_status` disagreeing is counted in
+health and decides nothing here; the readiness gate (M5) requires both.
+
+### 7.3 Commands and the states that allow them
+
+Admission of a command, in this order; the first failure is the refusal code:
+
+1. capability implemented, else `not_implemented`;
+2. capability granted, else `phase_locked`;
+3. an operation is pending, else continue: `busy` (not applied to rows marked †);
+4. the table: `Y` allowed, `g` allowed if the row's guard holds (else the guard's code),
+   `-` refused with `state_refused`.
+
+The control lock and tokens are checked by the session layer before admission (`session.md`).
+
+| Command | Ph | Capability | DISC | NTCP | WRONG | ERR | EXT | POFF | PON | DIS | EUNC | IDLE | STRM | QMOV | DRAG | PAUS | LATCH | Guard |
+|---|---:|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `refresh_alarms` † | 1 | monitor | g | - | g | g | g | g | g | g | g | g | g | g | g | g | g | G1 |
+| `stop` † | 2 | none | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | — |
+| `clear_stop` | 2 | power | - | - | g | g | g | g | g | g | - | - | - | - | - | - | g | G2 |
+| `power_on` | 2 | power | - | - | - | - | - | Y | - | - | - | - | - | - | - | - | - | — |
+| `enable` | 2 | power | - | - | - | - | - | - | - | g | g | - | - | - | - | g | g | G3 |
+| `disable` | 2 | power | - | - | - | g | g | - | - | - | Y | Y | - | - | - | Y | g | G4 |
+| `auto_disable` | 2 | power | - | - | - | - | - | - | - | - | Y | Y | - | - | - | - | g | G4 |
+| `clear_error` | 2 | power | - | - | - | Y | - | - | - | - | - | - | - | - | - | - | - | — |
+| `set_speed` † | 2 | power | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | — |
+| `acknowledge_external` † | 2 | power | g | g | g | g | g | g | g | g | g | g | g | g | g | g | g | G5 |
+| `halt` † | 2 | power | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | — |
+| `jog_start` | 3 | jog | - | - | - | - | - | - | - | - | - | g | - | - | - | - | - | G6 |
+| `plan_step` | 3 | step | - | - | - | - | - | - | - | - | - | g | - | - | - | - | - | G7 |
+| `run_plan` | 3 | step or goto | - | - | - | - | - | - | - | - | - | g | - | - | - | - | - | G6, G8 |
+| `motion_heartbeat` † | 3 | none | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | — |
+| `motion_stop` † | 3 | none | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | — |
+| `plan_goto` | 4 | goto | - | - | - | - | - | - | - | - | - | g | - | - | - | - | - | G7 |
+| `save_point` † | 4 | points | - | - | - | g | g | g | - | g | g | g | - | - | g | g | g | G9 |
+| `drag_start` | 4 | drag | - | - | - | - | - | - | - | - | - | g | - | - | - | - | - | G3 |
+| `drag_stop` | 4 | drag | - | - | - | - | - | - | - | - | - | - | - | - | Y | - | - | — |
+| `gripper_home` | 4 | gripper | - | - | - | - | - | - | - | g | g | g | - | - | g | g | - | G10, G3 |
+| `gripper_move` | 4 | gripper | - | - | - | - | - | - | - | g | g | g | - | - | g | g | - | G10, G11 |
+| `gripper_set_force` | 4 | gripper | - | - | - | - | - | - | - | g | g | g | - | - | g | g | - | G10 |
+
+| Guard | Condition | Refusal code |
+|---|---|---|
+| G1 | the dashboard link is up | `dashboard_down` |
+| G2 | the latch is set (`not_latched`); the stop sequence has reached `AT_REST` (`stop_in_progress`); feedback fresh (`feedback_not_fresh`) | as shown |
+| G3 | a valid confirmation token for exactly this action (`confirmation_void`); arm at rest and no stream (`not_at_rest`) | as shown |
+| G4 | in `ERR` and `EXT`: `enable_status == 1` (`state_refused`) and at rest (`not_at_rest`); in `LATCH`: the stop sequence has reached `AT_REST` (`stop_in_progress`) | as shown |
+| G5 | `external_latched` | `not_external` |
+| G6 | joint limits configured (`limits_not_configured`); readiness gate passes (`not_ready`); the command is not late (`late`) | as shown |
+| G7 | joint limits configured; feedback fresh; at rest | `limits_not_configured`, `feedback_not_fresh`, `not_at_rest` |
+| G8 | a valid plan token (`plan_void`) | as shown |
+| G9 | feedback fresh; at rest | `feedback_not_fresh`, `not_at_rest` |
+| G10 | an end effector is configured and its last transaction succeeded | `no_end_effector`, `end_effector_down` |
+| G11 | the gripper is homed | `not_homed` |
+
+`motion_heartbeat` and `motion_stop` are always accepted and have an effect only if they name the
+active motion. `auto_disable` is the same command as `disable` with origin `idle_timer` or
+`shutdown`; it is refused from every state `PLAN.md` item 20 excludes.
+
+### 7.4 What an accepted command does
+
+An **operation** is the server's record of a command whose result must be confirmed from feedback.
+At most one is pending per robot. It ends as `succeeded` when its confirmation is seen, or `failed`
+at its timeout, when the link is lost, or when a reply is a rejection. Timeouts are *provisional*.
+
+| Command | At acceptance | Confirmed when | State afterwards | Timeout |
+|---|---|---|---|---:|
+| `refresh_alarms` | queue `GetErrorID()` (`QUERY`) | — (no operation) | unchanged | — |
+| `stop` | set the latch, cause `operator`; planned stop of any stream; `StopDrag()` if `drag_ours`; start the escalation of `PLAN.md` item 12 | arm at rest | `STOP_LATCHED` if enabled; any other state keeps its name with the latch set | per rung |
+| `clear_stop` | clear the latch; `Continue()` if the queue is not running | — | by derivation (`ENABLED_IDLE`, `ENABLED_UNCLAIMED`, `PAUSED`, ...) | 2 s |
+| `power_on` | `PowerOn()` | mode 4 | `POWERED_OFF` to `POWERING_ON` to `DISABLED` | 30 s |
+| `enable` | `EnableRobot(mass, cx, cy, cz)`; then `Continue()` if the queue is not running | `enable_status == 1`, mode 5 and `run_queued_cmd == 1` for 0.2 s; then `session_enabled` becomes true and `speed_scaling` is recorded | `ENABLED_IDLE`, or `STOP_LATCHED` while the latch is set | 10 s |
+| `disable`, `auto_disable` | session reset; `DisableRobot()` (a closed connection or timeout is not a failure, `protocol.md` 4.2) | `enable_status == 0` | `DISABLED` | 5 s |
+| `clear_error` | `ClearError()`, then `GetErrorID()` | `error_status == 0` and mode not 9; if alarms remain the operation fails and lists them | by derivation; never `ENABLED_IDLE`, because entering `ERROR` reset the session | 3 s |
+| `set_speed` | store the fraction (0.05–1.0) | — | unchanged | — |
+| `acknowledge_external` | clear `external_latched` | — | by derivation | — |
+| `halt` | planned stop of any stream; no latch | no stream active | `ENABLED_IDLE` | 3 s, then `stop` |
+| `jog_start`, `run_plan` | re-anchor the commanded position to the measured one; start the stream | — | `STREAMING`; back to `ENABLED_IDLE` when the motion has ended and the arm has settled | — |
+| `plan_step`, `plan_goto` | start planning (`QUERY` jobs); nothing moves | — | unchanged | — |
+| `save_point` | store the newest view's joints, pose, frame indices and frame definitions | — | unchanged | — |
+| `drag_start` | `StartDrag()`; `drag_ours` becomes true | `drag_status == 1` | `DRAG` | 3 s |
+| `drag_stop` | `StopDrag()` | `drag_status == 0`; `drag_ours` becomes false; commanded position re-anchored | `ENABLED_IDLE` | 3 s |
+| `gripper_*` | end-effector driver call (`COMMAND` job), read back | per driver | unchanged | per driver |
+
+The server never retries an operation by itself. In particular a failed `enable` after
+`clear_error` is reported and left to the operator, because a joint-limit alarm returns on every
+enable (`PLAN.md` section 3).
+
+### 7.5 Automatic transitions
+
+| Trigger | Effect |
+|---|---|
+| the dashboard or feedback link is lost | **session reset**; state by D1 |
+| an alarm appears (D3 becomes true) | session reset; alarm fetch; state `ERROR` |
+| a latched external-control observation (section 6.2) | planned stop of any stream; session reset; `external_latched` |
+| the motion's heartbeat is lost, its button is released, or its control connection closes (M5) | planned stop, no latch; the motion is over and never resumes |
+| tracking error, stalled arm, stale feedback during motion, a guard violation, tool speed above 120 % of the cap, an error reply to `ServoJ` (M5) | the latch is set with that cause; same sequence as `stop` |
+| the idle timer expires (`session.md` 9) | `auto_disable` is submitted |
+
+**Session reset** means, atomically under the state lock: `session_enabled` false; `drag_ours`
+false; `session_epoch` plus one (which voids every confirmation and plan token of the robot); the
+pending operation fails with `link_lost` or `alarm` unless it is `disable`; any motion is over and
+the motion loop sends nothing more; the end effector's Modbus master is forgotten and will be
+created again. The Stop latch and `external_latched` survive a session reset.
+
+### 7.6 Messages
+
+`RobotSnapshot.message` is the link message of section 4.2 in `DISCONNECTED` and
+`NOT_IN_TCP_MODE`, the texts of section 6 in `WRONG_ROBOT` and `EXTERNAL_CONTROL`, and otherwise:
+
+| State | Message |
+|---|---|
+| `ERROR` | "The robot has {n} alarm(s). See the alarm list." |
+| `EXTERNAL_CONTROL` (derived) | "Something other than this dashboard is controlling the robot (robot mode: {mode name}). The dashboard is read-only." |
+| `POWERED_OFF` | "The arm is powered off." |
+| `POWERING_ON` | "The arm is starting up. This takes about 10 seconds." |
+| `DISABLED` | "The arm is disabled; its brakes are on." |
+| `ENABLED_UNCLAIMED` | "The arm is enabled, but not by this dashboard session. Press Enable before moving it." |
+| `ENABLED_IDLE` | "Ready." |
+| `STREAMING` | "Moving." |
+| `QUEUE_MOVE` | "Running a queued move." |
+| `DRAG` | "Drag mode: the arm can be moved by hand." |
+| `PAUSED` | "The robot's command queue is paused. Press Enable to resume it." |
+| `STOP_LATCHED` | "Stopped. Press Clear Stop to allow motion again." |
+
+No message calls the software Stop a safety function.
+
+## 8. Events [M2]
+
+The event bus is one bounded, thread-safe ring of the last 5000 events for the whole server.
+`publish` assigns the next `seq` (from 1 at server start, no gaps) and appends; it is cheap enough
+for control threads (an append under a lock, no formatting beyond the message). Consumers poll
+`since(after_seq)`, which returns the later events in order and whether the requested start has
+already left the ring.
+
+An event has: `seq`, `t_ns`, `utc`, `robot_id` (or none), `level` (`info`, `warning`, `error`),
+`kind`, `message` (plain ASCII words) and `data` (an immutable mapping of plain values). The kinds
+and their `data` fields are the API's `Event` union (`api.md` section 7); the core publishes
+exactly those. M2 publishes `server`, `link`, `state`, `alarms`, `exchange`, `recording`,
+`diagnostics`, `selftest` and `notice`.
+
+## 9. Storage [M2]
+
+Everything the server writes lives under the data directory, except `config.yaml`.
+
+```
+data/
+  state/phase-lock.json      session.md 8          state/server.json, state/server.lock   session.md 3
+  points.json                M6                    backups/<kind>/                        this section
+  recordings/<robot id>/     section 10            logs/                                  section 11
+  diagnostics/               section 12            selftest/                              section 13
+  ui/                        tools.md 7
+```
+
+**Atomic write.** Write the new content to a temporary file in the same directory, flush,
+`os.fsync`, then `os.replace` onto the final name. On Windows `os.replace` is retried up to five
+times, 50 ms apart, if the target is briefly held by another program; then `StorageError`. A
+half-written file never appears under the final name.
+
+**Backup.** Files written with a backup (`config.yaml`, `points.json`, `phase-lock.json`) are
+first copied to `data/backups/<kind>/<file name>.<YYYYMMDD>T<HHMMSS>Z.bak`; the ten newest per kind
+are kept.
+
+**Format version.** Every stored JSON or YAML document has an integer `format_version` (for the
+config, `config_version`) at its top level.
+
+| On reading | Behaviour |
+|---|---|
+| version equals the current one | use it |
+| version is lower | migrate in memory through the registered steps (none exist yet), keep the file until the next write |
+| version is higher | refuse: `StorageError` "{file} was written by a newer version of this software."; the file is never overwritten |
+| file missing | the kind's empty value |
+| file unreadable or not valid | rename it to `<name>.corrupt-<time>`; load the newest backup that is valid and publish a `notice` warning naming it; if none, use the empty value and warn. The phase lock is the exception: it fails closed (`session.md` 8) |
+
+Storage calls are made only from worker threads of the web layer or from tools, never from a
+control thread and never on the event loop.
+
+## 10. Telemetry recording [M2]
+
+One recording at a time per robot. Starting needs the `record` capability and nothing else: it
+works in every robot state, and rows are written whenever packets arrive.
+
+- **Files:** `data/recordings/<robot id>/rec-<YYYYMMDD>T<HHMMSS>Z-<robot id>[-<label>].csv` and,
+  beside it, the same name with `.meta.json`. The label is optional, `[A-Za-z0-9_-]{1,32}`.
+- **Hand-over:** the feedback reader calls `offer(view)` for every valid packet. `offer` puts the
+  reference on a bounded queue of 2500 (20 s) without blocking; if the queue is full the row is
+  dropped and `dropped_rows` is counted. Nothing else happens on the reader thread.
+- **Writer thread:** takes rows from the queue, formats and writes them, flushes once a second, and
+  every 5 s checks the duration and the free disk space. It stops the recording by itself with
+  `stop_reason` `max_duration`, `disk_low` or `error`.
+- While rows are being dropped, one `recording` event of level `warning` is published per second.
+- **Shutdown** stops the recording with `stop_reason` `shutdown`. At start-up, any `.meta.json`
+  still saying `recording` is rewritten as `interrupted` with `rows` null.
+
+### 10.1 CSV, format version 1
+
+ASCII, comma-separated, `\n` line ends, one header row, no quoting, no comment lines. One row per
+valid packet, in arrival order. A gap in `packet_seq` is exactly the rows that were dropped.
+
+| Columns | Name | Unit | Format |
+|---|---|---|---|
+| 1 | `packet_seq` | count | integer |
+| 2 | `host_time_s` | s since the first row, from `t_rx_ns` | `.6f` |
+| 3 | `controller_time_ms` | the packet's `timestamp_ms` | integer |
+| 4 | `lag_ms` | ms | `.1f` |
+| 5 | `robot_mode` | — | integer |
+| 6–11 | `q_actual_deg_j1` … `_j6` | deg | `.4f` |
+| 12–17 | `q_target_deg_j1` … `_j6` | deg | `.4f` |
+| 18–23 | `qd_actual_deg_s_j1` … `_j6` | deg/s | `.4f` |
+| 24–29 | `i_actual_j1` … `_j6` | not stated by the vendor | `.4f` |
+| 30–35 | `m_actual_j1` … `_j6` | not stated by the vendor | `.4f` |
+| 36–41 | `tcp_x_mm`, `tcp_y_mm`, `tcp_z_mm`, `tcp_rx_deg`, `tcp_ry_deg`, `tcp_rz_deg` | mm, deg | `.4f` |
+| 42–47 | `temperature_c_j1` … `_j6` | deg C (assumed) | `.2f` |
+| 48 | `speed_scaling_percent` | % | `.1f` |
+| 49–53 | `enable_status`, `error_status`, `drag_status`, `running_status`, `run_queued_cmd` | 0 or 1 | integer |
+| 54 | `brake_status` | bit mask | integer |
+| 55, 56 | `digital_inputs`, `digital_outputs` | bit mask | 16 hexadecimal digits, lower case |
+
+Both timestamps of `PLAN.md` item 27 are columns 2 and 3. A row is about 390 bytes, so ten minutes
+is about 30 MB (`PLAN.md` estimated 15 MB for fewer columns).
+
+### 10.2 `.meta.json`, format version 1
+
+Written atomically at the start and again at the end.
+
+```json
+{"format_version": 1, "kind": "cr3-dashboard recording", "csv_format_version": 1,
+ "name": "rec-20261117T181500Z-cr3.csv", "robot_id": "cr3", "model": "CR3", "label": null,
+ "server_version": "0.1.0", "started_utc": "2026-11-17T18:15:00Z", "stopped_utc": null,
+ "status": "recording", "stop_reason": null,
+ "rows": null, "dropped_rows": 0, "first_packet_seq": null, "last_packet_seq": null,
+ "columns": [{"name": "packet_seq", "unit": "count"}, {"name": "host_time_s", "unit": "s"}]}
+```
+
+`status` is `recording`, `complete` or `interrupted`. `stop_reason` is `operator`, `max_duration`,
+`disk_low`, `shutdown` or `error`. `columns` lists all 56 in order; the unit of the vendor's
+unstated ones is `"unspecified"`.
+
+## 11. Logs [M2]
+
+- **File:** `data/logs/server.jsonl`, one JSON object per line, ASCII (`ensure_ascii`), rotated at
+  10 MB with five older files kept (`server.jsonl.1` … `.5`). Level `DEBUG` for `cr3.*`, `INFO` for
+  everything else.
+- **Console:** `HH:MM:SS LEVEL logger: message`, at `server.console_log_level`, ASCII with other
+  characters replaced by `?`.
+- **Threads:** loggers hand records to a queue; one listener thread formats and writes. The queue
+  handler does not format on the calling thread. Control threads log only on events, never per
+  packet.
+- **Line fields:** `ts` (UTC, ISO 8601 with milliseconds and `Z`), `t_ns` (`perf_counter_ns` minus
+  its value at server start), `level`, `logger`, `thread`, `msg`, and when given in `extra=`:
+  `robot_id` and `data` (an object).
+- **Every command and reply:** each `ExchangeRecord` is logged by `cr3.core.exchange` at `DEBUG`
+  with `data` holding `port`, `connection`, `seq`, `origin`, `command`, `outcome`, `reply`,
+  `stale`, `error_id`, `echo`, `duration_ms`. Polls are logged too. (Motion-port sends are covered
+  by `motion.md`.)
+- **Every event** of section 8 is logged by `cr3.core.event` at its own level.
+- `uvicorn` loggers go to the same handlers; the access log is off.
+
+## 12. Diagnostics export [M2]
+
+One zip per export, for the whole server, written to
+`data/diagnostics/dashboard-<YYYYMMDD>T<HHMMSS>Z.zip` exactly as the preflight writes its own
+(temporary name, `os.replace`, `ZIP_DEFLATED`). It is built on a worker thread. Each member is
+collected independently: a member that fails is listed in `manifest.json` under `errors` and its
+traceback goes to `internal_error.txt`; the others are still written.
+
+| Member | Content |
+|---|---|
+| `manifest.json` | `format_version` 1; `tool` `{"name": "cr3-dashboard server", "version"}`; `created_utc`; `instance_id`; `environment` `{"python", "platform"}`; `git_commit` or null; `ui_build` (the served `build-info.json`) or null; `sim`; `note` (the operator's text or null); `robots` (ids); `members`; `errors` |
+| `config.json` | the validated configuration as JSON, as in use (with simulator addresses if `--sim`) |
+| `phase_lock.json` | the phase-lock file as read, or null |
+| `events.jsonl` | every event in the ring, one `Event` (`api.md`) per line |
+| `selftest.json` | the latest self-test result, or null |
+| `logs/server.jsonl`, `logs/server.jsonl.1` | the current and the previous log file |
+| `robots/<id>/descriptor.json` | the `RobotDescriptor` (`api.md`) |
+| `robots/<id>/snapshot.json` | the `RobotState` (`api.md`), plus `packet`: every `FeedbackPacket` field by name, and `status_bytes_hex`: packet bytes 1008–1039 |
+| `robots/<id>/exchanges.jsonl` | the exchange ring; the keys of the preflight's `transcript.jsonl` plus `origin` and `port` |
+| `robots/<id>/state_history.jsonl` | the last 500 state changes: `t_ns`, `from`, `to`, `reason` |
+| `robots/<id>/feedback_tail.bin` | the raw packet ring (up to 250 packets), concatenated, oldest first |
+| `robots/<id>/feedback_tail.json` | `{"format_version": 1, "packets": [[packet_seq, t_rx_ns, lag_ms], ...]}` |
+| `robots/<id>/health.json` | `HealthCounters`, link statuses, and the timing statistics of section 13.3 since server start |
+| `robots/<id>/recordings.json` | the `.meta.json` of every recording (no data) |
+| `internal_error.txt` | only if a member failed |
+
+All `_ns` times are `perf_counter_ns` minus its value at server start. `feedback_tail.bin` decodes
+with the M1 resynchroniser unchanged, so a real capture becomes a test fixture.
+
+## 13. Timing self-test [M2]
+
+It answers one question before any motion code runs on the PC: with the browser drawing plots and
+the 3D view and a recording running, can this machine hold a 30 ms loop and fresh feedback?
+
+### 13.1 The periodic ticker
+
+`backend/control/ticker.py` holds the scheduler the motion loop will use in M5, so the self-test
+measures the real thing. Tick *k* is due at `t0 + k * period` (`perf_counter_ns`). `wait_next()`
+sleeps until the next due time and returns the tick number, the due time, the time it actually
+woke and how many ticks were skipped. It never busy-waits (decision; revisit only if the PC fails
+the test). If it wakes after later ticks are already due, those are **skipped**, never sent in a
+burst: the next tick is the first whose due time is still ahead.
+
+### 13.2 What a run does
+
+A run lasts `duration_s` (default and gate value 60; 10–600). One runs at a time.
+
+- **Tick probe:** one thread per robot ticks every 30 ms. Each tick reads the robot's snapshot,
+  evaluates `is_fresh`, and formats six joint values with `format_number`.
+- **Feedback probe:** the reader's statistics over the run.
+- **Recording:** if the robot has no active recording the run starts one labelled `selftest` and
+  deletes it afterwards unless the run failed.
+- **Web-layer probes**, measured by `backend/api` and handed to the run when it ends: event-loop
+  delay (a task sleeping 20 ms and measuring how late it wakes); and for each control connection
+  the arrival intervals and ages of `ping` messages, which browsers send every 100 ms during a run
+  (`api.md` 6.3). These pings travel the path motion heartbeats will.
+- **Collector:** pauses from the `gc.callbacks` hook.
+
+### 13.3 Checks and verdict
+
+| Check | Limit |
+|---|---|
+| `tick_late_fraction`: ticks that woke more than 5 ms after due | <= 0.001 |
+| `tick_interval_max_ms` | <= 45.0 |
+| `ticks_skipped` | 0 |
+| `ticks_not_fresh`: ticks at which the snapshot was not fresh | 0 |
+| `publish_gap_max_ms`: longest time between two publications from packets | <= 50.0 |
+| `feedback_lag_p99_ms` | <= 20.0 |
+| `backlog_events` | 0 |
+| `event_loop_delay_max_ms` | <= 50.0 |
+| `ping_interval_max_ms` | <= 250.0 |
+| `ping_age_max_ms` | <= 150.0 |
+| `recording_dropped_rows` | 0 |
+| `gc_pause_max_ms` | <= 10.0 |
+
+These limits are decisions, *provisional* until the first run on the bench PC; changing one is a
+specification change, not a code change.
+
+Conditions for a run that counts for the Phase 1 gate: `duration_s >= 60`; every robot's state is
+not `DISCONNECTED` or `NOT_IN_TCP_MODE` throughout; at least one telemetry client subscribed to
+plots throughout; at least one control connection sending pings throughout, whose page reported
+its plots and 3D view visible (`api.md` 6.3, `selftest_report`); a recording active throughout.
+
+| Verdict | When |
+|---|---|
+| `PASS` | every check within its limit and every condition met |
+| `FAIL` | any check outside its limit |
+| `INCOMPLETE` | checks within limits but a condition not met; the result names it |
+
+The result (`SelfTestResult`, `api.md`) is written to `data/selftest/selftest-<time>.json`
+(`format_version` 1), kept as the latest, announced by a `selftest` event and included in the
+diagnostics zip. If the PC fails: first the control threads' priority is raised, then the core
+moves to its own process (section 1). Neither is built until a failure is seen.

@@ -1,0 +1,332 @@
+# Session rules
+
+Covers `backend/session/` and the server's start and exit behaviour: who may talk to the server,
+which client may command a robot, how held controls stay alive, how confirmations and plans are
+bound, what each phase unlocks, and what happens to an unattended robot.
+
+Build milestones: **[M2]** sections 2, 3, 4, 8, and the M2 parts of 9 and 10. **[M4]** sections 5
+and 7 (confirmations), and the rest of 9 and 10. **[M5]** sections 6 and 7 (plans). Everything is
+specified now because the API contract (`api.md`) depends on it. Numbers marked *provisional* are
+fixed by the milestone that builds them.
+
+`backend/session` uses the standard library only and may import `backend/core`. Its objects are
+used from the web layer's event loop only, unless a section says otherwise.
+
+## 1. Order of checks
+
+Every request passes these in order; the first failure answers it. Error codes are in `api.md` 2.
+
+| # | Check | Section | Applies to |
+|---:|---|---|---|
+| 1 | `Host`, `Origin`, `Sec-Fetch-Site` | 2 | every HTTP request and WebSocket handshake |
+| 2 | per-start token | 2 | every `/api/` route except `GET /api/v1/health`; every WebSocket `hello` |
+| 3 | UI build id, if sent | `api.md` 9 | the same |
+| 4 | the route and the robot id exist | | |
+| 5 | the route is implemented in this build | `api.md` 3 | |
+| 6 | control lock | 5 | routes and messages marked "lock" |
+| 7 | confirmation or plan token | 7 | routes and messages that need one |
+| 8 | admission by the core: capability, phase lock, state, guards | `core.md` 7.3 | every robot command |
+
+Stop skips 6 to 8: it is accepted from any client that passes 1 to 3.
+
+## 2. Browser-origin protection [M2]
+
+Any web page open in the PC's browser can send requests to `localhost`. Four independent barriers:
+
+**Host.** The `Host` header must be exactly `127.0.0.1:<port>` or `localhost:<port>` (compared
+without regard to case), where `<port>` is the server's port. Otherwise `403 bad_host`. This stops
+DNS rebinding.
+
+**Origin.** If an `Origin` header is present it must be exactly `http://127.0.0.1:<port>` or
+`http://localhost:<port>`; `null` is refused. If a `Sec-Fetch-Site` header is present it must be
+`same-origin`, or `none` on a `GET`. Otherwise `403 bad_origin`. A request without either header
+(a script, a test, a later SDK) passes this barrier and still needs the token.
+
+**No cross-origin sharing.** The server never sends an `Access-Control-*` header. Every `OPTIONS`
+request is answered `403 bad_origin`.
+
+**Per-start token.** At each start the server draws `secrets.token_urlsafe(32)`. It exists only in
+memory and is compared with `hmac.compare_digest`.
+
+- The page receives it inside `index.html`: the build contains the literal text
+  `__CR3_SESSION_TOKEN__` exactly once, in `<meta name="cr3-token" content="__CR3_SESSION_TOKEN__">`,
+  and the server substitutes the token when it serves the file. A page from another origin cannot
+  read that response.
+- REST: header `X-CR3-Token`. Missing: `401 token_missing`. Wrong: `401 token_invalid`.
+- WebSocket: the handshake passes the Host and Origin barriers, then the first client message must
+  be `hello` carrying the token, within 2.0 s; otherwise the server closes with 4401 (`api.md` 6.1).
+  The token is never put in a URL.
+- A tab left open across a server restart holds the old token; it is told to reload
+  (`api.md` 9) and never retries a command by itself.
+
+**Response headers** on every response: `X-Content-Type-Options: nosniff`,
+`Referrer-Policy: no-referrer`, `Cross-Origin-Resource-Policy: same-origin`,
+`X-Frame-Options: DENY`. On `index.html` also `Cache-Control: no-store` and
+
+```
+Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
+  img-src 'self' data: blob:; worker-src 'self' blob:;
+  connect-src 'self' ws://127.0.0.1:<port> ws://localhost:<port>;
+  frame-ancestors 'none'; base-uri 'none'; form-action 'none'
+```
+
+`frame-ancestors 'none'` and `X-Frame-Options` stop another page from framing the dashboard and
+steering the operator's clicks. Files under `/assets/` have hashed names and are served with
+`Cache-Control: public, max-age=31536000, immutable`; everything else static with `no-cache`.
+
+The barriers are pure functions of the request's method, path and headers (signatures in
+`docs/tasks/M2-phase1-server.md`), applied by one middleware in `backend/api` that no route can
+opt out of, and by both WebSocket endpoints before `accept`.
+
+## 3. Single-instance locks [M2]
+
+Two locks, both operating-system file locks on byte 0 of a lock file, taken without waiting and
+held until the process ends (the system releases them even after a crash). The platform calls
+(`msvcrt.locking`, `fcntl.flock`) live in `backend/core/platform_support.py`, the one module
+allowed to use them.
+
+| Lock | File | Taken by | Purpose |
+|---|---|---|---|
+| checkout lock | `<data dir>/state/server.lock` | every server process, simulated or not | one server per data directory; `update` and `setup` refuse while it is held |
+| robot lock | `<user state dir>/cr3-dashboard/robot.lock` | every server that has at least one robot that is not simulated | two servers on one machine cannot both connect to a robot (`PLAN.md` item 36) |
+
+`<user state dir>` is `%LOCALAPPDATA%` on Windows, and `$XDG_STATE_HOME` or `~/.local/state`
+elsewhere. The environment variable `CR3_ROBOT_LOCK_PATH`, if set, replaces the robot lock's path;
+it exists for tests, and the server logs a warning when it is used.
+
+A server that cannot take a lock exits with code 5 before opening any socket to a robot, with
+"Another dashboard server is already running (process {pid}, port {port})." The pid and port come
+from `<data dir>/state/server.json`, which the running server writes atomically after taking the
+checkout lock and removes at exit:
+
+```json
+{"format_version": 1, "pid": 4242, "host": "127.0.0.1", "port": 8000, "sim": false,
+ "server_version": "0.1.0", "instance_id": "b0c4...", "started_utc": "2026-11-17T18:15:00Z"}
+```
+
+`server.json` is information only; the file locks decide. It never contains the token.
+Tools find out whether a server is running by trying to take the lock and releasing it at once.
+
+## 4. Clients [M2]
+
+- A **client** is one browser tab (later: one script). It chooses a `client_id`, a UUID version 4
+  kept in the tab's `sessionStorage`, and sends it in each WebSocket `hello` and in the header
+  `X-CR3-Client` of every REST request. The server's label for it is `tab-` plus the id's first
+  four characters.
+- A client has at most one telemetry and one control connection. A new connection with a
+  `client_id` that already has one of that kind replaces it: the older one is closed with 4410. A
+  tab closed with 4410 draws a new `client_id` before reconnecting (a duplicated tab copies
+  `sessionStorage`).
+- **Attendance.** While at least one WebSocket connection that has completed `hello` is open, the
+  web layer calls the registry's attendance touch once a second. The core measures the time since
+  the last touch (section 9). A stalled web layer therefore looks like an absent operator.
+- **Clock offset.** Every client message on `/ws/control` carries `t_ms`, the tab's
+  `performance.now()`. Per connection the server keeps, as `core.md` 4.3 does for packets,
+  `off = receive time - t_ms` and `base = min(off)` over the last 30 s, and computes the message's
+  `age_ms = off - base`. A message whose `t_ms` is missing, not finite, or lower than the previous
+  one on that connection is answered with `error bad_message` and ignored. A connection is
+  **time-synced** once five messages have been received on it.
+
+## 5. Control lock [M4]
+
+Held per robot by at most one client. A robot whose `power` capability is not available has no
+lock: `available` is false and every request for it is refused with the capability's reason.
+
+| Event | Result |
+|---|---|
+| a control connection completes `hello` | for every robot whose lock is free, this client gets it ("the first tab gets control automatically") |
+| `lock_request`, lock free | granted |
+| `lock_request`, held by another client | refused, `lock_held` |
+| `take_over` | **halt first**: the core's `halt` command ends any motion with a planned stop. When the arm is at rest and no stream is active, the lock passes to the requester. If that has not happened within 3.0 s the server issues Stop for that robot (latched) and the take-over fails with `halt_failed`; the lock stays where it was. Drag mode started by the previous holder stays on and passes to the new holder |
+| `lock_release` by the holder | free |
+| the holder's control connection closes | every motion it started ends at once with a planned stop; the lock is kept for 5.0 s (*provisional*) in case the same `client_id` reconnects, then freed |
+| server start | all locks free |
+| the robot's links drop and return | the lock is unchanged |
+
+- A route or message marked "lock" is refused with `403 not_lock_holder` unless the caller's
+  `client_id` holds that robot's lock **and** has an open, time-synced control connection.
+- Stop needs no lock. Clear Stop needs the lock. Monitoring, recording, diagnostics, the self-test
+  and alarm refresh need none.
+- Every change publishes a `control_lock` event and is sent as `control_state` to every control
+  connection.
+
+## 6. Heartbeats and the watchdog [M5]
+
+A held control (joint jog, hold-to-run go-to) and a running step exist only as a **motion** owned
+by one control connection.
+
+| Parameter | Value | |
+|---|---:|---|
+| heartbeat interval | 100 ms | sent by the tab's main thread while the control is held |
+| heartbeat timeout | 300 ms | *provisional*: derived from the Phase 3 measurements (`PLAN.md` item 10) |
+| greatest age of a `motion_start` | 150 ms | *provisional* |
+
+- The path of a heartbeat: tab, `/ws/control`, the web layer computes `age_ms` (section 4), the
+  session layer checks the lock and the motion id, the core hands the motion loop the heartbeat's
+  **effective time** `receive time - age_ms`, that is, the server-clock time at which the tab sent
+  it. The motion loop keeps the greatest effective time seen.
+- **The watchdog lives in the motion thread** (`PLAN.md` item 11). Every 30 ms tick it compares
+  its own clock with the greatest effective time; beyond the timeout it makes a planned stop and
+  the motion is over with reason `heartbeat_lost`. Because the effective time is when the heartbeat
+  was *sent*, heartbeats that a stalled web layer delivers late in a burst cannot keep a motion
+  alive, and the web layer has no way to extend a motion other than passing on what the tab sent.
+- A `motion_start` whose `age_ms` exceeds the limit is refused with `late`. One from a connection
+  that is not time-synced is refused with `not_synced`.
+- A motion ends, with a planned stop and no latch, on the first of: `motion_stop`; heartbeat
+  timeout; its control connection closing; loss of the lock; for a step or go-to, arrival. It never
+  resumes; a new motion needs a new `motion_start` from a new press.
+- A step (`run_mode` `click`) needs no heartbeats but is still owned by its connection and ends if
+  that connection closes.
+- The session layer never queues a motion command. One that cannot be acted on now is refused.
+
+## 7. Confirmation and plan tokens [M4, M5]
+
+A token is `secrets.token_urlsafe(24)`, held in server memory only, usable once.
+
+It is **bound** when issued to: the robot id; the `client_id`; the action; a SHA-256 digest of the
+action's parameters as canonical JSON; the robot's `session_epoch` (`core.md` 5); the arm's joint
+angles at that moment; and, for a go-to plan, the point's `revision`.
+
+Redeeming compares each of these with the present. The token is void, and the request refused with
+`confirmation_void` or `plan_void` carrying the reason, when:
+
+| Reason | Condition |
+|---|---|
+| `unknown` | not a live token (never issued, server restarted, or pushed out: at most 64 live per client) |
+| `expired` | older than its lifetime: confirmations 30 s, plans 60 s (*provisional*) |
+| `used` | already redeemed |
+| `other_client` | redeemed by a client other than the one it was issued to (so a take-over voids it) |
+| `other_action` | the action or the parameters differ |
+| `session_reset` | the robot's `session_epoch` has changed (link lost, alarm, disable, external control) |
+| `arm_moved` | any joint differs from the bound angles by more than the tolerance: 0.5 deg for confirmations, 0.1 deg for plans (*provisional*) |
+| `point_changed` | the point's `revision` differs or the point is gone |
+| `frames_changed` | the active user or tool frame index or definition differs from the point's (`PLAN.md` item 26) |
+
+Confirmations are needed for exactly `enable`, `drag_start` and `gripper_home`. Moves need none;
+they are guarded by the plan (`PLAN.md` decision 33). The dialog text is supplied by the server
+with the token so that what the operator confirms is what the server bound:
+
+| Action | Text |
+|---|---|
+| `enable` | "Enable the arm? It will hold its position under power. Payload {mass} kg at ({x}, {y}, {z}) mm will be set. Keep clear of the arm and keep the E-stop within reach." |
+| `drag_start` | "Turn on drag mode? The arm will move freely under your hand. Keep a hand on the arm before you confirm." |
+| `gripper_home` | "Home the gripper? The jaws will open fully. Anything it is holding will be released." |
+
+A plan token is the plan's id. It is issued only for a plan that passed its checks, and redeemed by
+the `motion_start` that runs it.
+
+## 8. Phase lock [M2]
+
+### 8.1 File
+
+`<data dir>/state/phase-lock.json`, untracked:
+
+```json
+{"format_version": 1,
+ "robots": [
+   {"robot_id": "cr3", "host": "192.168.5.11", "passed": 1,
+    "history": [
+      {"action": "pass", "phase": 0, "utc": "2026-11-17T18:40:00Z", "server_version": "0.1.0",
+       "note": "preflight-20261117T181500Z-robot.zip"},
+      {"action": "pass", "phase": 1, "utc": "2026-11-19T17:05:00Z", "server_version": "0.1.0", "note": ""}
+    ]}
+ ]}
+```
+
+- `passed` is the highest phase passed on that robot: an integer 0 to 4, or `null` for none.
+- A record applies to a configured robot only if **both** `robot_id` and `host` equal the
+  configuration's. Pointing an id at another address therefore starts again from none (decision).
+- No file, or no matching record: none.
+- **Fail closed.** If the file cannot be read, is not valid, or has a higher `format_version`, the
+  level of every real robot is none and the server publishes an `error` notice: "The phase-lock
+  file could not be read, so every robot is locked. Run the phase command to see why." The server
+  never rewrites or renames this file.
+- The server reads the file once, at start. A change takes effect at the next start.
+- **Only `backend/tools/phase.py` writes this file** (`tools.md` 6). No API route, WebSocket
+  message or automatic rule changes it. A test checks that the writing function has no other
+  caller.
+
+### 8.2 What each level unlocks
+
+A capability introduced by phase *P* (`core.md` 3.1) is unlocked on a real robot when
+`passed >= P - 1`.
+
+| `passed` | Unlocked capabilities | What the operator can do |
+|---|---|---|
+| none | — | nothing; the server does not connect to the robot. Only the preflight tool runs |
+| 0 | `monitor`, `record` | watch, record, export diagnostics, run the self-test |
+| 1 | + `power` | power on, enable, disable, clear errors, speed, Stop and Clear Stop, control lock |
+| 2 | + `jog`, `step` | joint jog and Cartesian steps |
+| 3 | + `points`, `goto`, `drag`, `gripper` | saved points, go-to, drag mode, gripper |
+| 4 | the same as 3 | Phase 4 is recorded as passed; nothing further to unlock |
+
+The grant is enforced inside the core at the socket (`core.md` 3.1) as well as at admission
+(`phase_locked`). A capability can be unlocked and still not implemented by the running build; the
+two are reported separately.
+
+### 8.3 Simulated robots
+
+A simulated robot (`core.md` 3.5) has every capability unlocked and no record in the file. Its
+descriptor reports `simulated: true` and `passed: null`.
+
+## 9. The unattended robot
+
+**Idle [M4].** The core's supervisor measures `unattended_s`, the time since the last attendance
+touch (section 4), starting from server start. When it reaches `server.idle_disable_s` and the
+robot's state allows `auto_disable` (`ENABLED_IDLE`, `ENABLED_UNCLAIMED`, or `STOP_LATCHED` with
+the stop sequence at rest), the supervisor submits `auto_disable` once and publishes a `notice`:
+"No browser has been connected for {n} minutes. The arm has been disabled." In any other state it
+does nothing and checks again every cycle, so the arm is disabled as soon as its state allows.
+It is never disabled from drag, running, paused or error (`PLAN.md` item 20). A robot without the
+`power` capability is never sent anything.
+
+Closing the browser by itself only ends motion (section 5, 6).
+
+**Exit.** Section 10.
+
+## 10. Start, exit, and keeping the PC awake
+
+### 10.1 Shutdown sequence
+
+Requested by any of: Ctrl+C; `SIGTERM`; on Windows the console events for close, break, log-off and
+shutdown; the end of the web server's own run; an unexpected error in the main thread. It runs
+once, on its own thread, which exists from server start and does not depend on the event loop.
+The whole sequence has **4.0 s**, because Windows ends a process about 5 s after its window is
+closed.
+
+| Step | Budget | From |
+|---|---:|---|
+| 1. Refuse new commands (`503 shutting_down`); publish a `server` event `stopping`; ask the web server to stop | — | M2 |
+| 2. Per robot, in parallel: `halt` (planned stop of any motion) | 1.5 s | M5 |
+| 3. Per robot: if drag mode was started by this server, `StopDrag()` and wait for `drag_status == 0` | 0.5 s | M6 |
+| 4. Per robot: if the state now allows `auto_disable`, submit it with origin `shutdown` and wait for `enable_status == 0` | 1.5 s | M4 |
+| 5. Per robot: release the Modbus master (`ModbusClose`) | 0.3 s | M6 |
+| 6. Stop recordings (`stop_reason` `shutdown`); stop the robot threads and close their sockets; stop simulator children; flush logs; remove `server.json`; release keep-awake | 0.5 s | M2 |
+
+A step that overruns its budget is abandoned and logged, and the sequence goes on. Step 4 never
+sends `DisableRobot` from `ERROR`, `PAUSED`, `STREAMING` that could not be halted, or
+`EXTERNAL_CONTROL`. Step 3 is a decision: `PLAN.md` item 20 forbids disabling from drag and item 21
+requires exit to disable; leaving drag first satisfies both, and an arm left in drag mode with no
+server could drift.
+
+Known limit (`PLAN.md` item 21): a killed process, a crash of the interpreter or a power cut runs
+none of this, and the arm stays as it was until someone acts.
+
+### 10.2 Windows
+
+- `SetConsoleCtrlHandler` registers a handler for `CTRL_C_EVENT`, `CTRL_BREAK_EVENT`,
+  `CTRL_CLOSE_EVENT`, `CTRL_LOGOFF_EVENT` and `CTRL_SHUTDOWN_EVENT`. The handler requests the
+  shutdown and then **blocks until the sequence has finished or 4.5 s have passed**, because
+  Windows ends the process when the handler returns.
+- On other systems `SIGINT` and `SIGTERM` request the shutdown.
+- A second request while the sequence runs is ignored. The process exits with code 0 after an
+  orderly shutdown, 130 if it was requested by Ctrl+C.
+- The `start` tool restarts a server that ended any other way (`tools.md` 4).
+
+### 10.3 Keeping the PC awake
+
+While any robot is `session_enabled`, a recording is active, or a self-test is running, the server
+holds `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` from a thread that lives as
+long as the server, and releases it otherwise. Recording and the self-test are additions to
+`PLAN.md` item 21 (decision: sleep would cut both short). On other systems this is a no-op that
+logs one `INFO` line. M2 builds it with the recording and self-test conditions; M4 adds the first.

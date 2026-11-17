@@ -26,13 +26,16 @@ Status values: `todo`, `in progress`, `in review`, `done`, `blocked`.
 | T0.2 | Packaging (`pyproject.toml`), hashed lock files, ruff and pytest config, CI on Windows and Linux | implementer | T0.1 | merged and verified locally; done when CI is green on GitHub |
 | T0.3 | Specifications for M1: conventions, protocol, fake robot, preflight, M1 task specs (`docs/tasks/M1-phase0.md`) | architect | — | done |
 | T1.1 | Robot protocol layer, read-only (`backend/robot/`) | implementer | T0.3 | merged; awaiting the tester's suite |
-| T1.2a | Fake-robot kinematics from the CR3 URDF (`backend/sim/kinematics.py`); vendor-checksum test | tester | T0.1 | in progress |
+| T1.2a | Fake-robot kinematics from the CR3 URDF (`backend/sim/kinematics.py`); vendor-checksum test | tester | T0.1 | done |
 | T1.2b | Fake robot, read-only part: dashboard, feedback, failure injection (`backend/sim/`) | tester | T0.3, T1.2a | in progress |
 | T1.3 | Preflight tool and diagnostics zip (`backend/tools/preflight.py`); Phase 0 section of `docs/robot-day.md` | implementer | T1.1 | merged; awaiting the tester's suite |
 | T1.4 | Tests for M1: unit, property-based, integration against the fake robot, fault injection | tester | T0.3 | in progress |
 | T1.5 | Review of M1 | reviewer | T1.1–T1.4 integrated | todo |
-| T2.0 | Specifications for M2-M4: core, state machine, API contract for all phases, session, tools, UI wiring | architect | T0.3 | in progress |
-| T3.0 | Frontend foundation: project, design system, components, hold-to-run, live plot, 3D arm view, gallery (`docs/tasks/T3.0-frontend-foundation.md`) | implementer (UI) | T0.1 | in progress |
+| T2.0 | Specifications for M2 and M3: core, state machine, session, API contract for all phases, tools, UI wiring (`docs/tasks/M2-phase1-server.md`, `M3-phase1-ui.md`) | architect | T0.3 | done |
+| T2.1-T2.5 | M2 wave A: config and storage, state machine and tracker, session basics, API models, ticker | implementer | T2.0 | in progress |
+| T4.0 | Specifications for Phases 2-4: power and enable, motion, points, drag, gripper | architect | T2.0 | in progress |
+| F1 | Follow-up: preflight refuses to run while the server holds the robot lock | implementer | M2 | todo |
+| T3.0 | Frontend foundation: project, design system, components, hold-to-run, live plot, 3D arm view, gallery (`docs/tasks/T3.0-frontend-foundation.md`) | implementer (UI) | T0.1 | merged and verified locally; done when CI is green |
 
 Tasks for M2 onward are added when the architect delivers their specifications.
 
@@ -62,3 +65,10 @@ Tasks specified before the architect's documents exist. All other criteria are i
 - Every public function has type hints and a docstring stating units and frames. `ruff check` passes. No I/O other than reading the URDF. numpy is allowed.
 - Median time over 1,000 calls: `fk` under 0.2 ms, `ik` under 10 ms, on this machine.
 - `tests/unit/test_third_party_sources.py` recomputes the SHA-256 of every file listed in `third_party/SOURCES.md` and fails on any mismatch, any listed file that is missing, and any unlisted file under `third_party/dobot/`.
+
+## Orchestrator's rulings on M2 (2026-11-17)
+
+- On exit while in drag mode: `StopDrag`, then disable (as specified).
+- The idle timer also disables an enabled arm this session did not enable, once the power phase is unlocked (as specified).
+- The Phase 1 UI shows the Stop region with text and no button (as specified).
+- Models follow `PLAN.md` section 11, not the per-package suggestions in the task files: Opus for the state machine, tracker, ticker and concurrent core; Sonnet for everything else.
