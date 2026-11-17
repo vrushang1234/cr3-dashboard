@@ -225,8 +225,8 @@ def test_the_robot_lock_is_shared_between_data_directories(tmp_path: Path) -> No
 
 def test_the_environment_variable_redirects_the_robot_lock_and_warns(
     tmp_path: Path,
-    _redirect_robot_lock: Path,
-    caplog: pytest.LogCaptureFixture,  # noqa: PT019
+    _redirect_robot_lock: Path,  # noqa: PT019
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     with caplog.at_level(logging.DEBUG):
         locks = InstanceLocks(tmp_path / "d", need_robot_lock=True)
