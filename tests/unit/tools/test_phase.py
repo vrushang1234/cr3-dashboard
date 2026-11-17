@@ -146,7 +146,7 @@ def test_phases_must_go_in_order(
     if target <= 4:
         shown = "none" if start is None else str(start)
         assert (
-            f"Phase {target} cannot be marked as passed on cr3: the last phase passed there is {shown}."
+            f"Phase {target} cannot be marked as passed on cr3: the last phase passed there is {shown}."  # noqa: E501
             in text
         )
     if before is not None:
