@@ -72,3 +72,4 @@ Tasks specified before the architect's documents exist. All other criteria are i
 - The idle timer also disables an enabled arm this session did not enable, once the power phase is unlocked (as specified).
 - The Phase 1 UI shows the Stop region with text and no button (as specified).
 - Models follow `PLAN.md` section 11, not the per-package suggestions in the task files: Opus for the state machine, tracker, ticker and concurrent core; Sonnet for everything else.
+- T2.4 as built is accepted: 19 event kinds (the "twenty" in `api.md` is a miscount); `ROUTE_PHASE` keys are full paths including `/api/v1`; the simulator route is Phase 1; the looser event field types and the added value ranges stand.
