@@ -529,6 +529,10 @@ def check_command(
     # 4. the table
     cell = COMMAND_TABLE[kind][state]
     if cell == "-":
+        if kind is CommandKind.CLEAR_STOP and facts.stop_latched and not facts.stop_at_rest:
+            # motion.md 12: while a Stop sequence has not reached at_rest (for example the robot
+            # is disconnected and its motion is unknown) the answer says why, in every state.
+            return Verdict(allowed=False, code="stop_in_progress")
         return Verdict(allowed=False, code="state_refused")
     if kind in _MOTION_STARTING and facts.stop_latched:
         return Verdict(allowed=False, code="state_refused")
