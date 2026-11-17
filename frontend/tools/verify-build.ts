@@ -14,6 +14,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { API_SCHEMA_SHA256 } from '../src/api/generated/meta.ts';
 
 const frontendDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repoDir = path.resolve(frontendDir, '..');
@@ -54,7 +55,11 @@ try {
   const info = JSON.parse(readFileSync(infoPath, 'utf8')) as {
     buildId?: unknown;
     files?: unknown;
+    apiSchemaSha256?: unknown;
   };
+  if (info.apiSchemaSha256 !== API_SCHEMA_SHA256) {
+    problems.push('build-info.json apiSchemaSha256 does not equal API_SCHEMA_SHA256');
+  }
   if (typeof info.buildId !== 'string' || info.buildId.length < 8) {
     problems.push('build-info.json has no usable buildId');
   }
@@ -74,7 +79,15 @@ try {
   problems.push('build-info.json is missing or not valid JSON');
 }
 
-if (!relFiles.includes('index.html')) problems.push('index.html is missing');
+if (!relFiles.includes('index.html')) {
+  problems.push('index.html is missing');
+} else {
+  const html = readFileSync(path.join(distDir, 'index.html'), 'utf8');
+  const tokens = html.split('__CR3_SESSION_TOKEN__').length - 1;
+  if (tokens !== 1) {
+    problems.push(`index.html contains __CR3_SESSION_TOKEN__ ${String(tokens)} times, not once`);
+  }
+}
 
 // hashed asset names
 for (const f of relFiles) {

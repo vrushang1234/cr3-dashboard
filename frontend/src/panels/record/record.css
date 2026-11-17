@@ -1,0 +1,67 @@
+.record-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.record-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-3);
+}
+
+.record-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.record-path [data-testid='record-path'] {
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+
+.record-note {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+/* A plain text field for the three places text is entered (record label, diagnostics note). */
+.text-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 12em;
+}
+
+.text-field label {
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.text-field input {
+  height: var(--control-height);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-2);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+}
+
+.text-field input:focus-visible {
+  outline: var(--focus-width) solid var(--color-focus);
+  outline-offset: 1px;
+}
+
+.text-field input[aria-invalid='true'] {
+  border-color: var(--status-critical);
+}
+
+.text-field__error {
+  color: var(--status-critical);
+  font-size: var(--text-sm);
+}

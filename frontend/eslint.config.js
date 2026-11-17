@@ -7,6 +7,7 @@ import tseslint from 'typescript-eslint';
 export default tseslint.config(
   {
     ignores: [
+      'src/api/generated/**',
       'dist/**',
       'build-gallery/**',
       'node_modules/**',
@@ -41,6 +42,24 @@ export default tseslint.config(
     plugins: { 'react-hooks': reactHooks },
     rules: {
       ...reactHooks.configs.recommended.rules,
+    },
+  },
+  {
+    // api.md 10: API types come only from src/api/ (which re-exports the generated ones).
+    files: ['src/**/*.{ts,tsx}'],
+    ignores: ['src/api/**'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['**/generated/*', '**/api/generated/**'],
+              message: 'Import API types from src/api/types.ts, never from generated/.',
+            },
+          ],
+        },
+      ],
     },
   },
   {

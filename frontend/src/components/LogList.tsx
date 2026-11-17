@@ -13,6 +13,8 @@ export interface LogEntry {
   timeMs: number;
   level: LogLevel;
   text: string;
+  /** Extra attributes for the entry's row, for example `data-testid` and `data-seq`. */
+  attributes?: Readonly<Record<`data-${string}`, string>>;
 }
 
 export interface LogListProps {
@@ -102,6 +104,7 @@ export function LogList({
                   key={e.seq}
                   className={`loglist__row loglist__row--${e.level}`}
                   style={{ height: `${String(rowHeightPx)}px` }}
+                  {...e.attributes}
                 >
                   <time className="loglist__time" dateTime={new Date(e.timeMs).toISOString()}>
                     {formatClock(e.timeMs)}

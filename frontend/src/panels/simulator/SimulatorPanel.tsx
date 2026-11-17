@@ -1,0 +1,150 @@
+import { useState, type ReactElement } from 'react';
+import { ApiError } from '../../api/client.ts';
+import type { RobotDescriptor, SimControl, SimResult } from '../../api/types.ts';
+import { Button, Toggle } from '../../components/controls.tsx';
+import { Banner, Panel } from '../../components/display.tsx';
+import { useApi } from '../../live/hooks.ts';
+import './simulator.css';
+
+export interface SimulatorPanelProps {
+  robot: RobotDescriptor;
+}
+
+/** Controls for the simulated robot only (api.md 11). Shown only for a simulated robot. */
+export function SimulatorPanel({ robot }: SimulatorPanelProps): ReactElement | null {
+  const api = useApi();
+  const [error, setError] = useState<string | null>(null);
+  const [demo, setDemo] = useState(false);
+  const [tcpLost, setTcpLost] = useState(false);
+  const [unplugged, setUnplugged] = useState(false);
+  const [alarm, setAlarm] = useState(false);
+  const [feedbackPaused, setFeedbackPaused] = useState(false);
+
+  if (!robot.simulated) return null;
+
+  /** Sends the operations in order, each once; stops at the first failure. */
+  const run = async (...controls: SimControl[]): Promise<boolean> => {
+    setError(null);
+    for (const control of controls) {
+      try {
+        const result = await api.send<SimResult>(
+          'POST',
+          `/sim/${encodeURIComponent(robot.id)}/control`,
+          control,
+        );
+        if (!result.ok) {
+          setError(result.error ?? 'The simulator refused the request.');
+          return false;
+        }
+      } catch (e) {
+        setError(e instanceof ApiError ? e.body.message : 'The request failed.');
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const ports = ['dashboard', 'feedback'] as const;
+
+  return (
+    <Panel title="Simulator" className="span-12" data-testid="panel-simulator">
+      <div className="sim-panel">
+        <p className="sim-note">These controls act on the simulated robot only.</p>
+        <div className="sim-row">
+          <span data-testid="sim-demo-motion">
+            <Toggle
+              label="Demo motion"
+              checked={demo}
+              onChange={(enabled) => {
+                void run({ op: 'demo_motion', args: { enabled } }).then((ok) => {
+                  if (ok) setDemo(enabled);
+                });
+              }}
+            />
+          </span>
+          <span data-testid="sim-leave-tcp-mode">
+            <Toggle
+              label="Leave TCP mode"
+              checked={tcpLost}
+              onChange={(on) => {
+                void run({
+                  op: 'set_fault',
+                  args: { name: 'tcp_mode', value: on ? 'error_reply' : 'none' },
+                }).then((ok) => {
+                  if (ok) setTcpLost(on);
+                });
+              }}
+            />
+          </span>
+          <span data-testid="sim-alarm">
+            <Toggle
+              label="Raise alarms"
+              checked={alarm}
+              onChange={(on) => {
+                void run({
+                  op: 'set_alarms',
+                  args: on
+                    ? { controller: [17], servo: { '3': [10] } }
+                    : { controller: [], servo: {} },
+                }).then((ok) => {
+                  if (ok) setAlarm(on);
+                });
+              }}
+            />
+          </span>
+          <span data-testid="sim-unplug">
+            <Toggle
+              label="Unplug the cable"
+              checked={unplugged}
+              onChange={(on) => {
+                void run(
+                  ...ports.map((port) => ({ op: 'set_listening', args: { port, listening: !on } })),
+                  ...ports.map((port) => ({ op: 'drop_connections', args: { port } })),
+                ).then((ok) => {
+                  if (ok) setUnplugged(on);
+                });
+              }}
+            />
+          </span>
+          <span data-testid="sim-pause-feedback">
+            <Toggle
+              label="Pause feedback 0.15 s"
+              checked={feedbackPaused}
+              onChange={(on) => {
+                void run({
+                  op: 'set_fault',
+                  args: { name: 'feedback_pause_s', value: on ? 0.15 : 0 },
+                }).then((ok) => {
+                  if (ok) setFeedbackPaused(on);
+                });
+              }}
+            />
+          </span>
+        </div>
+        <div className="sim-row">
+          <Button
+            data-testid="sim-drop-dashboard"
+            onClick={() => {
+              void run({ op: 'drop_connections', args: { port: 'dashboard' } });
+            }}
+          >
+            Drop dashboard connection
+          </Button>
+          <Button
+            data-testid="sim-drop-feedback"
+            onClick={() => {
+              void run({ op: 'drop_connections', args: { port: 'feedback' } });
+            }}
+          >
+            Drop feedback connection
+          </Button>
+        </div>
+        {error !== null && (
+          <Banner kind="warning" title="Simulator request failed">
+            {error}
+          </Banner>
+        )}
+      </div>
+    </Panel>
+  );
+}

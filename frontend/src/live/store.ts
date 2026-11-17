@@ -1,0 +1,654 @@
+import { ApiError, newClientId, type ApiClient } from '../api/client.ts';
+import { API_SCHEMA_SHA256 } from '../api/schemaHash.ts';
+import type {
+  Bootstrap,
+  ControlServerMessage,
+  Event,
+  Health,
+  PlotMessage,
+  RobotState,
+  TelemetryServerMessage,
+} from '../api/types.ts';
+
+export type SocketStatus = 'connecting' | 'open' | 'closed';
+export type Refusal =
+  | { kind: 'server_unreachable' }
+  | { kind: 'server_restarted' }
+  | { kind: 'build_mismatch' }
+  | { kind: 'schema_mismatch' }
+  | { kind: 'server_stopped' };
+
+export interface ConnectionStatus {
+  phase: 'booting' | 'live' | 'reconnecting' | 'refused';
+  telemetry: SocketStatus;
+  control: SocketStatus;
+  refusal: Refusal | null;
+  timeSynced: boolean;
+  lastPongAgeMs: number | null;
+}
+
+export type Topic = 'connection' | 'events' | 'bootstrap' | `state:${string}` | `stale:${string}`;
+
+export interface LiveStore {
+  /** Bootstrap, then both sockets. */
+  start(): void;
+  stop(): void;
+  getBootstrap(): Bootstrap | null;
+  getConnection(): ConnectionStatus;
+  /** The newest `state` message. */
+  getState(robotId: string): RobotState | null;
+  isStale(robotId: string): boolean;
+  /** Oldest first; at most 5000 kept. */
+  getEvents(): readonly Event[];
+  getSelfTestRunning(): boolean;
+  subscribe(topic: Topic, listener: () => void): () => void;
+  /** Every message, not throttled. */
+  onState(robotId: string, listener: (state: RobotState) => void): () => void;
+  onPlot(robotId: string, listener: (batch: PlotMessage) => void): () => void;
+  /** Plots are subscribed while any owner wants them. */
+  setPlotsWanted(owner: string, wanted: boolean): void;
+  setSelfTestVisibility(report: { plotsVisible: boolean; viewerVisible: boolean }): void;
+}
+
+/** The part of a WebSocket the store uses; tests supply a fake. */
+export interface SocketLike {
+  onopen: (() => void) | null;
+  onmessage: ((event: { data: unknown }) => void) | null;
+  onclose: ((event: { code: number }) => void) | null;
+  send(data: string): void;
+  close(code?: number): void;
+}
+
+export type SocketPath = '/ws/telemetry' | '/ws/control';
+
+export interface LiveStoreOptions {
+  createSocket?: (path: SocketPath) => SocketLike;
+  /** Reloads the page; defaults to `location.reload`. */
+  reload?: () => void;
+  /** The hash the UI was generated from; defaults to the compiled-in one. */
+  schemaSha256?: string;
+  /** Visible-document test; defaults to `document.visibilityState`. */
+  documentVisible?: () => boolean;
+}
+
+export const MAX_EVENTS = 5000;
+export const RETRY_DELAYS_MS: readonly number[] = [500, 1000, 2000];
+const STALE_CHECK_MS = 100;
+const HEALTH_POLL_MS = 2000;
+const TIME_SYNC_PINGS = 5;
+const TIME_SYNC_GAP_MS = 50;
+const SELFTEST_REPORT_MS = 1000;
+const RELOAD_GUARD_KEY = 'cr3-auto-reload-at';
+const RELOAD_GUARD_MS = 30_000;
+
+type Channel = 'telemetry' | 'control';
+const CHANNEL_PATH: Record<Channel, SocketPath> = {
+  telemetry: '/ws/telemetry',
+  control: '/ws/control',
+};
+
+function defaultCreateSocket(path: SocketPath): SocketLike {
+  const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
+  return new WebSocket(`${scheme}://${location.host}${path}`) as unknown as SocketLike;
+}
+
+function defaultReload(): void {
+  try {
+    const last = Number(sessionStorage.getItem(RELOAD_GUARD_KEY) ?? '0');
+    if (Date.now() - last < RELOAD_GUARD_MS) return;
+    sessionStorage.setItem(RELOAD_GUARD_KEY, String(Date.now()));
+  } catch {
+    /* no storage: reload anyway, once per call */
+  }
+  location.reload();
+}
+
+function parse(data: unknown): { type: string } | null {
+  if (typeof data !== 'string') return null;
+  try {
+    const value: unknown = JSON.parse(data);
+    if (typeof value === 'object' && value !== null && 'type' in value) {
+      return value as { type: string };
+    }
+  } catch {
+    /* ignored: a malformed frame is not acted on */
+  }
+  return null;
+}
+
+export function createLiveStore(api: ApiClient, options: LiveStoreOptions = {}): LiveStore {
+  const createSocket = options.createSocket ?? defaultCreateSocket;
+  const reload = options.reload ?? defaultReload;
+  const schemaSha256 = options.schemaSha256 ?? API_SCHEMA_SHA256;
+  const documentVisible =
+    options.documentVisible ?? ((): boolean => document.visibilityState === 'visible');
+
+  let started = false;
+  let bootstrap: Bootstrap | null = null;
+  let instanceId: string | null = null;
+  let refusal: Refusal | null = null;
+  let finalRefusal = false;
+  let timeSynced = false;
+  let lastPongAgeMs: number | null = null;
+  const status: Record<Channel, SocketStatus> = { telemetry: 'closed', control: 'closed' };
+  const everOpen: Record<Channel, boolean> = { telemetry: false, control: false };
+  let connection: ConnectionStatus | null = null;
+
+  const states = new Map<string, RobotState>();
+  const lastStateAt = new Map<string, number>();
+  const staleNow = new Map<string, boolean>();
+  let events: readonly Event[] = [];
+  let lastEventSeq: number | null = null;
+  let selfTestRunning = false;
+  let visibility = { plotsVisible: false, viewerVisible: false };
+  const plotOwners = new Set<string>();
+  let lastSentPlots = false;
+
+  const topics = new Map<string, Set<() => void>>();
+  const stateListeners = new Map<string, Set<(state: RobotState) => void>>();
+  const plotListeners = new Map<string, Set<(batch: PlotMessage) => void>>();
+
+  const sockets: Record<Channel, SocketLike | null> = { telemetry: null, control: null };
+  const retryIndex: Record<Channel, number> = { telemetry: 0, control: 0 };
+  const retryTimers: Record<Channel, ReturnType<typeof setTimeout> | null> = {
+    telemetry: null,
+    control: null,
+  };
+  let staleTimer: ReturnType<typeof setInterval> | null = null;
+  let healthTimer: ReturnType<typeof setInterval> | null = null;
+  let pingTimer: ReturnType<typeof setTimeout> | null = null;
+  let pingsSent = 0;
+  let lastPingAtMs = 0;
+  let pingN = 0;
+  let reportTimer: ReturnType<typeof setInterval> | null = null;
+  let controlSettings: { ping: number; selftestPing: number } | null = null;
+
+  // ---- notification ----------------------------------------------------------------------
+
+  function emit(topic: Topic): void {
+    const set = topics.get(topic);
+    if (set === undefined) return;
+    for (const listener of [...set]) listener();
+  }
+
+  function buildConnection(): ConnectionStatus {
+    const reconnecting =
+      (everOpen.telemetry && status.telemetry !== 'open') ||
+      (everOpen.control && status.control !== 'open');
+    let phase: ConnectionStatus['phase'] = 'booting';
+    if (refusal !== null) phase = 'refused';
+    else if (reconnecting) phase = 'reconnecting';
+    else if (status.telemetry === 'open' && status.control === 'open') phase = 'live';
+    return {
+      phase,
+      telemetry: status.telemetry,
+      control: status.control,
+      refusal,
+      timeSynced,
+      lastPongAgeMs,
+    };
+  }
+
+  function connectionChanged(): void {
+    const next = buildConnection();
+    const prev = connection;
+    connection = next;
+    if (
+      prev?.phase !== next.phase ||
+      prev.telemetry !== next.telemetry ||
+      prev.control !== next.control ||
+      prev.refusal?.kind !== next.refusal?.kind ||
+      prev.timeSynced !== next.timeSynced
+    ) {
+      emit('connection');
+    }
+  }
+
+  function computeStale(robotId: string): boolean {
+    if (status.telemetry !== 'open') return true;
+    const at = lastStateAt.get(robotId);
+    const state = states.get(robotId);
+    if (at === undefined || state === undefined) return true;
+    const staleAfterMs = bootstrap?.telemetry.stale_after_ms ?? 300;
+    if (performance.now() - at > staleAfterMs) return true;
+    return !state.feedback?.fresh;
+  }
+
+  function refreshStale(robotId: string): void {
+    const now = computeStale(robotId);
+    if (staleNow.get(robotId) !== now) {
+      staleNow.set(robotId, now);
+      emit(`stale:${robotId}`);
+    }
+  }
+
+  function refreshAllStale(): void {
+    const ids = new Set<string>([...states.keys(), ...staleNow.keys()]);
+    for (const robot of bootstrap?.robots ?? []) ids.add(robot.id);
+    for (const id of ids) refreshStale(id);
+  }
+
+  function setStatus(channel: Channel, value: SocketStatus): void {
+    status[channel] = value;
+    if (value === 'open') everOpen[channel] = true;
+    if (channel === 'telemetry') refreshAllStale();
+    connectionChanged();
+  }
+
+  // ---- refusal and reload ----------------------------------------------------------------
+
+  function closeSockets(): void {
+    for (const channel of ['telemetry', 'control'] as const) {
+      const timer = retryTimers[channel];
+      if (timer !== null) clearTimeout(timer);
+      retryTimers[channel] = null;
+      detach(channel);
+    }
+    stopPings();
+  }
+
+  function refuse(next: Refusal, isFinal: boolean): void {
+    refusal = next;
+    if (isFinal) {
+      finalRefusal = true;
+      closeSockets();
+      for (const channel of ['telemetry', 'control'] as const) status[channel] = 'closed';
+      refreshAllStale();
+    }
+    connectionChanged();
+  }
+
+  function startHealthPolling(compareInstance: boolean): void {
+    if (healthTimer !== null) clearInterval(healthTimer);
+    healthTimer = setInterval(() => {
+      api
+        .get<Health>('/health')
+        .then((health) => {
+          if (!started) return;
+          if (compareInstance && health.instance_id === instanceId) return;
+          if (healthTimer !== null) clearInterval(healthTimer);
+          healthTimer = null;
+          reload();
+        })
+        .catch(() => {
+          /* still down: ask again */
+        });
+    }, HEALTH_POLL_MS);
+  }
+
+  // ---- boot --------------------------------------------------------------------------------
+
+  async function boot(): Promise<void> {
+    let result: Bootstrap;
+    try {
+      result = await api.get<Bootstrap>('/bootstrap');
+    } catch (error) {
+      if (!started) return;
+      if (error instanceof ApiError) {
+        if (error.status === 409 && error.body.code === 'build_mismatch') {
+          refuse({ kind: 'build_mismatch' }, true);
+          return;
+        }
+        if (error.status === 401) {
+          refuse({ kind: 'server_restarted' }, true);
+          startHealthPolling(false);
+          return;
+        }
+      }
+      refuse({ kind: 'server_unreachable' }, false);
+      startHealthPolling(false);
+      return;
+    }
+    if (!started) return;
+    if (result.api_schema_sha256 !== schemaSha256) {
+      refuse({ kind: 'schema_mismatch' }, true);
+      return;
+    }
+    bootstrap = result;
+    instanceId = result.instance_id;
+    controlSettings = {
+      ping: result.control.ping_interval_ms,
+      selftestPing: result.control.selftest_ping_interval_ms,
+    };
+    for (const robot of result.robots) staleNow.set(robot.id, true);
+    emit('bootstrap');
+    connectChannel('telemetry');
+    connectChannel('control');
+  }
+
+  // ---- sockets -----------------------------------------------------------------------------
+
+  function detach(channel: Channel): void {
+    const socket = sockets[channel];
+    sockets[channel] = null;
+    if (socket === null) return;
+    socket.onopen = null;
+    socket.onmessage = null;
+    socket.onclose = null;
+    try {
+      socket.close();
+    } catch {
+      /* already closed */
+    }
+  }
+
+  function connectChannel(channel: Channel): void {
+    if (!started || finalRefusal) return;
+    detach(channel);
+    setStatus(channel, 'connecting');
+    const socket = createSocket(CHANNEL_PATH[channel]);
+    sockets[channel] = socket;
+    socket.onopen = (): void => {
+      if (sockets[channel] !== socket) return;
+      sendHello(channel, socket);
+    };
+    socket.onmessage = (event): void => {
+      if (sockets[channel] !== socket) return;
+      const message = parse(event.data);
+      if (message === null) return;
+      if (channel === 'telemetry') onTelemetry(message as TelemetryServerMessage, socket);
+      else onControl(message as ControlServerMessage);
+    };
+    socket.onclose = (event): void => {
+      if (sockets[channel] !== socket) return;
+      sockets[channel] = null;
+      onClosed(channel, event.code);
+    };
+  }
+
+  function sendHello(channel: Channel, socket: SocketLike): void {
+    if (channel === 'telemetry') {
+      socket.send(
+        JSON.stringify({
+          type: 'hello',
+          token: api.token,
+          build_id: api.buildId,
+          client_id: api.clientId,
+          robots: null,
+          plots: plotOwners.size > 0,
+          instance_id: instanceId,
+          last_event_seq: lastEventSeq,
+        }),
+      );
+      lastSentPlots = plotOwners.size > 0;
+    } else {
+      socket.send(
+        JSON.stringify({
+          type: 'hello',
+          token: api.token,
+          build_id: api.buildId,
+          client_id: api.clientId,
+          t_ms: performance.now(),
+        }),
+      );
+    }
+  }
+
+  function scheduleRetry(channel: Channel): void {
+    if (!started || finalRefusal) return;
+    const index = Math.min(retryIndex[channel], RETRY_DELAYS_MS.length - 1);
+    const delay = RETRY_DELAYS_MS[index] ?? 2000;
+    retryIndex[channel] += 1;
+    const old = retryTimers[channel];
+    if (old !== null) clearTimeout(old);
+    retryTimers[channel] = setTimeout(() => {
+      retryTimers[channel] = null;
+      connectChannel(channel);
+    }, delay);
+  }
+
+  function onClosed(channel: Channel, code: number): void {
+    if (channel === 'control') stopPings();
+    setStatus(channel, 'closed');
+    switch (code) {
+      case 4401:
+        refuse({ kind: 'server_restarted' }, true);
+        startHealthPolling(true);
+        return;
+      case 4409:
+        refuse({ kind: 'build_mismatch' }, true);
+        return;
+      case 4410:
+        newClientId();
+        scheduleRetry(channel);
+        return;
+      case 1001:
+        refusal = { kind: 'server_stopped' };
+        connectionChanged();
+        scheduleRetry(channel);
+        return;
+      default:
+        scheduleRetry(channel);
+    }
+  }
+
+  function opened(channel: Channel): void {
+    retryIndex[channel] = 0;
+    if (refusal?.kind === 'server_stopped') refusal = null;
+    setStatus(channel, 'open');
+  }
+
+  // ---- telemetry messages ------------------------------------------------------------------
+
+  function setSelfTestRunning(running: boolean): void {
+    if (selfTestRunning === running) return;
+    selfTestRunning = running;
+    applySelfTestTimers();
+    emit('events');
+  }
+
+  function onTelemetry(message: TelemetryServerMessage, socket: SocketLike): void {
+    switch (message.type) {
+      case 'welcome': {
+        instanceId = message.instance_id;
+        if (message.events_reset) {
+          events = [];
+          lastEventSeq = null;
+          emit('events');
+        }
+        selfTestRunning = message.selftest_running;
+        opened('telemetry');
+        applySelfTestTimers();
+        emit('events');
+        return;
+      }
+      case 'state': {
+        const state: RobotState = message;
+        states.set(state.robot_id, state);
+        lastStateAt.set(state.robot_id, performance.now());
+        emit(`state:${state.robot_id}`);
+        for (const listener of [...(stateListeners.get(state.robot_id) ?? [])]) listener(state);
+        refreshStale(state.robot_id);
+        return;
+      }
+      case 'plot':
+        for (const listener of [...(plotListeners.get(message.robot_id) ?? [])]) listener(message);
+        return;
+      case 'events': {
+        const accepted: Event[] = [];
+        let expected = lastEventSeq;
+        for (const event of message.events) {
+          if (expected !== null && event.seq !== expected + 1) {
+            // A defect that must not show as a silent gap: reconnect and resume.
+            appendEvents(accepted);
+            gapReconnect(socket);
+            return;
+          }
+          accepted.push(event);
+          expected = event.seq;
+        }
+        appendEvents(accepted);
+        return;
+      }
+      default:
+        // bye and error: the close that follows is what matters
+        return;
+    }
+  }
+
+  function appendEvents(batch: Event[]): void {
+    if (batch.length === 0) return;
+    const last = batch[batch.length - 1];
+    if (last !== undefined) lastEventSeq = last.seq;
+    const merged = events.concat(batch);
+    events = merged.length > MAX_EVENTS ? merged.slice(merged.length - MAX_EVENTS) : merged;
+    for (const event of batch) {
+      if (event.kind === 'selftest') {
+        if (event.data.what === 'started') setSelfTestRunning(true);
+        else setSelfTestRunning(false);
+      }
+    }
+    emit('events');
+  }
+
+  function gapReconnect(socket: SocketLike): void {
+    if (sockets.telemetry !== socket) return;
+    detach('telemetry');
+    setStatus('telemetry', 'closed');
+    scheduleRetry('telemetry');
+  }
+
+  // ---- control messages and pings ----------------------------------------------------------
+
+  function sendControl(message: Record<string, unknown>): void {
+    const socket = sockets.control;
+    if (socket === null || status.control !== 'open') return;
+    socket.send(JSON.stringify({ ...message, t_ms: performance.now() }));
+  }
+
+  function sendPing(): void {
+    lastPingAtMs = performance.now();
+    sendControl({ type: 'ping', n: pingN });
+    pingN += 1;
+    pingsSent += 1;
+  }
+
+  function pingDelayMs(): number {
+    if (pingsSent < TIME_SYNC_PINGS) return TIME_SYNC_GAP_MS;
+    const settings = controlSettings;
+    if (settings === null) return 1000;
+    return selfTestRunning ? settings.selftestPing : settings.ping;
+  }
+
+  function schedulePing(delay: number): void {
+    if (pingTimer !== null) clearTimeout(pingTimer);
+    pingTimer = setTimeout(() => {
+      pingTimer = null;
+      if (status.control !== 'open') return;
+      sendPing();
+      schedulePing(pingDelayMs());
+    }, delay);
+  }
+
+  function stopPings(): void {
+    if (pingTimer !== null) clearTimeout(pingTimer);
+    pingTimer = null;
+    if (reportTimer !== null) clearInterval(reportTimer);
+    reportTimer = null;
+  }
+
+  function sendSelfTestReport(): void {
+    sendControl({
+      type: 'selftest_report',
+      document_visible: documentVisible(),
+      plots_visible: visibility.plotsVisible,
+      viewer_visible: visibility.viewerVisible,
+    });
+  }
+
+  /** Re-times the pings and starts or stops the once-a-second report. */
+  function applySelfTestTimers(): void {
+    if (status.control !== 'open') return;
+    if (pingsSent >= TIME_SYNC_PINGS) {
+      const elapsed = performance.now() - lastPingAtMs;
+      schedulePing(Math.max(0, pingDelayMs() - elapsed));
+    }
+    if (selfTestRunning && reportTimer === null) {
+      reportTimer = setInterval(sendSelfTestReport, SELFTEST_REPORT_MS);
+    } else if (!selfTestRunning && reportTimer !== null) {
+      clearInterval(reportTimer);
+      reportTimer = null;
+    }
+  }
+
+  function onControl(message: ControlServerMessage): void {
+    switch (message.type) {
+      case 'welcome':
+        controlSettings = {
+          ping: message.settings.ping_interval_ms,
+          selftestPing: message.settings.selftest_ping_interval_ms,
+        };
+        if (message.selftest_running) selfTestRunning = true;
+        opened('control');
+        pingsSent = 0;
+        sendPing();
+        schedulePing(pingDelayMs());
+        applySelfTestTimers();
+        return;
+      case 'pong': {
+        const changedSync = timeSynced !== message.time_synced;
+        timeSynced = message.time_synced;
+        lastPongAgeMs = message.age_ms;
+        if (changedSync) connectionChanged();
+        else connection = buildConnection();
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  // ---- the public object -------------------------------------------------------------------
+
+  function addTo<T>(map: Map<string, Set<T>>, key: string, value: T): () => void {
+    let set = map.get(key);
+    if (set === undefined) {
+      set = new Set();
+      map.set(key, set);
+    }
+    set.add(value);
+    return (): void => {
+      set.delete(value);
+    };
+  }
+
+  connection = buildConnection();
+
+  return {
+    start(): void {
+      if (started) return;
+      started = true;
+      staleTimer = setInterval(refreshAllStale, STALE_CHECK_MS);
+      void boot();
+    },
+    stop(): void {
+      started = false;
+      closeSockets();
+      if (staleTimer !== null) clearInterval(staleTimer);
+      if (healthTimer !== null) clearInterval(healthTimer);
+      staleTimer = null;
+      healthTimer = null;
+    },
+    getBootstrap: () => bootstrap,
+    getConnection: () => connection ?? buildConnection(),
+    getState: (robotId) => states.get(robotId) ?? null,
+    isStale: (robotId) => staleNow.get(robotId) ?? true,
+    getEvents: () => events,
+    getSelfTestRunning: () => selfTestRunning,
+    subscribe: (topic, listener) => addTo(topics, topic, listener),
+    onState: (robotId, listener) => addTo(stateListeners, robotId, listener),
+    onPlot: (robotId, listener) => addTo(plotListeners, robotId, listener),
+    setPlotsWanted(owner, wanted): void {
+      if (wanted) plotOwners.add(owner);
+      else plotOwners.delete(owner);
+      const now = plotOwners.size > 0;
+      if (now !== lastSentPlots && status.telemetry === 'open') {
+        lastSentPlots = now;
+        sockets.telemetry?.send(JSON.stringify({ type: 'subscribe', robots: null, plots: now }));
+      }
+    },
+    setSelfTestVisibility(report): void {
+      visibility = { ...report };
+    },
+  };
+}
