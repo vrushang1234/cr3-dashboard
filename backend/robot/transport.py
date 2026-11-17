@@ -268,7 +268,7 @@ class TextChannel:
         if peer_closed:
             t_ns = time.perf_counter_ns()
             self.close()
-            self._finish(command, "closed", "", stale, t_ns)
+            self._finish(command, "send_failed", "", stale, t_ns)
             raise ConnectionClosed(
                 f"{self._host}:{self._port} closed the connection before {command} was sent.",
                 host=self._host,

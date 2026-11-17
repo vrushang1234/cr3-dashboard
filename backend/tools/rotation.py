@@ -7,7 +7,12 @@ import math
 from collections.abc import Sequence
 from typing import Literal
 
-__all__ = ["euler_to_quaternion", "quaternion_error", "wrapped_difference_deg"]
+__all__ = [
+    "euler_to_quaternion",
+    "quaternion_error",
+    "rotation_angle_between_deg",
+    "wrapped_difference_deg",
+]
 
 Quaternion = tuple[float, float, float, float]
 
@@ -102,3 +107,17 @@ def wrapped_difference_deg(a: float, b: float) -> float:
     if difference > 180.0:
         difference -= 360.0
     return difference
+
+
+def rotation_angle_between_deg(a_deg: Sequence[float], b_deg: Sequence[float]) -> float:
+    """Angle in deg (0 to 180) of the relative rotation between two ``(rx, ry, rz)`` triples.
+
+    Both triples are read as ``xyz_fixed`` angles, so two descriptions of one rotation (for
+    example near ``ry = +/-90 deg``) give 0.
+    """
+    qa = euler_to_quaternion(a_deg[0], a_deg[1], a_deg[2], "xyz_fixed")
+    qb = euler_to_quaternion(b_deg[0], b_deg[1], b_deg[2], "xyz_fixed")
+    # conj(qa) * qb: the scalar part is the dot product, the vector part the rest.
+    relative = _multiply((qa[0], -qa[1], -qa[2], -qa[3]), qb)
+    vector = math.sqrt(relative[1] ** 2 + relative[2] ** 2 + relative[3] ** 2)
+    return math.degrees(2.0 * math.atan2(vector, abs(relative[0])))
