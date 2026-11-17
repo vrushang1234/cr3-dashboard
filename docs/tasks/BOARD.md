@@ -24,13 +24,14 @@ Status values: `todo`, `in progress`, `in review`, `done`, `blocked`.
 |---|---|---|---|---|
 | T0.1 | Record rule changes; git hygiene; vendor data with licences and checksums; shared environment | orchestrator | — | done |
 | T0.2 | Packaging (`pyproject.toml`), hashed lock files, ruff and pytest config, CI on Windows and Linux | implementer | T0.1 | merged and verified locally; done when CI is green on GitHub |
-| T0.3 | Specifications for M1: conventions, protocol, fake robot, preflight, M1 task specs | architect | — | in progress |
-| T1.1 | Robot protocol layer, read-only (`backend/robot/`) | implementer | T0.3 | todo |
+| T0.3 | Specifications for M1: conventions, protocol, fake robot, preflight, M1 task specs (`docs/tasks/M1-phase0.md`) | architect | — | done |
+| T1.1 | Robot protocol layer, read-only (`backend/robot/`) | implementer | T0.3 | in progress |
 | T1.2a | Fake-robot kinematics from the CR3 URDF (`backend/sim/kinematics.py`); vendor-checksum test | tester | T0.1 | in progress |
 | T1.2b | Fake robot, read-only part: dashboard, feedback, failure injection (`backend/sim/`) | tester | T0.3, T1.2a | todo |
-| T1.3 | Preflight tool and diagnostics zip (`backend/tools/preflight.py`) | implementer | T1.1 | todo |
+| T1.3 | Preflight tool and diagnostics zip (`backend/tools/preflight.py`); Phase 0 section of `docs/robot-day.md` | implementer | T1.1 | in progress |
 | T1.4 | Tests for M1: unit, property-based, integration against the fake robot, fault injection | tester | T0.3 | todo |
 | T1.5 | Review of M1 | reviewer | T1.1–T1.4 integrated | todo |
+| T2.0 | Specifications for M2-M4: core, state machine, API contract for all phases, session, tools, UI wiring | architect | T0.3 | in progress |
 | T3.0 | Frontend foundation: project, design system, components, hold-to-run, live plot, 3D arm view, gallery (`docs/tasks/T3.0-frontend-foundation.md`) | implementer (UI) | T0.1 | in progress |
 
 Tasks for M2 onward are added when the architect delivers their specifications.
