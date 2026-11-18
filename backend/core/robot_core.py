@@ -152,6 +152,7 @@ REPLY_TIMEOUT_S: Final[float] = 2.0
 SUPERVISOR_PERIOD_S: Final[float] = 0.02
 REPUBLISH_AFTER_S: Final[float] = 0.1
 RECORDING_REFRESH_S: Final[float] = 0.25
+IDLE_RETRY_AFTER_S: Final[float] = 30.0  # BOARD.md ruling 26: after a failed idle disable
 
 _NS_PER_S: Final[int] = 1_000_000_000
 _NS_PER_MS: Final[int] = 1_000_000
@@ -163,6 +164,7 @@ _RECEIVE_SLICE_S: Final[float] = 0.1  # the byte deadline is checked between sli
 _WAIT_SLICE_S: Final[float] = 0.1
 _REST_TIME_NS: Final[int] = round(REST_TIME_MS * _NS_PER_MS)
 _RATE_WINDOW_NS: Final[int] = 1 * _NS_PER_S
+_IDLE_RETRY_AFTER_NS: Final[int] = round(IDLE_RETRY_AFTER_S * _NS_PER_S)
 
 # --- rings (core.md 4.3, 4.4, 5, 12) -----------------------------------------------------------
 PLOT_RING: Final[int] = 1250
@@ -667,6 +669,8 @@ class RobotCore:
         self._replies: deque[tuple[str, str, ReplyResult]] = deque()  # (operation id, name, result)
         self._idle_fired_for_ns: int | None = None  # the attendance time the idle timer acted on
         self._idle_notice_for_ns: int | None = None  # the attendance time its notice was given for
+        # (attendance time, perf_counter_ns) before which a failed idle disable is not retried
+        self._idle_retry_after: tuple[int, int] | None = None
         self._disable_closed_link = False  # the main link ended on a disable's missing reply
 
         # State read by publication (written under the state lock).
@@ -1577,9 +1581,12 @@ class RobotCore:
         operation = pending.operation
         self._pending = None
         self._live_operation_id = None
-        if pending.origin == "idle_timer" and outcome == "failed" and code != "rejected":
-            # Not refused by the robot (unsent, or not confirmed in time): the idle timer starts
-            # a new disable while its condition still holds (ruling 17).
+        if pending.origin == "idle_timer" and outcome == "failed":
+            # Whatever the code (rulings 17 and 26): the idle timer starts a new disable while its
+            # condition still holds, no sooner than IDLE_RETRY_AFTER_S after this failed attempt.
+            fired_for = self._idle_fired_for_ns
+            if fired_for is not None:
+                self._idle_retry_after = (fired_for, now_ns + _IDLE_RETRY_AFTER_NS)
             self._idle_fired_for_ns = None
         row = MappingProxyType(
             {
@@ -1710,14 +1717,18 @@ class RobotCore:
             return None
         if now_ns - attended_ns < self._idle_disable_ns:
             return None
+        retry = self._idle_retry_after
+        if retry is not None and retry[0] == attended_ns and now_ns < retry[1]:
+            return None  # ruling 26: a retry in this period of absence waits its interval
         if self.snapshot().state not in _IDLE_STATES:
             return None
         return attended_ns
 
     def _idle_disable(self, attended_ns: int) -> None:
         """Submit ``auto_disable`` (origin ``idle_timer``); on acceptance, the notice (once per
-        attendance time). A failed idle disable clears ``_idle_fired_for_ns`` so the timer starts
-        a new one while its condition holds (BOARD.md, ruling 17)."""
+        attendance time). A failed idle disable, whatever its code, clears ``_idle_fired_for_ns``
+        so the timer starts a new one while its condition holds, no sooner than
+        ``IDLE_RETRY_AFTER_S`` after the failure (BOARD.md, rulings 17 and 26)."""
         previous = self._idle_fired_for_ns
         # Set before submit: an operation that fails inside submit must be able to clear it.
         self._idle_fired_for_ns = attended_ns
