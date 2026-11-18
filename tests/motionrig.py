@@ -55,9 +55,12 @@ F1_STALE_S = 0.100  # core.md 4.3 F1: a view older than this is not fresh (motio
 # for the request in flight on the dashboard connection.
 SUPERVISOR_S = 0.020
 RUNG_TOLERANCE_S = 0.1
-# Ruling 74/76: a fault latch sends ResetRobot() with the latch itself; it reaches the fake robot
-# within one supervisor cycle (plus this machine's scheduling slack) of the latch.
-RESET_AT_LATCH_S = SUPERVISOR_S + SLACK_S
+# Rulings 74, 76 and 77: a fault latch asks for ResetRobot() with the latch itself, and the
+# command is written no earlier than one tick period (30 ms) after the last ServoJ, so that the
+# reset reaches the robot after it. It therefore arrives 30 to about 35 ms after the latch; the
+# bound is that tick period plus one supervisor cycle plus this machine's scheduling slack.
+RESET_AFTER_SERVOJ_S = 0.030
+RESET_AT_LATCH_S = RESET_AFTER_SERVOJ_S + SUPERVISOR_S + SLACK_S
 # Ruling 76: from a fault latch, DisableRobot() after the reset rung and the E-stop instruction
 # after the disable rung, both timed from the latch.
 FAULT_DISABLE_AFTER_S = STOP_RESET_TIMEOUT_S
