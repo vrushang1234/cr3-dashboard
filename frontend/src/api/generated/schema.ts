@@ -889,7 +889,7 @@ export interface components {
              */
             channel: "telemetry" | "control";
             /** Client Id */
-            client_id: string;
+            client_id: string | null;
             /** Client Label */
             client_label: string;
             /**
@@ -1669,7 +1669,7 @@ export interface components {
         /** MotionEventData */
         MotionEventData: {
             /** Client Id */
-            client_id: string;
+            client_id: string | null;
             /** End Reason */
             end_reason: ("released" | "arrived" | "heartbeat_lost" | "connection_closed" | "lock_lost" | "stop" | "fault" | "halted") | null;
             /** Motion Id */
@@ -1711,7 +1711,7 @@ export interface components {
             /** Motion Id */
             motion_id: string;
             /** Owner Client Id */
-            owner_client_id: string;
+            owner_client_id: string | null;
             /**
              * Status
              * @enum {string}
@@ -1838,7 +1838,7 @@ export interface components {
             /** Client Id */
             client_id: string | null;
             /** Code */
-            code: ("invalid_request" | "token_missing" | "token_invalid" | "bad_host" | "bad_origin" | "build_mismatch" | "not_found" | "unknown_robot" | "not_implemented" | "shutting_down" | "not_lock_holder" | "lock_held" | "halt_failed" | "phase_locked" | "state_refused" | "busy" | "dashboard_down" | "feedback_not_fresh" | "not_at_rest" | "not_ready" | "not_latched" | "stop_in_progress" | "not_external" | "limits_not_configured" | "no_end_effector" | "end_effector_down" | "not_homed" | "confirmation_void" | "plan_void" | "late" | "not_synced" | "motion_active" | "bad_message" | "already_recording" | "not_recording" | "disk_low" | "selftest_running" | "storage_error" | "internal") | ("timeout" | "rejected" | "link_lost" | "alarm") | null;
+            code: ("invalid_request" | "token_missing" | "token_invalid" | "bad_host" | "bad_origin" | "build_mismatch" | "not_found" | "unknown_robot" | "not_implemented" | "shutting_down" | "not_lock_holder" | "lock_held" | "halt_failed" | "phase_locked" | "state_refused" | "busy" | "dashboard_down" | "feedback_not_fresh" | "not_at_rest" | "not_ready" | "not_latched" | "stop_in_progress" | "not_external" | "limits_not_configured" | "no_end_effector" | "end_effector_down" | "not_homed" | "confirmation_void" | "plan_void" | "late" | "not_synced" | "motion_active" | "bad_message" | "already_recording" | "not_recording" | "disk_low" | "selftest_running" | "storage_error" | "internal") | ("timeout" | "rejected" | "link_lost" | "alarm" | "stopped") | null;
             /**
              * Op
              * @enum {string}

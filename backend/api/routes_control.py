@@ -9,6 +9,7 @@ waited for), and the one file write (the payload) runs on a worker thread.
 """
 
 import asyncio
+import json
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -81,9 +82,9 @@ def publish_lock_change(ctx: WebContext, change: LockChange) -> None:
         robot_id=change.robot_id,
         message=text,
         data={
-            "holder_client_id": holder,
+            "holder_client_id": None,  # a client id is never sent to another client
             "holder_label": holder_label,
-            "previous_client_id": change.previous_client_id,
+            "previous_client_id": None,
             "how": change.how,
         },
     )
@@ -136,10 +137,7 @@ def require_lock(request: Request, robot_id: str) -> str:
             "not_lock_holder",
             "Another browser tab holds control of this robot.",
             robot_id=robot_id,
-            details={
-                "holder_client_id": view.holder_client_id,
-                "holder_label": view.holder_label,
-            },
+            details={"holder_client_id": None, "holder_label": view.holder_label},
         )
     return client_id
 
@@ -204,11 +202,24 @@ def _binding(ctx: WebContext, robot_id: str, client_id: str, action: str) -> Bin
 # --------------------------------------------------------------------------- Stop
 
 
+_STOP_REASON_MAX: Final = 200
+
+
+async def _lenient_reason(request: Request) -> str | None:
+    """The ``reason`` of a Stop body, or None. Never fails: Stop does not validate its body."""
+    try:
+        data = json.loads(await request.body())
+    except Exception:  # noqa: BLE001 - an unreadable body still stops
+        return None
+    reason = data.get("reason") if isinstance(data, dict) else None
+    return reason[:_STOP_REASON_MAX] if isinstance(reason, str) else None
+
+
 async def stop(request: Request) -> Response:
     """``POST /stop``: latch Stop on every robot. No lock, no state or capability check."""
     ctx = context_of(request)
-    body = await parse_body(request, models.StopRequest, robot_id=None)
-    results = ctx.runtime.registry.stop_all(client_id=_client_id(request), reason=body.reason)
+    reason = await _lenient_reason(request)  # the latch is set whatever the body holds
+    results = ctx.runtime.registry.stop_all(client_id=_client_id(request), reason=reason)
     return json_response(
         models.StopResponse(
             robots=[

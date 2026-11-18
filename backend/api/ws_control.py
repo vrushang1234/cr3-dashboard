@@ -332,7 +332,7 @@ class ControlHub:
             {
                 "type": "control_state",
                 "robot_id": robot_id,
-                "lock": lock_info(ctx.runtime.state_builder, view),
+                "lock": lock_info(ctx.runtime.state_builder, view, viewer_id),
                 "you_hold": view.available and view.holder_client_id == viewer_id,
                 "code": code,
                 "message": message,

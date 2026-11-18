@@ -636,8 +636,15 @@
             "type": "string"
           },
           "client_id": {
-            "title": "Client Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Id"
           },
           "client_label": {
             "title": "Client Label",
@@ -3137,8 +3144,15 @@
       "MotionEventData": {
         "properties": {
           "client_id": {
-            "title": "Client Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Id"
           },
           "end_reason": {
             "anyOf": [
@@ -3246,8 +3260,15 @@
             "type": "string"
           },
           "owner_client_id": {
-            "title": "Owner Client Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Client Id"
           },
           "status": {
             "enum": [
@@ -3681,7 +3702,8 @@
                   "timeout",
                   "rejected",
                   "link_lost",
-                  "alarm"
+                  "alarm",
+                  "stopped"
                 ],
                 "type": "string"
               },

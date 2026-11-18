@@ -64,6 +64,7 @@ const CODE_WORDS: Record<string, string> = {
   rejected: 'the robot rejected the command',
   link_lost: 'the connection to the robot was lost',
   alarm: 'the robot has an alarm',
+  stopped: 'Stop was pressed',
   not_lock_holder: 'another tab has control',
   lock_held: 'another tab has control',
   halt_failed: 'the arm did not stop for the take-over',

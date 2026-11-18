@@ -94,7 +94,7 @@ class WebContext:
             message=f"Browser tab {ClientRegistry.label(client_id)} {what} ({channel}).",
             data={
                 "what": what,
-                "client_id": client_id,
+                "client_id": None,  # a client id is never sent to another client
                 "client_label": ClientRegistry.label(client_id),
                 "channel": channel,
             },
