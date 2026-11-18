@@ -1034,6 +1034,8 @@ class RobotCore:
                 thresholds=self._thresholds,
                 heartbeat_timeout_ms=self._times.heartbeat_timeout_ms,
                 settle_timeout_s=self._times.settle_timeout_s,
+                # Ruling 63: the same calibrated value as the Stop sequencer's planned rung.
+                stop_timeout_s=self._times.stop_planned_timeout_s,
             )
         self._motion_go = False  # state lock: the supervisor scheduled a motion link attempt
         self._motion_epoch = -1  # the session epoch the active motion was admitted in
@@ -1606,7 +1608,7 @@ class RobotCore:
                 client_id=None,
             )
 
-    def _inputs_locked(self, control: _ControlRecord, now_ns: int) -> StateInputs:
+    def _inputs_locked(self, control: _ControlRecord) -> StateInputs:
         view = self._view
         packet = view.packet if view is not None else None
         return StateInputs(
@@ -1656,7 +1658,7 @@ class RobotCore:
         """Derive, apply the automatic transitions, build and swap the snapshot (core.md 4.6)."""
         previous = self._snapshot
         control = self._control
-        state, reason = derive_state(self._inputs_locked(control, now_ns))
+        state, reason = derive_state(self._inputs_locked(control))
 
         # Automatic transitions (core.md 7.5).
         lost: list[Port] = []
@@ -1683,7 +1685,7 @@ class RobotCore:
         at_rest = self._at_rest_locked(view, control, now_ns)
         if control is not self._control:
             self._control = control
-            state, reason = derive_state(self._inputs_locked(control, now_ns))
+            state, reason = derive_state(self._inputs_locked(control))
 
         control_view = self._control_view
         if (
@@ -2908,8 +2910,7 @@ class RobotCore:
         now_ns = _now_ns()
         row = dict(record)
         motion_id = row.get("motion_id")
-        row["robot_id"] = self.robot_id
-        row["cruise_s"] = self._cruise_s(row)
+        row["robot_id"] = self.robot_id  # cruise_s is the loop's own (ruling 64)
         end_reason = row.get("end_reason")
         with self._state_lock:
             plan = self._motion_plan
@@ -2967,24 +2968,6 @@ class RobotCore:
             )
             self._publish_locked(now_ns)
         self._flush_events()
-
-    def _cruise_s(self, row: Mapping[str, Any]) -> float:
-        """The time the motion spent at cruise (``v >= 0.9 v_s`` while running; motion.md 16),
-        from the tick ring: the record's ``cruise_s`` (BOARD.md ruling 49)."""
-        loop = self._loop
-        v_s = row.get("v_s")
-        if loop is None or not isinstance(v_s, int | float) or not v_s > 0.0:
-            return 0.0
-        motion_id = row.get("motion_id")
-        threshold = 0.9 * v_s
-        ticks = sum(
-            1
-            for tick in loop.tick_ring()
-            if tick["motion_id"] == motion_id
-            and tick["state"] == "running"
-            and tick["v"] >= threshold
-        )
-        return ticks * TICK_PERIOD_S
 
     # ------------------------------------------------------------------ Phase 3: planning thread
 
