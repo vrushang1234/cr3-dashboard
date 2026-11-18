@@ -12,7 +12,8 @@
  *    ended (`_STREAM_END_WORDS` in `robot_core.py`: `alarm`, `dashboard_down`).
  *  - STOP_CAUSES: `StopInfo.cause`: `operator` (`robot_core.py`, a Stop request) and every fault
  *    that sets the Stop latch (`_on_loop_fault`, `not_settled`, `orientation_check`, and the
- *    causes of a stream the core ended, `_STREAM_END_WORDS` in `robot_core.py`).
+ *    causes of a stream the core ended, `_STREAM_END_WORDS` in `robot_core.py`), and
+ *    `halt_failed` (a take-over whose halt failed, ruling 100 N3).
  */
 import { describe, expect, it } from 'vitest';
 import {
@@ -73,6 +74,7 @@ const STOP_CAUSES = [
   'orientation_check',
   'alarm',
   'dashboard_down',
+  'halt_failed',
 ];
 
 describe('wording for every code the server can send', () => {

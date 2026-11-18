@@ -115,6 +115,7 @@ function mount(
     state?: RobotState;
     view?: ControlView | null;
     handlers?: Record<string, Handler>;
+    heartbeat?: { interval: number; timeout: number };
   } = {},
 ): {
   store: FakeLiveStore;
@@ -123,7 +124,15 @@ function mount(
   unmount: () => void;
 } {
   const robot = options.robot ?? robotWith();
-  const store = new FakeLiveStore(bootstrap([robot]));
+  const boot = bootstrap([robot]);
+  if (options.heartbeat !== undefined) {
+    boot.control = {
+      ...boot.control,
+      heartbeat_interval_ms: options.heartbeat.interval,
+      heartbeat_timeout_ms: options.heartbeat.timeout,
+    };
+  }
+  const store = new FakeLiveStore(boot);
   store.pushState(options.state ?? stateOf());
   const view = options.view === undefined ? HOLD : options.view;
   if (view !== null) store.setControl('cr3', view);
@@ -837,6 +846,36 @@ describe('motion status', () => {
   });
 });
 
+/** Type a pair into every joint's two fields (ruling 98: every field must be typed). */
+function fillLimits(overrides: Record<number, [string, string]> = {}): void {
+  for (let joint = 1; joint <= 6; joint += 1) {
+    const [lower, upper] = overrides[joint] ?? ['-100', '100'];
+    fireEvent.change(screen.getByTestId(`limits-j${String(joint)}-lower`), {
+      target: { value: lower },
+    });
+    fireEvent.change(screen.getByTestId(`limits-j${String(joint)}-upper`), {
+      target: { value: upper },
+    });
+  }
+}
+
+const input = (id: string): HTMLInputElement => screen.getByTestId<HTMLInputElement>(id);
+
+async function clickAndSettle(testId: string): Promise<void> {
+  await act(async () => {
+    fireEvent.click(screen.getByTestId(testId));
+    await vi.advanceTimersByTimeAsync(0);
+  });
+}
+
+const SAVED = {
+  'PUT /robots/cr3/config/joint-limits': () => ({
+    saved: true,
+    restart_required: true,
+    backup_path: null,
+  }),
+};
+
 describe('joint limits', () => {
   it('is hidden when configured until asked for, and shown when not configured', () => {
     mount();
@@ -845,41 +884,104 @@ describe('joint limits', () => {
     expect(screen.queryByTestId('limits-save')).not.toBeNull();
   });
 
-  it('saves six pairs with one PUT and shows that a restart is needed', async () => {
-    const { api } = mount({
-      robot: robotWith({}, false),
-      handlers: {
-        'PUT /robots/cr3/config/joint-limits': () => ({
-          saved: true,
-          restart_required: true,
-          backup_path: null,
-        }),
-      },
-    });
-    fireEvent.change(screen.getByTestId('limits-j2-lower'), { target: { value: '-90' } });
-    fireEvent.change(screen.getByTestId('limits-j2-upper'), { target: { value: '95.5' } });
-    await act(async () => {
-      fireEvent.click(screen.getByTestId('limits-save'));
-      await vi.advanceTimersByTimeAsync(0);
-    });
+  it('starts empty when no limits are configured and never shows the ceilings (ruling 98)', () => {
+    mount({ robot: robotWith({}, false) });
+    for (let joint = 1; joint <= 6; joint += 1) {
+      for (const side of ['lower', 'upper']) {
+        expect(input(`limits-j${String(joint)}-${side}`).value).toBe('');
+      }
+    }
+    const allValues = Array.from(document.querySelectorAll('input')).map((i) => i.value);
+    expect(allValues.join('')).not.toMatch(/360/);
+    expect(document.body.textContent).not.toMatch(/-?360 deg/);
+  });
+
+  it('shows the configured limits when they are configured', () => {
+    const configured = robotWith({}, true);
+    mount({ robot: configured });
+    fireEvent.click(screen.getByTestId('limits-toggle'));
+    for (const joint of configured.joints) {
+      expect(input(`limits-j${String(joint.index)}-lower`).value).toBe(
+        String(joint.limit_lower_deg),
+      );
+      expect(input(`limits-j${String(joint.index)}-upper`).value).toBe(
+        String(joint.limit_upper_deg),
+      );
+    }
+  });
+
+  it('needs every field typed: with one empty nothing is read back or sent', async () => {
+    const { api } = mount({ robot: robotWith({}, false) });
+    fillLimits();
+    fireEvent.change(input('limits-j4-upper'), { target: { value: '' } });
+    await clickAndSettle('limits-save');
+    expect(api.sent).toEqual([]);
+    expect(screen.queryByTestId('limits-confirm')).toBeNull();
+    expect(screen.getByTestId('limits-problem').textContent).toMatch(/Enter a number/);
+  });
+
+  it('shows the twelve numbers back and sends nothing before the confirmation', async () => {
+    const { api } = mount({ robot: robotWith({}, false), handlers: SAVED });
+    fillLimits({ 2: ['-90', '95.5'], 6: ['-12', '34'] });
+    await clickAndSettle('limits-save');
+    expect(api.sent).toEqual([]);
+    const readBack = screen.getByTestId('limits-confirm');
+    const items = Array.from(readBack.querySelectorAll('li')).map((li) => li.textContent);
+    expect(items).toHaveLength(6);
+    expect(items[1]).toMatch(/-90 to 95\.5/);
+    expect(items[5]).toMatch(/-12 to 34/);
+    for (const [i, item] of items.entries()) {
+      if (i !== 1 && i !== 5) expect(item).toMatch(/-100 to 100/);
+    }
+    expect(readBack.textContent).toMatch(/Confirm and save/);
+    expect(screen.queryByTestId('limits-saved')).toBeNull();
+  });
+
+  it('saves six pairs with one PUT after "Confirm and save" and shows that a restart is needed', async () => {
+    const { api } = mount({ robot: robotWith({}, false), handlers: SAVED });
+    fillLimits({ 2: ['-90', '95.5'] });
+    await clickAndSettle('limits-save');
+    await clickAndSettle('limits-confirm-save');
     expect(api.sent).toHaveLength(1);
     expect(api.sent[0]?.method).toBe('PUT');
     expect(api.sent[0]?.path).toBe('/robots/cr3/config/joint-limits');
     const pairs = (api.sent[0]?.body as { joint_limits_deg: number[][] }).joint_limits_deg;
     expect(pairs).toHaveLength(6);
     expect(pairs[1]).toEqual([-90, 95.5]);
+    expect(pairs[0]).toEqual([-100, 100]);
     expect(screen.getByTestId('limits-saved').textContent).toMatch(/restarted/);
+    expect(screen.queryByTestId('limits-confirm')).toBeNull();
   });
 
-  it('refuses a bad pair without sending anything', async () => {
-    const { api } = mount({ robot: robotWith({}, false) });
-    fireEvent.change(screen.getByTestId('limits-j1-lower'), { target: { value: '50' } });
-    fireEvent.change(screen.getByTestId('limits-j1-upper'), { target: { value: '10' } });
-    await act(async () => {
-      fireEvent.click(screen.getByTestId('limits-save'));
-      await vi.advanceTimersByTimeAsync(0);
-    });
+  it('editing a field cancels the read-back, so the old numbers cannot be saved', async () => {
+    const { api } = mount({ robot: robotWith({}, false), handlers: SAVED });
+    fillLimits();
+    await clickAndSettle('limits-save');
+    expect(screen.queryByTestId('limits-confirm')).not.toBeNull();
+    fireEvent.change(input('limits-j3-lower'), { target: { value: '-50' } });
+    expect(screen.queryByTestId('limits-confirm')).toBeNull();
     expect(api.sent).toEqual([]);
+    await clickAndSettle('limits-save');
+    await clickAndSettle('limits-confirm-save');
+    const pairs = (api.sent[0]?.body as { joint_limits_deg: number[][] }).joint_limits_deg;
+    expect(pairs[2]).toEqual([-50, 100]);
+  });
+
+  it('Back leaves the read-back without sending', async () => {
+    const { api } = mount({ robot: robotWith({}, false), handlers: SAVED });
+    fillLimits();
+    await clickAndSettle('limits-save');
+    await clickAndSettle('limits-confirm-back');
+    expect(screen.queryByTestId('limits-confirm')).toBeNull();
+    expect(api.sent).toEqual([]);
+  });
+
+  it('refuses a bad pair without sending anything or reading anything back', async () => {
+    const { api } = mount({ robot: robotWith({}, false) });
+    fillLimits({ 1: ['50', '10'] });
+    await clickAndSettle('limits-save');
+    expect(api.sent).toEqual([]);
+    expect(screen.queryByTestId('limits-confirm')).toBeNull();
     expect(screen.getByTestId('limits-problem').textContent).toMatch(/lower limit must be below/);
   });
 
@@ -889,7 +991,7 @@ describe('joint limits', () => {
     expect(screen.getByTestId('limits-hint').textContent).toMatch(/another tab/i);
   });
 
-  it('shows a server refusal and sends nothing again', async () => {
+  it('shows a server refusal after the confirmation', async () => {
     const { api } = mount({
       robot: robotWith({}, false),
       handlers: {
@@ -903,15 +1005,93 @@ describe('joint limits', () => {
         },
       },
     });
-    await act(async () => {
-      fireEvent.click(screen.getByTestId('limits-save'));
-      await vi.advanceTimersByTimeAsync(1000);
-    });
+    fillLimits();
+    await clickAndSettle('limits-save');
+    await clickAndSettle('limits-confirm-save');
     expect(api.sent).toHaveLength(1);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
     expect(screen.getByTestId('limits-problem').textContent).toMatch(/outside its ceiling/);
+  });
+});
+
+describe('the control socket closing mid-jog (ruling 100, N1)', () => {
+  it('clears the motion status: "Moving." can no longer be known to be true', () => {
+    const { store } = mount();
+    press('jog-j1-plus');
+    settle(150);
+    act(() => {
+      store.pushMotionState({
+        type: 'motion_state',
+        robot_id: 'cr3',
+        motion_id: 'm1',
+        status: 'started',
+        code: null,
+        end_reason: null,
+        message: '',
+      });
+    });
+    expect(screen.getByTestId('motion-status').getAttribute('data-status')).toBe('started');
+    act(() => {
+      store.setConnection({ control: 'closed' });
+    });
+    settle(50);
+    expect(screen.getByTestId('motion-status').getAttribute('data-status')).toBe('none');
+  });
+});
+
+describe("the page's stall limit is the midpoint of the heartbeat interval and timeout (ruling 103(b))", () => {
+  /** Hold J1+ and let `gapMs` of main-thread time pass unseen before the first beat is due. */
+  function holdWithGap(gapMs: number, interval: number, timeout: number): FakeLiveStore {
+    const { store } = mount({ heartbeat: { interval, timeout } });
+    const real = performance.now.bind(performance);
+    let extra = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => real() + extra);
+    press('jog-j1-plus');
+    act(() => {
+      extra += gapMs;
+    });
+    settle(interval);
+    return store;
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('is 200 ms at 100/300: a total of 190 ms between beats is a beat', () => {
+    expect(stops(holdWithGap(90, 100, 300))).toEqual([]);
+  });
+
+  it('is 200 ms at 100/300: a total of 210 ms stops the jog with the reason "stalled"', () => {
+    expect(stops(holdWithGap(110, 100, 300))).toEqual(['motion_stop m1 stalled']);
+  });
+
+  it('is 150 ms at 100/200: a total of 140 ms is a beat', () => {
+    expect(stops(holdWithGap(40, 100, 200))).toEqual([]);
+  });
+
+  it('is 150 ms at 100/200: a total of 160 ms stops the jog (a fixed 250 ms would not)', () => {
+    expect(stops(holdWithGap(60, 100, 200))).toEqual(['motion_stop m1 stalled']);
+  });
+
+  it.each([
+    [100, 100],
+    [50, 100],
+  ])(
+    'makes jog unavailable with the hint when the timeout (%i) is not above the interval (%i)',
+    (timeout, interval) => {
+      mount({ heartbeat: { interval, timeout } });
+      expect(btn('jog-j1-plus').disabled).toBe(true);
+      expect(btn('jog-j6-minus').disabled).toBe(true);
+      expect(screen.getByTestId('jog-hint').textContent).toMatch(/heartbeat timeout/);
+    },
+  );
+
+  it('throws nothing when the timeout is just above the interval', () => {
+    expect(() => mount({ heartbeat: { interval: 100, timeout: 101 } })).not.toThrow();
+    expect(btn('jog-j1-plus').disabled).toBe(false);
   });
 });
 

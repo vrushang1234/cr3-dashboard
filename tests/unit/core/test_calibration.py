@@ -241,16 +241,22 @@ def test_the_guard_lag_is_clamped_from_the_clamped_tracking_lag_plus_0_05_up_to_
     assert result.thresholds.guard_lag_s == pytest.approx(expected_guard)
 
 
+def _measured_at(cap: float) -> dict[str, float]:
+    return {"tau_s": 0.12, "settle_s": 0.55, "d_cap_deg": 4.0, "v_cap_deg_s": cap}
+
+
 def test_a_calibration_inconsistent_at_the_configured_cap_is_refused_not_ignored(
     tmp_path: Path, robot: RobotConfig
 ) -> None:
-    # tracking 0.40 s and guard 0.45 s: at 18 deg/s 8.2 deg against 10 deg, fine; at 36 deg/s
-    # the tracking window (15.4 deg) is beyond the guard window (10 deg)
+    # Ruling 61 with a document measured AT the configured cap (ruling 95 makes a lower one
+    # unusable). Tracking 0.40 s and guard 0.45 s: at 18 deg/s 8.2 deg against 10 deg, fine; at
+    # 36 deg/s the tracking window (15.4 deg) is beyond the guard window (10 deg).
     values = {**GOOD, "TRACK_LAG_S": 0.40, "GUARD_LAG_S": 0.45}
-    write_calibration(tmp_path, document(values=values))
+    write_calibration(tmp_path, document(values=values, measured=_measured_at(18.0)))
     fine = load_calibration(tmp_path, robot, joint_speed_cap_deg_s=18.0)
     assert fine.refusal is None
     assert fine.thresholds is not None
+    write_calibration(tmp_path, document(values=values, measured=_measured_at(36.0)))
     refused = load_calibration(tmp_path, robot, joint_speed_cap_deg_s=36.0)
     assert refused.thresholds is None
     assert refused.refusal is not None
@@ -258,6 +264,25 @@ def test_a_calibration_inconsistent_at_the_configured_cap_is_refused_not_ignored
     assert refused.problems == ()
     assert refused.source != PROVISIONAL  # it is the applied file that was refused
     assert refused.times.heartbeat_timeout_ms == 230.0
+
+
+def test_a_document_measured_below_the_configured_cap_is_unusable_ruling_95(
+    tmp_path: Path, robot: RobotConfig
+) -> None:
+    write_calibration(tmp_path, document(measured=_measured_at(18.0)))
+    result = load_calibration(tmp_path, robot, joint_speed_cap_deg_s=36.0)
+    assert result.source == PROVISIONAL
+    assert result.refusal is None
+    assert result.times == CalibratedTimes()  # the provisional values, not the file's
+    assert len(result.problems) == 1
+    assert "18" in result.problems[0]
+    assert "36" in result.problems[0]
+    assert result.thresholds is not None
+    assert result.thresholds.joint_speed_cap_deg_s == 36.0
+    # measured at or above the configured cap: usable
+    again = load_calibration(tmp_path, robot, joint_speed_cap_deg_s=18.0)
+    assert again.source != PROVISIONAL
+    assert again.problems == ()
 
 
 def test_the_cap_itself_must_be_a_speed_the_thresholds_accept(

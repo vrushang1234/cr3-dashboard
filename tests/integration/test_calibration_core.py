@@ -43,7 +43,9 @@ VALUES = {
 }
 
 
-def calibration(robot_id: str = "r0", values: dict[str, float] | None = None) -> dict[str, Any]:
+def calibration(
+    robot_id: str = "r0", values: dict[str, float] | None = None, cap_deg_s: float = 18.0
+) -> dict[str, Any]:
     return {
         "format_version": 1,
         "robot_id": robot_id,
@@ -51,7 +53,7 @@ def calibration(robot_id: str = "r0", values: dict[str, float] | None = None) ->
         "created_utc": "2026-11-18T10:00:00Z",
         "source_zip": "dashboard-test.zip",
         "coverage": {"complete": True, "missing": []},
-        "measured": {"tau_s": 0.12, "settle_s": 0.55, "d_cap_deg": 4.0, "v_cap_deg_s": 18.0},
+        "measured": {"tau_s": 0.12, "settle_s": 0.55, "d_cap_deg": 4.0, "v_cap_deg_s": cap_deg_s},
         "values": dict(VALUES if values is None else values),
         "applied_utc": "2026-11-18T11:00:00Z",
     }
@@ -205,7 +207,7 @@ def inconsistent_core(core_factory: CoreFactory, tmp_path: Path) -> CoreRig:
     return real_core(
         core_factory,
         tmp_path,
-        calibration(values=values),
+        calibration(values=values, cap_deg_s=36.0),  # measured AT the configured cap (ruling 95)
         document_extra={"limits": {"joint_speed_cap_deg_s": 36.0}},
     )
 

@@ -3,8 +3,9 @@ import { inWindow, showPlots } from './helpers2.ts';
 import { slow } from './slow.ts';
 
 // The plots and the 3D view must both be on screen while the budget is measured: the window is
-// tall enough for part of each, and the test scrolls so that both are in view and checks it.
-test.use({ viewport: { width: 1280, height: 1500 } });
+// tall enough for part of each (the status panel now sits between them, ruling 100 N4), and the
+// test scrolls so that both are in view and checks it.
+test.use({ viewport: { width: 1280, height: 2400 } });
 
 test('E18 rendering budget under 4x CPU throttling @gpu', async ({ page, server, context }) => {
   test.setTimeout(slow(90_000));
