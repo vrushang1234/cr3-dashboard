@@ -228,10 +228,14 @@ Stop sends nothing except the `Continue()` named above, and only when the queue 
 ### Run
 
 1. Double-click `scripts\start.bat`. Wait for `Dashboard: http://localhost:8000`.
-2. Open that address. Work through the checks below in order and tick each one off.
-3. After any check that did not go as described: if the arm is enabled, press Disable once, then
+2. Open that address. In the Log panel leave **Hide exchanges** off (it reads "shown") and the
+   filter on **All**, for the whole phase. Only then does the Log list every command sent to the
+   robot and its reply; several checks pass on a command being absent, which means nothing if
+   the Log is hiding commands.
+3. Work through the checks below in order and tick each one off.
+4. After any check that did not go as described: if the arm is enabled, press Disable once, then
    press **Save diagnostics** in the Diagnostics panel. Do not continue.
-4. At the end, press **Save diagnostics** once more. **Upload each zip, and the recording of
+5. At the end, press **Save diagnostics** once more. **Upload each zip, and the recording of
    check 10, by hand.**
 
 ### Checks
@@ -272,8 +276,7 @@ E-stop.
   reads "Ready." The arm does not move. The Status panel shows the arm enabled.
 - **Write down:** (a) whether the reported payload in the Payload section equals the configured one
   (1.3 kg, 0, 0, 60 mm), and whether a warning about a payload mismatch appeared in the Log;
-  (b) whether `Continue()` appears in the Log after `EnableRobot(...)`. Turn the Log's toggle on so
-  that commands and replies are shown.
+  (b) whether `Continue()` appears in the Log after `EnableRobot(...)`.
 - **If not:** the result shows a failure in words.
   - "the robot did not confirm in time": wait for the end of the bar, do not press Enable again,
     save diagnostics.
@@ -322,7 +325,8 @@ E-stop.
 
 #### 7. Take Over between two tabs
 
-- This sends nothing to the robot while the arm is at rest.
+- This sends nothing to the robot while the arm is at rest, except that Clear Stop may send
+  `Continue()` as the command list says.
 - **Do:** in the same browser open a new tab and type `http://localhost:8000` (do not duplicate the
   first tab). Then:
   1. Look at the new tab (tab 2).
@@ -357,15 +361,15 @@ E-stop.
 
 This checks that Stop ends a pending operation and that nothing further is sent to the robot.
 
-- **Robot changes.** Hand near the E-stop. The arm is disabled. In the Log, commands and replies
-  are shown.
+- **Robot changes.** Hand near the E-stop. The arm is disabled. In the Log, **Hide exchanges** is
+  off and the filter is on **All** (see "Run", step 2).
 - **Do:** press **Enable**, press the confirm button, and at once press **Stop**, while the Control
   panel still shows "Enabling". Look at the operation result, then **read the Log before you press
   Clear Stop**, then press **Clear Stop**.
 - **You must see:** the operation ends at once with the result "Stop was pressed" (code `stopped`; not "the robot did not
   confirm in time" ten seconds later). In the Log, between pressing Stop and pressing Clear Stop,
-  there is **no `Continue()` and no other command** (the arm is at rest, so Stop sends nothing of
-  its own). `EnableRobot(...)` may already have been sent before you pressed Stop. After you press
+  there is **no `Continue()`, no `ResetRobot()` and no `DisableRobot()`**, and no other command
+  except the read-only queries of Phase 1 (the arm is at rest, so Stop sends nothing of its own). `EnableRobot(...)` may already have been sent before you pressed Stop. After you press
   Clear Stop a `Continue()` may appear: that is normal. After Clear Stop the arm is either "disabled" or "enabled, but not by this
   dashboard session. Press Enable before moving it." It must not read "Ready."
 - **Write down:** which of the two states you saw.
@@ -386,12 +390,17 @@ has changed by more than 0.05 deg in the last 200 ms.) The comparison of reporte
 measured change in angle on a moving arm is not done here: see the note at the end of this section.
 
 - **Robot changes.** Hand near the E-stop. The arm is disabled.
-- **Do:** in the Record panel type the label `speed-check` and press **Start**. Press **Enable**
-  and confirm. Leave the arm alone for 20 seconds. Press **Disable**. Wait 10 seconds. Press
-  **Stop** in the Record panel (the recording's Stop, not the dashboard's Stop button) and copy the file's path.
-  "Ready." only means enabled and idle; it says nothing about rest. The page shows that the arm is
-  at rest only while Stop is latched. So while the recording runs and the arm is enabled and
-  still, press the dashboard's **Stop** button, see the Stop status read "The arm is at rest", then press **Clear Stop**.
+- **Do**, in this order. The recording covers only the time the arm is enabled and still, so the
+  small settling of the joints when the brakes release or engage is not in it.
+  1. Press **Enable** and confirm. Wait for "Ready.", then 5 seconds more.
+  2. In the Record panel type the label `speed-check` and press **Start**.
+  3. Leave the arm alone for 20 seconds. During that time press the dashboard's **Stop** button
+     once, see the Stop status read "The arm is at rest", then press **Clear Stop**. ("Ready." only
+     means enabled and idle; the page shows that the arm is at rest only while Stop is set.)
+  4. Press **Stop** in the Record panel (the recording's Stop, not the dashboard's Stop button)
+     and copy the file's path.
+  5. Press **Disable**.
+
   Save the script below as `data\check_speeds.py`, then in a Command Prompt in the `cr3-dashboard`
   folder run it on the recording (the same script is used for the Phase 3 comparison):
 
