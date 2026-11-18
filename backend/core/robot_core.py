@@ -1867,7 +1867,13 @@ class RobotCore:
         resync_before: int,
         discarded_before: int,
     ) -> str | None:
-        """Read cycles (core.md 4.3) until the connection fails (its reason) or stop (None)."""
+        """Read cycles (core.md 4.3) until the connection fails (its reason) or stop (None).
+
+        The byte limits measure the robot's silence, not this thread's own delay (BOARD.md
+        ruling 28): once the deadline has passed, one receive that does not wait is made, and
+        only if it finds nothing is the stream declared stalled. Bytes that were waiting are
+        processed as a normal cycle and the deadline starts again from that receive.
+        """
         connected_ns = _now_ns()
         byte_deadline_ns = connected_ns + _FIRST_BYTE_NS
         last_valid_ns: int | None = None
@@ -1875,10 +1881,13 @@ class RobotCore:
         while not self._stopping.is_set():
             remaining_ns = byte_deadline_ns - _now_ns()
             if remaining_ns <= 0:
-                return "stream_stalled"
-            received = stream.receive(min(remaining_ns / _NS_PER_S, _RECEIVE_SLICE_S))
-            if received is None:
-                continue
+                received = stream.receive(0.0)  # does not wait
+                if received is None:
+                    return "stream_stalled"
+            else:
+                received = stream.receive(min(remaining_ns / _NS_PER_S, _RECEIVE_SLICE_S))
+                if received is None:
+                    continue
             chunk, packets = received
             more_chunks, more_packets = stream.drain(max_s=_DRAIN_MAX_S)
             t_rx_ns = more_chunks[-1].t_ns if more_chunks else chunk.t_ns
@@ -1892,7 +1901,7 @@ class RobotCore:
             )
             if not packets:
                 since_ns = last_valid_ns if last_valid_ns is not None else connected_ns
-                if _now_ns() - since_ns > _INVALID_NS:
+                if t_rx_ns - since_ns > _INVALID_NS:  # at the receive, not after a delay
                     return "stream_invalid"
                 continue
             last_valid_ns = t_rx_ns

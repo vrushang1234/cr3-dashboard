@@ -293,6 +293,7 @@ class TextChannel:
             ) from exc
 
         deadline = time.perf_counter() + timeout_s
+        late_receive_done = False
         buffer = bytearray()
         while True:
             if buffer:
@@ -314,13 +315,17 @@ class TextChannel:
                     f"{MAX_FRAME_BYTES} bytes without a terminator.",
                     text=text,
                 )
+            # Once the deadline has passed, one receive that does not wait decides: the limit
+            # measures the robot's silence, not this thread's own delay (BOARD.md ruling 28).
+            # It takes everything already waiting; if that holds no frame, the reply is late.
             remaining_s = deadline - time.perf_counter()
-            if remaining_s <= 0:
+            if remaining_s <= 0 and late_receive_done:
                 self._fail_timeout(command, buffer, stale, t_send_ns, timeout_s)
+            late_receive_done = remaining_s <= 0
             try:
-                sock.settimeout(remaining_s)
+                sock.settimeout(max(remaining_s, 0.0))
                 data = sock.recv(_RECV_BYTES)
-            except TimeoutError:
+            except TimeoutError, BlockingIOError, InterruptedError:
                 self._fail_timeout(command, buffer, stale, t_send_ns, timeout_s)
             except OSError as exc:
                 self._fail_closed(command, buffer, stale, t_send_ns, exc)
