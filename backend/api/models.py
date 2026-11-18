@@ -505,6 +505,12 @@ class ControlInfo(BaseModel):
     operation: OperationInfo | None
     motion: MotionInfo | None
     at_rest: bool
+    # What is in force (ruling 71): each joint's jog cap in deg/s at the current tool frame, before
+    # the Dashboard move speed (null until the first packet), the tool reach in use, and whether
+    # the motion calibration is the applied one (false: the provisional one).
+    jog_caps_deg_s: list[float] | None
+    tool_reach_mm: float
+    calibration_applied: bool
 
 
 class EndEffectorState(BaseModel):  # phase 4; before it every value is null, comms "not_connected"

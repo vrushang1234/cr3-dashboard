@@ -21,16 +21,54 @@ export const STOP_PHASE_WORDS: Record<string, string> = {
   at_rest: 'The arm is at rest',
 };
 
-/** Fragments that follow "Stop is set because". */
-export const STOP_CAUSE_WORDS: Record<string, string> = {
-  operator: 'Stop was pressed',
+/**
+ * Every fault the server can name for a motion (the `fault` of a motion record, and the cause of
+ * the Stop it sets): `backend/control/loop.py` `_fault` and `_refuse` calls, the names in
+ * `_GATE_LATCH_CAUSE`, and `backend/core/robot_core.py` (`not_settled`, `orientation_check`).
+ * Short fragments saying what happened. `tests/unit/control/faultWords.test.ts` keeps its own
+ * copy of the list of codes: change both together.
+ */
+export const MOTION_FAULT_WORDS = {
   tracking_error: 'the arm did not follow its commanded path',
   stalled: 'the arm stalled',
   stale_feedback: 'the robot stopped reporting during motion',
   gate_failed: 'a check before the move failed',
   guard_violation: 'a limit was about to be crossed',
-  overspeed: 'the tool speed went above its cap',
-  servoj_error: 'the robot refused a motion command',
+  tool_speed: 'the tool speed went above its cap',
+  servoj_rejected: 'the robot refused a motion command',
+  loop_stalled: 'the motion loop paused for too long',
+  not_settled: 'the arm was still moving after the motion ended',
+  stop_overrun: 'the arm took too long to stop',
+  generator_error: 'an internal error in the motion calculation',
+  motion_link_lost: 'the connection used for motion commands was lost',
+  orientation_check: 'the orientation the move relied on is no longer verified',
+  arm_moved: 'the arm was not where the move was planned to start',
+  motion_active: 'another motion was already running',
+  aborted: 'the motion was cancelled',
+  session: 'this dashboard session was no longer enabled',
+  alarm: 'the robot has an alarm',
+  latched: 'Stop was already set',
+} satisfies Record<string, string>;
+
+/**
+ * Fragments that follow "Stop is set because": every cause of a Stop. A Stop's cause is
+ * `operator` or the name of a fault that sets it (`backend/safety/stop.py`, `robot_core.py`).
+ */
+export const STOP_CAUSE_WORDS: Record<string, string> = {
+  operator: 'Stop was pressed',
+  tracking_error: MOTION_FAULT_WORDS.tracking_error,
+  stalled: MOTION_FAULT_WORDS.stalled,
+  stale_feedback: MOTION_FAULT_WORDS.stale_feedback,
+  gate_failed: MOTION_FAULT_WORDS.gate_failed,
+  guard_violation: MOTION_FAULT_WORDS.guard_violation,
+  tool_speed: MOTION_FAULT_WORDS.tool_speed,
+  servoj_rejected: MOTION_FAULT_WORDS.servoj_rejected,
+  loop_stalled: MOTION_FAULT_WORDS.loop_stalled,
+  not_settled: MOTION_FAULT_WORDS.not_settled,
+  stop_overrun: MOTION_FAULT_WORDS.stop_overrun,
+  generator_error: MOTION_FAULT_WORDS.generator_error,
+  motion_link_lost: MOTION_FAULT_WORDS.motion_link_lost,
+  orientation_check: MOTION_FAULT_WORDS.orientation_check,
 };
 
 export const EXTERNAL_REASON_WORDS: Record<string, string> = {

@@ -36,6 +36,7 @@ import uuid
 from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from enum import IntEnum
 from itertools import islice
 from pathlib import Path
@@ -86,6 +87,7 @@ from backend.core.drivers import (
 from backend.core.events import EventBus, EventLevel
 from backend.core.external import ExternalDetector, ExternalFacts
 from backend.core.models import ROBOT_MODELS, RobotModelSpec
+from backend.core.motion_records import MotionRecordStore, record_key
 from backend.core.operations import Operation, OperationFacts, OperationKind
 from backend.core.plans import PROGRESS_EVENT_S, PlanBook, PlanRecord
 from backend.core.recording import Recorder, RecordingInfo
@@ -830,6 +832,7 @@ class RobotCore:
         calibrated: CalibratedTimes | None = None,
         calibration_source: str = PROVISIONAL,
         motion_refused: bool = False,
+        motion_records_path: Path | None = None,
     ) -> None:
         """Build the unit; nothing is started and no socket is opened.
 
@@ -1066,6 +1069,15 @@ class RobotCore:
         self._kin_ms_total = 0.0
         self._kin_ms_max = 0.0
         self._motion_records: deque[Mapping[str, Any]] = deque(maxlen=MOTION_RECORDS_KEPT)
+        # F13 (ruling 71): the records are also written to disk, by their own thread.
+        self._record_store = (
+            MotionRecordStore(motion_records_path) if motion_records_path is not None else None
+        )
+        self._record_queue: deque[Mapping[str, Any]] = deque()
+        self._record_wake = threading.Event()
+        if self._record_store is not None:
+            for old in self._record_store.read_all()[-MOTION_RECORDS_KEPT:]:
+                self._motion_records.append(MappingProxyType(old))
         self._pending_logs: deque[tuple[int, str, Mapping[str, Any]]] = deque()
 
         self._snapshot: RobotSnapshot | None = None
@@ -1119,6 +1131,12 @@ class RobotCore:
                 threads.append(
                     threading.Thread(target=self._plan_main, name=f"cr3-plan-{rid}", daemon=True)
                 )
+                if self._record_store is not None:
+                    threads.append(
+                        threading.Thread(
+                            target=self._record_writer_main, name=f"cr3-mrec-{rid}", daemon=True
+                        )
+                    )
             self._threads = tuple(threads)
             for thread in self._threads:
                 thread.start()
@@ -1133,6 +1151,7 @@ class RobotCore:
             self._jobs.wake()
             self._stop_jobs.wake()
             self._plan_wake.set()
+            self._record_wake.set()
             reader = self._threads[0] if self._threads else None
             if reader is not None:
                 reader.join(max(deadline - time.perf_counter(), 0.0))
@@ -1382,6 +1401,14 @@ class RobotCore:
             status_bytes = tuple(dict(row) for row in self._status_ring)
             operations = tuple(dict(row) for row in self._operation_ring)
             records = tuple(dict(row) for row in self._motion_records)
+        if self._record_store is not None:
+            # On disk plus anything newer in memory, no duplicates; memory's copy wins (it keeps
+            # this run's raw *_ns values, which the exporter makes relative).
+            kept = {record_key(row) for row in records}
+            records = (
+                *(row for row in self._record_store.read_all() if record_key(row) not in kept),
+                *records,
+            )
         loop = self._loop
         if loop is None:
             return RobotDiagnostics(
@@ -1705,6 +1732,7 @@ class RobotCore:
             self._control = control
             state, reason = derive_state(self._inputs_locked(control))
 
+        jog_caps = self._jog_caps_view(view)
         control_view = self._control_view
         if (
             control_view is None
@@ -1718,6 +1746,7 @@ class RobotCore:
             or control_view.operation is not control.operation
             or control_view.motion is not control.motion
             or control_view.drag_ours is not control.drag_ours
+            or control_view.jog_caps_deg_s != jog_caps
         ):
             control_view = ControlView(
                 session_enabled=control.session_enabled,
@@ -1731,6 +1760,9 @@ class RobotCore:
                 drag_ours=control.drag_ours,
                 at_rest=at_rest,
                 heartbeat_timeout_ms=self._times.heartbeat_timeout_ms,
+                jog_caps_deg_s=jog_caps,
+                tool_reach_mm=self._tool_reach_mm(),
+                calibration_applied=self._calibration_source != PROVISIONAL,
             )
             self._control_view = control_view
 
@@ -2360,6 +2392,23 @@ class RobotCore:
         reach = end_effector.reach_mm if end_effector is not None else 0.0
         return lever_arms_mm(self._spec.lever_base_mm, tool_offset_mm=offset, reach_mm=reach)
 
+    def _tool_reach_mm(self) -> float:
+        end_effector = self._robot.end_effector
+        return float(end_effector.reach_mm) if end_effector is not None else 0.0
+
+    def _jog_caps_view(
+        self, view: FeedbackView | None
+    ) -> tuple[float, float, float, float, float, float] | None:
+        """The per-joint jog caps at the latest packet's tool frame, for the page (ruling 71)."""
+        if view is None:
+            return None
+        try:
+            return jog_caps_deg_s(
+                self._joint_cap_deg_s, self._tool_cap_mm_s, self._lever_mm(view.packet)
+            )
+        except ValueError:
+            return None
+
     def _heartbeat_locked(self, params: Mapping[str, Any]) -> None:
         """``motion_heartbeat``: hands the active motion its effective time (session.md 6)."""
         motion = self._control.motion
@@ -2930,6 +2979,7 @@ class RobotCore:
         row = dict(record)
         motion_id = row.get("motion_id")
         row["robot_id"] = self.robot_id  # cruise_s is the loop's own (ruling 64)
+        row["recorded_utc"] = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         end_reason = row.get("end_reason")
         with self._state_lock:
             plan = self._motion_plan
@@ -2971,6 +3021,9 @@ class RobotCore:
             self._publish_locked(now_ns)
         with self._rings_lock:
             self._motion_records.append(MappingProxyType(row))
+        if self._record_store is not None:
+            self._record_queue.append(row)  # written by cr3-mrec, never by this thread
+            self._record_wake.set()
         self._flush_events()
 
     def _on_loop_fault(self, cause: str, detail: Mapping[str, Any]) -> None:
@@ -2989,6 +3042,19 @@ class RobotCore:
         self._flush_events()
 
     # ------------------------------------------------------------------ Phase 3: planning thread
+
+    def _record_writer_main(self) -> None:
+        """``cr3-mrec-<id>``: appends each finished motion's record to the robot's file."""
+        store = self._record_store
+        assert store is not None
+        while True:
+            stopping = self._stopping.is_set()
+            self._record_wake.clear()
+            while self._record_queue:
+                store.append(self._record_queue.popleft())
+            if stopping:
+                return
+            self._record_wake.wait(_WAIT_SLICE_S)
 
     def _plan_main(self) -> None:
         """``cr3-plan-<id>``: makes one plan at a time (motion.md 13); may be slow."""
@@ -4205,6 +4271,7 @@ class DobotCrV3Driver:
             calibrated=calibration.times,
             calibration_source=calibration.source,
             motion_refused=calibration.refusal is not None,
+            motion_records_path=Path(data_dir) / "state" / "motion-records" / f"{robot.id}.jsonl",
         )
 
 

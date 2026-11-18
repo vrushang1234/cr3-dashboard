@@ -983,6 +983,10 @@
             "title": "At Rest",
             "type": "boolean"
           },
+          "calibration_applied": {
+            "title": "Calibration Applied",
+            "type": "boolean"
+          },
           "external_latched": {
             "title": "External Latched",
             "type": "boolean"
@@ -997,6 +1001,20 @@
               }
             ],
             "title": "External Reason"
+          },
+          "jog_caps_deg_s": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Jog Caps Deg S"
           },
           "lock": {
             "$ref": "#/components/schemas/LockInfo"
@@ -1031,6 +1049,10 @@
           },
           "stop": {
             "$ref": "#/components/schemas/StopInfo"
+          },
+          "tool_reach_mm": {
+            "title": "Tool Reach Mm",
+            "type": "number"
           }
         },
         "required": [
@@ -1042,7 +1064,10 @@
           "speed_fraction",
           "operation",
           "motion",
-          "at_rest"
+          "at_rest",
+          "jog_caps_deg_s",
+          "tool_reach_mm",
+          "calibration_applied"
         ],
         "title": "ControlInfo",
         "type": "object"
