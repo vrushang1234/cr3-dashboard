@@ -364,6 +364,23 @@ describe('stale data', () => {
     expect(listener).toHaveBeenCalledTimes(2);
   });
 
+  it('does not count time the page itself was blocked as silence from the server', async () => {
+    const h = setup();
+    await goLive(h);
+    h.tel().receive(stateMessage());
+    expect(h.store.isStale('cr3')).toBe(false);
+    // The main thread is blocked for 600 ms (a model parse): the clock jumps, then the stale
+    // check runs before the queued messages are handled.
+    const realNow = performance.now.bind(performance);
+    const blockedMs = 600;
+    vi.spyOn(performance, 'now').mockImplementation(() => realNow() + blockedMs);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(h.store.isStale('cr3')).toBe(false);
+    // Real silence after the block still ends in stale.
+    await vi.advanceTimersByTimeAsync(400);
+    expect(h.store.isStale('cr3')).toBe(true);
+  });
+
   it('is stale while the telemetry socket is not open (S1) and recovers', async () => {
     const h = setup();
     await goLive(h);

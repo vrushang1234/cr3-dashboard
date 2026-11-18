@@ -185,7 +185,7 @@ function LockRow({
   access: ControlAccess;
 }): ReactElement {
   const store = useLiveStore();
-  const disabled = !access.available || !access.socketOpen;
+  const disabled = !access.available || !access.socketOpen || access.settingUp;
   return (
     <div className="control-row" data-testid="lock-row">
       {access.youHold ? (

@@ -15,6 +15,7 @@ import { ExternalBanner, StopStatus } from '../panels/control/Banners.tsx';
 import { ControlPanel } from '../panels/control/ControlPanel.tsx';
 import { EstopOverlay, StopRegion } from '../panels/control/StopControl.tsx';
 import { SimulatorPanel } from '../panels/simulator/SimulatorPanel.tsx';
+import { HINT_SETTING_UP } from '../panels/control/text.ts';
 import { StatusPanel } from '../panels/status/StatusPanel.tsx';
 import { ViewerPanel } from '../panels/viewer/ViewerPanel.tsx';
 import { AppShell } from '../shell/AppShell.tsx';
@@ -148,6 +149,7 @@ function TopBarControl({ robot }: { robot: RobotDescriptor }): ReactElement {
   }
   let text = 'Nobody has control';
   if (access.youHold) text = 'You have control';
+  else if (access.settingUp) text = HINT_SETTING_UP;
   else if (!access.free) text = `Controlled by ${access.holderLabel ?? 'another tab'}`;
   return (
     <span

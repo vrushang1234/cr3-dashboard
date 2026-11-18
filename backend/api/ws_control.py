@@ -325,7 +325,11 @@ class ControlHub:
             elif view.holder_label is None:
                 message = "Nobody holds control of this robot."
             elif view.holder_client_id == viewer_id:
-                message = "You hold control of this robot."
+                message = (
+                    "You hold control of this robot."
+                    if self.holds(robot_id, viewer_id)
+                    else "Control is being set up for this tab."
+                )
             else:
                 message = f"{view.holder_label} holds control of this robot."
         return models.ControlState.model_validate(
@@ -333,7 +337,9 @@ class ControlHub:
                 "type": "control_state",
                 "robot_id": robot_id,
                 "lock": lock_info(ctx.runtime.state_builder, view, viewer_id),
-                "you_hold": view.available and view.holder_client_id == viewer_id,
+                # "You hold" means a lock-requiring request is accepted (``session.md`` 5): the
+                # lock is held AND the connection is time-synced, as ``holds`` requires.
+                "you_hold": view.available and self.holds(robot_id, viewer_id),
                 "code": code,
                 "message": message,
             }
@@ -481,10 +487,16 @@ class ControlHub:
                     return
                 try:
                     parsed = _CLIENT_MESSAGE.validate_python(obj)
+                    was_synced = clock.synced
                     age_ms = clock.age_ms(parsed.t_ms, rx_ns)
                 except ValidationError, ValueError:
                     await self._error(conn, "bad_message", "The message is malformed.")
                     continue
+                if clock.synced and not was_synced:
+                    # The connection just became time-synced: a holder's lock now works, so
+                    # tell it (its earlier ``control_state`` said it did not hold yet).
+                    for robot_id in runtime.registry.robot_ids:
+                        await self._send_to(client_id, robot_id)
                 if isinstance(parsed, models.Ping):
                     self._ctx.probes.note_ping(key, rx_ns, age_ms)
                     await conn.send_model(
