@@ -67,6 +67,7 @@ def test_packets_are_1440_bytes_valid_and_aligned(feed: socket.socket) -> None:
         assert data[48:56] == bytes.fromhex("efcdab8967452301")
 
 
+@pytest.mark.serial
 def test_rate_is_125_per_second_within_3(feed: socket.socket) -> None:
     read_packets(feed, 1)
     start = time.perf_counter()
@@ -348,6 +349,7 @@ def test_snapshot_defaults(fake_robot: FakeRobot) -> None:
     assert snap.packets_sent_total >= 0
 
 
+@pytest.mark.serial
 def test_packets_sent_total_counts_what_connections_received(fake_robot: FakeRobot) -> None:
     before = fake_robot.snapshot().packets_sent_total
     with connect(fake_robot.host, fake_robot.feedback_port) as sock:

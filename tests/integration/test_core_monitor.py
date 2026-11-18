@@ -125,6 +125,7 @@ def test_packet_rate_is_125_hz(rigs: list[CoreRig]) -> None:
         assert rig.core.snapshot().health.packet_rate_hz == pytest.approx(125.0, abs=5.0)
 
 
+@pytest.mark.serial
 def test_health_counts_a_clean_stream(rigs: list[CoreRig]) -> None:
     for rig in rigs:
         wait_until(lambda rig=rig: rig.core.snapshot().health.packets_total >= 150, 3.0, "packets")
