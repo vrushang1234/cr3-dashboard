@@ -29,3 +29,6 @@ config.yaml
 .idea/
 .DS_Store
 Thumbs.db
+
+# The browser tests keep a fixed configuration file in the repository.
+!tests/e2e/config.yaml
