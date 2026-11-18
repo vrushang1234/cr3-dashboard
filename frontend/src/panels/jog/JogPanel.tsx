@@ -258,6 +258,7 @@ function StepSection({
   const [angularDeg, setAngularDeg] = useState<number>(1);
   const [view, setView] = useState<PlanView>(NO_PLAN);
   const alive = useRef(true);
+  const pressed = useRef(false);
   const accessRef = useRef(access);
   useEffect(() => {
     accessRef.current = access;
@@ -375,7 +376,20 @@ function StepSection({
                   key={direction}
                   data-testid={`step-${axis.axis}-${direction < 0 ? 'minus' : 'plus'}`}
                   disabled={disabled}
+                  onPointerDown={(e) => {
+                    // Only a real pointer press arms the click that follows it.
+                    pressed.current = e.isPrimary && e.button === 0;
+                  }}
+                  onKeyDown={() => {
+                    pressed.current = false;
+                  }}
+                  onBlur={() => {
+                    pressed.current = false;
+                  }}
                   onClick={() => {
+                    // A click with no pointer press behind it (keyboard, element.click()) does nothing.
+                    if (!pressed.current) return;
+                    pressed.current = false;
                     click(axis, direction);
                   }}
                 >
@@ -386,6 +400,9 @@ function StepSection({
           </div>
         ))}
       </div>
+      <p className="control-note" data-testid="mouse-only-note">
+        Steps and jogging need the mouse or touch. Keys do not move the arm.
+      </p>
       {reason !== null && (
         <p className="control-hint" data-testid="step-hint">
           {reason}

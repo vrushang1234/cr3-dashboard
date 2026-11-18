@@ -158,6 +158,14 @@ const pointer = (type: string, init: PointerEventInit = {}): PointerEvent =>
 
 const btn = (id: string): HTMLButtonElement => screen.getByTestId<HTMLButtonElement>(id);
 
+/** A real mouse click: pointer press, then the click it produces. */
+function clickStep(testId: string): void {
+  const button = screen.getByTestId(testId);
+  fireEvent.pointerDown(button, { pointerId: 1, isPrimary: true, button: 0, buttons: 1 });
+  fireEvent.pointerUp(button, { pointerId: 1, isPrimary: true, button: 0, buttons: 0 });
+  fireEvent.click(button);
+}
+
 function press(testId: string): HTMLButtonElement {
   const button = btn(testId);
   fireEvent.pointerDown(button, {
@@ -599,11 +607,11 @@ describe('steps', () => {
     fireEvent.click(screen.getByLabelText('10 mm'));
     fireEvent.click(screen.getByLabelText('5 deg'));
     await act(async () => {
-      fireEvent.click(screen.getByTestId('step-rz-minus'));
+      clickStep('step-rz-minus');
       await vi.advanceTimersByTimeAsync(0);
     });
     await act(async () => {
-      fireEvent.click(screen.getByTestId('step-y-plus'));
+      clickStep('step-y-plus');
       await vi.advanceTimersByTimeAsync(0);
     });
     expect(api.sent.map((r) => r.body)).toEqual([
@@ -616,7 +624,7 @@ describe('steps', () => {
   it('starts a ready plan with exactly one motion_start and shows its result', async () => {
     const { store, api } = mount({ handlers: { 'POST /robots/cr3/plans': () => READY } });
     await act(async () => {
-      fireEvent.click(screen.getByTestId('step-x-plus'));
+      clickStep('step-x-plus');
       await vi.advanceTimersByTimeAsync(0);
     });
     expect(api.sent).toHaveLength(1);
@@ -644,7 +652,7 @@ describe('steps', () => {
       },
     });
     await act(async () => {
-      fireEvent.click(screen.getByTestId('step-x-plus'));
+      clickStep('step-x-plus');
       await vi.advanceTimersByTimeAsync(0);
     });
     expect(screen.getByTestId('plan-status').getAttribute('data-status')).toBe('planning');
@@ -667,7 +675,7 @@ describe('steps', () => {
       },
     });
     await act(async () => {
-      fireEvent.click(screen.getByTestId('step-x-plus'));
+      clickStep('step-x-plus');
       await vi.advanceTimersByTimeAsync(2500);
     });
     expect(store.motionStarts).toEqual([]);
@@ -699,7 +707,7 @@ describe('steps', () => {
       },
     });
     await act(async () => {
-      fireEvent.click(screen.getByTestId('step-x-plus'));
+      clickStep('step-x-plus');
       await vi.advanceTimersByTimeAsync(0);
     });
     const refusal = screen.getByTestId('plan-refusal');
@@ -722,7 +730,7 @@ describe('steps', () => {
       },
     });
     await act(async () => {
-      fireEvent.click(screen.getByTestId('step-x-plus'));
+      clickStep('step-x-plus');
       await vi.advanceTimersByTimeAsync(0);
     });
     expect(screen.getByTestId('plan-refusal').getAttribute('data-code')).toBe('not_at_rest');
@@ -739,7 +747,7 @@ describe('steps', () => {
       },
     });
     await act(async () => {
-      fireEvent.click(screen.getByTestId('step-x-plus'));
+      clickStep('step-x-plus');
       await vi.advanceTimersByTimeAsync(0);
     });
     act(() => {
@@ -759,6 +767,51 @@ describe('steps', () => {
     settle(100);
     expect(btn('step-x-plus').disabled).toBe(true);
     expect(store.motionStarts).toHaveLength(1);
+  });
+});
+
+describe('steps need a pointer press', () => {
+  it('Enter, Space and a click with no pointer press send nothing', async () => {
+    const { store, api } = mount();
+    const button = screen.getByTestId('step-x-plus');
+    button.focus();
+    for (const key of ['Enter', ' ']) {
+      fireEvent.keyDown(button, { key });
+      fireEvent.keyUp(button, { key });
+    }
+    fireEvent.click(button);
+    act(() => {
+      button.click();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(api.sent).toEqual([]);
+    expect(store.motionCalls).toEqual([]);
+    expect(screen.getByTestId('mouse-only-note').textContent).toMatch(/mouse or touch/);
+  });
+
+  it('a pointer press sends exactly one plan request, and a later bare click none', async () => {
+    const { api } = mount({
+      handlers: {
+        'POST /robots/cr3/plans': () => ({
+          plan_id: 'p',
+          status: 'refused',
+          refusal: null,
+          summary: null,
+        }),
+      },
+    });
+    await act(async () => {
+      clickStep('step-x-plus');
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(api.sent).toHaveLength(1);
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('step-x-plus'));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(api.sent).toHaveLength(1);
   });
 });
 
