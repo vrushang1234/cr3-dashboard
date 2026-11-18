@@ -55,7 +55,7 @@ If the window closes at once, or prints an error, see `docs/troubleshooting.md`.
 | Server | Whether this page is connected to the dashboard server. |
 | Robot state | One word with a colour: green means the robot reports a normal state; amber means something needs attention; red or orange means a problem. The sentence next to it says what is going on and what to do. |
 | Robot mode | The controller's mode number and name. |
-| Speed ratio | The controller's own speed setting. Read only. |
+| Robot speed ratio | The controller's own speed setting. Read only. |
 | Control holder | "Monitoring only" in Phase 1. From Phase 2: "You have control", "Controlled by tab-xxxx" or "Nobody has control" (section 8). |
 | Stop region | In monitoring only: the text "Monitoring only. This dashboard is not controlling the robot. To stop the robot use the physical E-stop." and no button. From Phase 2: the Stop button (section 10). |
 
@@ -174,7 +174,8 @@ time limit) and then the result in words.
 - The **payload** section shows the configured payload and the one the robot reports. Change it only
   if the tool on the arm changes. Save writes it to `config.yaml`; it takes effect when the
   dashboard is restarted. The payload is the weight and centre of the tool alone.
-- The **speed slider** (5 to 100 %, starts at 25 % every time the dashboard starts) shows two
+- The **Dashboard move speed** slider (5 to 100 %, starts at 25 % every time the dashboard starts)
+  shows two
   speed limits, joint and tool. It limits later motion and sends nothing to the robot.
 - **Recovering from the physical E-stop.** After the physical E-stop is pressed the arm is in
   error and powered off. Release the button, then press Clear Errors, Power On and Enable in this

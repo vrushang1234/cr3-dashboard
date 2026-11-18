@@ -138,3 +138,6 @@ The second review found all eight original findings closed and Phase 2 still not
 20. **Stop latches before the request body is read,** not merely before it is validated. The reason is recorded afterwards if the body arrives.
 21. **Staleness under a busy page.** After a tick that ran late, the page skips that one verdict instead of moving arrival times forward, so a real loss of data shows within the specified time plus one tick, and steady load cannot stretch detection.
 22. **Clear Stop may send `Continue()`.** In the robot-day checklist a `Continue()` after Clear Stop is expected; only a `Continue()` between Stop and Clear Stop is a failure.
+23. **Two speeds, two names.** The controller's own value is shown as "Robot speed ratio"; the dashboard's setting for the moves it commands is "Dashboard move speed". Neither is ever called just "Speed".
+24. **Joint current has no stated unit** in the specification or the vendor guide, so it is shown as the controller's raw value until a robot test establishes the unit.
+25. **Narrow windows.** The page's baseline is 1280 px wide. Below that it scrolls sideways and the fixed Stop region covers part of the top bar. This is a known limit; the bench PC's display is wider.

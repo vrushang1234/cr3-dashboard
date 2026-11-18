@@ -292,13 +292,13 @@ E-stop.
   enable flag. The review compares the bytes seen disabled with those seen enabled.
 - **If not:** save diagnostics again. If `status_bytes.jsonl` is missing, report it.
 
-#### 5. Speed slider (changes nothing on the robot)
+#### 5. The "Dashboard move speed" slider (changes nothing on the robot)
 
 - **Do:** note the value the slider starts at. Drag it to about 50 % and let go, then to 5 %, then
   to 100 %, then back to 25 %.
 - **You must see:** it starts at 25 %. The readout shows two speeds that follow the slider (at 25 %
-  with the default limits: 4.5 deg/s and 62.5 mm/s). No new command appears in the Log. The robot's
-  own speed ratio in the top bar does not change.
+  with the default limits: 4.5 deg/s and 62.5 mm/s). No new command appears in the Log. The
+  "Robot speed ratio" in the top bar does not change.
 - **If not:** a new command in the Log, or a changed ratio in the top bar, is a failure: save
   diagnostics and stop.
 
