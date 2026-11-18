@@ -1,17 +1,12 @@
 import { expect, openLive, test } from './fixtures.ts';
+import { showPlots } from './helpers2.ts';
 import { bound, slow } from './slow.ts';
-
-// Plots are fed only while their panel is on screen, so a tall window shows the whole page.
-test.use({ viewport: { width: 1280, height: 1500 } });
 
 test('E05 feedback connection dropped and the port closed', async ({ page, server }) => {
   await openLive(page, server);
   await expect(page.getByTestId('joint-1-angle')).toHaveAttribute('data-stale', 'false');
-  await expect
-    .poll(async () => Number(await page.getByTestId('plot-angle').getAttribute('data-samples')), {
-      timeout: slow(10_000),
-    })
-    .toBeGreaterThan(0);
+  // Plots are fed only while their panel is on screen: scroll to it, as a person would.
+  await showPlots(page);
   const gaps = async (): Promise<number> =>
     Number(await page.getByTestId('plot-angle').getAttribute('data-gaps'));
   // The 3D model loads on CPU-rendered WebGL and can stall the page for longer than the stale

@@ -89,6 +89,12 @@ export interface FakeSnapshot {
   connections_total: Record<string, number>;
   packets_sent_total: number;
   unmodelled_commands: string[];
+  /** The ServoJ follower (M5 9.1). */
+  servo_target_deg: number[] | null;
+  servoj_total: number;
+  servoj_accepted_total: number;
+  servoj_ignored_total: number;
+  last_servoj_outcome: string;
 }
 
 export interface ReceivedCommand {
