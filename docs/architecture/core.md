@@ -57,6 +57,7 @@ is exactly the text of section 2.3. The file is UTF-8 YAML, read with a safe loa
 | `server.port` | int | `8000` | 1024–65535 | listen port |
 | `server.data_dir` | str | `data` | a path; relative means under the repository root | runtime data |
 | `server.idle_disable_s` | float | `600` | 60–3600 | disable after this long with no browser (`session.md` 9) |
+| `server.process_priority` | text | `above_normal` | `normal`, `above_normal`, `high` | Windows only: the process priority class of the server and of a simulator it starts (BOARD.md ruling 31); ignored elsewhere |
 | `server.telemetry_hz` | int | `30` | 5–60 | rate of `state` messages |
 | `server.plot_batch_ms` | int | `100` | 50–500 | period of `plot` messages |
 | `server.console_log_level` | str | `info` | `debug`, `info`, `warning` | console only; the log file is always `debug` |
@@ -118,6 +119,10 @@ server:
   host: 127.0.0.1
   port: 8000
   idle_disable_s: 600
+  # Windows only: the priority class of the server (and of the fake robot started by --sim), so
+  # that a busy browser on the same PC cannot starve the threads that read the robot.
+  # normal, above_normal or high. Never real-time. Ignored on other systems.
+  process_priority: above_normal
 
 limits:
   joint_speed_cap_deg_s: 18.0
