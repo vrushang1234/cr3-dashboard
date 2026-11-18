@@ -72,8 +72,9 @@ jobs:
       - name: Tests (pytest, parallel part)
         run: |
           source "$VENV_ACTIVATE"
-          # Hosted runners have few cores; four workers keep load-sensitive tests honest.
-          python -m pytest -n 4 -m "not soak and not serial"
+          # Hosted runners have two cores. Linux copes with four workers; on Windows four
+          # starve the fake robots' threads so badly that links drop, so two are used there.
+          python -m pytest -n ${{ runner.os == 'Windows' && '2' || '4' }} -m "not soak and not serial"
 
       # Timing tests run alone, after the parallel part, so they do not compete for the CPU.
       # -rP prints the output of passing tests, so the log shows the timing self-test values.
