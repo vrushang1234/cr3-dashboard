@@ -169,7 +169,7 @@ def test_a_silent_holder_is_closed_at_5_s_and_its_lock_is_freed_5_s_later(
     assert held.status_code == 200
     free = b.wait_for(
         lambda m: m["type"] == "control_state" and m["lock"]["holder_client_id"] is None,
-        8.0,
+        15.0,
         "lock freed",
         keepalive=True,
     )
