@@ -12,7 +12,7 @@ import { removeFolder } from './processes.ts';
  */
 test('the first lock-requiring action, the moment it is offered, is accepted', async ({
   context,
-}) => {
+}, testInfo) => {
   test.setTimeout(120_000);
   const rounds = 24;
   for (let round = 0; round < rounds; round += 1) {
@@ -28,6 +28,10 @@ test('the first lock-requiring action, the moment it is offered, is accepted', a
       const refused = page.getByTestId('control-error');
       await expect(dialog.or(refused), `round ${String(round)}`).toBeVisible();
       expect(await refused.count(), `round ${String(round)}: Enable refused`).toBe(0);
+    } catch (error) {
+      // The test body is still running, so its status is not set yet: attach on any exception.
+      await server.attachDiagnostics(testInfo, true);
+      throw error;
     } finally {
       await page.close();
       await server.stop();

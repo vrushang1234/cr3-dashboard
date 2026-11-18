@@ -109,7 +109,11 @@ test('E04 a feedback pause leaves nothing stale', async ({ page, server }) => {
     Number(await page.getByTestId('health').getAttribute('data-backlog-events'));
   const before = await backlog();
   await server.fault('feedback_pause_s', 0.15);
-  await expect.poll(backlog, { timeout: 5_000 }).toBe(before + 1);
+  // core.md 4.3 step 6: a read cycle with three or more packets counts one backlog event. The
+  // pause's burst counts one; on a starved machine the reader also falls behind by itself and
+  // counts more, so the page must show at least one. That the burst counts exactly one is proven
+  // against the fake robot in tests/integration/test_core_feedback.py.
+  await expect.poll(backlog, { timeout: 5_000 }).toBeGreaterThanOrEqual(before + 1);
   // Nothing stays stale: every readout and the top bar carry data-stale="false".
   await expect
     .poll(
@@ -124,7 +128,7 @@ test('E04 a feedback pause leaves nothing stale', async ({ page, server }) => {
     )
     .toBe(0);
   await expect(page.getByTestId('viewer-stale')).toHaveCount(0);
-  // And it stays that way, and no second backlog was counted.
+  // And it stays that way.
   await expect(page.getByTestId('joint-1-angle')).toHaveAttribute('data-stale', 'false');
-  expect(await backlog()).toBe(before + 1);
+  expect(await backlog()).toBeGreaterThanOrEqual(before + 1);
 });
