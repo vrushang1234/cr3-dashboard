@@ -51,6 +51,8 @@ HALT_BUDGET_S: Final = 1.5  # step 2 of session.md 10.1
 DISABLE_BUDGET_S: Final = 1.5  # step 4 of session.md 10.1
 _DISABLE_POLL_S: Final = 0.02
 _RETRY_DISABLE_CODES: Final = frozenset({"busy", "stop_in_progress"})
+# Ruling 101 (N7): after a halt that overran, also while the state refuses the disable.
+_RETRY_AFTER_HALT_FAILED_CODES: Final = _RETRY_DISABLE_CODES | {"state_refused"}
 _REGISTRY_STOP_S: Final = 2.0
 _SIM_STOP_S: Final = 2.5
 _AWAKE_PERIOD_S: Final = 0.2
@@ -347,10 +349,12 @@ class ServerRuntime:
                 _log.exception("a shutdown listener failed")
         # 2. Halt any motion (M5); 3. leave drag mode this server started (M6; this build
         # never starts it, so that step returns at once).
-        self._halt_all()
+        halt_failed = self._halt_all()
         self._leave_drag_all()
         # 4. Disable every arm whose state allows auto_disable.
-        self._disable_all(min(time.perf_counter() + DISABLE_BUDGET_S, deadline))
+        self._disable_all(
+            min(time.perf_counter() + DISABLE_BUDGET_S, deadline), halt_failed=halt_failed
+        )
         # 5. Release the Modbus master (M6). This build never creates one.
         self._release_modbus_all()
         # 6. Stop recordings and the robot threads, the fake robots, then flush and release.
@@ -375,10 +379,12 @@ class ServerRuntime:
 
     # ------------------------------------------------------------------ shutdown steps 2 to 5
 
-    def _halt_all(self) -> None:
+    def _halt_all(self) -> frozenset[str]:
         """Step 2 (M5): ``halt`` for every robot (a planned stop of any motion, no latch), then
         wait up to ``HALT_BUDGET_S`` for every motion to be over. A step that overruns is
-        abandoned and logged; the sequence goes on."""
+        logged, and every robot whose motion has not ended gets Stop latched as a fault with
+        cause ``halt_failed`` (rulings 101 N7 and 105: the stream is aborted and ``ResetRobot()``
+        sent at once, ruling 74); the sequence goes on. Returns those robots' ids."""
         deadline = time.perf_counter() + HALT_BUDGET_S
         for robot_id in self.registry.robot_ids:
             try:
@@ -402,11 +408,35 @@ class ServerRuntime:
                 if self.registry.snapshot(robot_id).control.motion is not None
             ]
             if not moving:
-                return
+                return frozenset()
             if time.perf_counter() >= deadline:
                 _log.warning("shutdown step 2 overran its budget: %s", ", ".join(moving))
-                return
+                for robot_id in moving:
+                    self._latch_halt_failed(robot_id)
+                return frozenset(moving)
             time.sleep(_DISABLE_POLL_S)
+
+    def _latch_halt_failed(self, robot_id: str) -> None:
+        """Stop for ``robot_id``, latched as a fault with cause ``halt_failed`` (ruling 101 N7).
+
+        Never raises: one robot must not keep the others from the sequence.
+        """
+        try:
+            self.registry.unit(robot_id).submit(
+                Command(
+                    robot_id=robot_id,
+                    kind=CommandKind.STOP,
+                    params=MappingProxyType({"reason": "shutdown", "cause": "halt_failed"}),
+                    origin="shutdown",
+                    client_id=None,
+                )
+            )
+        except Exception:  # noqa: BLE001 - logged; the sequence goes on
+            _log.exception(
+                "robot %s: Stop after the halt on exit failed",
+                robot_id,
+                extra={"robot_id": robot_id},
+            )
 
     def _leave_drag_all(self) -> None:
         """Step 3 (M6): ``StopDrag()`` if this server started drag mode. None before M6."""
@@ -414,17 +444,20 @@ class ServerRuntime:
     def _release_modbus_all(self) -> None:
         """Step 5 (M6): ``ModbusClose``. No Modbus master exists before M6."""
 
-    def _disable_all(self, step_deadline: float) -> None:
+    def _disable_all(
+        self, step_deadline: float, *, halt_failed: frozenset[str] = frozenset()
+    ) -> None:
         """Step 4: per robot, in parallel, ``auto_disable`` with origin ``shutdown``.
 
         Every command goes through the core's admission (``core.md`` 7.3), so an arm in drag
         mode, streaming, paused, in error, under external control, or a robot without ``power``
-        is sent nothing. Abandoned at ``step_deadline``.
+        is sent nothing. ``halt_failed``: the robots whose halt overran step 2 (ruling 101 N7);
+        for them a refusal of the state is tried again too. Abandoned at ``step_deadline``.
         """
         workers = [
             threading.Thread(
                 target=self._disable_one,
-                args=(robot_id, step_deadline),
+                args=(robot_id, step_deadline, robot_id in halt_failed),
                 name=f"cr3-exit-disable-{robot_id}",
                 daemon=True,
             )
@@ -438,14 +471,18 @@ class ServerRuntime:
         if late:
             _log.warning("shutdown step 4 overran its budget: %s", ", ".join(late))
 
-    def _disable_one(self, robot_id: str, step_deadline: float) -> None:
+    def _disable_one(self, robot_id: str, step_deadline: float, halt_failed: bool = False) -> None:
         """Submit ``auto_disable`` and wait for ``enable_status == 0``, until ``step_deadline``.
 
         A refusal of ``busy`` (another operation pending) or ``stop_in_progress`` (the Stop
         sequence not yet at rest) is tried again every 20 ms, as the idle timer does, so the arm
-        is disabled as soon as its state allows. Any other refusal ends the step for this robot.
+        is disabled as soon as its state allows. ``halt_failed`` (the robot's halt overran step 2
+        and Stop was latched as a fault, ruling 101 N7): a refusal of the state
+        (``state_refused``, for example while the aborted stream is still ending) is tried again
+        as well. Any other refusal ends the step for this robot.
         """
         extra = {"robot_id": robot_id}
+        retry_codes = _RETRY_AFTER_HALT_FAILED_CODES if halt_failed else _RETRY_DISABLE_CODES
         try:
             unit = self.registry.unit(robot_id)
             command = Command(
@@ -464,7 +501,7 @@ class ServerRuntime:
                     if result.accepted:
                         submitted_ns = time.perf_counter_ns()
                         _log.info("robot %s: disabling on exit", robot_id, extra=extra)
-                    elif result.code in _RETRY_DISABLE_CODES:
+                    elif result.code in retry_codes:
                         refused = result.code
                     else:
                         _log.info(
