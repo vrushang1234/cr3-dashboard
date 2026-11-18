@@ -34,8 +34,9 @@ found, install that program again.
 1. Go to the folder where the code should live.
 2. The first time only: `git clone https://github.com/vrushang1234/cr3-dashboard.git`
 3. `cd cr3-dashboard`
-4. Fetch the tested version and select it: `git fetch --tags` and then `git checkout phase-1`
-   (use the tag you were told to use).
+4. Fetch the tested version and select it: `git fetch --tags` and then `git checkout phase-2`
+   (use the tag you were told to use: `phase-1` is the monitoring-only dashboard, `phase-2` adds
+   power, enable, disable, clear errors, Stop and the control lock).
 
 ## 3. Run setup
 
@@ -62,7 +63,19 @@ local configuration; it is not part of the code and updates never overwrite it.
 2. Check that `address: host:` is the robot's address, `192.168.5.11`.
 3. Leave `joint_limits_deg: null` until the controller's joint limits have been read in
    DobotStudio Pro and written down (see `docs/robot-day.md`).
-4. Save the file.
+4. From Phase 2 on, check the **payload**: `robots:` then `payload:` holds `mass_kg` (default
+   `1.3`) and `center_mm` (default `[0.0, 0.0, 60.0]`). The dashboard sends these numbers to the
+   robot with every Enable. They describe the tool mounted on the arm's flange alone, not what it
+   holds. If your tool is different, correct them before the first Enable. (They can also be
+   changed in the dashboard's Payload section; the change takes effect at the next start.)
+5. From Phase 2 on, `server:` has `idle_disable_s` (default `600`, allowed 60 to 3600): how many
+   seconds with no browser connected before the dashboard disables an enabled arm. Leave it at the
+   default except for the idle-timeout check in `docs/robot-day.md`, and put it back afterwards.
+6. Leave `reserve_stop_connection: false` unless the Phase 0 preflight reported
+   `multi.dashboard.both_work`. When it is `true` the dashboard keeps a second connection to the
+   robot that is used only for Stop commands.
+7. Save the file. A changed `config.yaml` is read when the dashboard starts: close the dashboard
+   first (disable the arm before closing it).
 
 ## 5. Check the installation
 
@@ -101,7 +114,23 @@ The tool says what it unlocks and asks you to type a confirmation exactly as sho
 scripts\phase.bat status
 ```
 
-Do not mark a phase as passed before its test has passed on the robot.
+Do not mark a phase as passed before its test has passed on the robot. Each mark unlocks the
+next phase's functions in the dashboard on that robot, and only for the robot and address named:
+
+| Marked as passed | The dashboard on this robot may |
+|---|---|
+| nothing | nothing: it does not connect to the robot (only the preflight runs) |
+| Phase 0 | watch, record, save diagnostics, run the self-test |
+| Phase 1 | also power on, enable, disable, clear errors, set the speed, Stop and Clear Stop, use the control lock |
+| Phase 2 | also jog and steps (once a version that has them is installed) |
+
+Phase 2's test is in `docs/robot-day.md`; mark it only after every check has passed:
+`scripts\phase.bat pass 2 --robot cr3`. The server reads the marks when it starts, so a change
+takes effect the next time the dashboard is started. Never edit the phase-lock file by hand. If the
+server cannot read it, every robot stays locked and the doctor says why.
+
+The dashboard asks for Enable to be pressed in every new server session before the arm is treated
+as ready, even if the arm is found enabled.
 
 ## 8. Start the dashboard
 
@@ -109,15 +138,17 @@ Double-click `scripts\start.bat`, or run it from a Command Prompt. See `docs/ope
 
 ## Updating
 
-1. Close the dashboard (close its window, or press Ctrl+C in it).
-2. In the `cr3-dashboard` folder: `scripts\update.bat --to phase-1` (the tag you were told to
+1. Press Disable in the dashboard if the arm is enabled and wait for "disabled". Then close the
+   dashboard (close its window, or press Ctrl+C in it).
+2. In the `cr3-dashboard` folder: `scripts\update.bat --to phase-2` (the tag you were told to
    use). The update refuses to run while the dashboard is open, and refuses if tracked files in
    the folder have been changed.
 3. It prints where you were (`To come back: update --to ...`). Write it down: that is how you go
    back.
 4. It runs setup for you. When it ends with `Setup finished.`, start the dashboard again.
 
-To go back to an earlier version: `scripts\update.bat --to phase-0` (or the commit it printed).
+To go back to an earlier version: `scripts\update.bat --to phase-1` (or the commit it printed).
+Marks of passed phases are kept in `data\state` and are not changed by an update or a rollback.
 
 ## If setup stops
 

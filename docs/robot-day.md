@@ -177,3 +177,366 @@ scripts\phase.bat pass 1 --robot cr3
 ```
 
 Type the confirmation exactly as the tool shows it. The dashboard must be closed first.
+
+
+## Phase 2: power, enable, Stop and the control lock (changes the robot)
+
+Run this only after Phase 1 has passed on this robot and you have marked it
+(`scripts\phase.bat pass 1 --robot cr3`). **This is the first phase that changes the robot.** The
+dashboard can power the arm on, enable it, disable it and clear its errors. It still cannot move
+it: the motion port is never opened and nothing in this phase moves a joint. The dashboard's Stop
+button is a convenience. **The physical emergency stop is the safety device.** Keep it within
+reach for every check, with your hand near it for every step marked "Robot changes". Daily use is
+in `docs/operator-guide.md`, every message in `docs/troubleshooting.md`.
+
+You also need the go-ahead of the person leading the test, for exactly the commands listed next.
+
+### Commands the robot receives in this phase
+
+Nothing else is sent. If you see another command in the Log panel, stop and report it.
+
+| Command | When |
+|---|---|
+| `EnableRobot(1.300000,0.000000,0.000000,60.000000)` | every time you press Enable (the payload from `config.yaml`) |
+| `Continue()` | only if the robot reports its command queue as not running after Enable, or when Clear Stop needs it |
+| `DisableRobot()` | Disable; closing the server window, Ctrl+C or a termination of the server while the arm is enabled; the idle timeout |
+| `ClearError()` and `GetErrorID()` | Clear Errors |
+| `PowerOn()` | Power On, only in check 11 and only if the arm is powered off |
+| `ResetRobot()`, then `DisableRobot()` | only if the arm keeps moving after Stop. The arm is at rest in every check, so you should not see these |
+| the read-only queries of Phase 1 | all the time |
+
+The speed slider, Take Over, Clear Stop on a still arm and Stop on a still arm send nothing of their
+own to the robot.
+
+### Prepare
+
+1. Close the dashboard if it is running. Update to the tested version:
+   `scripts\update.bat --to phase-2`. It ends with `Setup finished.`
+2. Check the installation: `scripts\doctor.bat --no-robot`. It must not show `[FAIL]`.
+3. Check what is unlocked: `scripts\phase.bat status` must show Phase 1 passed on `cr3`.
+4. Check the payload. The dashboard sends 1.3 kg at (0, 0, 60) mm with every Enable. That is the
+   weight and centre of whatever is mounted on the arm's flange. If your tool is different, correct
+   `robots[].payload` in `config.yaml` now (see `docs/setup-guide.md`, section 4), before the first
+   Enable.
+5. Clear the arm's reach: nothing in it, nobody close to it. Know where the physical E-stop is and
+   that you can press it without leaving your place at the PC.
+6. Power the robot on, leave it **disabled** and at rest, switch it to TCP/IP secondary
+   development mode, and close DobotStudio Pro completely.
+7. Make sure the laptop is not connected to the robot.
+8. Have a sheet of paper or a text file ready. You will write down results marked **Write down**.
+
+### Run
+
+1. Double-click `scripts\start.bat`. Wait for `Dashboard: http://localhost:8000`.
+2. Open that address. Work through the checks below in order and tick each one off.
+3. After any check that did not go as described: if the arm is enabled, press Disable once, then
+   press **Save diagnostics** in the Diagnostics panel. Do not continue.
+4. At the end, press **Save diagnostics** once more. **Upload each zip, and the recording of
+   check 10, by hand.**
+
+### Checks
+
+Each check says what to do, what you must see, and what to do if you do not. A step marked
+**Robot changes** sends a command to the robot. Before you do it, put your hand near the physical
+E-stop.
+
+#### 1. The controls appear (read-only)
+
+- **Do:** open the page. Look at the top bar and the Control panel.
+- **You must see:** the robot state "disabled" with the sentence "The arm is disabled; its brakes
+  are on." The top bar says "You have control". The Stop button is in the Stop region. Power On,
+  Enable, Disable, Clear Errors and the speed slider are shown. Nothing is red.
+- **If not:** if the controls are missing, or are greyed out with a message saying the function is
+  locked until the previous phase has passed, Phase 1 is not marked on this robot. Close the
+  dashboard and run `scripts\phase.bat status`. If the state is "enabled, but not by this dashboard
+  session", someone enabled the arm earlier: press Disable (it is a Robot changes step), then
+  carry on. Any other state: save diagnostics and stop.
+
+#### 2. Save diagnostics with the arm disabled (read-only)
+
+- **Do:** with the arm disabled, press **Save diagnostics**. Write the file name down as "disabled".
+- **You must see:** the full path of a zip in `data\diagnostics`.
+- **If not:** see check 7 of Phase 1.
+
+#### 3. Enable
+
+- **Robot changes.** Hand near the E-stop. Keep clear of the arm.
+- **Do:** press **Enable**. A dialog appears. Read it: it must name the payload, "1.3 kg at (0, 0,
+  60) mm" unless you changed it, and it tells you to keep clear and to keep the E-stop within reach.
+  Press the confirm button within 30 seconds.
+- **You must see:** the Control panel shows "Enabling" with a bar that fills towards 10 seconds, then
+  the result succeeded. The top bar changes from "disabled" to the enabled state, and its sentence
+  reads "Ready." The arm does not move. The Status panel shows the arm enabled.
+- **Write down:** (a) whether the reported payload in the Payload section equals the configured one
+  (1.3 kg, 0, 0, 60 mm), and whether a warning about a payload mismatch appeared in the Log;
+  (b) whether `Continue()` appears in the Log after `EnableRobot(...)`. Turn the Log's toggle on so
+  that commands and replies are shown.
+- **If not:** the result shows a failure in words.
+  - "the robot did not confirm in time": wait for the end of the bar, do not press Enable again,
+    save diagnostics.
+  - "the robot rejected the command" or "the robot has an alarm": do not press Enable again, read
+    the alarm list, save diagnostics.
+  - "the confirmation is no longer valid": the dialog was open too long, or the arm moved, or
+    another tab acted. Press Enable again once.
+  - Anything else: save diagnostics and stop. The dashboard never repeats a failed Enable by itself.
+
+#### 4. Save diagnostics with the arm enabled (read-only)
+
+- **Do:** with the arm enabled and "Ready.", press **Save diagnostics**. Write the file name down as
+  "enabled".
+- **You must see:** a zip path. The zip holds `robots\cr3\status_bytes.jsonl`. Its lines hold the
+  time, the robot mode, the enable flag and the status bytes. It keeps the last 20 changes of the
+  enable flag. The review compares the bytes seen disabled with those seen enabled.
+- **If not:** save diagnostics again. If `status_bytes.jsonl` is missing, report it.
+
+#### 5. Speed slider (changes nothing on the robot)
+
+- **Do:** note the value the slider starts at. Drag it to about 50 % and let go, then to 5 %, then
+  to 100 %, then back to 25 %.
+- **You must see:** it starts at 25 %. The readout shows two speeds that follow the slider (at 25 %
+  with the default limits: 4.5 deg/s and 62.5 mm/s). No new command appears in the Log. The robot's
+  own speed ratio in the top bar does not change.
+- **If not:** a new command in the Log, or a changed ratio in the top bar, is a failure: save
+  diagnostics and stop.
+
+#### 6. Stop and Clear Stop
+
+- The arm is enabled and at rest. Stop on a still arm sends no command to the robot: it only sets
+  the Stop in the dashboard.
+- **Do:** press the **Stop** button once. Watch the Stop region and the top bar. Then press **Clear
+  Stop**.
+- **You must see:** within a second the top bar shows the Stopped state and its sentence "Stopped.
+  Press Clear Stop to allow motion again." The Stop status reads "The arm is at rest". Clear Stop
+  becomes available. After you press it the sentence returns to "Ready." and the arm is still
+  enabled. No full-screen message appeared.
+- **If not:**
+  - A full-screen message "Press the emergency stop button" means the arm is not at rest. Press the
+    **physical E-stop**. Save diagnostics afterwards.
+  - "The server did not confirm Stop. Use the emergency stop button." means the server did not
+    answer within one second. Treat Stop as not working. Save diagnostics, stop the check.
+  - Clear Stop stays unavailable for more than a few seconds: save diagnostics and stop.
+
+#### 7. Take Over between two tabs
+
+- This sends nothing to the robot while the arm is at rest.
+- **Do:** in the same browser open a new tab and type `http://localhost:8000` (do not duplicate the
+  first tab). Then:
+  1. Look at the new tab (tab 2).
+  2. Press **Stop** in tab 2. Press **Clear Stop** in tab 1.
+  3. Press **Take Over** in tab 2.
+  4. Close tab 2 (the one that now holds control). Watch tab 1.
+  5. In tab 1 press **Take control**.
+- **You must see:** (1) tab 2 says "Controlled by tab-" and four characters, and its controls are
+  disabled with the hint "Another tab has control". (2) Stop in tab 2 works. Both tabs show Stopped;
+  Clear Stop works from tab 1 only. (3) within 3 seconds tab 2 shows "You have control" and tab 1's
+  controls are disabled and say "Controlled by ...". (4) within about 6 seconds tab 1 shows "Nobody
+  has control". (5) tab 1 shows "You have control".
+- **If not:** if Take Over fails with "the arm did not stop for the take-over", the dashboard also
+  set Stop: press the physical E-stop only if the full-screen message appears. Save diagnostics.
+  If the Stop button in the tab without control does not work, that is a failure: save diagnostics
+  and stop.
+
+#### 8. Disable
+
+- **Robot changes.** Hand near the E-stop.
+- **Do:** press **Disable** once. There is no dialog.
+- **You must see:** "Disabling", then the result succeeded within 5 seconds, and the top bar shows
+  "disabled" ("The arm is disabled; its brakes are on."). The robot connection may drop for a moment
+  and come back by itself. That is not a fault.
+- **Write down:** whether the Log shows the connection to the robot closing right after
+  `DisableRobot()` (an outcome of "closed" with no reply), or a normal reply.
+- **If not:** do not press Disable more than once more. If the arm stays enabled, leave it as it is,
+  keep clear of it, save diagnostics, and report. It can be disabled in DobotStudio Pro or by the
+  E-stop.
+
+#### 9. Stop pressed while an Enable is pending
+
+This checks that Stop ends a pending operation and that nothing further is sent to the robot.
+
+- **Robot changes.** Hand near the E-stop. The arm is disabled. In the Log, commands and replies
+  are shown.
+- **Do:** press **Enable**, press the confirm button, and at once press **Stop**, while the Control
+  panel still shows "Enabling". Look at the operation result, then at the Log, then press **Clear
+  Stop**.
+- **You must see:** the operation ends at once with the result "stopped" (not "the robot did not
+  confirm in time" ten seconds later). In the Log, after the entry for Stop, there is **no
+  `Continue()` and no other command** except the Stop's own. EnableRobot may already have been sent
+  before you pressed Stop. After Clear Stop the arm is either "disabled" or "enabled, but not by this
+  dashboard session. Press Enable before moving it." It must not read "Ready."
+- **Write down:** which of the two states you saw.
+- **If you pressed Stop too late** (the Enable already succeeded and showed "Ready."), press
+  Disable and try again. Try up to three times. If you cannot get Stop in time, write that down; do
+  not tick the check.
+- **If not:** "Ready." after Stop, a result other than "stopped", or any `Continue()` after the
+  Stop, is a failure: press Disable, save diagnostics, stop.
+- **Afterwards:** if the state is "enabled, but not by this dashboard session", press Disable.
+  Finish with the arm disabled.
+
+#### 10. Reported joint speeds against measured joint angles
+
+The dashboard treats the arm as at rest only when the robot's reported joint speeds are all below
+0.5 deg/s **and** no joint angle has changed by more than 0.05 deg in the last 200 ms. This check
+compares the speeds the robot reports with how fast the angles actually change.
+
+- **Robot changes.** Hand near the E-stop. The arm is disabled.
+- **Do:** in the Record panel type the label `speed-check` and press **Start**. Press **Enable**
+  and confirm. Leave the arm alone for 20 seconds. Press **Disable**. Wait 10 seconds. Press
+  **Stop** in the Record panel and copy the file's path.
+  Save the script below as `data\check_speeds.py`, then in a Command Prompt in the `cr3-dashboard`
+  folder run it on the recording:
+
+  ```
+  py -3.14 data\check_speeds.py data\recordings\NAME.csv
+  ```
+
+  ```python
+  import csv
+  import sys
+
+  with open(sys.argv[1], encoding="utf-8", newline="") as f:
+      rows = list(csv.DictReader(f))
+  t = [float(r["host_time_s"]) for r in rows]
+  print(f"{len(rows)} rows")
+  for j in range(1, 7):
+      q = [float(r[f"q_actual_deg_j{j}"]) for r in rows]
+      v = [abs(float(r[f"qd_actual_deg_s_j{j}"])) for r in rows]
+      fastest = steepest = worst = 0.0
+      start = 0
+      for i in range(len(rows)):
+          while t[i] - t[start] > 0.2:
+              start += 1
+          span = t[i] - t[start]
+          if span < 0.19:
+              continue
+          mean_v = sum(v[start:i + 1]) / (i + 1 - start)
+          rate = abs(q[i] - q[start]) / span
+          fastest = max(fastest, mean_v)
+          steepest = max(steepest, rate)
+          worst = max(worst, abs(mean_v - rate))
+      verdict = "ok" if worst <= 0.25 else "DIFFERENT"
+      print(f"J{j}: reported speed up to {fastest:.3f} deg/s, measured up to {steepest:.3f} deg/s, "
+            f"largest difference {worst:.3f} deg/s  {verdict}")
+  ```
+
+- **You must see:** about 125 rows per second, "dropped" 0, and six lines ending `ok`. Each line
+  compares, over every 200 ms window of the recording, the average reported speed with the angle
+  change divided by the time. `ok` means they never differ by more than 0.25 deg/s (which is 0.05
+  deg in 200 ms).
+- **Write down:** the six lines. Also write whether any "reported speed" was above 0.5 deg/s. If
+  every joint shows 0.000 or tiny values, the arm did not move during the recording: the check
+  then only shows that the reported speeds and the angles agree at rest. Write "arm did not move"
+  and say so when you upload.
+- **If not:** any line ending `DIFFERENT` is a failure. Write down the joint, the two numbers and
+  the time of the worst window if you can find it, keep the recording, save diagnostics and upload
+  both. Do not mark Phase 2 as passed: the at-rest rule that Clear Stop, Take Over and shutdown
+  depend on is then unproven.
+
+#### 11. The physical E-stop and recovery from the dashboard alone
+
+- **Robot changes.** Press Enable and confirm so the arm is enabled and "Ready.". Keep clear of the
+  arm.
+- **Do:**
+  1. Press the **physical E-stop**. The dashboard sends nothing when you do this.
+  2. While the E-stop is still pressed, press **Clear Errors**.
+  3. Release the physical E-stop as its label shows.
+  4. Press **Clear Errors**. Then, hand near the E-stop, press **Power On** and wait. Then press
+     **Enable** and confirm.
+- **You must see:** (1) the top bar shows the error state and the alarm list names an alarm. There is
+  no banner saying that something other than this dashboard changed the robot. (2) the Clear Errors
+  result is a failure "the robot has an alarm". (4) Clear Errors succeeds and the top bar says "The
+  arm is powered off."; Power On shows "Powering on" and after about 10 seconds the state is "disabled"
+  ("The arm is starting up. This takes about 10 seconds." in between); Enable ends at "Ready." No other
+  program was used.
+- **Write down:** how long Power On took, and the alarm text shown in step 1.
+- **If not:**
+  - The banner "Something other than this dashboard changed the robot" appears: press
+    **Acknowledge**, then carry on from step 3, and mark the check as failed.
+  - Clear Errors fails after release with an alarm still listed: read the cause, save diagnostics,
+    stop. Do not use DobotStudio Pro: if it is needed, the check has failed ("recovered from the
+    dashboard alone").
+  - Enable fails again after Clear Errors and Power On: the dashboard does not retry. Save
+    diagnostics and stop.
+
+Leave the arm enabled and "Ready." for check 12.
+
+#### 12. The PC stays awake while the arm is enabled (Windows)
+
+- **Do:** open a Command Prompt **as administrator** and run `powercfg /requests`. Look under
+  `SYSTEM:` for a `python.exe` entry. Now press Disable, wait for "disabled", and run it again. Then
+  press Enable and confirm so the arm is enabled for check 13.
+- **You must see:** a `python.exe` entry under `SYSTEM:` while the arm is enabled, and none from the
+  dashboard while it is disabled (and no recording or self-test is running).
+- **If not:** if you cannot open an administrator prompt, write "not checked" and say so when you
+  upload; the reviewer decides. If the entry is missing while enabled, or still there when disabled,
+  save diagnostics.
+
+#### 13. Closing the server window disables the arm
+
+- **Robot changes.** The arm is enabled and "Ready.". Hand near the E-stop.
+- **Do:** close the console window of `start.bat` with its X button. Wait 10 seconds. Double-click
+  `scripts\start.bat` again and open the page.
+- **You must see:** the window closes by itself within about 5 seconds, and the restarted dashboard
+  shows "disabled".
+- **If not:** if it shows "enabled, but not by this dashboard session", the arm was not disabled.
+  Press Disable, save diagnostics, mark the check as failed.
+
+#### 14. Ctrl+C disables the arm
+
+- **Robot changes.** Press Enable and confirm. Hand near the E-stop.
+- **Do:** click in the console window and press **Ctrl+C**. If Windows asks "Terminate batch job
+  (Y/N)?" press Y. Start the dashboard again.
+- **You must see:** the window says it is shutting down, and ends, possibly with `Exit code 130.`,
+  which is normal. The restarted dashboard shows "disabled".
+- **If not:** as in check 13.
+
+#### 15. The idle timeout disables the arm
+
+- **Do:** with the dashboard closed, in `config.yaml` set `idle_disable_s: 60` (the smallest value)
+  under `server:` and write down the value that was there. Start the dashboard. **Robot changes:**
+  press Enable and confirm. Close the **browser tab** only. Do not touch the console window. Wait 2
+  minutes. Open `http://localhost:8000` again.
+- **You must see:** "disabled", and a notice in the Log that no browser had been connected and the
+  arm was disabled.
+- **If not:** if the arm is still enabled after 2 minutes with the tab closed, press Disable, save
+  diagnostics, mark the check as failed.
+- **Afterwards:** close the dashboard and put the old `idle_disable_s` value back.
+
+#### 16. A killed server leaves the arm enabled, and Enable is needed again
+
+- **Robot changes.** Start the dashboard, press Enable and confirm. Hand near the E-stop.
+- **Do:** open a second Command Prompt in the `cr3-dashboard` folder. Run `type data\state\server.json`
+  and read the number after `"pid"`. Run `taskkill /F /PID` followed by that number. In the browser,
+  reload the page when it says the server was restarted.
+- **You must see:** the `start.bat` window says "The dashboard server stopped unexpectedly (exit
+  code ...). Restarting (1 of 5)." and the dashboard comes back. The arm is **still enabled** (a
+  killed server cannot disable it: this is a known limit). The dashboard says "The arm is enabled,
+  but not by this dashboard session. Press Enable before moving it." It does **not** say "Ready."
+  Press Enable and confirm: it reaches "Ready." Press Disable.
+- **If not:** if it says "Ready." without you pressing Enable, press Disable, save diagnostics, mark
+  the check as failed and stop.
+
+#### 17. Logging off and shutting down Windows
+
+Do not test this. **Always press Disable in the dashboard, and wait for "disabled", before you log
+off or shut Windows down.** Windows may end the server without giving it time to disable the arm.
+Only Ctrl+C, closing the window and a normal termination of the server are relied on to disable the
+arm. A killed server, a crash or a power cut leave the arm as it was.
+
+### The results sheet
+
+Hand over, with the zips: the "Write down" items of checks 3, 8, 9, 10, 11 and 12, the idle value
+you restored in check 15, and for each of checks 13 to 16 whether the arm was disabled afterwards.
+
+### Marking Phase 2 as passed
+
+Only when every check above is done, none was marked failed, the zips and the recording have been
+uploaded and their results have been reviewed:
+
+```
+scripts\phase.bat pass 2 --robot cr3
+```
+
+This runs `python -m backend.tools.phase pass 2 --robot cr3`. The dashboard must be closed first and
+the command must be typed at the PC. Type the confirmation exactly as the tool shows it. Marking
+Phase 2 as passed unlocks the jog and step capabilities on the robot; nothing moves until a later
+version of the dashboard that implements them is installed.
