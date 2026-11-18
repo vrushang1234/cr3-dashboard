@@ -323,10 +323,17 @@ class ControlDashboard(ReadOnlyDashboard):
         self.send(enable_robot_command(load_kg, center_mm[0], center_mm[1], center_mm[2]))
 
     def disable_robot(self) -> Literal["replied", "no_reply"]:
-        """``DisableRobot()``. ``"no_reply"`` if the connection closed or the reply timed out."""
+        """``DisableRobot()``. ``"no_reply"`` if, after the request was written, the connection
+        closed or the reply timed out. A request that was never written is not a missing reply:
+        its ``ConnectionClosed`` (``sent`` False) is raised (BOARD.md, ruling 17).
+        """
         try:
             self.send(disable_robot_command())
-        except ConnectionClosed, ReplyTimeout:
+        except ConnectionClosed as exc:
+            if not exc.sent:
+                raise
+            return "no_reply"
+        except ReplyTimeout:
             return "no_reply"
         return "replied"
 

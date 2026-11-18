@@ -260,6 +260,7 @@ class TextChannel:
                 f"Cannot send {command} to {self._host}:{self._port}: not connected.",
                 host=self._host,
                 port=self._port,
+                sent=False,
             )
         self._requests_sent += 1
 
@@ -274,6 +275,7 @@ class TextChannel:
                 host=self._host,
                 port=self._port,
                 partial=stale_bytes,
+                sent=False,
             )
 
         t_send_ns = time.perf_counter_ns()
@@ -287,6 +289,7 @@ class TextChannel:
                 f"Could not send {command} to {self._host}:{self._port}.",
                 host=self._host,
                 port=self._port,
+                sent=False,
             ) from exc
 
         deadline = time.perf_counter() + timeout_s
