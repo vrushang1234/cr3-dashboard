@@ -11,7 +11,7 @@ every supervisor cycle and carries out the latch it reports. It reads no clock.
 | ``enable_status`` 1 to 0, or mode 5/7 to 4 or 3               | disabled_elsewhere      |
 | ``speed_scaling`` differs from the value recorded at enable   | speed_ratio_changed     |
 | ``drag_status`` 0 to 1 that this server did not start         | drag_started_during_session |
-| mode 7 outside the three windows of BOARD.md ruling 59        | moved_during_session        |
+| mode 7 and measured motion, outside the windows of ruling 59  | moved_during_session        |
 | mode 2, 8 or 11 (brake open, recording, jog)                  | mode_<name>_during_session  |
 
 The last row is ruling 7 of BOARD.md (rulings after the Phase 1 and 2 review): a mode this server
@@ -20,9 +20,16 @@ survive it. Its reasons are ``mode_brake_open_during_session``, ``mode_recording
 and ``mode_jog_during_session``, after the mode seen when it latches.
 
 Ruling 59: the arm's own motion is never external control. Mode 7 is attributed to this server
-(a) while a stream of ours is active, (b) after one ended, until the arm has settled or the
-calibrated ``SETTLE_TIMEOUT_S`` has passed (the core judges both and reports ``in_settle_time``),
-and (c) while a Stop sequence is in progress (latched, not yet at rest).
+(a) while a stream of ours is active, (b) after one ended, until the arm is at rest and the mode
+no longer says running, or the calibrated ``SETTLE_TIMEOUT_S`` has passed (ruling 68 a; the core
+judges both and reports ``in_settle_time``), and (c) while a Stop sequence is in progress
+(latched, not yet at rest).
+
+Ruling 68 (c): the mode alone never latches "moved". The row needs measured motion too: the arm
+is not at rest by the rule of ruling 4 (``at_rest`` false). A controller that keeps reporting
+running after the arm has stopped by measurement, or external motion slower than the rest
+thresholds, is shown only as the derived, unlatched state of core.md 7.2 D16. The other rows do
+not read ``at_rest``.
 
 A pending ``disable`` operation explains the first row, a pending ``enable`` the second. Nothing is
 reported while ``session_enabled`` is false or an alarm is present (``error_status == 1`` or mode
@@ -98,6 +105,9 @@ class ExternalFacts:
     in_settle_time: bool  # ruling 59 (b): a stream of ours ended and the arm has not settled yet
     explaining_operation: OperationKind | None  # the pending operation, if any
     stop_in_progress: bool = False  # ruling 59 (c): Stop is latched and not yet at rest
+    # Ruling 68 (c): the arm is at rest by measurement (ruling 4) on fresh feedback. False when
+    # it is moving or not known to be still, so a caller that does not say counts as moving.
+    at_rest: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,9 +189,11 @@ def _observe(
     if reason == _EXTERNAL_MODE:
         holds = facts.robot_mode in EXTERNAL_MODE_REASONS
         return holds, holds, False
-    # MOVED_ELSEWHERE: motion is ours, not someone else's, in the three windows of ruling 59.
+    # MOVED_ELSEWHERE: motion is ours, not someone else's, in the three windows of ruling 59;
+    # outside them it needs measured motion as well as the mode (ruling 68 c).
     holds = (
         facts.robot_mode == _MODE_RUNNING
+        and facts.at_rest is not True
         and not facts.stream_active
         and not facts.in_settle_time
         and not facts.stop_in_progress

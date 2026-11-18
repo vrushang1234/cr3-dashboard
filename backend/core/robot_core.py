@@ -160,7 +160,6 @@ from backend.robot.wire import (
 from backend.safety.gate import GateInputs, check_gate
 from backend.safety.guard import Thresholds
 from backend.safety.limits import JointLimits, jog_goal
-from backend.safety.monitors import SettleDetector
 from backend.safety.speed import jog_caps_deg_s, lever_arms_mm
 from backend.safety.stop import StopAction, StopInputs, StopSequencer
 
@@ -226,8 +225,7 @@ _STATUS_BYTES: Final = slice(1008, 1040)  # PLAN.md section 6, Phase 2
 MOTION_CONNECT_TIMEOUT_S: Final[float] = 1.0  # motion.md 3: the only blocking call
 KINEMATICS_REPLY_TIMEOUT_S: Final[float] = 2.0  # M5 7.1: each planner call, one QUERY job
 IK_ALARM_WATCH_S: Final[float] = 0.5  # motion.md 13.1: an alarm this soon after a rejected ik
-# Ruling 59 (b): the arm's settling is judged on samples about one motion tick apart (motion.md 4).
-_SETTLE_SAMPLE_MS: Final[int] = round(TICK_PERIOD_S * 1000.0)
+_MODE_RUNNING: Final[int] = 7  # ruling 68 (a): the settle window also waits for this to end
 VERIFIER_EVERY_CYCLES: Final[int] = 10  # motion.md 15: five times a second at 20 ms
 MOTION_RECORDS_KEPT: Final[int] = 200  # motion.md 18
 SLOW_KINEMATICS_MS: Final[float] = 10.0  # motion.md 17: a slower median call publishes a notice
@@ -1041,13 +1039,12 @@ class RobotCore:
         self._motion_epoch = -1  # the session epoch the active motion was admitted in
         self._motion_plan: tuple[str, str] | None = None  # state lock: (motion id, plan id)
         self._streaming_id: str | None = None  # state lock: the motion the loop reports
-        # Ruling 59, attribution window (b): after a stream of ours ended, until the arm has
-        # settled or SETTLE_TIMEOUT_S has passed since its last ServoJ. All under the state lock.
+        # Ruling 59, attribution window (b): after a stream of ours ended, until the arm is at
+        # rest by measurement and the mode no longer says running (ruling 68 a), or until
+        # SETTLE_TIMEOUT_S has passed since its last ServoJ. All under the state lock.
         self._settle_timeout_ns = round(self._times.settle_timeout_s * _NS_PER_S)
         self._settle_from_ns: int | None = None  # the open window's last ServoJ; None: closed
         self._settle_opened_for_ns: int | None = None  # the last-send time already windowed
-        self._settle_detector = SettleDetector()
-        self._settle_fed_ms: int | None = None  # controller time of the last sample fed to it
         self._straight_lines = robot.straight_line_motion  # may be switched off (rulings on M4-M6)
         self._verifier = ConventionVerifier()
         self._verifier_status = self._verifier.status
@@ -1532,8 +1529,9 @@ class RobotCore:
     def _in_settle_time_locked(self) -> bool:
         """Attribution window (b) of BOARD.md ruling 59 is open (core.md 7.2 D16, 6.2).
 
-        From the last ``ServoJ`` of a stream of ours that has ended, until the arm has settled or
-        the calibrated ``SETTLE_TIMEOUT_S`` has passed since that ``ServoJ``. Only the supervisor
+        From the last ``ServoJ`` of a stream of ours that has ended, until the arm is at rest by
+        measurement and the mode no longer says running (ruling 68 a), or the calibrated
+        ``SETTLE_TIMEOUT_S`` has passed since that ``ServoJ``. Only the supervisor
         closes it (``_supervise_settle_locked``), so a settle time that runs out is judged, and
         ``not_settled`` latched, before anything else may read the window as closed.
         """
@@ -1551,18 +1549,20 @@ class RobotCore:
             return
         self._settle_opened_for_ns = sent_ns
         self._settle_from_ns = sent_ns
-        self._settle_detector = SettleDetector()
-        self._settle_fed_ms = None
 
     def _supervise_settle_locked(self, now_ns: int) -> None:
-        """One supervisor cycle of window (b) (BOARD.md ruling 59).
+        """One supervisor cycle of window (b) (BOARD.md rulings 59 and 68).
 
-        While no stream of ours is active, the arm's settling after the last one is judged by the
-        rule of motion.md 4 ("Ending": ``REST_TICKS`` fresh samples about one tick apart, each
-        changing no joint by more than ``REST_STEP_DEG``). Settled closes the window. If the
-        settle time runs out first, the arm is still moving by our doing: the fault
-        ``not_settled`` latches Stop and the Stop sequence takes over, unless Stop is already
-        latched (its sequence is then in charge). Stale feedback is never settled.
+        While no stream of ours is active, the window closes once the arm is at rest by
+        measurement (the rest rule of ruling 4, on fresh feedback) AND the robot's mode no longer
+        says running (ruling 68 a). When ``SETTLE_TIMEOUT_S`` has passed since the last
+        ``ServoJ`` first (ruling 68 b): an arm at rest whose mode alone still says running closes
+        the window with nothing latched, and the mode is then judged as outside any window (the
+        derived, unlatched state of D16; "moved" latches only on measured motion). An arm that is
+        moving, or not known to be at rest because the feedback is stale or missing, is our
+        fault ``not_settled``: Stop latches and the Stop sequence takes over, unless Stop is
+        already latched (its sequence is then in charge). Stale feedback never closes the window
+        early: it is neither at rest nor settled.
         """
         if self._control.motion is not None:
             return  # window (a): a stream of ours is active
@@ -1570,33 +1570,34 @@ class RobotCore:
         start = self._settle_from_ns
         if start is None:
             return
+        at_rest = self._motionless_locked(now_ns) is True  # None (stale) is never at rest
         view = self._view
-        if view is not None:
-            packet = view.packet
-            if not self._fresh_locked(view, now_ns):
-                self._settle_detector.update(packet.q_actual_deg, False)
-                self._settle_fed_ms = None
-            else:
-                fed_ms = self._settle_fed_ms
-                t_ms = packet.timestamp_ms
-                if fed_ms is not None and t_ms < fed_ms:
-                    # The controller's clock went back: start the count again from this sample.
-                    self._settle_detector.update(packet.q_actual_deg, False)
-                    fed_ms = None
-                if fed_ms is None or t_ms - fed_ms >= _SETTLE_SAMPLE_MS:
-                    self._settle_fed_ms = t_ms
-                    if self._settle_detector.update(packet.q_actual_deg, True):
-                        self._settle_from_ns = None  # settled: the window closes
-                        return
+        if at_rest and view is not None and view.packet.robot_mode != _MODE_RUNNING:
+            self._settle_from_ns = None  # at rest and the mode agrees: the window closes
+            return
         if now_ns - start < self._settle_timeout_ns:
             return
         self._settle_from_ns = None
         timeout_s = self._times.settle_timeout_s
+        if at_rest:
+            # Ruling 68 (b): only the mode still says running; nothing latches, nothing faults.
+            self._pending_logs.append(
+                (
+                    logging.INFO,
+                    "the settle time ran out with the arm at rest and the mode still running",
+                    {"timeout_s": timeout_s},
+                )
+            )
+            return
         self._pending_logs.append(
             (
                 logging.WARNING,
                 "the arm did not settle after the motion ended (not_settled)",
-                {"timeout_s": timeout_s, "stop_latched": self._control.stop.latched},
+                {
+                    "timeout_s": timeout_s,
+                    "stop_latched": self._control.stop.latched,
+                    "feedback_fresh": self._fresh_locked(view, now_ns),
+                },
             )
         )
         if not self._control.stop.latched:
@@ -2231,6 +2232,7 @@ class RobotCore:
                 explaining_operation=None if pending is None else pending.operation.kind,
                 stop_in_progress=control.stop.latched
                 and control.stop.phase is not StopPhase.AT_REST,
+                at_rest=self._motionless_locked(now_ns) is True,  # ruling 68 (c)
             )
         )
         if reason is None:
