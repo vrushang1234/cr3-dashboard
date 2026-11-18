@@ -639,7 +639,13 @@ def test_a_ten_second_run_gives_every_check_a_value_and_cleans_up(
     assert stored["format_version"] == 1
     assert stored["verdict"] == result.verdict
     assert stored == result.to_json()
-    assert registry.unit("r0").recorder().list() == ()  # its own recording was deleted afterwards
+    # core.md 13.2: the self-test deletes its own recording afterwards, unless the run failed;
+    # a failed run keeps it as evidence (a shared CI machine may fail a timing check).
+    kept = registry.unit("r0").recorder().list()
+    if result.verdict == "fail":
+        assert [r.label for r in kept] == ["selftest"]
+    else:
+        assert kept == ()
     assert any(e.kind == "selftest" for e in registry.events.since(0, limit=500)[0])
 
 
