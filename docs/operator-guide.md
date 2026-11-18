@@ -287,13 +287,16 @@ nobody is near it, you have one hand on the mouse and the other at the E-stop, a
 "Ready." (the arm is enabled by this dashboard, you hold control, no Stop is set). Use a mouse or
 a touchscreen. **No key ever moves the arm.**
 
-The panel **Jog and steps** has two sections. A button is greyed out whenever the dashboard
+The panel **Jog and steps** has two sections and the joint limits. The 3D view sits beside it, with
+the Status panel below, so that you can watch the arm in the picture while you jog. A button is greyed out whenever the dashboard
 would refuse it, and the reason is written under the buttons: "Stop is set. Clear Stop before
 moving the arm.", "The arm was not enabled by this dashboard session. Enable it here first.",
 "The robot is not reporting fresh data.", "Another tab has control", "An operation is in
 progress.", "A motion is running.", "A step is being planned.", "The robot is {state}. Moving needs
 it enabled and idle." or, until the joint limits are in force, the message that they are not
-configured (section 17). Only one motion exists at a time.
+configured (section 17), or, if the server reports a heartbeat timeout that is not longer than
+the heartbeat interval, "The server reports a heartbeat timeout that is not longer than the
+heartbeat interval. Jogging is unavailable." Only one motion exists at a time.
 
 **Joint jog.** "Hold a button to move a joint. The motion stops when you let go." Each joint has a
 minus and a plus button, "J1 −" and "J1 +" and so on. Press and hold: the joint turns, and the
@@ -303,7 +306,10 @@ the arm turns the other way from the 3D view or the angle readout, stop and do n
 dashboard to move it until it has been looked at. A jog goes towards the joint's limit and stops
 there by itself, 3 degrees inside the configured limit ("Finished: the move reached its end."); the
 same button is then refused with "Joint N is at its limit in that direction." until you jog the
-other way. A button that is held keeps the motion alive: the page sends a signal every 100 ms, and
+other way. Under the buttons a line shows what the speeds are based on: "Tool reach in use: 200
+mm. Motion calibration: provisional. Jog speeds below are at Dashboard move speed 25 %." The
+reach is the one the dashboard started with (section 17), and "provisional" means the assumed
+values are in use until a measured calibration has been applied ("applied"). A button that is held keeps the motion alive: the page sends a signal every 100 ms, and
 the dashboard stops the arm when the signals stop (section 18).
 
 **Cartesian steps.** A step moves the tool tip a small distance in a straight line, or turns it.
@@ -351,10 +357,14 @@ Neither is ever called just "speed".
 
 - **Joint limits.** The dashboard moves nothing until it knows the controller's limit for every
   joint. Read them in DobotStudio Pro, and enter them in the panel **Jog and steps**, section
-  **Joint limits** (type the **Lower (deg)** and **Upper (deg)** of each joint, press **Save**; it
-  needs control and sends nothing to the robot), or in `joint_limits_deg` in `config.yaml`. **They
-  take effect when the dashboard is restarted** ("Takes effect when the dashboard is restarted.").
-  Check afterwards: no Status row says "limits not set", and **Show** lists the numbers. You can
+  **Joint limits**, or in `joint_limits_deg` in `config.yaml`. While no limits are configured the
+  form is empty: nothing is pre-filled, and you type the **Lower (deg)** and **Upper (deg)** of
+  all six joints. **Save** (it needs control and sends nothing to the robot) does not save yet: it
+  shows the twelve numbers back ("These limits will be saved. Check every number against
+  DobotStudio Pro."), and only **Confirm and save** writes them; **Back** returns to the boxes.
+  When limits are already configured, the form shows them (press **Show**). **They take effect
+  when the dashboard is restarted** ("Takes effect when the dashboard is restarted."). Check
+  afterwards: no Status row says "limits not set", and **Show** lists the numbers. You can
   enter limits narrower than the controller's, never wider than the model's ceilings (J3 within
   -155 to 155 degrees, the others within -360 to 360). A number that is wider than the
   controller's own limit is a mistake.
@@ -365,12 +375,15 @@ Neither is ever called just "speed".
 - **Reach.** `end_effector:` `reach_mm` in `config.yaml` is the distance from the centre of the
   flange to the farthest point of the tool, in millimetres (default 200). It is an estimate. A
   longer tool makes joint jogs slower; too small a number makes the tool tip faster than meant.
-  It is read at start.
-- **Calibration.** After the characterisation run of `docs/robot-day.md` (check 18) a calibration
+  It is read at start, and the jog panel shows the value in use ("Tool reach in use: ... mm.").
+- **Calibration.** After the characterisation run of `docs/robot-day.md` (check 22) a calibration
   file for each robot, `data\state\motion-calibration\<robot id>.json`, holds measured values for how
   far the arm trails its target, how long it takes to stop and to settle, and how long the dashboard
   waits for a held button. It is read when the dashboard starts, and is only ever read for the
-  robot it was made for. Without it the dashboard uses the assumed values. A calibration that
+  robot it was made for. Without it the dashboard uses the assumed values; the jog panel says
+  "Motion calibration: provisional." until one is applied, and "applied." after. The report that
+  makes the calibration uses only the real robot's records of the newest run of the dashboard (or
+  those since a time you give); the records are kept on disk between runs. A calibration that
   cannot be used, or does not fit the configured joint speed cap, is announced at the start in the
   Log, and in the second case motion is unavailable for that robot until it or the cap is changed.
 
@@ -384,15 +397,18 @@ not instant, and none of the following is a safety function. **The physical E-st
 | You let go of the button, the pointer leaves the window, the window loses focus, the tab is hidden, you press the right mouse button, or the page stalls | "Stopped: the button was released." | no |
 | A jog or step reaches its end, or a jog reaches a limit | "Finished: the move reached its end." | no |
 | The dashboard stops hearing the held button's signal (every 100 ms; it waits about 0.3 s, less after the characterisation run) | "Stopped: the server stopped hearing from the held button." | no |
-| The tab that started the motion is closed or loses its connection | "Stopped: the connection to the dashboard server closed." | no |
+| The tab that started the motion is closed or loses its connection (a closing tab may end the motion as a release, because the page sends its own stop as it is hidden or unloaded, or as a closed connection) | "Stopped: the button was released." or "Stopped: the connection to the dashboard server closed." | no |
 | The tab loses control (another tab took over) | "Stopped: this tab lost control." | no |
 | The arm is halted by a take-over or by shutting the dashboard down | "Stopped: the arm was halted." | no |
 | You press **Stop** (any tab) | "Stopped: Stop was pressed or set." | yes |
-| The dashboard detects a fault | "Stopped: the dashboard detected a fault." | yes |
+| The dashboard detects a fault (section 19), or an alarm, the E-stop or a lost link ends the motion | "Stopped: the dashboard detected a fault." | yes |
 
-If the dashboard itself stops sending, because the server is killed or freezes, the commands
-that were driving the arm stop arriving, and the arm comes to rest by itself; a killed server
-does not disable the arm (section 13).
+If the dashboard itself stops sending, because the server is killed or frozen, the commands that
+were driving the arm stop arriving, and the arm is expected to come to rest by itself; what the
+real arm does is measured in `docs/robot-day.md` (checks 16 and 17), and the physical E-stop is
+the answer if it does not. A killed server does not disable the arm (section 13). A server that
+was frozen and runs again finds that its motion loop was held up and sets Stop
+(`loop_stalled`, section 19).
 
 After a Stop, press **Clear Stop** once the arm is at rest (section 10). A refused press (the arm
 did not move) is not a fault.
@@ -400,29 +416,70 @@ did not move) is not a fault.
 ## 19. When a motion ends in a fault
 
 The top bar reads "Stopped. Press Clear Stop to allow motion again." and the Stop status says
-"Stop is set because ..." and a cause. The Log says "Stop latched by the motion loop: {name}
-({measurements})." Press Clear Stop only when the arm is at rest and you know why it happened. If
-the cause is not clear, or it happens again, save diagnostics first. Causes, as the page
-shows them:
+"Stop is set because ..." and a cause in words. The motion status under the jog buttons reads
+"Stopped: the dashboard detected a fault." The Log names the cause in one of these forms:
 
-| The page says | Plain meaning | What to do |
-|---|---|---|
-| Stop was pressed | You or someone else pressed Stop. | Clear Stop when ready. |
-| the arm did not follow its commanded path | The arm trailed the dashboard's targets by more than it is allowed to for three checks in a row (about 0.1 s). The arm may have been blocked, pushed or overloaded, or it follows more slowly than assumed. | Check that nothing touches the arm and the payload is right. Clear Stop. If it repeats, save diagnostics. |
-| the arm stalled | The dashboard commanded movement and the arm barely moved. The arm may be blocked, or the robot is ignoring motion commands (for example because its command queue is paused). | As above. Read the top bar. |
-| the robot stopped reporting during motion | Fresh data from the robot stopped while the arm was moving. | Check the cable; wait until values are live again. |
-| a check before the move failed | While moving, something was no longer true: the arm was not enabled, the robot's mode changed, the command queue stopped or the robot or session was lost. The Log names the check. | Read the top bar and the Log. |
-| a limit was about to be crossed | A target would have taken a joint past its soft limit, or too far ahead of the arm; the dashboard held it back and stopped. | Check the joint limits (section 17). |
-| tool speed | The tool moved more than 20 % faster than its cap for two checks in a row. | Save diagnostics. |
-| servoj rejected | The robot refused a motion command. | Save diagnostics. Do not repeat. |
-| motion link lost | The connection that carries motion commands dropped. The arm comes to rest by itself. | Wait for reconnection; Enable again if the top bar asks. |
-| loop stalled | The dashboard's motion loop was held up for more than 0.15 s (a very busy PC). | Close other programs; run the self-test (section 7). |
-| not settled | The arm was still moving after the motion had ended, for longer than the settle time. | Check that nothing is pushing the arm; save diagnostics. |
-| stop overrun | A planned stop took longer than allowed; the Stop sequence takes over (section 10): the E-stop instruction may follow. | If the arm is still moving, the physical E-stop. |
-| orientation check | While a step ran, the angle convention the plan relied on was no longer verified. | Save diagnostics. |
-| generator error | An internal fault in the motion calculation. | Save diagnostics. |
+- "Stop latched by the motion loop: {name} ({measurements})." when the motion loop found the
+  fault (for example `loop_stalled (gap_s 3.012, limit_s 0.15)`).
+- "Stop latched: {words} ({name})." when the server ended the motion itself because of something
+  that happened around it (the alarm, the E-stop, a lost link, a disable during the motion, the
+  arm not settling, the orientation check, an internal error). The words are those in the table
+  below.
+- "Stop latched." or "Stop latched ({reason})." when someone pressed Stop.
 
-Some causes are shown by their name with spaces if the page has no words for them; the meaning is
-in this table.
+A line "Motion ended (...: {name})." names the same cause. **When the dashboard ends a motion
+because of a fault it also sends the robot `ResetRobot()` at once**, so that the controller drops
+the target it was following; the Log shows it as a line beginning with `ResetRobot()`. If the arm
+is still not at rest about a second later, `DisableRobot()` follows. The Stop status then shows
+"Sent a reset to the robot" and "Sent a disable to the robot" for as long as each step lasts, and
+"The arm is at rest" at the end. The physical E-stop is the safety device; none of this replaces
+it.
+
+Press Clear Stop only when the arm is at rest and you know why it happened. If the cause is not
+clear, or it happens again, save diagnostics first. The causes, as the page shows them after
+"Stop is set because":
+
+| The page says | Name in the Log | Plain meaning | What to do |
+|---|---|---|---|
+| Stop was pressed | `operator` | You or someone else pressed Stop. | Clear Stop when ready. |
+| the arm did not follow its commanded path | `tracking_error` | The arm trailed the dashboard's targets by more than it is allowed to for three checks in a row (about 0.1 s). The arm may have been blocked, pushed or overloaded, or it follows more slowly than assumed. | Check that nothing touches the arm and the payload is right. Clear Stop. If it repeats, save diagnostics. |
+| the arm stalled | `stalled` | The dashboard commanded movement and the arm barely moved. The arm may be blocked, or the robot is ignoring motion commands (for example because its command queue is paused). | As above. Read the top bar. |
+| the robot stopped reporting during motion | `stale_feedback` | Fresh data from the robot stopped while the arm was moving. See "A stopped feed" below. | Check the cable and the PC's load. Save diagnostics, and report the rule and the numbers (below). |
+| the robot's state stopped allowing motion | `gate_failed` | While moving, something was no longer true: the arm was not enabled or was disabled, the robot's mode changed, the command queue stopped, or something else took over the robot. The Log names the check (for example `not_enabled`, `mode`, `queue_stopped`, `wrong_robot`) or says "the arm was disabled or changed during a motion". | Read the top bar and the Log. |
+| a limit was about to be crossed | `guard_violation` | A target would have taken a joint past its soft limit, too far ahead of the arm, or too far from the one before; the dashboard held it back and stopped. | Check the joint limits (section 17). If it repeats with the limits right, save diagnostics. |
+| the tool speed went above its cap | `tool_speed` | The tool moved more than 20 % faster than its cap for two checks in a row. | Save diagnostics. |
+| the robot refused a motion command | `servoj_rejected` | The robot refused a motion command. | Save diagnostics. Do not repeat. |
+| the motion loop paused for too long | `loop_stalled` | The dashboard's motion loop was held up for more than 0.15 s (a very busy or frozen PC or process). | Close other programs; run the self-test (section 7). |
+| the arm was still moving after the motion ended | `not_settled` | The arm was still moving after the motion had ended, for longer than the settle time. | Check that nothing is pushing the arm; save diagnostics. |
+| the arm took too long to stop | `stop_overrun` | A planned stop took longer than allowed; the Stop sequence takes over (section 10): the E-stop instruction may follow. | If the arm is still moving, the physical E-stop. |
+| an internal error in the motion calculation | `generator_error` | An internal fault in the motion calculation. | Save diagnostics. |
+| the connection used for motion commands was lost | `motion_link_lost` | The connection that carries motion commands dropped. The arm comes to rest by itself. | Wait for reconnection; Enable again if the top bar asks. |
+| the orientation the move relied on is no longer verified | `orientation_check` | While a step ran, the angle convention the plan relied on was no longer verified. | Save diagnostics. |
+| the robot has an alarm | `alarm` | The robot raised an alarm during the motion, or the physical E-stop was pressed. The Log says "the robot raised an alarm, or the emergency stop was pressed, during a motion". | Read the alarm list. After the E-stop: release it, Clear Errors, Power On, Clear Stop, Enable (section 9). |
+| the dashboard link to the robot was lost | `dashboard_down` | The connection the dashboard uses for commands dropped during the motion. | Wait for the dashboard to reconnect; Enable again if the top bar asks. |
+| the arm did not stop for the take-over | `halt_failed` | A take-over, or the shutdown of the dashboard, asked the arm to stop and it did not come to rest in time. | If the arm is still moving, the physical E-stop. Save diagnostics. |
+| an internal error in the server ended the motion | `internal` | The server's own check found that its record of a motion and the motion loop disagreed, so it ended the motion. The Log also shows an error notice "Internal error: the server showed a motion that the motion loop was not running." | Save diagnostics and report it. |
+
+**A stopped feed.** A stale-feedback fault says which freshness rule failed and the numbers it was
+judged on: `rule` is `silent` (no packet for too long), `frozen_clock` (the controller kept
+repeating a packet, its clock not advancing), `backlog` (packets arrived late, carrying old
+data) or `no_sample` (no data at all); and `age_ms`, `lag_ms` and `controller_dt_ms` are the
+age of the last packet, how late it was, and the controller's own time step. When the motion loop
+found it, the Log line "Stop latched by the motion loop: stale_feedback (...)" lists them. In
+every case they are in the saved diagnostics (the Stop event in `events.jsonl`, and the motion
+record in `motion_records.jsonl`, whose field `fault_detail` holds them). **Save diagnostics and
+report these numbers:** the name alone cannot tell a cable from a busy PC from a controller that
+holds its packets.
+
+Some names are in the saved diagnostics only, in a motion record's `fault`, and never become the
+cause of a Stop: `arm_moved` (the arm was not where the move was planned to start), `motion_active`
+(another motion was already running), `aborted` (the motion was cancelled), `session` (this
+dashboard session was no longer enabled), `latched` (Stop was already set). If the page has no
+words for a cause, it shows the name with spaces instead; the meaning is in this table.
+
+A planned step can also be refused at the moment it starts because the tool frame changed after
+the plan was made (`tool_changed`). The page then shows "The step plan is no longer valid. Click
+the step button again." or "The plan is no longer valid: the robot's active tool changed after it
+was planned. Ask for a new one." Nothing moved and no Stop is set; click the step again.
 
 More help: `docs/troubleshooting.md`.

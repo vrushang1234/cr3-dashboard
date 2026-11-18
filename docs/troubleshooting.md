@@ -216,6 +216,7 @@ The reason is written under the buttons.
 | The arm was not enabled by this dashboard session. Enable it here first. | Press Enable and confirm. |
 | An operation is in progress. / A motion is running. / A step is being planned. | Wait for it to end. |
 | The robot is {state}. Moving needs it enabled and idle. | Read the top bar's sentence. |
+| The server reports a heartbeat timeout that is not longer than the heartbeat interval. Jogging is unavailable. | The held-button timing in the configuration or the calibration is inconsistent. Save diagnostics and report it. |
 
 ### Refusals of a jog or a step
 
@@ -236,7 +237,7 @@ Shown as the motion status ("The motion was refused." or the sentence below). No
 | This tab's clock is not synchronised yet. (`not_synced`) | The tab has just connected. | Wait a few seconds and press again. |
 | You do not hold control of this robot. (`not_lock_holder`) / Another tab holds control of this robot. (`lock_held`) | Section 8. | |
 | The motion message is malformed. / The motion id was used before. (`bad_message`) | A fault of the page. | Reload the page; save diagnostics. |
-| The plan is no longer valid ({reason}). Ask for a new one. (`plan_void`) | Reasons: `expired` (60 seconds old), `used`, `other_client`, `other_action`, `session_reset`, `arm_moved` (a joint moved by more than 0.1 deg), `unknown`. | Click the step again. |
+| The plan is no longer valid ({reason}). Ask for a new one. (`plan_void`) | Reasons: `expired` (60 seconds old), `used`, `other_client`, `other_action`, `session_reset`, `arm_moved` (a joint moved by more than 0.1 deg), `unknown`. When the robot's active tool changed after the plan was made (`tool_changed`) the sentence is "The plan is no longer valid: the robot's active tool changed after it was planned. Ask for a new one." | Click the step again. Check that nobody changed the tool frame. |
 | This function is locked ... / This function arrives with a later phase. (`phase_locked`, `not_implemented`) | Section 1 above. | |
 | The server met an unexpected error. (`internal`) | | Save diagnostics. |
 
@@ -268,34 +269,64 @@ planned." with a reason (the request failed), and "Planning the step." (wait).
 | Stopped: the button was released. | You let go, or the pointer left the window, the window lost focus, the tab was hidden, the right mouse button was pressed, or the page stalled. Normal. |
 | Finished: the move reached its end. | A step finished or a jog reached its limit. Normal. |
 | Stopped: the server stopped hearing from the held button. | The dashboard did not receive the held button's signal for about 0.3 s. Close other programs, run the self-test; save diagnostics if it repeats. |
-| Stopped: the connection to the dashboard server closed. | The tab that started it lost its connection. |
+| Stopped: the connection to the dashboard server closed. | The tab that started it lost its connection. A closing tab may instead end the motion as "Stopped: the button was released." (the page sends its own stop as it is hidden or unloaded). |
 | Stopped: this tab lost control. | Another tab took over. |
 | Stopped: Stop was pressed or set. | Section 8. |
 | Stopped: the arm was halted. | A take-over or the shutdown halted it. |
-| Stopped: the dashboard detected a fault. | Stop is set with a cause; read the next table. |
+| Stopped: the dashboard detected a fault. | Stop is set with a cause (also when the cause was an alarm, the E-stop or a lost link); read the next table. `ResetRobot()` was sent at once; the Log shows it. |
 
 ### Causes of a Stop that a motion can set
 
-"Stop is set because ..." in the top bar's Stop status, and "Stop latched by the motion loop: {name}
-({measurements})." in the Log. Press Clear Stop when the arm is at rest. **If the arm is still moving,
-the physical E-stop.** The page's words are in `docs/operator-guide.md`, section 19, with the same
-names:
+The top bar's Stop status reads "Stop is set because {the page's words}." The Log names the cause in
+one of three forms:
 
-| Name in the Log | What to do |
-|---|---|
-| `tracking_error` | The arm did not follow its targets. Check that nothing touches it and the payload is right. Save diagnostics if it repeats. |
-| `stalled` | The arm barely moved though it was commanded to. As above; read the top bar (a paused command queue). |
-| `stale_feedback` | The robot stopped reporting. Check the cable. |
-| `gate_failed` | A check before or during the move failed; the Log line names it (`not_enabled`, `mode`, `queue_stopped`, `wrong_robot`...). Read the top bar. |
-| `guard_violation` | A target would have crossed a limit or run too far ahead; it was held back. Check the joint limits. |
-| `tool_speed` | The measured tool speed was above 120 % of its cap for two checks. Save diagnostics. |
-| `servoj_rejected` | The robot refused a motion command. Save diagnostics; do not repeat. |
-| `motion_link_lost` | The connection for motion commands dropped. Wait for it to return. |
-| `loop_stalled` | The motion loop was late by more than 0.15 s. Close other programs; run the self-test. |
-| `not_settled` | The arm was still moving after the motion ended, longer than the settle time. Save diagnostics. |
-| `stop_overrun` | A planned stop took too long; the Stop sequence (section 8) takes over. |
-| `orientation_check` | The angle convention a running step relied on stopped being verified. |
-| `generator_error` | An internal fault. Save diagnostics. |
+- "Stop latched by the motion loop: {name} ({measurements})." when the motion loop found the fault;
+- "Stop latched: {words} ({name})." when the server ended the motion itself because of an event
+  around it (the words are in the table below, for `alarm`, `dashboard_down`, `stale_feedback`
+  and `gate_failed` when the link or the arm's state was lost during a stream, and for
+  `not_settled`, `orientation_check` and `internal`);
+- "Stop latched." or "Stop latched ({reason})." when Stop was pressed.
+
+The line "Motion ended (...: {name})." names the same cause. A Stop set by a fault sends
+`ResetRobot()` at once (a Log line that begins with `ResetRobot()`), and `DisableRobot()` follows
+if the arm is not at rest about a second later. Press Clear Stop when the arm is at rest. **If the
+arm is still moving, the physical E-stop.** The page's words are the same in
+`docs/operator-guide.md`, section 19:
+
+| Name in the Log | The page says "Stop is set because ..." | What to do |
+|---|---|---|
+| `operator` | Stop was pressed | Clear Stop when ready. |
+| `tracking_error` | the arm did not follow its commanded path | Check that nothing touches the arm and the payload is right. Save diagnostics if it repeats. |
+| `stalled` | the arm stalled | As above; read the top bar (a paused command queue). |
+| `stale_feedback` | the robot stopped reporting during motion | Check the cable and the PC's load. Save diagnostics and report the rule and numbers (next paragraph). |
+| `gate_failed` | the robot's state stopped allowing motion | A check before or during the move failed; the Log line names it (`not_enabled`, `mode`, `queue_stopped`, `wrong_robot`...), or says "the arm was disabled or changed during a motion". Read the top bar. |
+| `guard_violation` | a limit was about to be crossed | A target would have crossed a limit, run too far ahead or jumped too far from the one before; it was held back. Check the joint limits; if it repeats with the limits right, save diagnostics. |
+| `tool_speed` | the tool speed went above its cap | The measured tool speed was above 120 % of its cap for two checks. Save diagnostics. |
+| `servoj_rejected` | the robot refused a motion command | Save diagnostics; do not repeat. |
+| `loop_stalled` | the motion loop paused for too long | The motion loop was late by more than 0.15 s (a busy PC, or the server process frozen). Close other programs; run the self-test. |
+| `not_settled` | the arm was still moving after the motion ended | The arm was still moving after the motion ended, longer than the settle time. Save diagnostics. |
+| `stop_overrun` | the arm took too long to stop | A planned stop took too long; the Stop sequence (section 8) takes over. If the arm is moving, the physical E-stop. |
+| `generator_error` | an internal error in the motion calculation | Save diagnostics. |
+| `motion_link_lost` | the connection used for motion commands was lost | Wait for it to return. |
+| `orientation_check` | the orientation the move relied on is no longer verified | The angle convention a running step relied on stopped being verified. Save diagnostics. |
+| `alarm` | the robot has an alarm | The robot raised an alarm during the motion, or the physical E-stop was pressed (the Log says "the robot raised an alarm, or the emergency stop was pressed, during a motion"). Read the alarm list; after the E-stop see "After the physical E-stop" (section 8). |
+| `dashboard_down` | the dashboard link to the robot was lost | The command connection dropped during the motion (the Log says "the dashboard link was lost during a motion"). Wait for the dashboard to reconnect; Enable again if the top bar asks. |
+| `halt_failed` | the arm did not stop for the take-over | A take-over or a shutdown asked the arm to stop and it did not come to rest in time. If it is moving, the physical E-stop. Save diagnostics. |
+| `internal` | an internal error in the server ended the motion | The Log also shows an error notice (see "Notices in the Log"). Save diagnostics and report it. |
+
+**A stale-feedback fault carries which rule failed and numbers.** `rule` is `silent` (no packet for
+too long), `frozen_clock` (the controller kept repeating a packet whose clock did not advance),
+`backlog` (packets arrived late, carrying old data) or `no_sample` (no data at all); `age_ms` is the
+age of the last packet, `lag_ms` how late it was and `controller_dt_ms` the controller's own time
+step. A Log line from the motion loop ("Stop latched by the motion loop: stale_feedback (...)")
+lists them. In every case they are in the saved diagnostics: the Stop event in `events.jsonl` and
+the motion record in `motion_records.jsonl` (field `fault_detail`). **Save diagnostics and report
+them**; the name alone cannot tell a cable from a busy PC from a controller that holds its packets.
+
+Other names, in a motion record's `fault` in the saved diagnostics only, never the cause of a Stop:
+`arm_moved` (the arm was not where the move was planned to start), `motion_active` (another motion
+was already running), `aborted` (the motion was cancelled), `session` (this dashboard session was no
+longer enabled), `latched` (Stop was already set).
 
 If the whole page stops responding while the arm moves, nothing the page does matters: let go of
 the mouse, and if the arm does not stop at once press the physical E-stop.
@@ -304,6 +335,7 @@ the mouse, and if the arm does not stop at once press the physical E-stop.
 
 | Notice | What to do |
 |---|---|
+| Internal error: the server showed a motion that the motion loop was not running. The motion was ended and Stop was set. | Save diagnostics and report it (cause `internal`). |
 | The robot's angle convention is verified: xyz_fixed. (or zyx_fixed) | Nothing; turning and gripper-frame steps now plan. |
 | The robot's angle convention is unverified. ... / is unavailable. ... | See `orientation_unverified` above. |
 | The robot's orientation quaternion contradicts the angle convention; steps that turn the tool or follow its axes are refused for this run. | Restart the dashboard; if it returns, save diagnostics. If a step was running it ends with `orientation_check`. |
@@ -314,13 +346,18 @@ the mouse, and if the arm does not stop at once press the physical E-stop.
 
 ### Joint limits entry
 
+While no limits are configured the boxes are empty and every number must be typed. Save does not
+write anything yet: it shows the twelve numbers back.
+
 | What it says | What to do |
 |---|---|
-| Enter a number for both limits of J{n}. | Fill both boxes. |
+| Enter a number for both limits of J{n}. | Fill both boxes of every joint. |
 | J{n}: the lower limit must be below the upper limit. | Correct them. |
 | J{n}: limits must stay within {a} to {b} deg. | The model's ceiling; J3 is within -155 to 155, the others within -360 to 360. |
+| These limits will be saved. Check every number against DobotStudio Pro. (and twelve lines "J{n}: {lower} to {upper} deg") | Read each line against your sheet. **Confirm and save** writes them; **Back** returns to the boxes. |
 | Saved. Takes effect when the dashboard is restarted. | Disable the arm, close the dashboard, start it again. |
-| Save is greyed out | Control is needed, or the function is locked (see above). |
+| Save and Confirm and save are greyed out | Control is needed, or the function is locked (see above). |
+| A message from the server after Confirm and save, for example "joint_limits_deg[{n}]: [...] leaves no room to move inside the margin of 3 deg at each end (joint_limit_margin_deg); widen the limits to more than 6 deg apart or lower the margin" | The two limits of that joint are too close together for the margin. Correct them. The same refusal is made when the limits are written in `config.yaml`. |
 
 ### `characterise` messages
 
@@ -336,7 +373,14 @@ unusable; 5 a dashboard is running; 70 unexpected error.
 | Coverage: INCOMPLETE, n cell(s) have no usable record: / J{n} + at {f}: needs a released joint jog with at least 1 s at cruise. | That jog is missing or was not usable (it ended at a limit, by a fault, by Stop, or before one second at full speed). Repeat the missing jogs in a single run of the dashboard, with all 48 in the same zip, and run `report` again. Nothing is applied. |
 | config.yaml could not be used, so no calibration document was written. | Fix `config.yaml` or give `--config PATH`. |
 | There is no robot "{id}" in the configuration; no document written. / There is no robot "{id}" in config.yaml. | Use the id from `config.yaml` (`cr3`). |
-| No usable record at all; no calibration document was written. | Repeat the run. |
+| No usable record at all; no calibration document was written. | None of the records was usable: they were made on the simulator, at another host, ended in a fault, or have no run or setup fields (an older record format). Read the "Left out:" lines above it. Repeat the run, or use `--since`. |
+| error: argument --since: '{text}' is not a UTC time such as 2026-01-31T14:05:00Z | Give the time as year-month-day, `T`, hour:minute:second, `Z`, in UTC. |
+| Used: {n} of {m} records, the newest server run that has any (server run(s) ..., {first} to {last}). / ... every record made at or after {time} ... | Not a problem. It says which records the report used. Check that the times are those of your 48 jogs; if the dashboard was restarted during the run, run `report` again with `--since` and the time you wrote down before the first jog. |
+| Left out: {n} records {reason}. | Not a problem by itself. The reasons: made on the simulator; made at another host than the configuration's; that ended in a fault; made with another joint speed cap, tool reach or payload than the newest; of an older server run; made before `--since`; without the fields of the current record format. |
+| Clamped: {NAME} ({raw} -> {used}), ... | A derived value was held to the end of its range. Write it down, report it, upload the text of the report. It is not a reason by itself to treat the calibration as wrong. |
+| The 8-degree rule cannot be met at this cap: with the shortest heartbeat timeout the arm can travel {x} deg. | The heartbeat timeout is at its shortest and the arm can still travel more than 8 degrees after the held button's signal stops, at this joint speed cap. The 8 degrees is an aim, not something the dashboard enforces. Write it down and report it. |
+| The records were measured at {a} deg/s, below the configured cap of {b} deg/s: apply will refuse this document. | The 48 jogs were made at a lower joint speed cap than the one in `config.yaml` now. Measure again at the configured cap, or report it. |
+| The file was measured at a joint speed cap of {a} deg/s, below the configured {b} deg/s: the arm was not measured at the speed now allowed. Measure again at the configured cap. | The same, from `apply`: nothing was changed. |
 | The file is not a motion calibration of format version 1. / The file has no measured or derived values. / The file has a missing or non-numeric value. / The file has an out-of-range measurement. / {name} is outside its bounds or does not follow from the measurements. | The file was edited or is damaged. Make it again with `report`. Never edit it. |
 | The file is for robot {a} at {b}, not {c} at {d}. | A calibration belongs to one robot at one address. Use the file made for this one. |
 | The file's coverage is incomplete. Repeat the missing jogs and run report again. | As above. |
@@ -344,6 +388,46 @@ unusable; 5 a dashboard is running; 70 unexpected error.
 | This command must be typed at the PC. | Type it in a Command Prompt. |
 | Not confirmed. Nothing was changed. | Type `cr3 calibration` exactly as shown. |
 | The calibration could not be written: ... Nothing was changed. | Check that `data\state` can be written. |
+
+### `reset_check` messages
+
+`scripts\reset_check.bat --robot cr3` sends `ResetRobot()` once to an arm at rest, with the
+dashboard closed, after you type `cr3 reset` (`docs/robot-day.md`, "Before the first motion"). It
+refuses before it sends anything, or it checks five things after. Exit codes: 0 done; 1 refused or
+failed; 2 wrong options; 3 wrong Python; 4 `config.yaml` unusable; 5 a dashboard is running; 70
+unexpected error; 130 interrupted.
+
+Refusals (nothing was sent):
+
+| Message | What to do |
+|---|---|
+| There is no robot "{id}" in config.yaml. | Use the id from `config.yaml` (`cr3`). |
+| ResetRobot cannot be checked on {id} before Phase 2 has passed there. | Phase 2 is not marked on this robot: `scripts\phase.bat status`. |
+| Another dashboard server is already running (process {pid}, port {port}). / Stop the dashboard first. | Close the dashboard (and the `start.bat` window), then run it again. |
+| This command must be typed at the PC. | Type it in a Command Prompt, not from a script or a pipe. |
+| Cannot reach the robot at {address}: {reason}. Nothing was sent. | The reason says which port (the dashboard port or the feedback port) refused, did not answer in time, or could not be reached. Check the cable, the robot's TCP/IP secondary development mode, and that DobotStudio Pro is closed. |
+| The arm must be at rest, with no alarm, disabled or enabled and idle. Found: {list}. Nothing was sent. | The list says what was wrong: no feedback packets, feedback not fresh, a robot mode other than disabled or enabled and idle, the arm moving or not still for 200 ms, an alarm, or that `GetErrorID()` could not be read. Fix it (clear the alarm, wait for the arm to be still, Disable or Enable) and run it again. |
+| Not confirmed. Nothing was sent. | Type `cr3 reset` exactly. |
+| The command ResetRobot() could not be written. Nothing was sent. | The connection broke before the write. Check the cable and run it again. |
+
+After the command is sent the tool prints five lines, then `Result file:` with the path under
+`data\reset-check\` and a `Result:` line:
+
+| Line | What a failure says | What to do |
+|---|---|---|
+| `R01` | "no reply within {n} s" or "Unexpected reply: ..." (`[PASS]` is "The reply names ResetRobot with ErrorID 0") | `[FAIL]`: do not start Phase 3 (or stop it). Report the result file. |
+| `R02` | "J{n} moved {x} deg from its angle before the command." or "no feedback arrived after the command" (`[PASS]`: the arm held its position) | `[FAIL]`: the arm moved when the controller was told to forget its target. Press the physical E-stop if it is still moving. Stop; report the file. |
+| `R03` | "The mode was {a} before the command and ends as {b}. Modes seen: ..." (`[FAIL]`), or "The mode changed and returned to {a}: ..." (`[WARN]`) (`[PASS]`: the mode stayed) | The robot's mode changed (for example the command disabled the arm). Stop; report the file, also for a `[WARN]`. |
+| `R04` | "Alarms after the command: ..." or "GetErrorID() failed: ..." / "GetErrorID() was not read." | Read the alarm; stop; report the file. |
+| `R05` | "Feedback stopped: {n} ms between packets received and/or {n} ms between the controller's timestamps (limit 100 ms)." or "Feedback could not be watched: ..." | The robot's reports were delayed or stopped after the command. Stop; report the file. |
+
+`Result: PASS  (0 failed, {n} warning(s))` ends a good run. `Result: FAIL  ({n} failed, {n}
+warning(s)). The fault paths of Phase 3 cannot be relied on as specified on this robot. Stop the
+Phase 3 test and report the result file.` means do not go on. "Interrupted: the observation was
+cut short." means Ctrl+C was pressed; the command was already sent and the file written: report
+the file and run the tool again once the arm is at rest. "The result file could not be written:
+..." means `data\reset-check` cannot be written; the command was sent, so write down what the
+screen showed and fix the folder before going on.
 
 ## 10. When asking for help
 
