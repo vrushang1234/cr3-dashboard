@@ -2,9 +2,11 @@
 
 Specified in ``docs/architecture/motion.md`` sections 16 and 18 and
 ``docs/tasks/M5-phase3-motion.md`` 7.3. ``report`` reads the motion records of a diagnostics zip
-and writes a calibration document beside it; ``apply`` stores that document as
-``data/state/motion-calibration.json``. This tool never connects to any robot and sends nothing
-to one. It only reads a zip and writes files.
+and writes a calibration document beside it; ``apply`` stores that document as the robot's own
+``data/state/motion-calibration/<robot_id>.json`` through
+``backend.core.calibration.write_calibration``, the only writer of that file (BOARD.md ruling 62).
+This tool never connects to any robot and sends nothing to one. It only reads a zip and writes
+files.
 
 Record layout assumed (the specification names only some of the fields): one JSON object per
 line of ``robots/<id>/motion_records.jsonl``, with ``kind``, ``joint`` (1 to 6), ``direction``
@@ -22,9 +24,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
+from backend.core.calibration import calibration_path, write_calibration
 from backend.core.config import Config, RobotConfig, load_config, resolve_data_dir
 from backend.core.errors import ConfigError, StorageError
-from backend.core.storage import write_versioned
 from backend.tools._common import (
     EXIT_CONFIG,
     EXIT_FAILED,
@@ -42,7 +44,6 @@ from backend.tools._common import (
 __all__ = ["calibration_path", "derive_values", "main"]
 
 FORMAT_VERSION: Final = 1
-CALIBRATION_KIND: Final = "motion-calibration"
 FRACTIONS: Final[tuple[float, ...]] = (0.05, 0.25, 0.5, 1.0)
 JOINTS: Final[tuple[int, ...]] = (1, 2, 3, 4, 5, 6)
 DIRECTIONS: Final[tuple[int, ...]] = (1, -1)
@@ -66,11 +67,6 @@ _VALUE_KEYS: Final = (
 _REQUIRED_NUMBERS: Final = ("lag_s", "stop_time_s", "stop_distance_deg", "settle_time_s")
 
 Cell = tuple[int, int, float]  # (joint, direction, fraction)
-
-
-def calibration_path(data_dir: Path) -> Path:
-    """``<data dir>/state/motion-calibration.json``."""
-    return Path(data_dir) / "state" / "motion-calibration.json"
 
 
 def _clamp(value: float, lower: float, upper: float) -> float:
@@ -390,12 +386,9 @@ def _apply(options: argparse.Namespace) -> int:
         say("Not confirmed. Nothing was changed.")
         return EXIT_FAILED
     stored = {**document, "applied_utc": _utc_now()}
-    target = calibration_path(data_dir)
     try:
-        backup = write_versioned(
-            target, stored, kind=CALIBRATION_KIND, data_dir=data_dir, backup=True
-        )
-    except (StorageError, OSError) as exc:
+        target, backup = write_calibration(data_dir, stored)
+    except (StorageError, OSError, ValueError) as exc:
         say(f"The calibration could not be written: {exc}. Nothing was changed.")
         return EXIT_FAILED
     if backup is not None:
