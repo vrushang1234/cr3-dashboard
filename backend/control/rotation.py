@@ -44,7 +44,10 @@ Matrix = tuple[Vector, Vector, Vector]
 Quaternion = tuple[float, float, float, float]
 
 _CONVENTIONS: frozenset[str] = frozenset({"xyz_fixed", "zyx_fixed"})
-_GIMBAL_SINE: float = 1.0 - 1e-9  # motion.md 14.1: abs(sin ry) above this is gimbal lock
+# motion.md 14.1 gives 1 - 1e-9; the lead's rulings (BOARD.md, 38 to 40) narrow it to
+# 1 - 1e-12 (a band of about 0.00008 deg around ry = +/-90), so the gimbal-lock rule
+# reproduces the matrix more closely.
+_GIMBAL_SINE: float = 1.0 - 1e-12  # abs(sin ry) above this is gimbal lock
 
 
 # --------------------------------------------------------------------------------------------
