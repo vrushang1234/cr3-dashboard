@@ -1,5 +1,5 @@
 import { expect, openLive, test, watch } from './fixtures.ts';
-import { bound, slow } from './slow.ts';
+import { slow } from './slow.ts';
 import {
   enableArm,
   receivedNames,
@@ -69,7 +69,9 @@ test('E22 Stop with drift and both ignore faults', async ({ page, server }) => {
   await server.clearReceived();
 
   await page.getByTestId('stop-button').click();
-  await expect(page.getByTestId('estop-overlay')).toBeVisible({ timeout: bound(5_000) });
+  // 4.0 s of escalation in the server (measured exactly in the Python tests) plus the redraw: exact
+  // on a normal machine, scaled on a slow one.
+  await expect(page.getByTestId('estop-overlay')).toBeVisible({ timeout: slow(5_000) });
   // The Stop button is still the element at its own centre, above the overlay.
   expect(await stopButtonOnTop(page)).toBe(true);
   await expect(page.getByTestId('stop-button')).toBeEnabled();
@@ -125,8 +127,12 @@ test('E24 the holding tab closes', async ({ page, server, context }) => {
   await expect(second.getByTestId('topbar-control')).toContainText(/^Controlled by tab-/);
 
   await page.close();
+  // The 5 s grace runs in the server from the moment it sees the tab's connection close (its log
+  // showed exactly 5 s on a Windows CI runner where this check still missed 6 s: closing the page
+  // and redrawing the other tab took the rest). So the 6 s here is exact on a normal machine and
+  // scaled on a slow one; the grace itself is measured exactly in tests/integration/test_ws_lock.py.
   await expect(second.getByTestId('topbar-control')).toHaveText('Nobody has control', {
-    timeout: bound(6_000),
+    timeout: slow(6_000),
   });
   await expect(second.getByTestId('lock-request')).toBeVisible();
   await expect(second.getByTestId('lock-request')).toBeEnabled();
