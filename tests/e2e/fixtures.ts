@@ -90,7 +90,7 @@ export class SimServer {
     dataDir: string,
     private readonly config: string,
     /** false: no --sim; the server talks to an external fake robot (config is an absolute path). */
-    private readonly sim = true,
+    private readonly useSim = true,
   ) {
     this.port = port;
     this.dataDir = dataDir;
@@ -117,7 +117,7 @@ export class SimServer {
       [
         '-m',
         'backend.api',
-        ...(this.sim ? ['--sim'] : []),
+        ...(this.useSim ? ['--sim'] : []),
         '--port',
         String(this.port),
         '--config',
