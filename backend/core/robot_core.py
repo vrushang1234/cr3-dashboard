@@ -2127,14 +2127,16 @@ class RobotCore:
         if view != self._control.stop:
             self._control = replace(self._control, stop=view)
 
-    def _can_send_stop_locked(self) -> bool:
-        """A Stop rung's command can be sent: ``power`` and a dashboard connection up."""
-        return self._power and (
-            self._links["dashboard"].state is LinkState.UP or self._stop_channel_up
-        )
-
     def _queue_stop_job_locked(self, command: str) -> None:
-        """A ``STOP`` job: on the reserved connection when it is up, else on the main worker."""
+        """A ``STOP`` job: on the reserved connection when it is up, else on the main worker.
+
+        Queued whenever ``power`` is granted, also while the dashboard link is known to be down
+        (BOARD.md ruling 85): whether it is still written at the reconnect is decided there
+        (rulings 8 and 19: dropped once the sequence is at rest), and again just before it is
+        written (ruling 86). Without ``power`` nothing is queued.
+        """
+        if not self._power:
+            return
         job = Job(JobClass.STOP, command, "server")
         if self._stop_channel_up:
             self._stop_jobs.put(job)
@@ -2152,15 +2154,13 @@ class RobotCore:
         """
         for action in actions:
             if action is StopAction.SEND_RESET:
-                if self._can_send_stop_locked():
-                    self._queue_stop_job_locked(reset_robot_command())
+                self._queue_stop_job_locked(reset_robot_command())
             elif action is StopAction.SEND_DISABLE:
                 # The disable rung is also a session reset (motion.md 12); the latch is set.
                 self._control = self._session_reset_locked(
                     self._control, now_ns, "link_lost", stream_cause=None
                 )
-                if self._can_send_stop_locked():
-                    self._queue_stop_job_locked(disable_robot_command())
+                self._queue_stop_job_locked(disable_robot_command())
             elif action is StopAction.ABORT_STREAM:
                 # Rung 2 (motion.md 12): the stream ends at once; nothing more is sent.
                 self._abort_stream_locked(abort_cause, self._control.motion)
