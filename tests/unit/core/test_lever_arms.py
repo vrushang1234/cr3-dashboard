@@ -61,7 +61,8 @@ def read_chain() -> list[dict[str, object]]:
         rpy = _numbers(origin.get("rpy")) or [0.0, 0.0, 0.0]
         axis = joint.find("axis")
         limit = joint.find("limit")
-        assert axis is not None and limit is not None
+        assert axis is not None
+        assert limit is not None
         joints.append(
             {
                 "xyz": xyz,
