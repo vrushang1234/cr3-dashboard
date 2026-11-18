@@ -46,12 +46,21 @@ def imports_of(path: Path) -> set[str]:
     return found
 
 
-def test_backend_safety_imports_only_the_standard_library() -> None:
+def relative_imports_of(path: Path) -> list[int]:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    return [n.lineno for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.level > 0]
+
+
+def test_backend_safety_imports_only_the_standard_library_and_itself() -> None:
+    # BOARD.md ruling 43: imports inside a layer package are absolute, and the safety package may
+    # import its own modules; everything else it imports is the standard library.
     files = python_files("safety")
     assert files
     for path in files:
+        assert relative_imports_of(path) == [], path.name
         for name in imports_of(path):
-            assert name.split(".")[0] in sys.stdlib_module_names, (path.name, name)
+            own = name == "backend.safety" or name.startswith("backend.safety.")
+            assert own or name.split(".")[0] in sys.stdlib_module_names, (path.name, name)
 
 
 def command_literals(path: Path, names: tuple[str, ...]) -> list[str]:
