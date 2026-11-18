@@ -1,0 +1,42 @@
+# Configuration of the browser tests' server with two simulated robots (E17). Run with --sim.
+# The two robots need distinct controller ports even when simulated; the server replaces them by
+# the ports of its fake robots.
+config_version: 1
+
+server:
+  host: 127.0.0.1
+  port: 8200
+  idle_disable_s: 600
+
+limits:
+  joint_speed_cap_deg_s: 18.0
+  tool_speed_cap_mm_s: 250.0
+
+robots:
+  - id: cr3
+    name: CR3 left
+    driver: dobot_cr_v3
+    model: CR3
+    address:
+      host: 127.0.0.1
+    joint_limits_deg: null
+    payload:
+      mass_kg: 1.3
+      center_mm: [0.0, 0.0, 60.0]
+    end_effector:
+      driver: dh_ag145
+  - id: cr3b
+    name: CR3 right
+    driver: dobot_cr_v3
+    model: CR3
+    address:
+      host: 127.0.0.1
+      dashboard_port: 30009
+      motion_port: 30008
+      feedback_port: 30010
+    joint_limits_deg: null
+    payload:
+      mass_kg: 1.3
+      center_mm: [0.0, 0.0, 60.0]
+    end_effector:
+      driver: dh_ag145

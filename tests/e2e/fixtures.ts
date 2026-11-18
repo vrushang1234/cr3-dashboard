@@ -37,7 +37,7 @@ async function portIsFree(port: number): Promise<boolean> {
   });
 }
 
-async function pickPort(): Promise<number> {
+export async function pickPort(): Promise<number> {
   for (let i = 0; i < PORT_COUNT; i += 1) {
     const port = FIRST_PORT + (portCounter % PORT_COUNT);
     portCounter += 1;
