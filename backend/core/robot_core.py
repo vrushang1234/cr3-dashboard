@@ -1797,9 +1797,10 @@ class RobotCore:
                 fault=True,
             )
 
-    def _inputs_locked(self, control: _ControlRecord) -> StateInputs:
+    def _inputs_locked(self, control: _ControlRecord, now_ns: int) -> StateInputs:
         view = self._view
         packet = view.packet if view is not None else None
+        pending = self._pending
         return StateInputs(
             dashboard=self._links["dashboard"],
             feedback_link=self._links["feedback"],
@@ -1816,6 +1817,10 @@ class RobotCore:
             stream_active=control.motion is not None,
             queue_move_active=False,
             in_settle_time=self._in_settle_time_locked(),
+            # F15 (ruling 93): a disable of ours (operator, idle timer or shutdown) is pending,
+            # and the arm is at rest by measurement on fresh feedback.
+            disable_ours=pending is not None and pending.operation.kind is OperationKind.DISABLE,
+            at_rest=self._motionless_locked(now_ns) is True,
         )
 
     def _lost_feedback_detail(self, now_ns: int) -> dict[str, Any]:
@@ -1887,7 +1892,7 @@ class RobotCore:
         previous = self._snapshot
         control = self._control
         previous_control = control
-        state, reason = derive_state(self._inputs_locked(control))
+        state, reason = derive_state(self._inputs_locked(control, now_ns))
 
         # Automatic transitions (core.md 7.5).
         lost: list[Port] = []
@@ -1920,7 +1925,7 @@ class RobotCore:
         if control is not previous_control:
             # A reset (and, ruling 73, the latch it may set) changed the record.
             self._control = control
-            state, reason = derive_state(self._inputs_locked(control))
+            state, reason = derive_state(self._inputs_locked(control, now_ns))
 
         jog_caps = self._jog_caps_view(view)
         control_view = self._control_view
