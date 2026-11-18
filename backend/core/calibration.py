@@ -122,7 +122,7 @@ def load_calibration(
             fail_closed=True,
         )
     except StorageError as exc:
-        note.append(f"{path.name} cannot be used: {exc}")
+        note.append(str(exc))
         return _provisional()
     if document is None:
         return _provisional()
@@ -147,7 +147,7 @@ def load_calibration(
         heartbeat = _clamp(raw["HEARTBEAT_TIMEOUT_MS"], *_HEARTBEAT_BOUNDS_MS)
         thresholds = Thresholds(guard_lag_s=guard, track_lag_s=track)
     except ValueError as exc:
-        note.append(f"{path.name} cannot be used: {exc}.")
+        note.append(f"{path.name}: {exc}.")
         return _provisional()
     times = CalibratedTimes(
         settle_timeout_s=settle,

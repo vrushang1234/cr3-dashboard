@@ -2160,14 +2160,19 @@ class RobotCore:
     def _plan_capability_locked(
         self, kind: CommandKind, params: Mapping[str, Any]
     ) -> Capability | None:
-        """For ``run_plan``: the capability of the plan it names (``step`` or ``goto``)."""
+        """For ``run_plan``: the capability of the plan it names (``step`` or ``goto``).
+
+        A plan this core does not know (never made, forgotten at a reset) is taken as a step,
+        the only kind Phase 3 makes, so that its refusal is ``plan_void`` rather than the
+        ``not_implemented`` of the Phase 4 ``goto`` capability.
+        """
         if kind is not CommandKind.RUN_PLAN:
             return None
         plan_id = params.get("plan_id")
         record = self._plans.get(plan_id) if isinstance(plan_id, str) else None
-        if record is None:
-            return None  # check_command then requires both, which can only refuse more
-        return Capability.STEP if record.kind == "cartesian_step" else Capability.GOTO
+        if record is None or record.kind == "cartesian_step":
+            return Capability.STEP
+        return Capability.GOTO
 
     def _lever_mm(self, packet: FeedbackPacket) -> tuple[float, float, float, float, float, float]:
         """motion.md 9.1: the lever arms with the active tool frame and the end effector's reach.
