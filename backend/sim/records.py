@@ -84,4 +84,10 @@ class FakeRobotSnapshot:
     connections_open: Mapping[str, int]  # keys "dashboard", "motion", "feedback"
     connections_total: Mapping[str, int]  # accepted since start(), including closed ones
     packets_sent_total: int
+    # Every silence of at least 0.1 s on a feedback connection, newest last, at most 64, as
+    # (connection number as in `connections_total`, seconds, writes made on the connection before
+    # it, "write" | "close"). A silence runs from the accept (or the previous write) to the write
+    # that ended it, or to the close of the connection by the fake robot; all by the fake
+    # robot's own perf_counter.
+    feedback_silences: tuple[tuple[int, float, int, str], ...]
     unmodelled_commands: tuple[str, ...]

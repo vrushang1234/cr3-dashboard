@@ -12,7 +12,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from backend.sim.commands import (
@@ -40,6 +40,10 @@ _SLEEP_SLICE_S = 0.02
 _NOT_TCP_MODE_BODY = "not tcp mode or system is starting"
 
 
+# a silence of the feedback stream at least this long (s) is listed in the snapshot
+_SILENCE_RECORD_S = 0.1
+
+
 @dataclass(eq=False)
 class _Conn:
     sock: socket.socket
@@ -47,6 +51,9 @@ class _Conn:
     conn_id: int
     closed: bool = False
     packets: int = 0  # feedback: ticks seen since the connection was registered
+    last_tx_s: float = 0.0  # feedback: perf_counter at the registration, then at each write
+    writes: int = 0  # feedback: writes made to this connection
+    held: list[bytes] = field(default_factory=list)  # feedback: packets held for the first write
 
 
 class _Listener:
@@ -119,6 +126,7 @@ class RobotServer:
         self._received: list[ReceivedCommand] = []
         self._unmodelled: list[str] = []
         self._packets_sent = 0
+        self._feedback_silences: deque[tuple[int, float, int, str]] = deque(maxlen=64)
         self._started = False
         self._clock_start_ms = 0
         self._frozen_timestamp_ms: int | None = None
@@ -230,6 +238,10 @@ class RobotServer:
         with self._lock:
             return self._packets_sent
 
+    def feedback_silences(self) -> tuple[tuple[int, float, int, str], ...]:
+        with self._lock:
+            return tuple(self._feedback_silences)
+
     def unmodelled(self) -> tuple[str, ...]:
         with self._lock:
             return tuple(self._unmodelled)
@@ -267,8 +279,16 @@ class RobotServer:
                     sock, listener.sock = listener.sock, None
                     _shutdown_close(sock)
 
+    def _note_silence(self, conn: _Conn, now_s: float, ended_by: str) -> None:
+        """List a feedback connection's silence so far if it is long (the caller holds the lock)."""
+        silence_s = now_s - conn.last_tx_s
+        if conn.port == "feedback" and silence_s >= _SILENCE_RECORD_S:
+            self._feedback_silences.append((conn.conn_id, silence_s, conn.writes, ended_by))
+
     def _close_conn(self, conn: _Conn) -> None:
         with self._lock:
+            if not conn.closed:
+                self._note_silence(conn, time.perf_counter(), "close")
             conn.closed = True
             conns = self._listeners[conn.port].conns
             if conn in conns:
@@ -452,6 +472,7 @@ class RobotServer:
                     conn.sock.sendall(b"\x55" * junk)
             conn.sock.setblocking(False)
             with self._lock:
+                conn.last_tx_s = time.perf_counter()
                 listener.conns.append(conn)
 
     def _tick_loop(self) -> None:
@@ -637,6 +658,13 @@ class RobotServer:
                         struct.pack_into("<Q", buf, 48, 0)
                     data = bytes(buf)
                 chunks.append(data)
+            hold_s = faults.feedback_first_packet_hold_s
+            if conn.writes == 0 and hold_s > 0.0 and time.perf_counter() < conn.last_tx_s + hold_s:
+                conn.held.extend(chunks)  # the connection's first write is not due yet
+                continue
+            if conn.held:
+                chunks = [*conn.held, *chunks]
+                conn.held.clear()
             if not chunks:
                 continue
             data = b"".join(chunks)
@@ -644,6 +672,7 @@ class RobotServer:
             # read: a client that has received N packets must find the total at N or more.
             with self._lock:
                 self._packets_sent += len(chunks)
+                write_s = time.perf_counter()
                 try:
                     sent = conn.sock.send(data)
                 except OSError:  # includes BlockingIOError: a full buffer closes the connection
@@ -654,3 +683,6 @@ class RobotServer:
                     self._packets_sent -= len(chunks)
                     self._close_conn(conn)
                     continue
+                self._note_silence(conn, write_s, "write")
+                conn.last_tx_s = write_s
+                conn.writes += 1

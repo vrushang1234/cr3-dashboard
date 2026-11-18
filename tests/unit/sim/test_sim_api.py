@@ -129,6 +129,7 @@ def test_record_fields() -> None:
         "connections_open",
         "connections_total",
         "packets_sent_total",
+        "feedback_silences",
         "unmodelled_commands",
     ]
     assert ReceivedCommand.__dataclass_params__.frozen  # type: ignore[attr-defined]

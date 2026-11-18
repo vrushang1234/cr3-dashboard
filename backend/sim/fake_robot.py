@@ -109,6 +109,7 @@ class FakeRobot:
                 connections_open=self._server.connections_open(),
                 connections_total=self._server.connections_total(),
                 packets_sent_total=self._server.packets_sent_total(),
+                feedback_silences=self._server.feedback_silences(),
                 unmodelled_commands=self._server.unmodelled(),
             )
 

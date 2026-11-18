@@ -266,6 +266,30 @@ def commands_on(rig: CoreRig, connection_id: int) -> list[str]:
     ]
 
 
+def main_link_id(rig: CoreRig) -> int:
+    """The dashboard connection of the main worker: the one `EnableRobot()` arrived on.
+
+    The numbering is the order of acceptance, which a loaded machine can change (the two
+    first connects in either order, a reconnect), so no test assumes "main is 1".
+    """
+    wait_until(lambda: "enablerobot" in names(rig), 5.0, "EnableRobot received")
+    return next(r.connection_id for r in rig.fake.received() if r.name == "enablerobot")
+
+
+def reserved_link_id(rig: CoreRig, main_id: int) -> int:
+    """The other dashboard connection: the reserved one (once it has sent its first command)."""
+
+    def others() -> list[int]:
+        return [
+            r.connection_id
+            for r in rig.fake.received()
+            if r.port == "dashboard" and r.connection_id != main_id
+        ]
+
+    wait_until(lambda: bool(others()), 5.0, "the reserved connection's first command")
+    return others()[0]
+
+
 def start_drifting(rig: CoreRig) -> None:
     rig.fake.set_joint_speeds(DRIFT)
     wait_until(lambda: not snap(rig).control.at_rest, 3.0, "arm seen moving")
@@ -276,58 +300,64 @@ def test_the_reserved_connection_is_polled_and_first_answers_robot_mode(
 ) -> None:
     rig = reserved_rig(core_factory)
     wait_until(lambda: rig.fake.snapshot().connections_open["dashboard"] == 2, 5.0, "second")
-    assert commands_on(rig, 2)[0] == "robotmode"  # the up-check
-    wait_until(lambda: len(commands_on(rig, 2)) >= 3, 8.0, "polls on the reserved connection")
+    reserved = reserved_link_id(rig, main_link_id(rig))
+    assert commands_on(rig, reserved)[0] == "robotmode"  # the up-check
+    wait_until(lambda: len(commands_on(rig, reserved)) >= 3, 8.0, "polls on the reserved link")
 
 
 def test_a_reserved_connection_that_never_answers_is_not_up_and_stop_goes_to_the_main_link(
     core_factory: CoreFactory,
 ) -> None:
-
     rig = core_factory(
         robot_id="r0",
         fake_config=FAST,
         alarm_refresh_s=30.0,
         robot_extra={"reserve_stop_connection": True},
+        start=False,
     )
+    # set before the core connects: a policy set after the start can come after the reserved
+    # connection was already accepted, and then it would be up and Stop would rightly use it
     rig.fake.faults.dashboard_multi_client = MultiClientPolicy.CLOSE_NEW
+    rig.core.start()
     to_enabled(rig)
+    main = main_link_id(rig)
     start_drifting(rig)
     rig.fake.clear_received()
     stop(rig)
     wait_until(lambda: "resetrobot" in names(rig), 6.0, "ResetRobot")
     sent = [r for r in rig.fake.received() if r.name == "resetrobot"]
-    assert {r.connection_id for r in sent} == {1}
+    assert {r.connection_id for r in sent} == {main}
 
 
 def test_when_the_fake_closes_the_reserved_connection_stop_still_reaches_the_robot(
     core_factory: CoreFactory,
 ) -> None:
-
     rig = reserved_rig(core_factory)
-    wait_until(lambda: len(commands_on(rig, 2)) >= 1, 5.0, "reserved connection answered")
+    main = main_link_id(rig)
+    reserved = reserved_link_id(rig, main)
     rig.fake.faults.dashboard_multi_client = MultiClientPolicy.CLOSE_NEW  # no way back
-    rig.fake.drop_connection("dashboard", 2)
+    rig.fake.drop_connection("dashboard", reserved)
     start_drifting(rig)
     rig.fake.clear_received()
     stop(rig)
     wait_until(lambda: "resetrobot" in names(rig), 6.0, "ResetRobot")
-    assert {r.connection_id for r in rig.fake.received() if r.name == "resetrobot"} == {1}
+    assert {r.connection_id for r in rig.fake.received() if r.name == "resetrobot"} == {main}
 
 
 def test_a_stop_step_that_fails_in_flight_on_the_reserved_connection_is_sent_again_on_main(
     core_factory: CoreFactory,
 ) -> None:
     rig = reserved_rig(core_factory)
-    wait_until(lambda: len(commands_on(rig, 2)) >= 1, 5.0, "reserved connection answered")
+    main = main_link_id(rig)
+    reserved = reserved_link_id(rig, main)
     rig.fake.faults.close_on_commands = frozenset({"resetrobot"})  # the first attempt dies
     start_drifting(rig)
     rig.fake.clear_received()
     stop(rig)
     wait_until(lambda: names(rig).count("resetrobot") >= 2, 8.0, "ResetRobot sent again")
     ids = [r.connection_id for r in rig.fake.received() if r.name == "resetrobot"]
-    assert ids[0] == 2
-    assert 1 in ids[1:]
+    assert ids[0] == reserved
+    assert main in ids[1:]
     rig.fake.faults.close_on_commands = frozenset()
 
 

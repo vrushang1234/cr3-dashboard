@@ -84,6 +84,7 @@ class Faults:
         self.feedback_multi_client: MultiClientPolicy = MultiClientPolicy.ALLOW
         self.feedback_pause_s: float = 0.0
         self.feedback_delay_s: float = 0.0
+        self.feedback_first_packet_hold_s: float = 0.0
         self.feedback_timestamp_frozen: bool = False
         # power, enable, alarms (fake-robot.md section 8)
         self.power_on_reply_delayed: bool = False
