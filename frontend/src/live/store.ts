@@ -178,6 +178,7 @@ export function createLiveStore(api: ApiClient, options: LiveStoreOptions = {}):
     control: null,
   };
   let staleTimer: ReturnType<typeof setInterval> | null = null;
+  let lastStaleTickMs = 0;
   let healthTimer: ReturnType<typeof setInterval> | null = null;
   let pingTimer: ReturnType<typeof setTimeout> | null = null;
   let pingsSent = 0;
@@ -243,6 +244,23 @@ export function createLiveStore(api: ApiClient, options: LiveStoreOptions = {}):
       staleNow.set(robotId, now);
       emit(`stale:${robotId}`);
     }
+  }
+
+  /**
+   * The periodic stale check. "Stale" means the server's `state` messages stopped coming, which
+   * is judged by their arrival time on this page's clock. If this page's own main thread was
+   * blocked (the 3D model parsing, say), messages that arrived meanwhile are still queued and
+   * have not been counted, so the blocked time says nothing about the server. A late tick
+   * therefore moves every arrival time forward by the lateness before the check.
+   */
+  function staleTick(): void {
+    const now = performance.now();
+    const lateMs = now - lastStaleTickMs - STALE_CHECK_MS;
+    lastStaleTickMs = now;
+    if (lateMs > STALE_CHECK_MS) {
+      for (const [id, at] of lastStateAt) lastStateAt.set(id, Math.min(now, at + lateMs));
+    }
+    refreshAllStale();
   }
 
   function refreshAllStale(): void {
@@ -650,7 +668,8 @@ export function createLiveStore(api: ApiClient, options: LiveStoreOptions = {}):
     start(): void {
       if (started) return;
       started = true;
-      staleTimer = setInterval(refreshAllStale, STALE_CHECK_MS);
+      lastStaleTickMs = performance.now();
+      staleTimer = setInterval(staleTick, STALE_CHECK_MS);
       void boot();
     },
     stop(): void {
