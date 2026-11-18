@@ -141,3 +141,5 @@ The second review found all eight original findings closed and Phase 2 still not
 23. **Two speeds, two names.** The controller's own value is shown as "Robot speed ratio"; the dashboard's setting for the moves it commands is "Dashboard move speed". Neither is ever called just "Speed".
 24. **Joint current has no stated unit** in the specification or the vendor guide, so it is shown as the controller's raw value until a robot test establishes the unit.
 25. **Narrow windows.** The page's baseline is 1280 px wide. Below that it scrolls sideways and the fixed Stop region covers part of the top bar. This is a known limit; the bench PC's display is wider.
+26. **The idle timer retries after every failure.** A failed idle disable, whatever its failure code (including `rejected`), is tried again while the idle condition still holds, no sooner than 30 s after the failed attempt. The notice to the operator is still given once per period of absence.
+27. **Ruling 21, corrected bound:** with late ticks a real loss shows within the stale limit plus two actual tick intervals (not one).
