@@ -406,7 +406,7 @@ measured change in angle on a moving arm is not done here: see the note at the e
   5. Press **Disable**.
 
   Save the script below as `data\check_speeds.py`, then in a Command Prompt in the `cr3-dashboard`
-  folder run it on the recording (the same script is used for the Phase 3 comparison):
+  folder run it on the recording (Phase 3 has its own script for a moving arm, in its check 3):
 
   ```
   py -3.14 data\check_speeds.py data\recordings\NAME.csv
@@ -565,7 +565,7 @@ version of the dashboard that implements them is installed.
 
 > **Note for Phase 3.** The comparison of the joint speeds the robot reports against the measured
 > change in joint angle on a **moving** arm is the first check of Phase 3, at the lowest speed.
-> Phase 3 does not pass without it. (The Phase 3 section is written later.)
+> Phase 3 does not pass without it. (It is check 3 of the Phase 3 section below.)
 
 
 ## Phase 3: jog and Cartesian steps (the arm moves)
