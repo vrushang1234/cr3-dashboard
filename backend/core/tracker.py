@@ -17,6 +17,12 @@ packets of its window, and nothing grows while the stream runs.
 reads zero while the arm moves cannot make it count as still. ``rest_since_ns`` is the later of
 the start of the run of low speeds and the oldest packet back to which the angles have stayed
 within ``REST_ANGLE_DEG``; the caller compares it with ``REST_TIME_MS``.
+
+The angle window keeps the receive times back to one packet at or before ``REST_TIME_MS`` ago.
+The steady run starts at a packet index that never moves back while a connection lasts, so each
+joint's minimum and maximum over the run are kept in monotonic deques, and the start moves past
+the older of the two extremes whenever they differ by more than ``REST_ANGLE_DEG``: every packet
+enters and leaves each deque once, so the cost per packet does not grow with the window.
 """
 
 import math
@@ -83,8 +89,16 @@ class FeedbackTracker:
         self._lag_window: deque[tuple[int, float]] = deque()
         self._rate_window: deque[int] = deque()
         self._rest_since_ns: int | None = None  # the run of low speeds
-        # (t_rx_ns, joint angles) back to one packet at or before REST_TIME_MS ago.
-        self._angle_window: deque[tuple[int, tuple[float, ...]]] = deque()
+        # t_rx_ns back to one packet at or before REST_TIME_MS ago; the right one is packet
+        # number _angle_index (counted per tracker, never reset).
+        self._angle_window: deque[int] = deque()
+        self._angle_index: int = 0
+        # The first packet number of the run of steady angles.
+        self._steady_start: int = 1
+        # Per joint, (packet number, angle) of the run: highs strictly falling from the left,
+        # lows strictly rising, so the left ones are the joint's maximum and minimum.
+        self._angle_highs: list[deque[tuple[int, float]]] = []
+        self._angle_lows: list[deque[tuple[int, float]]] = []
         self._steady_since_ns: int | None = None  # the run of steady angles
         self._timestamp_regressions: int = 0
         self._clock_steps: int = 0
@@ -100,7 +114,15 @@ class FeedbackTracker:
         self._base_window.clear()
         self._rest_since_ns = None
         self._angle_window.clear()
+        self._steady_start = self._angle_index + 1
+        self._clear_angle_extremes()
         self._steady_since_ns = None
+
+    def _clear_angle_extremes(self) -> None:
+        for extremes in self._angle_highs:
+            extremes.clear()
+        for extremes in self._angle_lows:
+            extremes.clear()
 
     def accept(self, packet: FeedbackPacket, t_rx_ns: int) -> FeedbackView:
         """Account for one valid packet received at ``t_rx_ns`` and return its view.
@@ -174,25 +196,49 @@ class FeedbackTracker:
         time at least ``REST_TIME_MS`` before the newest packet.
         """
         window = self._angle_window
-        window.append((t_rx_ns, q_deg))
+        window.append(t_rx_ns)
+        self._angle_index += 1
+        index = self._angle_index
         cutoff_ns = t_rx_ns - _REST_TIME_NS
-        while len(window) >= 2 and window[1][0] <= cutoff_ns:
+        while len(window) >= 2 and window[1] <= cutoff_ns:
             window.popleft()
         if not all(math.isfinite(q) for q in q_deg):
+            # No run reaches back past a packet with an angle that is not finite.
+            self._steady_start = index + 1
+            self._clear_angle_extremes()
             return None
-        low = list(q_deg)
-        high = list(q_deg)
-        since_ns = t_rx_ns
-        for t_ns, angles in reversed(window):
-            for j, q in enumerate(angles):
-                if not math.isfinite(q):
-                    return since_ns
-                low[j] = min(low[j], q)
-                high[j] = max(high[j], q)
-                if high[j] - low[j] > REST_ANGLE_DEG:
-                    return since_ns
-            since_ns = t_ns
-        return since_ns
+        highs = self._angle_highs
+        lows = self._angle_lows
+        if len(highs) != len(q_deg):
+            self._angle_highs = highs = [deque() for _ in q_deg]
+            self._angle_lows = lows = [deque() for _ in q_deg]
+            self._steady_start = max(self._steady_start, index)
+        for high, low, q in zip(highs, lows, q_deg, strict=True):
+            while high and high[-1][1] <= q:
+                high.pop()
+            high.append((index, q))
+            while low and low[-1][1] >= q:
+                low.pop()
+            low.append((index, q))
+        # The run starts at the oldest kept packet at the earliest; while a joint's extremes over
+        # it differ by more than REST_ANGLE_DEG, no run holding the older one can be steady.
+        first_index = index - len(window) + 1
+        start = max(self._steady_start, first_index)
+        moved = True
+        while moved:
+            moved = False
+            for high, low in zip(highs, lows, strict=True):
+                while high[0][0] < start:
+                    high.popleft()
+                while low[0][0] < start:
+                    low.popleft()
+                high_index, high_q = high[0]
+                low_index, low_q = low[0]
+                if high_q - low_q > REST_ANGLE_DEG:
+                    start = min(high_index, low_index) + 1
+                    moved = True
+        self._steady_start = start
+        return window[start - first_index]
 
     @property
     def rest_since_ns(self) -> int | None:
