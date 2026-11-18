@@ -65,6 +65,7 @@ def test_heartbeats_stopped_begin_the_stop_300_to_360_ms_after_the_last_effectiv
     assert snap(rig).control.stop.latched is False
     wait_idle(rig)
     # a later heartbeat does not restart it
+    time.sleep(0.25)  # the last ServoJ of the stream may still be read by the fake robot
     rig.fake.clear_received()
     heartbeat(rig, motion_id)
     heartbeat(rig, motion_id)

@@ -103,6 +103,7 @@ def test_a_plan_is_single_use_and_the_second_run_never_starts(core_factory: Core
     assert first.accepted
     wait_motion_over(rig, mid)
     wait_idle(rig)
+    time.sleep(0.25)  # the last ServoJ of the run may still be read by the fake robot
     rig.fake.clear_received()
     again, mid2 = start_plan(rig, pid)
     assert again.accepted is False
@@ -193,6 +194,7 @@ def test_a_plan_is_void_arm_moved_when_the_arm_has_moved_more_than_a_tenth_of_a_
     moved = run_jog(rig, 5, 1, hold_s=None)  # 0.3 deg of J5, then at rest
     assert moved.end_reason == "arrived"
     assert abs(moved.end_joints[4] - START[4]) >= 0.25
+    time.sleep(0.25)
     rig.fake.clear_received()
     result, mid = start_plan(rig, pid)
     assert (result.accepted, result.code) == (False, "plan_void")

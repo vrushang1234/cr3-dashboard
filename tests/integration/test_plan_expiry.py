@@ -18,6 +18,7 @@ from tests.support import wait_until
 
 
 @pytest.mark.slow
+@pytest.mark.timeout(120)
 def test_a_ready_plan_expires_after_60_seconds(core_factory: CoreFactory) -> None:
     rig = motion_rig(core_factory)
     plan = make_plan(rig, frame="base", axis="x", direction=1, step=5.0)
