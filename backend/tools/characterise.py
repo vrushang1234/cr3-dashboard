@@ -40,6 +40,7 @@ from backend.tools._common import (
     say,
     server_running,
 )
+from backend.tools._robots import find_robot
 
 __all__ = ["calibration_path", "derive_values", "main"]
 
@@ -237,13 +238,6 @@ def _load_config(path: Path | None) -> tuple[Config, Path] | None:
     return config, resolve_data_dir(config, REPOSITORY_ROOT)
 
 
-def _find_robot(config: Config, robot_id: str) -> RobotConfig | None:
-    for robot in config.robots:
-        if robot.id == robot_id:
-            return robot
-    return None
-
-
 def _report(options: argparse.Namespace) -> int:
     zip_path: Path = options.zip
     records = _read_records(zip_path, options.robot)
@@ -251,7 +245,7 @@ def _report(options: argparse.Namespace) -> int:
         say(records)
         return EXIT_FAILED
     loaded = _load_config(options.config)
-    robot = _find_robot(loaded[0], options.robot) if loaded is not None else None
+    robot = find_robot(loaded[0], options.robot) if loaded is not None else None
     v_cap = (
         loaded[0].limits.joint_speed_cap_deg_s if loaded is not None else _DEFAULT_JOINT_CAP_DEG_S
     )
@@ -352,7 +346,7 @@ def _apply(options: argparse.Namespace) -> int:
         say("Fix config.yaml (or run scripts\\setup.bat), then try again.")
         return EXIT_CONFIG
     config, data_dir = loaded
-    robot = _find_robot(config, options.robot)
+    robot = find_robot(config, options.robot)
     if robot is None:
         say(f'There is no robot "{options.robot}" in config.yaml.')
         return EXIT_FAILED

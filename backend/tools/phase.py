@@ -12,24 +12,21 @@ from pathlib import Path
 from typing import Any
 
 from backend import __version__
-from backend.core.config import Config, RobotConfig, load_config, resolve_data_dir
-from backend.core.errors import ConfigError, StorageError
+from backend.core.config import Config, RobotConfig
+from backend.core.errors import StorageError
 from backend.session.phase_lock import (
     PhaseLock,
     PhaseRecord,
     load_phase_lock,
     passed_level,
-    phase_lock_path,
     write_phase_lock,
 )
 from backend.tools._common import (
-    EXIT_CONFIG,
     EXIT_FAILED,
     EXIT_OK,
     EXIT_RUNNING,
     NEXT_PHASE_UNLOCKS,
     PHASE_COUNT,
-    REPOSITORY_ROOT,
     Runner,
     check_python,
     guard,
@@ -38,6 +35,7 @@ from backend.tools._common import (
     say,
     server_running,
 )
+from backend.tools._robots import find_robot, load_tool_config, unreadable_phase_lock_lines
 
 __all__ = ["main"]
 
@@ -105,39 +103,10 @@ def _level_name(level: int | None) -> str:
     return "none" if level is None else str(level)
 
 
-def _unreadable_lines(lock: PhaseLock, data_dir: Path) -> list[str]:
-    return [
-        f"The phase-lock file cannot be used: {lock.problem}",
-        (
-            f"Move {phase_lock_path(data_dir)} away (it is kept in data/backups/phase-lock/) "
-            "and mark the phases again."
-        ),
-    ]
-
-
-def _load(config_path: Path | None) -> tuple[Config, Path] | int:
-    path = config_path if config_path is not None else REPOSITORY_ROOT / "config.yaml"
-    try:
-        config = load_config(path)
-    except ConfigError as exc:
-        for problem in exc.problems:
-            say(problem)
-        say("Fix config.yaml (or run scripts\\setup.bat), then try again.")
-        return EXIT_CONFIG
-    return config, resolve_data_dir(config, REPOSITORY_ROOT)
-
-
-def _find_robot(config: Config, robot_id: str) -> RobotConfig | None:
-    for robot in config.robots:
-        if robot.id == robot_id:
-            return robot
-    return None
-
-
 def _status(config: Config, data_dir: Path) -> int:
     lock = load_phase_lock(data_dir)
     if not lock.readable:
-        for line in _unreadable_lines(lock, data_dir):
+        for line in unreadable_phase_lock_lines(lock, data_dir):
             say(line)
         return EXIT_FAILED
     for robot in config.robots:
@@ -174,13 +143,13 @@ def _gate(
     """The refusals shared by ``pass`` and ``revoke``, in the order of the table of tools.md 6,
     up to and including the terminal check. ``refusal`` is called with the robot's level and
     returns a message or None."""
-    robot = _find_robot(config, robot_id)
+    robot = find_robot(config, robot_id)
     if robot is None:
         say(f'There is no robot "{robot_id}" in config.yaml.')
         return EXIT_FAILED
     lock = load_phase_lock(data_dir)
     if not lock.readable:
-        for line in _unreadable_lines(lock, data_dir):
+        for line in unreadable_phase_lock_lines(lock, data_dir):
             say(line)
         return EXIT_FAILED
     level = passed_level(lock, robot)
@@ -335,7 +304,7 @@ def _phase(argv: Sequence[str] | None) -> int:
     if wrong is not None:
         return wrong
     options = _parser().parse_args(list(sys.argv[1:] if argv is None else argv))
-    loaded = _load(options.config)
+    loaded = load_tool_config(options.config)
     if isinstance(loaded, int):
         return loaded
     config, data_dir = loaded

@@ -47,7 +47,7 @@ from backend.tools._common import (
     running_message,
     say,
 )
-from backend.tools.phase import _find_robot, _load, _unreadable_lines
+from backend.tools._robots import find_robot, load_tool_config, unreadable_phase_lock_lines
 
 __all__ = ["main"]
 
@@ -365,13 +365,13 @@ def _write_result(data_dir: Path, robot_id: str, document: dict[str, Any]) -> Pa
 
 def _refuse_gates(config: Config, data_dir: Path, robot_id: str) -> RobotConfig | int:
     """Refusals 1 and 2 of tools.md 9; the robot, or the exit code."""
-    robot = _find_robot(config, robot_id)
+    robot = find_robot(config, robot_id)
     if robot is None:
         say(f'There is no robot "{robot_id}" in config.yaml.')
         return EXIT_FAILED
     lock = load_phase_lock(data_dir)
     if not lock.readable:
-        for line in _unreadable_lines(lock, data_dir):
+        for line in unreadable_phase_lock_lines(lock, data_dir):
             say(line)
         return EXIT_FAILED
     level = passed_level(lock, robot)
@@ -539,7 +539,7 @@ def _reset_check(argv: Sequence[str] | None) -> int:
     if wrong is not None:
         return wrong
     options = _parser().parse_args(list(sys.argv[1:] if argv is None else argv))
-    loaded = _load(options.config)
+    loaded = load_tool_config(options.config)
     if isinstance(loaded, int):
         return loaded
     config, data_dir = loaded

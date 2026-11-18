@@ -311,7 +311,7 @@ receives is a deliberate one. It is run during the Phase 3 robot test (`docs/rob
 first with the arm disabled, then with the arm enabled. It is not part of daily use.
 
 **It sends exactly one command that changes the robot: `ResetRobot()`.** Apart from that it sends
-`RobotMode()` and `GetErrorID()` and reads the feedback port. It never enables, disables, clears
+`GetErrorID()` and reads the feedback port (the mode comes from the feedback packets). It never enables, disables, clears
 an error or moves anything, and there is no option that makes it do so.
 
 **Refusals**, checked in this order; each prints its message and sends nothing:
@@ -320,7 +320,7 @@ an error or moves anything, and there is no option that makes it do so.
 |---|---|---:|
 | the robot id is in the configuration | "There is no robot \"{id}\" in config.yaml." | 1 |
 | Phase 2 has passed on this robot (the phase-lock file, read only) | "ResetRobot cannot be checked on {id} before Phase 2 has passed there." | 1 |
-| no server is running; the tool holds the checkout lock while it runs, so no server can start | the `phase` tool's message | 5 |
+| no server is running; the tool holds the checkout lock while it runs, so no server can start | the running server's pid and port, then "Stop the dashboard first." | 5 |
 | standard input is a terminal | "This command must be typed at the PC." | 1 |
 | the dashboard port and the feedback port connect | "Cannot reach the robot at {host}: {reason}. Nothing was sent." | 1 |
 | during 1.0 s of observation: feedback is fresh; the mode is 4 (disabled) or 5 (enabled, idle) throughout; `GetErrorID()` lists no error; the arm is at rest by the product's rest rule (ruling 4, the same code the core uses, not a copy) | "The arm must be at rest, with no alarm, disabled or enabled and idle. Found: {what}. Nothing was sent." | 1 |
@@ -330,11 +330,16 @@ Before asking it prints the robot id and host, whether the arm is enabled or dis
 joint angles, and: "This sends ResetRobot() to the robot once. Keep a hand at the emergency stop.
 Nobody is near the arm."
 
+After the confirmation it observes for another 1.0 s with the same rule and the same refusal,
+because the operator may have taken a while to type; the "before" values of the result file come
+from this second observation.
+
 **The run.** It writes `ResetRobot()` once on the dashboard connection and waits for the reply
 (the ordinary reply timeout of the dashboard client). It never sends it a second time, whatever
 happens. It then observes for 3.0 s: every feedback packet's mode and joint angles, and one
 `GetErrorID()` at the end. Ctrl+C before the command is written sends nothing (exit 130); after
-it, the observation is cut short and the result file says so.
+it, the observation is cut short, the result file is written with `interrupted` true, and the
+exit code is 130.
 
 **Checks**, printed in the preflight's style:
 
