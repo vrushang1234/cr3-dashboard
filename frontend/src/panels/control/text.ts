@@ -8,6 +8,9 @@ export const STOP_UNCONFIRMED_TEXT =
 export const ESTOP_TEXT =
   "The arm has not stopped. Press the emergency stop button now. The dashboard's Stop did not stop it.";
 
+/** The lock is this tab's, but the server does not accept its requests yet (time sync). */
+export const HINT_SETTING_UP = 'Control is being set up for this tab.';
+
 export const HINT_OTHER_TAB = 'Another tab has control';
 
 export const STOP_PHASE_WORDS: Record<string, string> = {

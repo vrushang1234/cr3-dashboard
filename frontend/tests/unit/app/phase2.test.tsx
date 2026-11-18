@@ -88,12 +88,13 @@ const LOCK_MINE = {
 };
 const LOCK_OTHER = {
   available: true,
-  holder_client_id: 'other',
+  holder_client_id: null, // a client id is never sent to another client
   holder_label: 'Bench PC',
   since_ms: 1,
 };
 
 const HOLD: ControlView = { lock: LOCK_MINE, youHold: true, code: null, message: '' };
+const SETTING_UP: ControlView = { lock: LOCK_MINE, youHold: false, code: null, message: '' };
 const FREE: ControlView = { lock: LOCK_FREE, youHold: false, code: null, message: '' };
 const OTHER: ControlView = { lock: LOCK_OTHER, youHold: false, code: null, message: '' };
 
@@ -197,6 +198,7 @@ describe('Phase 2 elements appear only when power is implemented', () => {
 describe('who holds control', () => {
   it.each([
     [HOLD, 'You have control', 'true', 'lock-release', 'Release control'],
+    [SETTING_UP, 'Control is being set up for this tab.', 'false', 'lock-take-over', 'Take Over'],
     [OTHER, 'Controlled by Bench PC', 'false', 'lock-take-over', 'Take Over'],
     [FREE, 'Nobody has control', 'false', 'lock-request', 'Take control'],
   ] as const)('shows %#', (view, text, youHold, button, label) => {
@@ -231,6 +233,15 @@ describe('who holds control', () => {
       expect((byId(id) as HTMLButtonElement).disabled).toBe(true);
     }
     expect(within(byId('speed-slider')).getByRole('slider')).toHaveProperty('disabled', true);
+  });
+
+  it("while the lock is this tab's but not usable yet, says so and disables every control", () => {
+    mount(withControl('powered_off'), SETTING_UP);
+    expect(byId('control-hint').textContent).toBe('Control is being set up for this tab.');
+    expect((byId('lock-take-over') as HTMLButtonElement).disabled).toBe(true);
+    for (const id of ['power-on', 'enable', 'disable', 'clear-errors', 'payload-save']) {
+      expect((byId(id) as HTMLButtonElement).disabled).toBe(true);
+    }
   });
 
   it('shows the server message for a refused lock request', () => {

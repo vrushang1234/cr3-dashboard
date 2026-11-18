@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import type { CapabilityStatus, RobotDescriptor, RobotState } from '../../api/types.ts';
 import { useConnection, useControl, useRobot } from '../../live/hooks.ts';
-import { HINT_OTHER_TAB } from './text.ts';
+import { HINT_OTHER_TAB, HINT_SETTING_UP } from './text.ts';
 
 export function powerCapability(robot: RobotDescriptor): CapabilityStatus | undefined {
   return robot.capabilities.find((c) => c.name === 'power');
@@ -48,6 +48,12 @@ export function useControlSummary(robotId: string): ControlSummary | null {
 export interface ControlAccess {
   /** This tab holds the lock and its control socket is open. */
   youHold: boolean;
+  /**
+   * The lock is this tab's but not usable yet. The server gives a lock's holder id only to the
+   * holder (never to another client), so a non-null id on a lock this tab does not hold means
+   * "this tab's, still being set up".
+   */
+  settingUp: boolean;
   /** Nobody holds the lock. */
   free: boolean;
   /** Why lock-requiring controls are disabled, or null when they are not. */
@@ -67,12 +73,15 @@ export function useControlAccess(robot: RobotDescriptor): ControlAccess {
   const socketOpen = connection.control === 'open';
   const youHold = socketOpen && available && control?.youHold === true;
   const free = control?.lock.holder_label == null;
+  const settingUp = socketOpen && available && !youHold && control?.lock.holder_client_id != null;
   let hint: string | null = null;
   if (!available) hint = power?.message ?? 'Not available';
   else if (!socketOpen) hint = 'Not connected to the dashboard server';
+  else if (settingUp) hint = HINT_SETTING_UP;
   else if (!youHold) hint = free ? 'Nobody has control: take control first' : HINT_OTHER_TAB;
   return {
     youHold,
+    settingUp,
     free,
     hint,
     lockMessage: control?.code != null ? control.message : null,
