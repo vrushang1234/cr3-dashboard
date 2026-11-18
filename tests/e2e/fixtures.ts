@@ -219,6 +219,15 @@ export class SimServer {
     for (const [name, text] of files) {
       await testInfo.attach(name, { body: tailWithLinkLines(text), contentType: 'text/plain' });
     }
+    // The list reporter shortens text attachments to a few lines, and a CI run keeps no report.
+    // So on CI the server's console is also printed in full to the job log.
+    if (process.env['CI'] !== undefined) {
+      const lines = this.log.split(/\r?\n/).filter((line) => line.trim() !== '');
+      console.log(
+        `--- server console of failed test "${testInfo.title}" (last ${String(Math.min(lines.length, 120))} of ${String(lines.length)} lines) ---`,
+      );
+      for (const line of lines.slice(-120)) console.log(`  | ${line.slice(0, 300)}`);
+    }
   }
 
   async token(): Promise<string> {
