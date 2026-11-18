@@ -1197,78 +1197,30 @@ a controller that was following a target, and the arm's angle read before and af
 measurement for the known limit in `PLAN.md`, section 8, item 7. Do this check only after checks
 1 to 16 have passed, and only with the go-ahead of the person leading the test.
 
-The server is frozen by a small script on a timer, as check 16 kills it on a timer. Resource
-Monitor is not used: clicking in another window takes the focus from the browser, and the page
-ends a jog when its window loses focus (check 9), so the jog would be over before the server was
-frozen. No second person is needed with the script. The browser keeps running while the server is
-frozen.
+The server is frozen by a tool on a timer, `scripts\suspend_server.bat`, as check 16 kills it on
+a timer. Resource Monitor is not used: clicking in another window takes the focus from the
+browser, and the page ends a jog when its window loses focus (check 9), so the jog would be over
+before the server was frozen. The tool finds the server's process by itself, sends nothing to the
+robot, and always lets the server run again: after the time, and also if you press Ctrl+C in its
+window. No second person is needed. The browser keeps running while the server is frozen.
 
 - **Robot changes. The arm moves.** Hand near the E-stop. Speed 5 %. The arm is enabled and
   "Ready.". Use J6; it needs at least 10 degrees of room in the plus direction (the jog moves it
   about 5 degrees).
 - **Do:**
-  1. Save this script as `data\suspend_server.py`. It freezes the process whose PID you give it
-     after a delay, for a number of seconds, and then lets it go on. It also lets it go on if you
-     press Ctrl+C in its window.
-
-     ```python
-     import ctypes
-     import sys
-     import time
-     from ctypes import wintypes
-
-     PROCESS_SUSPEND_RESUME = 0x0800
-
-     pid = int(sys.argv[1])
-     delay_s = float(sys.argv[2])  # wait before the process is frozen
-     hold_s = float(sys.argv[3])  # how long it stays frozen
-
-     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-     ntdll = ctypes.WinDLL("ntdll")
-     kernel32.OpenProcess.restype = wintypes.HANDLE
-     kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-     ntdll.NtSuspendProcess.argtypes = [wintypes.HANDLE]
-     ntdll.NtResumeProcess.argtypes = [wintypes.HANDLE]
-
-     handle = kernel32.OpenProcess(PROCESS_SUSPEND_RESUME, False, pid)
-     if not handle:
-         sys.exit(f"Cannot open process {pid} (Windows error {ctypes.get_last_error()}).")
-
-
-     def wait_until(deadline_s):
-         while time.perf_counter() < deadline_s:
-             time.sleep(0.01)
-
-
-     print(f"Freezing process {pid} in {delay_s:g} s for {hold_s:g} s.", flush=True)
-     wait_until(time.perf_counter() + delay_s)
-     status = ntdll.NtSuspendProcess(handle)
-     frozen_at = time.perf_counter()
-     try:
-         if status != 0:
-             sys.exit(f"The process could not be frozen (status {status:#x}). Nothing changed.")
-         print("FROZEN", flush=True)
-         wait_until(frozen_at + hold_s)
-     finally:
-         if status == 0:
-             ntdll.NtResumeProcess(handle)
-             print(f"RUNNING AGAIN after {time.perf_counter() - frozen_at:.2f} s", flush=True)
-         kernel32.CloseHandle(handle)
-     ```
-
-  2. Open a second Command Prompt in the `cr3-dashboard` folder. Run `type data\state\server.json`
-     and read the number after `"pid"`.
-  3. In the browser, read J6's angle in the Status panel and **write it down** as "before".
-  4. In the Command Prompt run `py -3.14 data\suspend_server.py` followed by the PID, then
-     `10 3`, and press Enter: after 10 seconds it freezes the server for 3 seconds. Switch to the
-     browser at once. When about 6 seconds have passed, press and hold **J6 +**. Keep holding
-     through the freeze and after it, and watch the arm. The Command Prompt prints "FROZEN" and
-     "RUNNING AGAIN". **Write down what the arm did while the server was frozen** (for example
-     "kept turning for about 1 s, then stood still", or "stood still at once", or "kept turning
-     the whole time"). Keep holding until the page shows that Stop is set and the arm is at rest,
-     then let go. If the arm is still turning when the server runs again, or you have any doubt:
-     physical E-stop.
+  1. Open a second Command Prompt in the `cr3-dashboard` folder.
+  2. In the browser, read J6's angle in the Status panel and **write it down** as "before".
+  3. In the Command Prompt run `scripts\suspend_server.bat --after 10 --for 3` and press Enter. It
+     prints "Freezing the dashboard server (pid ...) in 10 s for 3 s. Ctrl+C cancels.": after 10
+     seconds it freezes the server for 3 seconds. If it prints anything else, it has changed
+     nothing: read the message (`docs/troubleshooting.md`, section 9) and do not go on.
+  4. Switch to the browser at once. When about 6 seconds have passed, press and hold **J6 +**.
+     Keep holding through the freeze and after it, and watch the arm. The Command Prompt prints
+     "FROZEN" and "RUNNING AGAIN after ... s". **Write down what the arm did while the server was
+     frozen** (for example "kept turning for about 1 s, then stood still", or "stood still at
+     once", or "kept turning the whole time"). Keep holding until the page shows that Stop is set
+     and the arm is at rest, then let go. If the arm is still turning when the server runs again,
+     or you have any doubt: physical E-stop.
   5. Read J6's angle in the Status panel at once and write it down as "after 1". Wait 10 seconds
      by the clock. Read it again and write it down as "after 2". Glance at the other five angles
      too.
@@ -1309,8 +1261,11 @@ frozen.
   - A `DisableRobot()` line in the Log, or the top bar reading "The arm is disabled; its brakes
     are on.": write down the time, press Enable and confirm if the arm is needed again, and report
     it.
-  - The script cannot open the process ("Cannot open process"): the PID is wrong or the server
-    runs as another user. Do not freeze the server by other means. Write "not done" and why.
+  - The tool refuses ("No dashboard server is running." or "The server process ... cannot be
+    frozen"): nothing was changed. Do not freeze the server by other means. Write "not done" and
+    why.
+  - The tool says it could not let the server run again: close the `start.bat` window, start the
+    dashboard again, press Disable if the arm is enabled and not needed, and report it.
   - The page stays "not connected" after "RUNNING AGAIN": close the `start.bat` window, start the
     dashboard again, and report it.
 - **If the arm does anything else:** the list in "Rules for the whole phase".
