@@ -2556,6 +2556,8 @@ export interface components {
             cause: string | null;
             /** Client Id */
             client_id: string | null;
+            /** Fault */
+            fault: string | null;
             /** Phase */
             phase: ("planned_stop" | "reset_robot" | "disable_robot" | "estop_required" | "at_rest") | null;
             /**

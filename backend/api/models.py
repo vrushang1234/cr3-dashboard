@@ -920,6 +920,9 @@ class StopEventData(BaseModel):
     )
     cause: str | None
     client_id: str | None
+    # BOARD.md ruling 84: on `escalated`, the fault that took the planned stop of an operator's
+    # Stop to the reset rung at once (the cause stays the first one); otherwise null.
+    fault: str | None
 
 
 class ExternalEventData(BaseModel):

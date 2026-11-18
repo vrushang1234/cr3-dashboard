@@ -5944,6 +5944,17 @@
             ],
             "title": "Client Id"
           },
+          "fault": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fault"
+          },
           "phase": {
             "anyOf": [
               {
@@ -5977,7 +5988,8 @@
           "what",
           "phase",
           "cause",
-          "client_id"
+          "client_id",
+          "fault"
         ],
         "title": "StopEventData",
         "type": "object"

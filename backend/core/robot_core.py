@@ -1356,7 +1356,13 @@ class RobotCore:
                 "stop",
                 "info",
                 "Stop cleared.",
-                {"what": "cleared", "phase": None, "cause": cause, "client_id": command.client_id},
+                {
+                    "what": "cleared",
+                    "phase": None,
+                    "cause": cause,
+                    "client_id": command.client_id,
+                    "fault": None,
+                },
             )
         elif operation_kind is OperationKind.DISABLE:
             # disable and auto_disable reset the session before the disable is queued.
@@ -1406,9 +1412,15 @@ class RobotCore:
         disable (operator, idle timer or exit) is the exception: disabling is the safe
         direction and the Stop sequence's own last rung, so it continues and ends by its own rules
         (ruling 11).
+
+        A fault latch while the planned stop of an operator's Stop (or a Take Over's) is running
+        takes the sequence to the reset rung at once (BOARD.md ruling 84): the stream is aborted,
+        ``ResetRobot()`` is queued, the cause shown stays the first one, and the ``stop`` event
+        ``escalated`` names the fault in ``fault``; the aborted motion's record names it too.
         """
         control = self._control
-        first = not self._stop_sequencer.status.latched
+        before = self._stop_sequencer.status
+        first = not before.latched
         actions = self._stop_sequencer.latch(
             cause,
             StopInputs(
@@ -1430,6 +1442,25 @@ class RobotCore:
                     "phase": self._control.stop.phase.value if self._control.stop.phase else None,
                     "cause": self._control.stop.cause,
                     "client_id": client_id,
+                    "fault": None,
+                },
+            )
+        elif self._stop_sequencer.status.phase != before.phase:
+            # Ruling 84: a fault during the planned stop of an operator's Stop.
+            after = self._stop_sequencer.status
+            self._sync_stop_view_locked()
+            self._event(
+                "stop",
+                "warning",
+                _ascii(
+                    f"Stop escalated to {after.phase}: a fault ({cause}) during the planned stop."
+                ),
+                {
+                    "what": "escalated",
+                    "phase": after.phase,
+                    "cause": after.cause,
+                    "client_id": None,
+                    "fault": cause,
                 },
             )
         self._carry_out_stop_locked(actions, now_ns, abort_cause=cause if fault else None)
@@ -2166,7 +2197,13 @@ class RobotCore:
                 "stop",
                 level,
                 message,
-                {"what": what, "phase": after.phase, "cause": after.cause, "client_id": None},
+                {
+                    "what": what,
+                    "phase": after.phase,
+                    "cause": after.cause,
+                    "client_id": None,
+                    "fault": None,
+                },
             )
         if not self._power and after.phase == StopPhase.AT_REST.value:
             # Without ``power`` nothing can clear the latch, so the server clears it itself once
@@ -2177,7 +2214,13 @@ class RobotCore:
                 "stop",
                 "info",
                 "Stop cleared: the arm is at rest.",
-                {"what": "cleared", "phase": None, "cause": after.cause, "client_id": None},
+                {
+                    "what": "cleared",
+                    "phase": None,
+                    "cause": after.cause,
+                    "client_id": None,
+                    "fault": None,
+                },
             )
 
     def _start_operation_locked(
