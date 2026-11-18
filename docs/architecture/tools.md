@@ -185,6 +185,7 @@ with `id`, `title`, `status`, `message`) instead of the lines.
 | D12 | Robot connection | for each robot: the dashboard and feedback ports accept a connection within 3.0 s | FAIL with the preflight's C02 message |
 | D13 | TCP mode | `RobotMode()` is answered | FAIL with the preflight's C03 messages for either not-in-TCP-mode form |
 | D14 | Status packets | a valid packet arrives within 1.0 s and its `robot_type` is the configured model's | FAIL with the preflight's C05 or C06 message |
+| D15 | Process priority | the priority class in force equals `server.process_priority` (BOARD.md ruling 31) | INFO "not applicable" on systems other than Windows; PASS when in force; WARN on a mismatch, with both values; SKIP when D06 failed |
 
 D12 to D14 are skipped with `--no-robot`; when D06 failed; and **when a server is running**
 ("The dashboard is connected to the robot; look at its status there."), because only one program
