@@ -159,9 +159,13 @@ def test_one_bad_packet_restarts_the_0_2_s_hold() -> None:
 def test_a_break_in_any_one_part_of_the_condition_restarts_the_hold(bad: dict[str, int]) -> None:
     op = make(K.ENABLE)
     op.begin()
-    op.advance(enabled(100))
+    # EnableRobot is answered first, so the hold can start (ruling 2); it starts at 100.
+    assert op.advance(enabled(100, replies=(("EnableRobot", "ok"),))).done is None
     op.advance(facts(200, **{"robot_mode": 5, "enable_status": 1, "run_queued_cmd": 1, **bad}))
+    # 210 ms after the start of the first hold, but only 0 ms after the break: not done.
     assert op.advance(enabled(310)).done is None
+    assert op.advance(enabled(509)).done is None
+    assert op.advance(enabled(510)).done == "succeeded"
 
 
 def test_continue_is_sent_once_after_300_ms_of_enabled_with_the_queue_stopped() -> None:
@@ -206,6 +210,75 @@ def test_enable_times_out_at_10_s() -> None:
     assert (step.done, step.code) == ("failed", "timeout")
 
 
+def settle_enable_with_queue_stopped(op: Operation) -> list[str]:
+    """EnableRobot answered, enabled with the queue stopped: Continue goes out after 300 ms."""
+    ok = (("EnableRobot", "ok"),)
+    sent: list[str] = []
+    for at_ms in range(0, 400, 20):
+        step = op.advance(
+            facts(
+                at_ms,
+                robot_mode=5,
+                enable_status=1,
+                run_queued_cmd=0,
+                replies=ok if at_ms == 0 else (),
+            )
+        )
+        sent.extend(step.send)
+    return sent
+
+
+def test_enable_is_not_done_while_continue_is_unanswered_and_is_after_its_reply() -> None:
+    op = make(K.ENABLE)
+    op.begin()
+    assert settle_enable_with_queue_stopped(op) == ["Continue"]
+    # the queue runs and the 0.2 s hold is met, yet Continue() has had no answer
+    for at_ms in range(400, 5_000, 100):
+        assert op.advance(enabled(at_ms)).done is None, at_ms
+    # ruling 2: the hold counts from when everything was answered
+    assert op.advance(enabled(5_100, replies=(("Continue", "ok"),))).done is None
+    assert op.advance(enabled(5_299)).done is None
+    step = op.advance(enabled(5_300))
+    assert (step.done, step.code) == ("succeeded", None)
+
+
+@pytest.mark.parametrize(
+    ("result", "up", "code"),
+    [("rejected", True, "rejected"), ("unsent", True, "rejected"), ("unsent", False, "link_lost")],
+)
+def test_enable_fails_when_continue_is_rejected_or_unsent(result: str, up: bool, code: str) -> None:
+    op = make(K.ENABLE)
+    op.begin()
+    settle_enable_with_queue_stopped(op)
+    step = op.advance(enabled(500, dashboard_up=up, replies=(("Continue", result),)))
+    assert (step.done, step.code) == ("failed", code)
+
+
+def test_clear_stop_is_not_done_while_continue_is_unanswered_and_is_after_its_reply() -> None:
+    op = make(K.CLEAR_STOP)
+    op.begin()
+    stopped = facts(100, robot_mode=5, enable_status=1, run_queued_cmd=0)
+    assert op.advance(stopped).send == ("Continue",)
+    for at_ms in range(200, 1_900, 100):  # the queue runs again; no answer to Continue()
+        assert op.advance(enabled(at_ms)).done is None, at_ms
+    step = op.advance(enabled(1_950, replies=(("Continue", "ok"),)))
+    assert (step.done, step.code) == ("succeeded", None)
+
+
+@pytest.mark.parametrize(
+    ("result", "up", "code"),
+    [("rejected", True, "rejected"), ("unsent", True, "rejected"), ("unsent", False, "link_lost")],
+)
+def test_clear_stop_fails_when_continue_is_rejected_or_unsent(
+    result: str, up: bool, code: str
+) -> None:
+    op = make(K.CLEAR_STOP)
+    op.begin()
+    op.advance(facts(100, robot_mode=5, enable_status=1, run_queued_cmd=0))
+    step = op.advance(enabled(200, dashboard_up=up, replies=(("Continue", result),)))
+    assert (step.done, step.code) == ("failed", code)
+
+
 # -- disable -------------------------------------------------------------------------------------
 
 
@@ -241,6 +314,28 @@ def test_disable_with_a_rejected_reply_fails_rejected() -> None:
     op.begin()
     step = op.advance(enabled(50, replies=(("DisableRobot", "rejected"),)))
     assert (step.done, step.code) == ("failed", "rejected")
+
+
+# -- ruling 18: the failure code of an unsent command ------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("kind", "command"),
+    [
+        (K.DISABLE, "DisableRobot"),
+        (K.ENABLE, "EnableRobot"),
+        (K.POWER_ON, "PowerOn"),
+        (K.CLEAR_ERROR, "ClearError"),
+    ],
+)
+@pytest.mark.parametrize(("up", "code"), [(True, "rejected"), (False, "link_lost")])
+def test_an_unsent_command_fails_link_lost_when_the_dashboard_is_down_else_rejected(
+    kind: OperationKind, command: str, up: bool, code: str
+) -> None:
+    op = make(kind)
+    op.begin()
+    step = op.advance(enabled(100, dashboard_up=up, replies=((command, "unsent"),)))
+    assert (step.done, step.code) == ("failed", code)
 
 
 # -- clear_error ---------------------------------------------------------------------------------
