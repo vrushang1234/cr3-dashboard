@@ -198,8 +198,11 @@ def test_a_rejected_and_a_timed_out_idle_disable_are_retried_30_s_after_the_fail
 def test_no_retry_while_a_browser_attends_or_once_the_state_leaves_the_idle_states(
     core_factory: CoreFactory,
 ) -> None:
-    # attendance is a number the test controls: old at first, then refreshed every 0.5 s
-    attended = {"ns": time.perf_counter_ns() - int((IDLE_S + 10.0) * 1e9)}
+    # Attendance is a number the test controls. It starts fresh, so that the idle timer cannot
+    # fire before the fake robot has been told to reject the disable (it once did: the first
+    # disable then succeeded and the arm was simply disabled). It is made old once the faults are
+    # set, and later refreshed every 0.5 s.
+    attended = {"ns": time.perf_counter_ns()}
     stop_touching = threading.Event()
 
     def toucher() -> None:
@@ -217,9 +220,11 @@ def test_no_retry_while_a_browser_attends_or_once_the_state_leaves_the_idle_stat
     rigs = [attending, alarmed]
     for rig in rigs:
         rig.fake.faults.error_id_by_command = {"disablerobot": -1}
+    attended["ns"] = time.perf_counter_ns() - int((IDLE_S + 10.0) * 1e9)  # now long unattended
     first = [wait_first_attempt(rig) for rig in rigs]
     time.sleep(0.3)
     for rig in rigs:
+        assert rig.fake.snapshot().enabled is True  # the first attempt was rejected
         rig.fake.faults.error_id_by_command = {}
     try:
         threading.Thread(target=toucher, daemon=True).start()  # the browser comes and stays
