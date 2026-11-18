@@ -631,13 +631,17 @@ class RobotServer:
             if not chunks:
                 continue
             data = b"".join(chunks)
-            try:
-                sent = conn.sock.send(data)
-            except OSError:  # includes BlockingIOError: a full buffer closes the connection
-                self._close_conn(conn)
-                continue
-            if sent != len(data):
-                self._close_conn(conn)
-                continue
+            # Count under the lock that `packets_sent_total` takes, and before the bytes can be
+            # read: a client that has received N packets must find the total at N or more.
             with self._lock:
                 self._packets_sent += len(chunks)
+                try:
+                    sent = conn.sock.send(data)
+                except OSError:  # includes BlockingIOError: a full buffer closes the connection
+                    self._packets_sent -= len(chunks)
+                    self._close_conn(conn)
+                    continue
+                if sent != len(data):
+                    self._packets_sent -= len(chunks)
+                    self._close_conn(conn)
+                    continue
