@@ -123,7 +123,7 @@ function TopBarStatus({ robot }: { robot: RobotDescriptor }): ReactElement {
             Mode {view.mode}
           </span>
           <span data-testid="topbar-speed-ratio" data-stale={String(stale)} className="topbar-text">
-            Speed {view.speed === null ? '-' : `${String(view.speed)}%`}
+            Robot speed ratio {view.speed === null ? '-' : `${String(view.speed)}%`}
           </span>
           <TopBarControl robot={robot} />
         </>

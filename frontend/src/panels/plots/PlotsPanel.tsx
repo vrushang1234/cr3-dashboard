@@ -21,28 +21,28 @@ interface PlotSpec {
 const SPECS: readonly PlotSpec[] = [
   {
     testid: 'plot-angle',
-    title: 'Joint angle',
+    title: 'Joint angles',
     unit: 'deg',
     decimals: 2,
     pick: (b) => b.joints_deg,
   },
   {
     testid: 'plot-speed',
-    title: 'Joint speed',
+    title: 'Joint speeds',
     unit: 'deg/s',
     decimals: 2,
     pick: (b) => b.joint_speeds_deg_s,
   },
   {
     testid: 'plot-current',
-    title: 'Joint current',
-    unit: '',
+    title: 'Joint currents (raw controller value, unit not stated)',
+    unit: 'raw',
     decimals: 2,
     pick: (b) => b.joint_currents,
   },
   {
     testid: 'plot-temperature',
-    title: 'Joint temperature',
+    title: 'Joint temperatures',
     unit: 'deg C',
     decimals: 1,
     pick: (b) => b.joint_temperatures_c,

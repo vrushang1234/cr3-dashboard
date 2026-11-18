@@ -12,7 +12,7 @@
 
 .status-joint {
   display: grid;
-  grid-template-columns: 5em 9em minmax(10em, 1fr) 7em 6em 7em;
+  grid-template-columns: 8em 9em minmax(10em, 1fr) 7em 6em 7em;
   align-items: center;
   gap: var(--space-3);
   padding-bottom: var(--space-2);
@@ -24,6 +24,7 @@
   flex-direction: column;
   gap: var(--space-1);
   font-weight: var(--weight-medium);
+  align-items: flex-start;
 }
 
 .status-tcp {

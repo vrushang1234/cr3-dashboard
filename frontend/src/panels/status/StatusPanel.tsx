@@ -202,7 +202,7 @@ export function StatusPanel({ robot }: StatusPanelProps): ReactElement {
                   testid={`joint-${key}-current`}
                   label="Current"
                   value={feedback?.joint_currents[i] ?? null}
-                  unit=""
+                  unit="raw"
                   decimals={2}
                   stale={stale}
                 />

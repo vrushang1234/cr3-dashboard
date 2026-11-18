@@ -35,7 +35,7 @@ export const STOP_CAUSE_WORDS: Record<string, string> = {
 
 export const EXTERNAL_REASON_WORDS: Record<string, string> = {
   disabled_elsewhere: 'it was disabled from somewhere else',
-  speed_ratio_changed: 'its speed setting was changed from somewhere else',
+  speed_ratio_changed: 'its robot speed ratio was changed from somewhere else',
   drag_started_during_session: 'drag mode was started from somewhere else',
   moved_during_session: 'the arm was moved from somewhere else',
   mode_brake_open_during_session: 'a brake was opened from somewhere else',
