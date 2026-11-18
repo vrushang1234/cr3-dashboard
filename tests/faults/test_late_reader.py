@@ -30,6 +30,10 @@ from tests.conftest import CoreFactory, CoreRig
 from tests.simproc import SimProcess
 from tests.support import wait_until
 
+# Every test here depends on real time (a deliberate hold, or a measured limit), so the whole
+# file runs in the solo pass: in the parallel pass a starved machine adds delays of its own.
+pytestmark = pytest.mark.serial
+
 HOLD_S = 0.4
 
 
