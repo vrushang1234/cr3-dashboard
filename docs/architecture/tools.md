@@ -5,7 +5,7 @@ Five tools the operator runs on the bench PC, and the server process they manage
 built in M2. The preflight tool is specified in `preflight.md` and is unchanged.
 
 Contents: 1 common rules · 2 setup · 3 update · 4 start and the server process · 5 doctor ·
-6 phase · 7 the UI build and its swap · 8 wrappers · 9 reset_check · 10 suspend_server
+6 phase · 7 the UI build and its swap · 8 wrappers · 9 reset_check · 10 suspend_server · 11 check_speeds
 
 ## 1. Common rules
 
@@ -411,3 +411,53 @@ what the fault tests use to freeze a server during a jog on the fake robot, so t
 on every system the suite runs on.
 
 Wrappers `scripts/suspend_server.bat` and `scripts/suspend_server.sh` (section 8).
+
+## 11. `check_speeds`
+
+```
+python -m backend.tools.check_speeds still RECORDING.csv
+python -m backend.tools.check_speeds moving RECORDING.csv --joint N
+```
+
+BOARD.md rulings 72 and 107. Reads a recording made with the Record panel and says whether the
+joint speeds the robot reports agree with how its reported angles change. The product's rest rule
+and its speed checks rely on those reported speeds, so the robot test checks them twice: with the
+arm still (Phase 2) and with one joint moving (Phase 3). The tool replaces two scripts that the
+checklist used to ask the operator to save and run. It reads one file and nothing else: no robot,
+no server, no lock, and it may run while the dashboard runs.
+
+**Input.** The CSV of a recording (`core.md`, the recorder): the columns `controller_time_ms`,
+`host_time_s`, and for j = 1 to 6 `q_actual_deg_j{j}` and `qd_actual_deg_s_j{j}`. A file that
+cannot be read, lacks a column, has a cell that is not a number, or has fewer than two rows is
+refused with one line naming the problem (exit 1).
+
+**The measurement**, the same for both modes. Time is the controller's own stamp
+(`controller_time_ms / 1000`); the host's time is not used, because the dashboard reads packets in
+bursts and the packets of one burst share a host time. For every row `i`, the window is the rows
+from the earliest row `s` with `t[i] - t[s] <= 0.2 s` up to `i`; windows shorter than 0.19 s are
+skipped; where the controller's time goes backwards the windows start again at that row. In each
+window, per joint: `mean_v` is the mean of the absolute reported speeds, `rate` is
+`|q[i] - q[s]| / (t[i] - t[s])`, and the signed mean of the reported speeds is compared with the
+sign of `q[i] - q[s]`. Per joint over all windows: the largest `mean_v` ("reported up to"), the
+largest `rate` ("measured up to"), the largest `|mean_v - rate|` ("largest difference"); over the
+windows with `rate >= 0.3 deg/s`: the median of `mean_v / rate` ("typical ratio") and the number of
+windows whose signs are opposite. A joint with no window at `rate >= 0.3 deg/s` did not move.
+
+**`still`.** Every joint must have "reported up to" at most 0.25 deg/s and "measured up to" at
+most 0.25 deg/s (the rest rule: no joint changes by more than 0.05 deg in 200 ms). One line per
+joint ending in `ok` or `NOT STILL`.
+
+**`moving --joint N`.** Joint N must have moved, with "largest difference" at most 0.25 deg/s,
+"typical ratio" from 0.8 to 1.25, and no window of opposite sign: its line ends in `ok`, otherwise
+`DIFFERENT`, or `DID NOT MOVE` if it did not move. Every other joint must not have moved: its line
+ends in `did not move`, otherwise `MOVED`. `--joint` is required and is 1 to 6.
+
+**Output.** First line: the number of rows and the length of the recording by the controller's
+clock and by the host's. Then one line per joint with the figures above to three decimals (the
+ratio to two). Last line: `Result: PASS` or `Result: FAIL`. Exit 0 on PASS, 1 on FAIL or a refused
+file, 2 for invalid options. ASCII only; no traceback (section 1).
+
+The figures are computed by one pure function of the rows (no I/O), which the tests call directly;
+the three limits and the 0.3 deg/s and 0.2 s constants are named constants in the module.
+
+Wrappers `scripts/check_speeds.bat` and `scripts/check_speeds.sh` (section 8).
