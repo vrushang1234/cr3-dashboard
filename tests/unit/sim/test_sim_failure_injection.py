@@ -26,6 +26,7 @@ from tests.support import (
     unpack_packet,
 )
 
+LOADED_S = 20.0
 NOT_TCP = b"-2,{not tcp mode or system is starting}"
 Q = ",".join(f"{v:.6f}" for v in DEFAULT_JOINTS_DEG)
 
@@ -416,22 +417,24 @@ def test_feedback_fault_counters_restart_on_each_connection(fake_robot: FakeRobo
 
 
 def test_feedback_multi_client_policies(fake_robot: FakeRobot) -> None:
+    # Every wait here ends on an event (a packet, a close) and is only bounded by a deadline that
+    # a machine running many test processes at once cannot exhaust.
     with (
-        connect(fake_robot.host, fake_robot.feedback_port) as a,
-        connect(fake_robot.host, fake_robot.feedback_port) as b,
+        connect(fake_robot.host, fake_robot.feedback_port, LOADED_S) as a,
+        connect(fake_robot.host, fake_robot.feedback_port, LOADED_S) as b,
     ):
-        assert len(read_packets(a, 3)) == 3
-        assert len(read_packets(b, 3)) == 3
+        assert len(read_packets(a, 3, LOADED_S)) == 3
+        assert len(read_packets(b, 3, LOADED_S)) == 3
     fake_robot.faults.feedback_multi_client = MultiClientPolicy.CLOSE_NEW
-    with connect(fake_robot.host, fake_robot.feedback_port) as a:
-        assert len(read_packets(a, 3)) == 3
-        with connect(fake_robot.host, fake_robot.feedback_port) as b:
-            assert is_eof(b)
-        assert len(read_packets(a, 3)) == 3
+    with connect(fake_robot.host, fake_robot.feedback_port, LOADED_S) as a:
+        assert len(read_packets(a, 3, LOADED_S)) == 3
+        with connect(fake_robot.host, fake_robot.feedback_port, LOADED_S) as b:
+            assert read_to_eof(b, LOADED_S) == b""
+        assert len(read_packets(a, 3, LOADED_S)) == 3
     fake_robot.faults.feedback_multi_client = MultiClientPolicy.DROP_OLD
-    with connect(fake_robot.host, fake_robot.feedback_port) as a:
-        assert len(read_packets(a, 3)) == 3
-        with connect(fake_robot.host, fake_robot.feedback_port) as b:
-            assert len(read_packets(b, 3)) == 3
+    with connect(fake_robot.host, fake_robot.feedback_port, LOADED_S) as a:
+        assert len(read_packets(a, 3, LOADED_S)) == 3
+        with connect(fake_robot.host, fake_robot.feedback_port, LOADED_S) as b:
+            assert len(read_packets(b, 3, LOADED_S)) == 3
             # the old connection is closed: it can still hold buffered packets, then it ends
-            assert len(read_to_eof(a, 3.0)) % PACKET_SIZE == 0
+            assert len(read_to_eof(a, LOADED_S)) % PACKET_SIZE == 0

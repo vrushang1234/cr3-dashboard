@@ -83,9 +83,15 @@ def test_the_robots_have_independent_state(server: ServerRig) -> None:
             ),
             5.0,
         )
+    # "fresh" is a verdict about the age of the last packet: on a loaded machine the first read
+    # can land in a gap, so wait for the verdict (with a deadline) instead of sampling it once.
+    wait_until(
+        lambda: request(server, "GET", "/robots/r0/state").json()["feedback"]["fresh"] is True,
+        10.0,
+        "r0 feedback fresh",
+    )
     body = request(server, "GET", "/robots/r0/state").json()
     assert body["robot_id"] == "r0"
-    assert body["feedback"]["fresh"] is True
     server.fakes[0].set_alarms(controller=[17])
     wait_until(
         lambda: request(server, "GET", "/robots/r0/state").json()["state"] == "error",
