@@ -42,18 +42,16 @@ test('E21 Stop latches, and Clear Stop returns to enabled_idle', async ({ page, 
     timeout: 5_000,
   });
   await expect(stateOf(page)).toHaveAttribute('data-state', 'stop_latched');
-  // Clear Stop, Enable and Disable follow the command table (core.md 7.3, BOARD ruling 9: all
-  // three are allowed in STOP_LATCHED); every other lock control is disabled.
+  // Rulings 9 and 14: Clear Stop, Enable, Disable, speed and payload follow the command table;
+  // Power On and Clear Errors are disabled.
   await expect(page.getByTestId('enable')).toBeEnabled();
   await expect(page.getByTestId('disable')).toBeEnabled();
   for (const id of ['power-on', 'clear-errors']) {
     await expect(page.getByTestId(id), id).toBeDisabled();
   }
-  // Soft, so the rest of the test still runs: the UI leaves these two enabled while Stop is set.
-  await expect.soft(page.getByTestId('payload-save'), 'payload-save').toBeDisabled({ timeout: 2_000 });
-  await expect
-    .soft(page.getByTestId('speed-slider').locator('input'), 'speed slider')
-    .toBeDisabled({ timeout: 2_000 });
+  // The speed setting and saving the payload are allowed as the command table says (ruling 14).
+  await expect(page.getByTestId('payload-save')).toBeEnabled();
+  await expect(page.getByTestId('speed-slider').locator('input')).toBeEnabled();
   await expect(page.getByTestId('clear-stop')).toBeEnabled();
 
   await page.getByTestId('clear-stop').click();
