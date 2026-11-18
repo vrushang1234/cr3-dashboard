@@ -18,8 +18,10 @@ function parse(text: string): number | null {
 
 /**
  * The soft joint limits read from DobotStudio Pro (`core.md` 5: `joint_limits_deg`). Shown while
- * any joint has none configured, or on request. Saving only writes the configuration file; the
- * values take effect after a restart, and nothing is sent to the robot.
+ * any joint has none configured, or on request. A joint with no limit configured starts with empty
+ * fields (the model's ceilings are never pre-filled: ruling 98); a configured one shows its limits.
+ * Saving first shows the numbers back and asks for confirmation. It only writes the configuration
+ * file; the values take effect after a restart, and nothing is sent to the robot.
  */
 export function LimitsSection({ robot }: { robot: RobotDescriptor }): ReactElement {
   const api = useApi();
@@ -28,8 +30,11 @@ export function LimitsSection({ robot }: { robot: RobotDescriptor }): ReactEleme
   const notConfigured = robot.joints.some((j) => !j.limits_configured);
   const [requested, setRequested] = useState(false);
   const [values, setValues] = useState<string[][]>(() =>
-    robot.joints.map((j) => [String(j.limit_lower_deg), String(j.limit_upper_deg)]),
+    robot.joints.map((j) =>
+      j.limits_configured ? [String(j.limit_lower_deg), String(j.limit_upper_deg)] : ['', ''],
+    ),
   );
+  const [confirming, setConfirming] = useState<number[][] | null>(null);
   const [pending, setPending] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -42,7 +47,7 @@ export function LimitsSection({ robot }: { robot: RobotDescriptor }): ReactEleme
   const phaseMessage = caps.find((c) => c?.message)?.message ?? 'Not available';
   const blocked = !reachable ? phaseMessage : access.hint;
 
-  const save = (): void => {
+  const review = (): void => {
     const pairs: number[][] = [];
     for (const [i, joint] of robot.joints.entries()) {
       const lower = parse(values[i]?.[0] ?? '');
@@ -65,6 +70,11 @@ export function LimitsSection({ robot }: { robot: RobotDescriptor }): ReactEleme
     }
     setProblem(null);
     setSaved(false);
+    setConfirming(pairs);
+  };
+
+  const save = (pairs: number[][]): void => {
+    setConfirming(null);
     setPending(true);
     void api
       .send<ConfigChange>('PUT', `/robots/${encodeURIComponent(robot.id)}/config/joint-limits`, {
@@ -121,6 +131,7 @@ export function LimitsSection({ robot }: { robot: RobotDescriptor }): ReactEleme
                       data-testid={`limits-j${String(joint.index)}-${side}`}
                       value={values[i]?.[s] ?? ''}
                       onChange={(e) => {
+                        setConfirming(null);
                         setValues((current) =>
                           current.map((row, r) =>
                             r === i ? row.map((v, c) => (c === s ? e.target.value : v)) : row,
@@ -133,8 +144,45 @@ export function LimitsSection({ robot }: { robot: RobotDescriptor }): ReactEleme
               </div>
             ))}
           </div>
+          {confirming !== null && (
+            <div data-testid="limits-confirm">
+              <p className="control-note">
+                These limits will be saved. Check every number against DobotStudio Pro.
+              </p>
+              <ul className="jog-limits-review">
+                {robot.joints.map((joint, i) => (
+                  <li key={joint.index}>
+                    {joint.name}: {String(confirming[i]?.[0])} to {String(confirming[i]?.[1])} deg
+                  </li>
+                ))}
+              </ul>
+              <div className="control-row">
+                <Button
+                  data-testid="limits-confirm-save"
+                  disabled={blocked !== null || pending}
+                  onClick={() => {
+                    save(confirming);
+                  }}
+                >
+                  Confirm and save
+                </Button>
+                <Button
+                  data-testid="limits-confirm-back"
+                  onClick={() => {
+                    setConfirming(null);
+                  }}
+                >
+                  Back
+                </Button>
+              </div>
+            </div>
+          )}
           <div className="control-row">
-            <Button data-testid="limits-save" disabled={blocked !== null || pending} onClick={save}>
+            <Button
+              data-testid="limits-save"
+              disabled={blocked !== null || pending || confirming !== null}
+              onClick={review}
+            >
               Save
             </Button>
             {blocked !== null && (

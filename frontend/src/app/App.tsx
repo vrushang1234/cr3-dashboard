@@ -235,8 +235,8 @@ function Dashboard({ bootstrap }: { bootstrap: Bootstrap }): ReactElement | null
     >
       {hasPower(robot) && <ControlPanel key={`control-${robot.id}`} robot={robot} />}
       {hasJog(robot) && <JogPanel key={`jog-${robot.id}`} robot={robot} />}
-      {hasCapability(robot, 'monitor') && <StatusPanel key={`status-${robot.id}`} robot={robot} />}
       <ViewerPanel key={`viewer-${robot.id}`} robot={robot} />
+      {hasCapability(robot, 'monitor') && <StatusPanel key={`status-${robot.id}`} robot={robot} />}
       <PlotsPanel key={`plots-${robot.id}`} robot={robot} />
       {hasCapability(robot, 'record') && <RecordPanel key={`record-${robot.id}`} robot={robot} />}
       <LogPanel />

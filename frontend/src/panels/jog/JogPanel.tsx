@@ -11,7 +11,7 @@ import { Button, SegmentedControl } from '../../components/controls.tsx';
 import { HoldButton } from '../../components/HoldButton.tsx';
 import { Panel } from '../../components/display.tsx';
 import { abortAllHolds } from '../../hold/holdToRun.ts';
-import { useApi, useBootstrap, useLiveStore, useRobot } from '../../live/hooks.ts';
+import { useApi, useBootstrap, useConnection, useLiveStore, useRobot } from '../../live/hooks.ts';
 import { useMotionAccess, type MotionAccess } from './access.ts';
 import { LimitsSection } from './LimitsSection.tsx';
 import { END_REASON_WORDS, HINT_PLANNING, PLAN_NOT_READY, PLAN_VOID } from './text.ts';
@@ -80,6 +80,15 @@ export function JogPanel({ robot }: JogPanelProps): ReactElement {
   const [holdingKey, setHoldingKey] = useState<string | null>(null);
   const [planning, setPlanning] = useState(false);
   const [motion, setMotion] = useState<MotionState | null>(null);
+  const controlSocket = useConnection().control;
+
+  // A motion's state arrives on the control socket only. Once the socket has closed, "Moving." or
+  // "Stopping." can no longer be known to be true, so the status goes back to "No motion yet."
+  const [seenSocket, setSeenSocket] = useState(controlSocket);
+  if (seenSocket !== controlSocket) {
+    setSeenSocket(controlSocket);
+    if (controlSocket !== 'open') setMotion(null);
+  }
 
   useEffect(
     () =>
@@ -90,7 +99,7 @@ export function JogPanel({ robot }: JogPanelProps): ReactElement {
   );
 
   return (
-    <Panel title="Jog and steps" className="span-12" data-testid="panel-jog">
+    <Panel title="Jog and steps" className="span-8" data-testid="panel-jog">
       <div className="jog-panel">
         <JointSection
           robot={robot}
@@ -130,6 +139,9 @@ function JointSection({
 }): ReactElement {
   const bootstrap = useBootstrap();
   const heartbeatMs = bootstrap?.control.heartbeat_interval_ms ?? 100;
+  // The page ends a press that stalls for the server's heartbeat timeout minus one interval: the
+  // server would have stopped the motion at the timeout, so the page must not be the later one.
+  const stallLimitMs = (bootstrap?.control.heartbeat_timeout_ms ?? 300) - heartbeatMs;
   const inForceKey = useRobot(robot.id, inForceKeyOf, 4);
   const inForce = JSON.parse(inForceKey) as InForce;
   const reason = access.blocked ?? (planning ? HINT_PLANNING : access.busy);
@@ -177,6 +189,7 @@ function JointSection({
                 direction={direction}
                 disabled={disabled}
                 heartbeatMs={heartbeatMs}
+                stallLimitMs={stallLimitMs}
                 onHolding={setHoldingKey}
               />
             );
@@ -242,6 +255,7 @@ interface JogButtonProps {
   direction: -1 | 1;
   disabled: boolean;
   heartbeatMs: number;
+  stallLimitMs: number;
   onHolding: (key: string | null) => void;
 }
 
@@ -252,6 +266,7 @@ function JogButton({
   direction,
   disabled,
   heartbeatMs,
+  stallLimitMs,
   onHolding,
 }: JogButtonProps): ReactElement {
   const store = useLiveStore();
@@ -291,6 +306,7 @@ function JogButton({
       description={`Jog joint ${String(joint)} ${direction < 0 ? 'negative' : 'positive'}`}
       disabled={disabled}
       heartbeatIntervalMs={heartbeatMs}
+      stallLimitMs={stallLimitMs}
       onStart={onStart}
       onHeartbeat={onHeartbeat}
       onStop={onStop}

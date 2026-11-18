@@ -1,8 +1,9 @@
 /**
  * Hold-to-run: the arm moves only while this control is held.
  *
- * This is the UI's half of the dead-man rule. The server stops motion by itself when heartbeats
- * stop; this controller makes the UI exact about when they stop:
+ * This is the UI's half of hold-to-run. The server stops motion by itself when heartbeats stop
+ * (this is a convenience, not a safety function: the emergency stop is the safety device); this
+ * controller makes the UI exact about when they stop:
  *
  * - A run starts only on a primary-button `pointerdown` on the control, and takes pointer
  *   capture. Keyboard activation never starts a run.
@@ -62,7 +63,10 @@ export interface HoldCallbacks {
 export interface HoldTiming {
   /** Interval between heartbeats. Default 100 ms. */
   heartbeatIntervalMs: number;
-  /** A gap between heartbeats longer than this stops the run with reason `stalled`. Default 250 ms. */
+  /**
+   * A gap between heartbeats longer than this stops the run with reason `stalled`. The jog panel
+   * sets it to the server's heartbeat timeout minus one interval; the default is 250 ms.
+   */
   stallLimitMs: number;
 }
 
