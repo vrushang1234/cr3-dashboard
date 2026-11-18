@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -16,10 +17,21 @@ from backend.core.config import Config
 from backend.core.events import EventBus
 from backend.core.robot_core import DOBOT_CR_V3_DRIVER, RobotCore
 from backend.sim import FakeRobot, FakeRobotConfig
+from tests import netguard
 from tests.coreutil import config_document, make_config, robot_entry
 from tests.serverutil import ServerRig, build_server, stop_server
 
 FakeRobotFactory = Callable[..., FakeRobot]
+
+# No test may reach a non-loopback address (`tests/netguard.py`). Installed here, so it covers the
+# pytest process and every xdist worker; the two variables carry it to the Python processes that
+# the tests start (servers, fake robots) through `tests/netguard_site/sitecustomize.py`.
+netguard.install()
+os.environ[netguard.ENV_ENABLE] = "1"
+_SITE = str(Path(__file__).resolve().parent / "netguard_site")
+_PATHS = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p]
+if _SITE not in _PATHS:
+    os.environ["PYTHONPATH"] = os.pathsep.join([_SITE, *_PATHS])
 
 # Property tests are deterministic: the same examples on every run, on every machine.
 settings.register_profile("cr3", derandomize=True, deadline=None, print_blob=True)
