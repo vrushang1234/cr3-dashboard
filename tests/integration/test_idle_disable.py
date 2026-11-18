@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import threading
 import time
+
+import pytest
 
 from backend.core.capabilities import Capability
 from backend.core.state_machine import CommandKind, RobotState
@@ -125,3 +128,99 @@ def test_the_idle_timer_is_not_fired_before_the_time(core_factory: CoreFactory) 
     wait_for_state(rig, RobotState.ENABLED_UNCLAIMED)
     time.sleep(1.0)
     assert disables(rig) == 0
+
+
+# -- ruling 26: a failed idle disable is retried, no sooner than 30 s after the failure -----------
+#
+# The 30 s is a fixed constant of the product with no documented seam, so these two tests wait in
+# real time. Each runs several robots at once so that the waits overlap.
+
+RETRY_S = 30.0
+
+
+def disable_times_s(rig: CoreRig) -> list[float]:
+    return [r.time_ns / 1e9 for r in rig.fake.received() if r.name == "disablerobot"]
+
+
+def wait_first_attempt(rig: CoreRig) -> float:
+    wait_until(lambda: disables(rig) >= 1, IDLE_S + 5.0, "first idle disable")
+    return disable_times_s(rig)[0]
+
+
+def no_retry_until(rigs: list[CoreRig], first_s: list[float], until_s: float) -> None:
+    """Poll every rig until ``until_s`` after its own first attempt: still exactly one attempt."""
+    while True:
+        now = time.perf_counter()
+        for i, rig in enumerate(rigs):
+            assert disables(rig) == 1, f"robot {i} was sent a second disable too early"
+        if all(now - first_s[i] >= until_s for i in range(len(rigs))):
+            return
+        time.sleep(0.25)
+
+
+@pytest.mark.serial
+def test_a_rejected_and_a_timed_out_idle_disable_are_retried_30_s_after_the_failure(
+    core_factory: CoreFactory,
+) -> None:
+    rejected = core_factory(robot_id="r0", fake_config=ENABLED_FAKE, idle_disable_s=IDLE_S)
+    rejected.fake.faults.error_id_by_command = {"disablerobot": -1}
+    timed_out = core_factory(robot_id="r0", fake_config=ENABLED_FAKE, idle_disable_s=IDLE_S)
+    timed_out.fake.faults.silent_commands = frozenset({"disablerobot"})
+    rigs = [rejected, timed_out]
+    first = [wait_first_attempt(rig) for rig in rigs]
+    time.sleep(0.3)  # the fake has decided how to answer the first attempts
+    rejected.fake.faults.error_id_by_command = {}
+    timed_out.fake.faults.silent_commands = frozenset()
+    # nothing is sent again soon after the failure (before the change a timeout was retried at once)
+    time.sleep(5.0)
+    for rig in rigs:
+        assert disables(rig) == 1
+    no_retry_until(rigs, first, RETRY_S - 0.5)
+    for rig in rigs:
+        wait_until(lambda rig=rig: disables(rig) >= 2, 5.0, "the retry")  # type: ignore[misc]
+        wait_for_state(rig, RobotState.DISABLED)
+    time.sleep(0.5)
+    for i, rig in enumerate(rigs):
+        times = disable_times_s(rig)
+        assert len(times) == 2
+        assert times[1] - first[i] >= RETRY_S, (i, times[1] - first[i])
+        assert rig.fake.snapshot().enabled is False
+        assert len(idle_notices(rig)) == 1, i  # once per period of absence, however many attempts
+
+
+@pytest.mark.serial
+def test_no_retry_while_a_browser_attends_or_once_the_state_leaves_the_idle_states(
+    core_factory: CoreFactory,
+) -> None:
+    # attendance is a number the test controls: old at first, then refreshed every 0.5 s
+    attended = {"ns": time.perf_counter_ns() - int((IDLE_S + 10.0) * 1e9)}
+    stop_touching = threading.Event()
+
+    def toucher() -> None:
+        while not stop_touching.is_set():
+            attended["ns"] = time.perf_counter_ns()
+            time.sleep(0.5)
+
+    attending = core_factory(
+        robot_id="r0",
+        fake_config=ENABLED_FAKE,
+        idle_disable_s=IDLE_S,
+        attendance=lambda: attended["ns"],
+    )
+    alarmed = core_factory(robot_id="r0", fake_config=ENABLED_FAKE, idle_disable_s=IDLE_S)
+    rigs = [attending, alarmed]
+    for rig in rigs:
+        rig.fake.faults.error_id_by_command = {"disablerobot": -1}
+    first = [wait_first_attempt(rig) for rig in rigs]
+    time.sleep(0.3)
+    for rig in rigs:
+        rig.fake.faults.error_id_by_command = {}
+    try:
+        threading.Thread(target=toucher, daemon=True).start()  # the browser comes and stays
+        alarmed.fake.set_alarms(controller=[17])  # the other arm leaves the idle states
+        wait_for_state(alarmed, RobotState.ERROR)
+        no_retry_until(rigs, first, RETRY_S + 3.0)
+        assert snap(alarmed).state is RobotState.ERROR
+        assert attending.fake.snapshot().enabled is True  # never disabled by the idle timer
+    finally:
+        stop_touching.set()

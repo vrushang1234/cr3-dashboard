@@ -110,6 +110,7 @@ def core_factory(tmp_path: Path, fake_robot_factory: FakeRobotFactory) -> Iterat
         document_extra: dict[str, Any] | None = None,
         fake_config: FakeRobotConfig | None = None,
         idle_disable_s: float | None = None,
+        attendance: Callable[[], int] | None = None,
     ) -> CoreRig:
         fake = fake if fake is not None else fake_robot_factory(fake_config)
         folder = tmp_path / f"cfg{len(rigs)}"
@@ -139,6 +140,7 @@ def core_factory(tmp_path: Path, fake_robot_factory: FakeRobotFactory) -> Iterat
             events=events,
             data_dir=data_dir,
             end_effector=None,
+            attendance=attendance,
         )
         rig = CoreRig(core, events, fake, config, data_dir)
         rigs.append(rig)
