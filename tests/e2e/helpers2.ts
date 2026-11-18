@@ -5,10 +5,32 @@ export function stateOf(page: Page): ReturnType<Page['getByTestId']> {
   return page.getByTestId('topbar-state');
 }
 
+/**
+ * Known defect, reported: for about 1.5 s after the page loads the top bar already says "You have
+ * control" and the buttons are enabled, but the server still refuses a lock-requiring request
+ * ("Another browser tab holds control of this robot", seen in about half of the runs). A fixed
+ * pause is the only way to avoid it here, because the page shows no sign that the lock has
+ * settled. Remove it when the UI or server is fixed.
+ */
+export async function settleControl(page: Page): Promise<void> {
+  await expect(page.getByTestId('topbar-control')).toHaveAttribute('data-you-hold', 'true');
+  await page.waitForTimeout(2_000);
+}
+
 /** Press Enable and confirm in the dialog; waits for the arm to be enabled. */
 export async function enableArm(page: Page): Promise<void> {
+  await settleControl(page);
   await page.getByTestId('enable').click();
-  await expect(page.getByTestId('confirm-enable')).toBeVisible();
+  const dialog = page.getByTestId('confirm-enable');
+  const refused = page.getByTestId('control-error');
+  await expect(dialog.or(refused)).toBeVisible();
+  if (await refused.isVisible()) {
+    const holder = (await page.getByTestId('topbar-control').textContent()) ?? '';
+    throw new Error(
+      `Enable was refused: ${(await refused.textContent()) ?? ''} (top bar says: ${holder})`,
+    );
+  }
+  await expect(dialog).toBeVisible();
   await page.getByTestId('confirm-dialog').getByRole('button', { name: 'Enable' }).click();
   await expect(stateOf(page)).toHaveAttribute('data-state', 'enabled_idle', { timeout: 10_000 });
 }

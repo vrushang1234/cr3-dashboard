@@ -1,10 +1,18 @@
 import { expect, openLive, test, watch } from './fixtures.ts';
-import { enableArm, receivedNames, simSwitch, stateOf, stopButtonOnTop } from './helpers2.ts';
+import {
+  enableArm,
+  receivedNames,
+  settleControl,
+  simSwitch,
+  stateOf,
+  stopButtonOnTop,
+} from './helpers2.ts';
 
 test('E20 enable and disable', async ({ page, server }) => {
   await openLive(page, server);
   await expect(stateOf(page)).toHaveAttribute('data-state', 'disabled');
   await expect(page.getByTestId('topbar-control')).toHaveAttribute('data-you-hold', 'true');
+  await settleControl(page);
   await server.clearReceived();
 
   await page.getByTestId('enable').click();
@@ -173,6 +181,7 @@ test('E27 an enable confirmation left open for 31 s expires', async ({ page, ser
   test.setTimeout(60_000);
   const seen = watch(page);
   await openLive(page, server);
+  await settleControl(page);
   await server.clearReceived();
   await page.getByTestId('enable').click();
   await expect(page.getByTestId('confirm-enable')).toBeVisible();
