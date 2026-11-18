@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import os
 import threading
 from collections.abc import Callable, Iterator
@@ -36,6 +37,22 @@ if _SITE not in _PATHS:
 # Property tests are deterministic: the same examples on every run, on every machine.
 settings.register_profile("cr3", derandomize=True, deadline=None, print_blob=True)
 settings.load_profile("cr3")
+
+
+@pytest.fixture(autouse=True)
+def _bounded_gc_pauses() -> None:
+    """Keep the collector's pauses short during a test, the way the server does.
+
+    The server calls `gc.freeze()` once it listens (`backend/api/runtime.py`), so a full
+    collection never walks the objects made at start-up. A pytest process is the opposite: after
+    thousands of tests its heap is large, and a full collection stops every thread in it for 60 to
+    320 ms (measured). A test's fake robot, core and motion loop all live in that one process, so
+    such a pause looks to the product exactly like a robot that went silent, and it rightly
+    reports stale feedback. Before each test, collect what the previous one left and freeze what
+    remains: a collection during the test then walks only that test's own objects.
+    """
+    gc.collect()
+    gc.freeze()
 
 
 # Dashboard ports of fake robots that deliberately outlive a single test (module-scoped).

@@ -209,7 +209,10 @@ def test_the_motion_link_is_off_until_enable_succeeds_and_closes_at_a_session_re
     assert snap(rig).motion_link.state.value == "off"
     assert rig.fake.snapshot().connections_total["motion"] == 0
     enable_and_link(rig)
-    assert rig.fake.snapshot().connections_open["motion"] == 1
+    # the core's side of the connection is up before the fake robot has counted its accept
+    wait_until(
+        lambda: rig.fake.snapshot().connections_open["motion"] == 1, 2.0, "the fake's accept"
+    )
     result = submit(rig, CommandKind.DISABLE)
     assert result.accepted, result.code
     wait_until(lambda: snap(rig).motion_link.state.value == "off", 5.0, "motion link off")

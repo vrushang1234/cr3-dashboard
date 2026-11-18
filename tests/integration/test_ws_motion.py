@@ -563,6 +563,9 @@ def test_the_shutdown_halts_a_running_motion_on_every_robot(
     for event in beat:
         event.set()
     for mid in ids.values():
-        assert ended_reason(rig, mid) == "halted"
+        # BOARD.md ruling 81: the shutdown asks the web server to stop (step 1) and halts every
+        # robot (step 2); the owner's socket closing can reach the core first. Both are a
+        # planned stop without a latch.
+        assert ended_reason(rig, mid) in ("halted", "connection_closed")
     for index in range(2):
         wait_until(lambda i=index: fake_speed(rig, 1, i) < 0.2, 3.0, "the arm at rest")
