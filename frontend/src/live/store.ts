@@ -160,6 +160,13 @@ export function createLiveStore(api: ApiClient, options: LiveStoreOptions = {}):
   const controls = new Map<string, ControlView>();
   const lastStateAt = new Map<string, number>();
   const staleNow = new Map<string, boolean>();
+  /**
+   * Robots in an outage of their data (silence beyond the stale limit). The value is the arrival
+   * time of the first state message since, or null. The outage ends only when a second message
+   * follows the first within the stale limit, so a burst after the loss followed by a pause
+   * cannot make the flag flip fresh and stale again: one loss is one stale period.
+   */
+  const outage = new Map<string, number | null>();
   let events: readonly Event[] = [];
   let lastEventSeq: number | null = null;
   let selfTestRunning = false;
@@ -179,6 +186,7 @@ export function createLiveStore(api: ApiClient, options: LiveStoreOptions = {}):
   };
   let staleTimer: ReturnType<typeof setInterval> | null = null;
   let lastStaleTickMs = 0;
+  let skippedLastTick = false;
   let healthTimer: ReturnType<typeof setInterval> | null = null;
   let pingTimer: ReturnType<typeof setTimeout> | null = null;
   let pingsSent = 0;
@@ -234,7 +242,8 @@ export function createLiveStore(api: ApiClient, options: LiveStoreOptions = {}):
     const state = states.get(robotId);
     if (at === undefined || state === undefined) return true;
     const staleAfterMs = bootstrap?.telemetry.stale_after_ms ?? 300;
-    if (performance.now() - at > staleAfterMs) return true;
+    if (performance.now() - at > staleAfterMs && !outage.has(robotId)) outage.set(robotId, null);
+    if (outage.has(robotId)) return true;
     return !state.feedback?.fresh;
   }
 
@@ -249,17 +258,22 @@ export function createLiveStore(api: ApiClient, options: LiveStoreOptions = {}):
   /**
    * The periodic stale check. "Stale" means the server's `state` messages stopped coming, which
    * is judged by their arrival time on this page's clock. If this page's own main thread was
-   * blocked (the 3D model parsing, say), messages that arrived meanwhile are still queued and
-   * have not been counted, so the blocked time says nothing about the server. A late tick
-   * therefore moves every arrival time forward by the lateness before the check.
+   * blocked (the 3D model parsing, say), the messages that arrived meanwhile are still queued and
+   * have not been counted, so the blocked time says nothing about the server. After a tick that
+   * ran late the verdict is therefore skipped; the queued messages are handled before the next
+   * tick, which judges normally even if it is late too. Arrival times are never changed. Under
+   * steady lateness every second tick judges, so a real loss shows within the stale limit plus
+   * two tick intervals.
    */
   function staleTick(): void {
     const now = performance.now();
-    const lateMs = now - lastStaleTickMs - STALE_CHECK_MS;
+    const late = now - lastStaleTickMs - STALE_CHECK_MS > STALE_CHECK_MS;
     lastStaleTickMs = now;
-    if (lateMs > STALE_CHECK_MS) {
-      for (const [id, at] of lastStateAt) lastStateAt.set(id, Math.min(now, at + lateMs));
+    if (late && !skippedLastTick) {
+      skippedLastTick = true;
+      return;
     }
+    skippedLastTick = false;
     refreshAllStale();
   }
 
@@ -495,8 +509,15 @@ export function createLiveStore(api: ApiClient, options: LiveStoreOptions = {}):
       }
       case 'state': {
         const state: RobotState = message;
+        const arrivedAtMs = performance.now();
+        if (outage.has(state.robot_id)) {
+          const first = outage.get(state.robot_id) ?? null;
+          const limitMs = bootstrap?.telemetry.stale_after_ms ?? 300;
+          if (first !== null && arrivedAtMs - first <= limitMs) outage.delete(state.robot_id);
+          else outage.set(state.robot_id, arrivedAtMs);
+        }
         states.set(state.robot_id, state);
-        lastStateAt.set(state.robot_id, performance.now());
+        lastStateAt.set(state.robot_id, arrivedAtMs);
         emit(`state:${state.robot_id}`);
         for (const listener of [...(stateListeners.get(state.robot_id) ?? [])]) listener(state);
         refreshStale(state.robot_id);
@@ -669,6 +690,7 @@ export function createLiveStore(api: ApiClient, options: LiveStoreOptions = {}):
       if (started) return;
       started = true;
       lastStaleTickMs = performance.now();
+      skippedLastTick = false;
       staleTimer = setInterval(staleTick, STALE_CHECK_MS);
       void boot();
     },

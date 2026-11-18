@@ -360,25 +360,120 @@ describe('stale data', () => {
     expect(h.store.isStale('cr3')).toBe(true);
     expect(listener).toHaveBeenCalledTimes(1);
     h.tel().receive(stateMessage());
+    expect(h.store.isStale('cr3')).toBe(true); // an outage ends only when data flows again
+    await vi.advanceTimersByTimeAsync(100);
+    h.tel().receive(stateMessage());
     expect(h.store.isStale('cr3')).toBe(false);
     expect(listener).toHaveBeenCalledTimes(2);
   });
+
+  /** Makes `performance.now()` jump forward, as if the main thread had been blocked. */
+  function blockMainThread(): (ms: number) => void {
+    const realNow = performance.now.bind(performance);
+    let offsetMs = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => realNow() + offsetMs);
+    return (ms) => {
+      offsetMs += ms;
+    };
+  }
 
   it('does not count time the page itself was blocked as silence from the server', async () => {
     const h = setup();
     await goLive(h);
     h.tel().receive(stateMessage());
-    expect(h.store.isStale('cr3')).toBe(false);
-    // The main thread is blocked for 600 ms (a model parse): the clock jumps, then the stale
-    // check runs before the queued messages are handled.
-    const realNow = performance.now.bind(performance);
-    const blockedMs = 600;
-    vi.spyOn(performance, 'now').mockImplementation(() => realNow() + blockedMs);
+    const block = blockMainThread();
+    // Long blocks while data keeps flowing: the tick after each block must not judge; the
+    // queued message arrives before the next tick.
+    for (let i = 0; i < 5; i += 1) {
+      block(600);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(h.store.isStale('cr3')).toBe(false);
+      h.tel().receive(stateMessage());
+      await vi.advanceTimersByTimeAsync(100);
+      expect(h.store.isStale('cr3')).toBe(false);
+    }
+  });
+
+  it('shows a real loss within 300 ms plus one tick after a single long block', async () => {
+    const h = setup();
+    await goLive(h);
+    h.tel().receive(stateMessage());
+    const block = blockMainThread();
+    block(600);
     await vi.advanceTimersByTimeAsync(100);
     expect(h.store.isStale('cr3')).toBe(false);
-    // Real silence after the block still ends in stale.
-    await vi.advanceTimersByTimeAsync(400);
+    await vi.advanceTimersByTimeAsync(100);
     expect(h.store.isStale('cr3')).toBe(true);
+  });
+
+  it('shows a real loss within 300 ms plus one tick when ticks are on time', async () => {
+    const h = setup();
+    await goLive(h);
+    h.tel().receive(stateMessage());
+    await vi.advanceTimersByTimeAsync(300);
+    expect(h.store.isStale('cr3')).toBe(false);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(h.store.isStale('cr3')).toBe(true);
+  });
+
+  it('shows a real loss under steady late ticks within 300 ms plus two tick intervals', async () => {
+    const h = setup();
+    await goLive(h);
+    const block = blockMainThread();
+    // Steady load: every tick about 250 ms after the last (100 ms plus 150 ms of lateness).
+    for (let i = 0; i < 4; i += 1) {
+      block(150);
+      await vi.advanceTimersByTimeAsync(100);
+      h.tel().receive(stateMessage());
+    }
+    expect(h.store.isStale('cr3')).toBe(false);
+    const lossAt = performance.now();
+    let detectedAfterMs = -1;
+    for (let i = 0; i < 20 && detectedAfterMs < 0; i += 1) {
+      block(150);
+      await vi.advanceTimersByTimeAsync(100);
+      if (h.store.isStale('cr3')) detectedAfterMs = performance.now() - lossAt;
+    }
+    expect(detectedAfterMs).toBeGreaterThan(0);
+    // Bound: 300 ms + 2 tick intervals of 250 ms = 800 ms (every second tick judges).
+    expect(detectedAfterMs).toBeLessThanOrEqual(800);
+  });
+
+  it('one outage is one stale period however the stream recovers', async () => {
+    const h = setup();
+    await goLive(h);
+    h.tel().receive(stateMessage());
+    const flips: boolean[] = [];
+    h.store.subscribe('stale:cr3', () => flips.push(h.store.isStale('cr3')));
+    await vi.advanceTimersByTimeAsync(1000); // silence
+    expect(flips).toEqual([true]);
+    // A first late batch (several messages at once), a pause below the limit, then steady data.
+    h.tel().receive(stateMessage());
+    expect(h.store.isStale('cr3')).toBe(true);
+    await vi.advanceTimersByTimeAsync(200);
+    for (let i = 0; i < 20; i += 1) {
+      h.tel().receive(stateMessage());
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    expect(h.store.isStale('cr3')).toBe(false);
+    expect(flips).toEqual([true, false]);
+  });
+
+  it('a pause longer than the limit during recovery keeps stale and still gives one period', async () => {
+    const h = setup();
+    await goLive(h);
+    h.tel().receive(stateMessage());
+    const flips: boolean[] = [];
+    h.store.subscribe('stale:cr3', () => flips.push(h.store.isStale('cr3')));
+    await vi.advanceTimersByTimeAsync(1000);
+    h.tel().receive(stateMessage());
+    await vi.advanceTimersByTimeAsync(500); // a long pause right after the first message
+    for (let i = 0; i < 10; i += 1) {
+      h.tel().receive(stateMessage());
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    expect(h.store.isStale('cr3')).toBe(false);
+    expect(flips).toEqual([true, false]);
   });
 
   it('is stale while the telemetry socket is not open (S1) and recovers', async () => {
@@ -392,6 +487,8 @@ describe('stale data', () => {
     h.tel().open();
     h.tel().receive(telemetryWelcome({ events_reset: false }));
     h.tel().receive(stateMessage());
+    await vi.advanceTimersByTimeAsync(100);
+    h.tel().receive(stateMessage()); // data flowing again: a second message ends the outage
     expect(h.store.isStale('cr3')).toBe(false);
   });
 

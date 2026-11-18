@@ -135,6 +135,8 @@ which one you are.
 
 - The first tab opened gets control by itself. Another tab shows "Controlled by tab-" and four
   characters, its controls are disabled, and the hint "Another tab has control" is shown.
+- For a moment after a page loads (normally well under a second) the hint reads "Control is being
+  set up for this tab." and the controls refuse requests; wait for "You have control".
 - **Take control** appears when nobody has control. Control is never handed to another tab by
   itself: after the holding tab closes, the lock is free and you press Take control.
 - **Release control** gives it up.

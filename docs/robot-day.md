@@ -198,15 +198,15 @@ Nothing else is sent. If you see another command in the Log panel, stop and repo
 | Command | When |
 |---|---|
 | `EnableRobot(1.300000,0.000000,0.000000,60.000000)` | every time you press Enable (the payload from `config.yaml`) |
-| `Continue()` | only if the robot reports its command queue as not running after Enable, or when Clear Stop needs it |
-| `DisableRobot()` | Disable; closing the server window, Ctrl+C or a termination of the server while the arm is enabled; the idle timeout |
+| `Continue()` | only if the robot reports its command queue as not running: after Enable, or when Clear Stop is pressed (so a `Continue()` after Clear Stop is normal). Never between a Stop and the Clear Stop that follows it |
+| `DisableRobot()` | Disable (you pressing it); closing the server window, Ctrl+C or a termination of the server while the arm is enabled; the idle timeout |
 | `ClearError()` and `GetErrorID()` | Clear Errors |
 | `PowerOn()` | Power On, only in check 11 and only if the arm is powered off |
-| `ResetRobot()`, then `DisableRobot()` | only if the arm keeps moving after Stop. The arm is at rest in every check, so you should not see these |
+| `ResetRobot()`, then `DisableRobot()` | only if Stop finds the arm not at rest and it keeps moving. The arm is at rest in every check, so Stop sends neither. A `DisableRobot()` after you press Disable is the Disable row above |
 | the read-only queries of Phase 1 | all the time |
 
-The speed slider, Take Over, Clear Stop on a still arm and Stop on a still arm send nothing of their
-own to the robot.
+The speed slider, Take Over and Stop on a still arm send nothing of their own to the robot. Clear
+Stop sends nothing except the `Continue()` named above, and only when the queue is not running.
 
 ### Prepare
 
@@ -244,7 +244,10 @@ E-stop.
 
 - **Do:** open the page. Look at the top bar and the Control panel.
 - **You must see:** the robot state "disabled" with the sentence "The arm is disabled; its brakes
-  are on." The top bar says "You have control". The Stop button is in the Stop region. Power On,
+  are on." The top bar says "You have control". For a moment after the page loads (the tab sends five
+  messages 50 ms apart to synchronise its clock, so normally well under a second, longer if the
+  page is busy) it reads "Control is being set up for this tab." instead; wait for "You have
+  control" before you go on. The Stop button is in the Stop region. Power On,
   Enable, Disable, Clear Errors and the speed slider are shown. Nothing is red.
 - **If not:** if the controls are missing, or are greyed out with a message saying the function is
   locked until the previous phase has passed, Phase 1 is not marked on this robot. Close the
@@ -357,19 +360,20 @@ This checks that Stop ends a pending operation and that nothing further is sent 
 - **Robot changes.** Hand near the E-stop. The arm is disabled. In the Log, commands and replies
   are shown.
 - **Do:** press **Enable**, press the confirm button, and at once press **Stop**, while the Control
-  panel still shows "Enabling". Look at the operation result, then at the Log, then press **Clear
-  Stop**.
+  panel still shows "Enabling". Look at the operation result, then **read the Log before you press
+  Clear Stop**, then press **Clear Stop**.
 - **You must see:** the operation ends at once with the result "Stop was pressed" (code `stopped`; not "the robot did not
-  confirm in time" ten seconds later). In the Log, after the entry for Stop, there is **no
-  `Continue()` and no other command** except the Stop's own. EnableRobot may already have been sent
-  before you pressed Stop. After Clear Stop the arm is either "disabled" or "enabled, but not by this
+  confirm in time" ten seconds later). In the Log, between pressing Stop and pressing Clear Stop,
+  there is **no `Continue()` and no other command** (the arm is at rest, so Stop sends nothing of
+  its own). `EnableRobot(...)` may already have been sent before you pressed Stop. After you press
+  Clear Stop a `Continue()` may appear: that is normal. After Clear Stop the arm is either "disabled" or "enabled, but not by this
   dashboard session. Press Enable before moving it." It must not read "Ready."
 - **Write down:** which of the two states you saw.
 - **If you pressed Stop too late** (the Enable already succeeded and showed "Ready."), press
   Disable and try again. Try up to three times. If you cannot get Stop in time, write that down; do
   not tick the check.
-- **If not:** "Ready." after Stop, a result other than "Stop was pressed", or any `Continue()` after the
-  Stop, is a failure: press Disable, save diagnostics, stop.
+- **If not:** "Ready." after Stop, a result other than "Stop was pressed", or any `Continue()`, `ResetRobot()` or `DisableRobot()` between Stop and Clear Stop,
+  is a failure: press Disable, save diagnostics, stop.
 - **Afterwards:** if the state is "enabled, but not by this dashboard session", press Disable.
   Finish with the arm disabled.
 
@@ -384,9 +388,10 @@ measured change in angle on a moving arm is not done here: see the note at the e
 - **Robot changes.** Hand near the E-stop. The arm is disabled.
 - **Do:** in the Record panel type the label `speed-check` and press **Start**. Press **Enable**
   and confirm. Leave the arm alone for 20 seconds. Press **Disable**. Wait 10 seconds. Press
-  **Stop** in the Record panel and copy the file's path.
-  While the arm is enabled and still, Stop and Clear Stop are not needed; look at the Stop status
-  or the top bar: the arm must be shown at rest ("Ready.").
+  **Stop** in the Record panel (the recording's Stop, not the dashboard's Stop button) and copy the file's path.
+  "Ready." only means enabled and idle; it says nothing about rest. The page shows that the arm is
+  at rest only while Stop is latched. So while the recording runs and the arm is enabled and
+  still, press the dashboard's **Stop** button, see the Stop status read "The arm is at rest", then press **Clear Stop**.
   Save the script below as `data\check_speeds.py`, then in a Command Prompt in the `cr3-dashboard`
   folder run it on the recording (the same script is used for the Phase 3 comparison):
 
@@ -423,10 +428,12 @@ measured change in angle on a moving arm is not done here: see the note at the e
             f"largest difference {worst:.3f} deg/s  {verdict}")
   ```
 
-- **You must see:** about 125 rows per second, "dropped" 0, the arm shown at rest while it is
-  still, and in all six script lines "reported speed up to" at most 0.25 deg/s. (Ignore the other
-  numbers and the `ok`/`DIFFERENT` word in this phase.)
-- **Write down:** the largest "reported speed up to" value over the six lines.
+- **You must see:** about 125 rows per second, "dropped" 0, "The arm is at rest" shown while Stop
+  was latched, and in all six script lines "reported speed up to" at most 0.25 deg/s. (Ignore the
+  `ok`/`DIFFERENT` word in this phase.)
+- **Write down:** the largest "reported speed up to" value over the six lines, and the largest
+  "measured up to" value. With the arm still, "measured up to" directly measures the rule that no
+  joint changes by more than 0.05 deg in 200 ms (0.25 deg/s).
 - **If not:** a value above 0.25 deg/s with the arm still, or the arm not shown at rest, is a
   failure. Write down the joint and the value, keep the recording, save diagnostics and upload both.
   Do not mark Phase 2 as passed: the at-rest rule that Clear Stop, Take Over and shutdown depend on
@@ -463,8 +470,9 @@ Leave the arm enabled and "Ready." for check 12.
 #### 12. The PC stays awake while the arm is enabled (Windows)
 
 - **Do:** open a Command Prompt **as administrator** and run `powercfg /requests`. Look under
-  `SYSTEM:` for a `python.exe` entry. Now press Disable, wait for "disabled", and run it again. Then
-  press Enable and confirm so the arm is enabled for check 13.
+  `SYSTEM:` for a `python.exe` entry. Now, **Robot changes**, hand near the E-stop: press Disable, wait for "disabled", and run it
+  again. Then, **Robot changes**, hand near the E-stop: press Enable and confirm so the arm is
+  enabled for check 13.
 - **You must see:** a `python.exe` entry under `SYSTEM:` while the arm is enabled, and none from the
   dashboard while it is disabled (and no recording or self-test is running).
 - **If not:** if you cannot open an administrator prompt, write "not checked" and say so when you
@@ -525,7 +533,7 @@ arm. A killed server, a crash or a power cut leave the arm as it was.
 
 ### The results sheet
 
-Hand over, with the zips: the "Write down" items of checks 3, 8, 9, 10 (the largest reported speed), 11 and 12, the idle value
+Hand over, with the zips: the "Write down" items of checks 3, 8, 9, 10 (the largest reported and measured speeds), 11 and 12, the idle value
 you restored in check 15, and for each of checks 13 to 16 whether the arm was disabled afterwards.
 
 ### Marking Phase 2 as passed
