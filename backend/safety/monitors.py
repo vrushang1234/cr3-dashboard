@@ -9,7 +9,7 @@ never read a clock; time enters only as the controller's timestamps. Standard li
   ``cmd = g_now - g_then`` and ``moved = (measured_now - measured_then) * sign(cmd)``; a fault
   when ``|cmd| >= min_travel_deg`` and ``moved < ratio * |cmd|``.
 - **Tool speed** (``ToolSpeedMonitor``): ``|xyz_now - xyz_prev| / dt`` from the controller's
-  timestamps; a fault when above ``TOOL_SPEED_FAULT_FACTOR * limit_mm_s`` on ``ticks``
+  timestamps; a fault when above ``TOOL_SPEED_FAULT_FACTOR * cap_mm_s`` on ``ticks``
   consecutive updates. An update whose timestamp difference is not positive is skipped.
 - **Settling** (``SettleDetector``): settled after ``ticks`` consecutive fresh updates whose
   largest joint change from the previous fresh update is at most ``step_deg``.
@@ -24,7 +24,7 @@ from collections import deque
 from collections.abc import Sequence
 from typing import Final
 
-from .limits import JOINT_COUNT, Joints, joints_tuple
+from backend.safety.limits import JOINT_COUNT, Joints, joints_tuple
 
 __all__ = [
     "REST_STEP_DEG",
@@ -156,17 +156,18 @@ class StallMonitor:
 class ToolSpeedMonitor:
     """Fault ``tool_speed`` (motion.md 9.4): the measured tool speed is above the limit.
 
-    ``limit_mm_s`` is the configured tool cap ``Vt`` (not the cap times the slider); the fault
-    threshold is ``TOOL_SPEED_FAULT_FACTOR * limit_mm_s``. ``update`` takes the tool position
+    ``cap_mm_s`` is the configured tool cap ``Vt`` itself: not the cap times the slider, and not
+    already multiplied by ``TOOL_SPEED_FAULT_FACTOR``, which the monitor applies itself. The fault
+    threshold is ``TOOL_SPEED_FAULT_FACTOR * cap_mm_s``. ``update`` takes the tool position
     (mm) and the controller's timestamp (ms) of a fresh view and returns the measured speed once it
     has been above the threshold on ``ticks`` consecutive updates (and on every further update
     while that lasts). The first update and any update whose timestamp difference is not positive
     only take the reference position; they neither count nor reset.
     """
 
-    def __init__(self, limit_mm_s: float, *, ticks: int = TOOL_SPEED_FAULT_TICKS) -> None:
+    def __init__(self, cap_mm_s: float, *, ticks: int = TOOL_SPEED_FAULT_TICKS) -> None:
         self._threshold_mm_s: Final[float] = TOOL_SPEED_FAULT_FACTOR * _positive(
-            "limit_mm_s", limit_mm_s
+            "cap_mm_s", cap_mm_s
         )
         self._ticks: Final[int] = _count("ticks", ticks)
         self._run = 0
@@ -175,7 +176,7 @@ class ToolSpeedMonitor:
 
     @property
     def threshold_mm_s(self) -> float:
-        """The speed above which an update counts: ``TOOL_SPEED_FAULT_FACTOR * limit_mm_s``."""
+        """The speed above which an update counts: ``TOOL_SPEED_FAULT_FACTOR * cap_mm_s``."""
         return self._threshold_mm_s
 
     @property

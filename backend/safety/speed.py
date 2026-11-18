@@ -18,7 +18,7 @@ import math
 from collections.abc import Sequence
 from typing import Final
 
-from .limits import Joints, joints_tuple
+from backend.safety.limits import Joints, joints_tuple
 
 __all__ = [
     "JOINT_SPEED_CEILING_DEG_S",

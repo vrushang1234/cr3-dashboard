@@ -18,10 +18,18 @@ position, and none breaks the limit rule.
 
 Pure functions; standard library only; no clock reads. The generator's output is what the guard
 distrusts: a non-finite generated angle is a violation and is replaced by the previous target,
-clamped and limited like any other. Every other input is the guard's own reference; if one of
-them is not finite, or if no angle satisfies both the window and the limit rule (possible only
-when the arm is measured farther than the window beyond the previous target, outside the allowed
-range), ``apply_guard`` raises ``ValueError``: no target may be sent.
+clamped and limited like any other. When no target may be sent at all, ``apply_guard`` returns an
+**abort** result with no target (``target_deg is None``), the joint and a reason:
+
+- ``measured_not_finite``: a measured angle is not a finite number;
+- ``previous_not_finite``: a previous target is not a finite number;
+- ``no_allowed_target``: no angle is both inside the window and allowed by the limit rule
+  (possible only when the arm is measured farther than the window beyond the previous target,
+  outside the allowed range).
+
+The caller then stops the motion with the guard fault and sends nothing. ``ValueError`` is kept
+for programming and configuration errors only: a wrong joint count, a window that is not finite
+or negative, invalid thresholds.
 """
 
 import math
@@ -29,15 +37,17 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final
 
-from .limits import (
+from backend.safety.limits import (
     JointLimits,
     Joints,
     joints_tuple,
     nearest_allowed,
     step_allowed,
 )
+from backend.safety.speed import JOINT_SPEED_CEILING_DEG_S
 
 __all__ = [
+    "GUARD_ABORT_REASONS",
     "GUARD_CEILING_DEG",
     "GuardResult",
     "Thresholds",
@@ -52,6 +62,9 @@ GUARD_CEILING_DEG: Final[float] = 10.0  # motion.md 2: the guard window never ex
 TRACK_LAG_BOUNDS_S: Final = (0.05, 0.40)
 GUARD_LAG_MIN_ABOVE_TRACK_S: Final[float] = 0.05
 GUARD_LAG_MAX_S: Final[float] = 0.50
+
+GUARD_ABORT_REASONS: Final = ("measured_not_finite", "previous_not_finite", "no_allowed_target")
+"""The ``reason`` of an abort ``GuardResult``."""
 
 # Representable steps used to pull a clamped value back inside the window after rounding.
 _NUDGE_STEPS: Final[int] = 64
@@ -71,7 +84,10 @@ class Thresholds:
 
     Refuses (``ValueError``) non-finite values, margins and a ceiling that are not positive, a
     ceiling above ``GUARD_CEILING_DEG``, ``track_lag_s`` outside 0.05 to 0.40 s and ``guard_lag_s``
-    outside ``track_lag_s + 0.05`` to 0.50 s.
+    outside ``track_lag_s + 0.05`` to 0.50 s, and any combination whose tracking window is not
+    strictly smaller than its guard window at every joint speed from 0 to
+    ``JOINT_SPEED_CEILING_DEG_S`` (motion.md 10: a growing error must trip the tracking monitor
+    before the guard clamps).
     """
 
     guard_margin_deg: float = 2.0
@@ -100,6 +116,18 @@ class Thresholds:
                 f"guard_lag_s must be from track_lag_s + {GUARD_LAG_MIN_ABOVE_TRACK_S} "
                 f"to {GUARD_LAG_MAX_S} s."
             )
+        # track(v) is linear and window(v) = min(ceiling, linear) is concave, so their difference
+        # is convex in v and largest at an end of the range: checking both ends covers every speed.
+        for speed in (0.0, JOINT_SPEED_CEILING_DEG_S):
+            track = track_margin + track_lag * speed
+            window = min(ceiling, guard_margin + guard_lag * speed)
+            if not track < window:
+                raise ValueError(
+                    f"These thresholds give a tracking window of {track:g} deg against a guard "
+                    f"window of {window:g} deg at {speed:g} deg/s. The tracking window must be "
+                    f"smaller than the guard window at every speed up to "
+                    f"{JOINT_SPEED_CEILING_DEG_S:g} deg/s."
+                )
 
 
 def _speeds(v_lim_deg_s: Sequence[float]) -> Joints:
@@ -128,12 +156,34 @@ def track_window_deg(v_lim_deg_s: Joints, thresholds: Thresholds) -> Joints:
 
 @dataclass(frozen=True, slots=True)
 class GuardResult:
-    """What the guard allows to be sent, and whether it had to change the generator's target."""
+    """What the guard allows to be sent, and whether it had to change the generator's target.
 
-    target_deg: Joints  # what may be sent
+    Either a target (``abort`` false, ``target_deg`` set) or an abort (``abort`` true,
+    ``target_deg`` ``None``, ``joint`` and ``reason`` set): an abort has nothing that could be
+    sent by accident. ``ValueError`` for any other combination.
+    """
+
+    target_deg: Joints | None  # what may be sent; None exactly when abort
     violated: bool
-    joint: int | None  # the first joint changed (0 to 5)
+    joint: int | None  # the first joint changed (0 to 5), or the joint that forced the abort
     excess_deg: float  # how far the generator's value was outside (largest over the joints)
+    abort: bool = False  # nothing may be sent: stop the motion with the guard fault
+    reason: str | None = None  # one of GUARD_ABORT_REASONS when abort
+
+    def __post_init__(self) -> None:
+        if self.abort:
+            if self.target_deg is not None or self.joint is None or self.reason is None:
+                raise ValueError("An abort result has no target and names a joint and a reason.")
+            if self.reason not in GUARD_ABORT_REASONS or not self.violated:
+                raise ValueError("An abort result is a violation with a known reason.")
+        elif self.target_deg is None or self.reason is not None:
+            raise ValueError("A result that is not an abort has a target and no reason.")
+
+
+def _abort(joint: int, reason: str) -> GuardResult:
+    return GuardResult(
+        target_deg=None, violated=True, joint=joint, excess_deg=math.inf, abort=True, reason=reason
+    )
 
 
 def _in_window(value: float, centre: float, half_width: float) -> bool:
@@ -161,28 +211,39 @@ def apply_guard(
     """The last-line guard of motion.md 8.2.
 
     ``window_deg`` is ``guard_window_deg`` of the motion; each entry is also capped at
-    ``GUARD_CEILING_DEG`` here. Returns a target inside the window of ``measured_deg`` that obeys
-    the limit rule against ``previous_sent_deg``; ``violated`` is false exactly when the generated
-    target already did. ``ValueError`` when no target may be sent (see the module docstring).
+    ``GUARD_CEILING_DEG`` here. Returns either a target inside the window of ``measured_deg`` that
+    obeys the limit rule against ``previous_sent_deg`` (``violated`` false exactly when the
+    generated target already did), or an abort result with no target (see the module docstring).
+    Never raises for any value of the three positions; ``ValueError`` only for a wrong joint count
+    or an invalid window.
     """
     generated = joints_tuple("generated_deg", generated_deg)
     measured = joints_tuple("measured_deg", measured_deg)
     previous = joints_tuple("previous_sent_deg", previous_sent_deg)
     window = joints_tuple("window_deg", window_deg)
-    if not all(math.isfinite(v) for v in (*measured, *previous)):
-        raise ValueError("The measured position and the previous target must be finite.")
     if not all(math.isfinite(w) and w >= 0.0 for w in window):
         raise ValueError("The guard window must hold finite, non-negative angles.")
+    for joint in range(len(measured)):
+        if not math.isfinite(measured[joint]):
+            return _abort(joint, "measured_not_finite")
+        if not math.isfinite(previous[joint]):
+            return _abort(joint, "previous_not_finite")
 
     targets: list[float] = []
     first_changed: int | None = None
     excess = 0.0
     for joint in range(len(generated)):
         g = generated[joint]
-        m = measured[joint]
-        p = previous[joint]
-        w = min(window[joint], GUARD_CEILING_DEG)
-        y = _guard_joint(limits, joint, g, m, p, w)
+        y = _guard_joint(
+            limits,
+            joint,
+            g,
+            measured[joint],
+            previous[joint],
+            min(window[joint], GUARD_CEILING_DEG),
+        )
+        if y is None:
+            return _abort(joint, "no_allowed_target")
         if math.isnan(g) or y != g:
             if first_changed is None:
                 first_changed = joint
@@ -199,7 +260,11 @@ def apply_guard(
 
 def _guard_joint(
     limits: JointLimits, joint: int, generated: float, measured: float, previous: float, w: float
-) -> float:
+) -> float | None:
+    """The guarded target of one joint; ``None`` when no angle is both in the window and allowed.
+
+    ``measured`` and ``previous`` are finite here.
+    """
     # Step 1: into the window. A generated value that is not a number is replaced by the previous
     # target: the arm is asked to keep going where it was already sent.
     source = previous if math.isnan(generated) else generated
@@ -216,7 +281,4 @@ def _guard_joint(
         return y
     if _in_window(previous, measured, w):
         return previous  # always allowed after itself; reached only through rounding
-    raise ValueError(
-        f"No target for joint {joint + 1} is both inside the guard window and allowed by the "
-        "limit rule: the arm is outside the allowed range by more than the window."
-    )
+    return None
