@@ -16,11 +16,14 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from hypothesis import strategies as st
+
 from backend.control.loop import LoopSample, MotionLoop, MotionRequest
 from backend.control.path import JointPath, PathLimits, path_limits, path_metrics
 from backend.control.planner import PlannedPath
 from backend.control.profile import PathProfile, ProfileState
 from backend.control.ticker import Tick
+from backend.robot.errors import ConnectionClosed
 from backend.robot.wire import Reply
 from backend.safety.gate import GateInputs
 from backend.safety.guard import Thresholds, guard_window_deg
@@ -535,42 +538,27 @@ class ScriptedProfile:
 # -- the invariant checker -------------------------------------------------------------------------
 
 
-@dataclass
-class StreamFacts:
-    """What the checker needs to know about one stream to judge it."""
-
-    first_tick: int
-    window: Joints  # guard_window_deg of the motion's v_lim
-    v_lim: Joints
-    hold: bool
-    stop_v_s: float | None = None
-
-
-def window_for(pl: PathLimits, thresholds: Thresholds | None = None) -> Joints:
-    return guard_window_deg(pl.v_lim_deg_s, thresholds or Thresholds())
-
-
 def check_invariants(
     log: Sequence[TickLog],
     *,
     limits: JointLimits,
     windows: Mapping[int, Joints],
     hard_ticks: set[int] | None = None,
-    abort_tick: int | None = None,
     stream_starts: Sequence[int] = (),
     last_fresh: Mapping[int, Joints] | None = None,
-    heartbeat_deadline_ns: Mapping[int, int] | None = None,
+    alive_limit_ns: Mapping[int, int] | None = None,
     start_tol_deg: float = 0.1,
 ) -> list[str]:
     """Return every violation of I1, I2, I4, I5 and I7 in ``log`` (empty when none).
 
     ``windows[tick]`` is the guard window that applies on that tick (a missing entry means the
     tick is outside every stream, so a send there violates I4). ``hard_ticks``: ticks whose gate
-    failed hard; every tick from the first of them on must be silent until a new stream starts
-    (``stream_starts``). ``abort_tick``: nothing may be sent from that tick on.
-    ``last_fresh[tick]`` overrides the measured position the guard must use (stale feedback).
-    ``heartbeat_deadline_ns[tick]``: the newest effective heartbeat time plus the timeout plus
-    one period; a RUNNING status that is still in force after it violates I7.
+    failed hard or before which an abort was posted; every tick from the first of them on must be
+    silent until a new stream starts (``stream_starts``). ``last_fresh[tick]`` overrides the
+    measured position the guard must use (stale feedback). ``alive_limit_ns[tick]``: for a held
+    motion whose status after that tick is ``running``, its newest effective heartbeat time plus
+    the timeout; a tick later than that with the motion still running violates I7 (the stop must
+    begin on the first tick past it, so "plus one tick" of I7 holds with room to spare).
     """
     problems: list[str] = []
     previous: list[float] | None = None
@@ -585,8 +573,6 @@ def check_invariants(
         if not entry.sent:
             continue
         target = entry.sent[-1]
-        if abort_tick is not None and entry.no >= abort_tick:
-            problems.append(f"I4: sent on tick {entry.no}, after the abort at {abort_tick}")
         if silent_from is not None:
             problems.append(
                 f"I4: sent on tick {entry.no}, after a hard gate failure at {silent_from}"
@@ -626,17 +612,425 @@ def check_invariants(
                     f"({reference[j]} -> {target[j]})"
                 )
         previous = list(target)
-    if heartbeat_deadline_ns:
-        status: str | None = None
+    if alive_limit_ns:
         for entry in log:
-            for _, s in entry.statuses:
-                status = s
-            deadline = heartbeat_deadline_ns.get(entry.no)
-            if status == "running" and deadline is not None and entry.now_ns > deadline:
-                problems.append(f"I7: still running on tick {entry.no}, past its heartbeat bound")
+            limit = alive_limit_ns.get(entry.no)
+            if limit is not None and entry.now_ns > limit:
+                problems.append(
+                    f"I7: running on tick {entry.no}, {(entry.now_ns - limit) / 1e6} ms past "
+                    "its newest effective heartbeat plus the timeout"
+                )
     return problems
 
 
 def make_reply(error_id: int, echo: str = "ServoJ()") -> Reply:
     frame = f"{error_id},{{}},{echo}"
     return Reply(error_id=error_id, body="", echo=echo, frame=frame)
+
+
+# -- random scripts (M5 section 10.2) -------------------------------------------------------------
+
+
+STOP_ACC = 180.0  # STOP_ACC_DEG_S2: the leading joint during a planned stop
+STOP_JERK = 1800.0
+RUN_ACC = 90.0  # JOINT_ACC_DEG_S2
+
+
+def stop_bound_deg(v_deg_s: float) -> float:
+    """Travel of the leading joint allowed after a stop begins at speed ``v`` (motion.md 5.4).
+
+    ``v/2 * (v/a + a/j)`` for the stop itself, taken at the speed the profile may still reach
+    while its acceleration is brought to zero (ruling 38: ``a_run^2 / (2 j)`` more), plus one
+    tick of travel and the travel during that acceleration's ramp-down (``a_run / j``).
+    """
+    v = v_deg_s + RUN_ACC**2 / (2.0 * STOP_JERK)
+    return v / 2.0 * (v / STOP_ACC + STOP_ACC / STOP_JERK) + v * (PERIOD_S + RUN_ACC / STOP_JERK)
+
+
+@dataclass
+class StartSpec:
+    kind: str  # "jog" or "plan"
+    joint: int = 0
+    direction: int = 1
+    fraction: float = 0.25
+    hold: bool = True
+    delta: Joints = (0.0,) * 6  # a plan's straight joint path
+    segments: int = 4
+    age_ms: float = 0.0
+    start_error_deg: float = 0.0  # how far the plan's first sample is from the arm
+
+
+@dataclass
+class Event:
+    """What happens before one tick of a random script."""
+
+    dt_ms: int = 30
+    start: StartSpec | None = None
+    heartbeat_age_ms: float | None = None  # a heartbeat for the newest motion
+    heartbeat_other: bool = False  # a heartbeat for a motion id that is not active
+    end: str | None = None  # "mine", "none" (whatever is active) or "other"
+    abort: bool = False
+    gate: str = "good"  # "good", a HARD_FAILURES key, "stale", "missing" or "latched"
+    offset: tuple[int, float] | None = None  # measured offset of one joint from now on
+    move: tuple[int, float] | None = None  # the arm itself moved (by hand) by this much
+    error_reply: bool = False
+    link: str | None = None  # "lost_send", "lost_drain", "restore"
+
+
+@dataclass
+class Outcome:
+    rig: Rig
+    windows: dict[int, Joints]
+    hard_ticks: set[int]
+    stream_starts: list[int]
+    last_fresh: dict[int, Joints]
+    alive_limit_ns: dict[int, int]
+    stream_ticks: dict[str, list[int]]  # motion id -> ticks it was streaming (start .. end)
+    leads: dict[str, tuple[int, int]]  # motion id -> (leading joint, its direction on the path)
+    requests: dict[str, MotionRequest]
+
+
+def jog_window(spec: StartSpec, caps: Joints, thresholds: Thresholds) -> Joints:
+    v_lim = [0.0] * 6
+    v_lim[spec.joint] = spec.fraction * caps[spec.joint]
+    return guard_window_deg(tuple(v_lim), thresholds)  # type: ignore[arg-type]
+
+
+def _post_start(rig: Rig, spec: StartSpec, motion_id: str, caps: Joints, plan_cap: float) -> tuple:
+    """Post a start; return the request, its guard window and its leading joint and direction."""
+    if spec.kind == "jog":
+        request = rig.jog(
+            spec.joint,
+            spec.direction,
+            motion_id=motion_id,
+            fraction=spec.fraction,
+            caps=caps,
+            age_ms=spec.age_ms,
+            hold=spec.hold,
+        )
+        return request, jog_window(spec, caps, rig.thresholds), (spec.joint, spec.direction)
+    start = list(rig.arm.q)
+    start[0] += spec.start_error_deg
+    path = line_path(start, spec.delta, spec.segments)
+    request = rig.plan(
+        path,
+        motion_id=motion_id,
+        kind="goto_joint" if spec.hold else "cartesian_step",
+        hold=spec.hold,
+        fraction=spec.fraction,
+        cap=plan_cap,
+        age_ms=spec.age_ms,
+    )
+    window: Joints = (2.0,) * 6
+    if max(abs(d) for d in spec.delta) >= 1e-6:
+        pl = path_limits(
+            path_metrics(path, tool_travel_mm=(0.0,) * spec.segments),
+            speed_fraction=spec.fraction,
+            joint_caps_deg_s=(plan_cap,) * 6,
+            tool_cap_mm_s=250.0,
+            factor=0.95,
+        )
+        window = guard_window_deg(pl.v_lim_deg_s, rig.thresholds)
+    lead = max(range(6), key=lambda j: abs(spec.delta[j]))
+    return request, window, (lead, 1 if spec.delta[lead] >= 0 else -1)
+
+
+def _apply_gate(rig: Rig, gate: str, link_up: bool) -> None:
+    rig.sample_missing = gate == "missing"
+    if gate in HARD_FAILURES:
+        changes = dict(HARD_FAILURES[gate])
+        changes.setdefault("motion_link_up", link_up)
+        rig.set_gate(**changes)
+    elif gate == "stale":
+        rig.set_gate(fresh=False, motion_link_up=link_up)
+    elif gate == "latched":
+        rig.set_gate(stop_latched=True, motion_link_up=link_up)
+    else:
+        rig.set_gate(motion_link_up=link_up)
+
+
+def run_script(
+    events: Sequence[Event],
+    *,
+    q0: Sequence[float] = HOME,
+    limits: JointLimits = LIMITS,
+    caps: Joints = JOG_CAPS,
+    plan_cap: float = 18.0,
+    tail: int = 120,
+    profile_factory: Callable[[float, PathLimits], Any] | None = None,
+    timeout_ms: float = 300.0,
+) -> Outcome:
+    """Run ``events`` (then ``tail`` quiet ticks) and collect what the checkers need.
+
+    The motion link, once lost, stays down (gate R7 fails) until an event restores it.
+    """
+    rig = Rig(q0=q0, limits=limits, profile_factory=profile_factory)
+    windows_by_id: dict[str, Joints] = {}
+    requests: dict[str, MotionRequest] = {}
+    alive: dict[str, int] = {}
+    leads: dict[str, tuple[int, int]] = {}
+    hard: set[int] = set()
+    last_fresh: dict[int, Joints] = {}
+    fresh_q: Joints | None = None
+    newest: str | None = None
+    status_by_id: dict[str, str | None] = {}
+    alive_limit: dict[int, int] = {}
+    link_up = True
+    for event in [*events, *([Event()] * tail)]:
+        tick_no = rig.tick_no + 1
+        if event.start is not None:
+            newest = f"m{len(requests) + 1}"
+            request, window, lead = _post_start(rig, event.start, newest, caps, plan_cap)
+            requests[newest] = request
+            windows_by_id[newest] = window
+            leads[newest] = lead
+            alive[newest] = request.effective_ns
+        if event.heartbeat_age_ms is not None and newest is not None:
+            eff = rig.clock.now_ns - int(event.heartbeat_age_ms * MS)
+            rig.loop.heartbeat(newest, eff)
+            ended = any(str(r.get("motion_id")) == newest for _, r in rig.host.records)
+            if status_by_id.get(newest) != "stopping" and not ended:
+                # Read at the next tick: it extends the motion if that is still running then.
+                alive[newest] = max(alive[newest], eff)
+        if event.heartbeat_other:
+            rig.loop.heartbeat("not-a-motion", rig.clock.now_ns)
+        if event.end == "mine" and newest is not None:
+            rig.loop.end(newest, "released")
+        elif event.end == "none":
+            rig.loop.end(None, "halted")
+        elif event.end == "other":
+            rig.loop.end("not-a-motion", "released")
+        if event.abort:
+            rig.loop.abort()
+            hard.add(tick_no)
+        if event.offset is not None:
+            rig.measured_offset[event.offset[0]] = event.offset[1]
+        if event.move is not None:
+            rig.arm.q[event.move[0]] += event.move[1]
+        if event.error_reply:
+            rig.sink.replies.append(make_reply(-1))
+        lost = event.link in ("lost_send", "lost_drain")
+        if lost:
+            exc = ConnectionClosed("lost", host="127.0.0.1", port=30003)
+            if event.link == "lost_send":
+                rig.sink.raise_on_send = exc
+            else:
+                rig.sink.raise_on_drain = exc
+        elif event.link == "restore":
+            link_up = True
+            rig.sink.connected = True
+            rig.sink.raise_on_send = None
+            rig.sink.raise_on_drain = None
+        _apply_gate(rig, event.gate, link_up)
+        if not link_up or event.gate == "missing" or event.gate in HARD_FAILURES:
+            hard.add(tick_no)
+        entry = rig.step(dt_ns=event.dt_ms * MS, skipped=max(0, round(event.dt_ms / 30) - 1))
+        if lost and rig.sink.raise_on_send is None and rig.sink.raise_on_drain is None:
+            link_up = False  # the sink raised: the link is gone until restored
+            rig.sink.connected = False
+        sample = entry.sample
+        if sample is not None and sample.gate.fresh:
+            fresh_q = sample.q_actual_deg
+        elif sample is not None and fresh_q is not None:
+            last_fresh[entry.no] = fresh_q
+        for motion_id, value in entry.statuses:
+            if motion_id is not None:
+                status_by_id[motion_id] = value
+            else:
+                for key in status_by_id:
+                    status_by_id[key] = None
+        for no, record in rig.host.records:
+            if no == entry.no:
+                status_by_id[str(record.get("motion_id"))] = None
+        for motion_id, value in status_by_id.items():
+            if value == "running" and requests[motion_id].hold:
+                alive_limit[entry.no] = alive[motion_id] + int(timeout_ms * MS)
+    # Streams: from the tick its first status arrived ("running", or "stopping" for one that
+    # faulted on its first tick) to the tick of its record.
+    stream_ticks: dict[str, list[int]] = {}
+    starts: list[int] = []
+    ends = {str(r.get("motion_id")): no for no, r in rig.host.records}
+    for no, motion_id, value in rig.host.statuses:
+        if value is not None and motion_id is not None and motion_id not in stream_ticks:
+            stream_ticks[motion_id] = list(range(no, ends.get(motion_id, rig.tick_no) + 1))
+            starts.append(no)
+    windows = {
+        no: windows_by_id[motion_id] for motion_id, ticks in stream_ticks.items() for no in ticks
+    }
+    return Outcome(
+        rig=rig,
+        windows=windows,
+        hard_ticks=hard,
+        stream_starts=starts,
+        last_fresh=last_fresh,
+        alive_limit_ns=alive_limit,
+        stream_ticks=stream_ticks,
+        leads=leads,
+        requests=requests,
+    )
+
+
+def check_outcome(outcome: Outcome) -> list[str]:
+    """I1, I2, I4, I5, I6 and I7 over everything the sink was given."""
+    problems = check_invariants(
+        outcome.rig.log,
+        limits=outcome.rig.limits,
+        windows=outcome.windows,
+        hard_ticks=outcome.hard_ticks,
+        stream_starts=outcome.stream_starts,
+        last_fresh=outcome.last_fresh,
+        alive_limit_ns=outcome.alive_limit_ns,
+    )
+    problems += check_stops(outcome.rig, outcome.stream_ticks, outcome.leads)
+    return problems
+
+
+def check_stops(
+    rig: Rig, stream_ticks: Mapping[str, Sequence[int]], leads: Mapping[str, tuple[int, int]]
+) -> list[str]:
+    """I6: after a stop begins the leading joint never goes back, travels at most the stop
+    distance for its speed at that moment, and the motion never returns to ``running``.
+
+    Judged on the targets sent, which are the generator's own unless the guard changed them; a
+    motion with a ``guard_violation`` is therefore left out (the stop test has none)."""
+    problems: list[str] = []
+    sent = {entry.no: entry.sent[-1] for entry in rig.log if entry.sent}
+    clamped = {no for no, cause, _ in rig.host.faults if cause == "guard_violation"}
+    for motion_id, ticks in stream_ticks.items():
+        if clamped & set(ticks):
+            continue  # the guard changed the targets: they are not the generator's any more
+        mine = [(no, s) for no, m, s in rig.host.statuses if m == motion_id]
+        stop_at = next((no for no, s in mine if s == "stopping"), None)
+        if stop_at is None:
+            continue
+        if any(s == "running" for no, s in mine if no > stop_at):
+            problems.append(f"I6: {motion_id} returned to running after its stop at {stop_at}")
+        lead, sign = leads[motion_id]
+        before = [sent[no][lead] for no in ticks if no < stop_at and no in sent]
+        after = [sent[no][lead] for no in ticks if no >= stop_at and no in sent]
+        if not after:
+            continue
+        v = abs(before[-1] - before[-2]) / PERIOD_S if len(before) >= 2 else 0.0
+        if len(before) == 1:
+            first = rig.log[ticks[0]].sample
+            v = abs(before[0] - first.q_actual_deg[lead]) / PERIOD_S if first else 0.0
+        origin = before[-1] if before else after[0]
+        previous = origin
+        for x in after:
+            if (x - previous) * sign < -WIRE_TOL:
+                problems.append(f"I6: {motion_id} went back after its stop ({previous} -> {x})")
+            previous = x
+        travel = max((x - origin) * sign for x in after)
+        bound = stop_bound_deg(v)
+        if travel > bound + WIRE_TOL:
+            problems.append(
+                f"I6: {motion_id} travelled {travel} deg after its stop at {v} deg/s "
+                f"(bound {bound})"
+            )
+    return problems
+
+
+# -- Hypothesis strategies for random scripts -----------------------------------------------------
+
+GATE_CHOICES: tuple[str, ...] = (*sorted(HARD_FAILURES), "stale", "missing", "latched")
+
+
+@st.composite
+def start_specs(draw: st.DrawFn, *, plans: bool = True) -> StartSpec:
+    kind = draw(st.sampled_from(["jog", "plan"] if plans else ["jog"]))
+    fraction = draw(st.sampled_from([0.05, 0.25, 0.5, 1.0]))
+    age_ms = draw(st.sampled_from([0.0, 0.0, 0.0, 40.0, 140.0, 280.0, 320.0]))
+    if kind == "jog":
+        return StartSpec(
+            kind="jog",
+            joint=draw(st.integers(0, 5)),
+            direction=draw(st.sampled_from([1, -1])),
+            fraction=fraction,
+            hold=True,
+            age_ms=age_ms,
+        )
+    delta = tuple(draw(st.floats(-15.0, 15.0)) for _ in range(6))
+    return StartSpec(
+        kind="plan",
+        fraction=fraction,
+        hold=draw(st.booleans()),
+        delta=delta,  # type: ignore[arg-type]
+        segments=draw(st.integers(1, 8)),
+        age_ms=age_ms,
+        start_error_deg=draw(st.sampled_from([0.0, 0.0, 0.0, 0.05, 0.3])),
+    )
+
+
+@st.composite
+def scripts(
+    draw: st.DrawFn,
+    *,
+    disruptions: Sequence[str] = (
+        "end_mine",
+        "end_none",
+        "end_other",
+        "abort",
+        "gate",
+        "offset",
+        "error_reply",
+        "link",
+        "stall",
+        "jitter",
+        "heartbeats_stop",
+        "heartbeats_late",
+        "heartbeat_other",
+    ),
+    plans: bool = True,
+    max_blocks: int = 5,
+) -> list[Event]:
+    """Blocks of a few dozen ticks, each with an optional start and one or two disruptions."""
+    events: list[Event] = []
+    for _ in range(draw(st.integers(1, max_blocks))):
+        length = draw(st.integers(1, 50))
+        block = [Event() for _ in range(length)]
+        if draw(st.integers(0, 4)) > 0:
+            block[0].start = draw(start_specs(plans=plans))
+        heartbeat_until = length
+        late = False
+        for _ in range(draw(st.integers(0, 2))):
+            what = draw(st.sampled_from(list(disruptions)))
+            at = draw(st.integers(0, length - 1))
+            if what == "end_mine":
+                block[at].end = "mine"
+            elif what == "end_none":
+                block[at].end = "none"
+            elif what == "end_other":
+                block[at].end = "other"
+            elif what == "abort" and block[at].start is None:
+                block[at].abort = True
+            elif what == "gate":
+                gate = draw(st.sampled_from(GATE_CHOICES))
+                for k in range(at, min(length, at + draw(st.integers(1, 40)))):
+                    block[k].gate = gate
+            elif what == "offset":
+                block[at].offset = (
+                    draw(st.integers(0, 5)),
+                    draw(st.one_of(st.floats(-0.5, 0.5), st.floats(-12.0, 12.0))),
+                )
+            elif what == "move":
+                block[at].move = (draw(st.integers(0, 5)), draw(st.floats(-12.0, 12.0)))
+            elif what == "error_reply":
+                block[at].error_reply = True
+            elif what == "link":
+                block[at].link = draw(st.sampled_from(["lost_send", "lost_drain"]))
+                block[-1].link = "restore"
+            elif what == "stall":
+                block[at].dt_ms = draw(st.sampled_from([160, 250, 600]))
+            elif what == "jitter":
+                for k in range(at, length):
+                    block[k].dt_ms = draw(st.sampled_from([12, 30, 30, 45, 61, 90, 140]))
+            elif what == "heartbeats_stop":
+                heartbeat_until = at
+            elif what == "heartbeats_late":
+                late = True
+            elif what == "heartbeat_other":
+                block[at].heartbeat_other = True
+        for k in range(heartbeat_until):
+            block[k].heartbeat_age_ms = draw(st.floats(150.0, 450.0)) if late else 0.0
+        events.extend(block)
+    return events

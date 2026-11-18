@@ -7,19 +7,23 @@ rule against the previous target; ``violated`` is false exactly when the input a
 same holds over a sequence of ticks fed by an adversarial generator, each target becoming the
 next tick's previous target.
 
-The loop-driven half of ``test_guard_invariant`` (every ``ServoJ`` the sink receives from
-``MotionLoop.tick``) needs T5.7 and is added with it.
+The loop-driven half drives ``MotionLoop.tick`` with random scripts (``tests/looputil.py``) and
+checks every ``ServoJ`` the sink received, also with the profile replaced by an adversarial one;
+the checker itself is shown to report a target outside the window or against the limit rule.
 """
 
 from __future__ import annotations
 
 import math
+from typing import Any, ClassVar
 
-from hypothesis import assume, given
+from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
+from backend.control.profile import ProfileState
 from backend.safety.guard import GUARD_CEILING_DEG, apply_guard
 from backend.safety.limits import JointLimits, step_allowed
+from tests.looputil import LIMITS, Event, StartSpec, check_outcome, run_script, scripts
 
 TOL = 1e-9
 
@@ -172,3 +176,138 @@ def test_over_a_stream_with_an_adversarial_generator_every_target_is_safe(
             )
         previous = target
         measured = tuple(target[j] + error[j] for j in range(6))
+
+
+# -- the loop-driven half: every ServoJ the sink receives from MotionLoop.tick ---------------------
+
+
+@settings(max_examples=120)
+@given(script=scripts())
+def test_every_servoj_the_loop_sends_is_in_the_window_and_obeys_the_limit_rule(script) -> None:
+    # Random starts, heartbeats, ends, gate failures, stale and missing samples, measured
+    # positions that jump (up to 12 deg, beyond the window), error replies, a lost link, loop
+    # stalls and clock jitter. I1 and I2 (with I4, I5 and I7) on everything the sink was given.
+    outcome = run_script(script)
+    problems = check_outcome(outcome)
+    assert problems == [], problems[:5]
+
+
+@st.composite
+def near_limit_starts(draw: st.DrawFn) -> tuple[float, ...]:
+    """Arms at, near or beyond a soft limit (lock-in and limit-rule cases)."""
+    q = []
+    for j in range(6):
+        lo, hi = LIMITS.soft_lower(j), LIMITS.soft_upper(j)
+        where = draw(st.sampled_from(["inside", "near_lo", "near_hi", "below", "above"]))
+        if where == "inside":
+            q.append(draw(st.floats(-60.0, 60.0)))
+        elif where == "near_lo":
+            q.append(lo + draw(st.floats(0.0, 3.0)))
+        elif where == "near_hi":
+            q.append(hi - draw(st.floats(0.0, 3.0)))
+        elif where == "below":
+            q.append(lo - draw(st.floats(0.01, 8.0)))
+        else:
+            q.append(hi + draw(st.floats(0.01, 8.0)))
+    return tuple(q)
+
+
+@settings(max_examples=80)
+@given(q0=near_limit_starts(), script=scripts(plans=False, disruptions=("offset", "end_mine")))
+def test_near_and_beyond_the_soft_limits_every_servoj_obeys_the_limit_rule(q0, script) -> None:
+    outcome = run_script(script, q0=q0)
+    assert check_outcome(outcome) == []
+
+
+class AdversarialProfile:
+    """A generator gone wrong: ``s`` anywhere (beyond the path, backwards, NaN, infinite)."""
+
+    script: ClassVar[list[float]] = []
+
+    def __init__(self, length: float, limits: Any) -> None:  # noqa: ARG002
+        self.length = length
+        self.i = 0
+        self._stopping = False
+        self.frozen = False
+
+    def step(self) -> ProfileState:
+        if self.frozen:
+            return ProfileState(s=0.0, v=0.0, a=0.0, finished=True)
+        s = self.script[self.i % len(self.script)]
+        self.i += 1
+        return ProfileState(s=s * self.length, v=1.0, a=0.0, finished=False)
+
+    def begin_stop(self) -> None:
+        self._stopping = True
+
+    def freeze(self) -> None:
+        self.frozen = True
+
+    @property
+    def stopping(self) -> bool:
+        return self._stopping
+
+    @property
+    def error(self) -> str | None:
+        return None
+
+
+adversarial_s = st.one_of(
+    st.floats(-2.0, 3.0), st.sampled_from([math.nan, math.inf, -math.inf, 0.0, 1.0, 1e9])
+)
+
+
+@settings(max_examples=80)
+@given(
+    s_script=st.lists(adversarial_s, min_size=1, max_size=40),
+    q0=near_limit_starts(),
+    script=scripts(disruptions=("offset", "end_mine", "stall", "jitter"), max_blocks=3),
+)
+def test_with_an_adversarial_profile_every_servoj_is_still_safe(s_script, q0, script) -> None:
+    class Profile(AdversarialProfile):
+        pass
+
+    Profile.script = s_script
+    outcome = run_script(script, q0=q0, profile_factory=Profile)
+    problems = [p for p in check_outcome(outcome) if p.startswith(("I1", "I2", "I4"))]
+    assert problems == [], problems[:5]
+
+
+# -- the checker can fail --------------------------------------------------------------------------
+
+
+def _clean_outcome() -> Any:
+    script = [Event(start=StartSpec(kind="jog", joint=2, fraction=1.0))] + [
+        Event(heartbeat_age_ms=0.0) for _ in range(30)
+    ]
+    outcome = run_script(script, tail=60)
+    assert check_outcome(outcome) == []
+    assert len(outcome.rig.sends) > 20
+    return outcome
+
+
+def test_the_checker_reports_a_target_outside_the_window() -> None:
+    outcome = _clean_outcome()
+    entry = outcome.rig.log[10]
+    q = list(entry.sent[0])
+    q[4] += outcome.windows[10][4] + 0.01
+    entry.sent[0] = tuple(q)
+    problems = check_outcome(outcome)
+    assert any(p.startswith("I1") for p in problems), problems
+
+
+def test_the_checker_reports_a_target_that_breaks_the_limit_rule() -> None:
+    outcome = _clean_outcome()
+    # A narrower limit makes the arm's joint 6 lie inside, then a target 0.5 deg beyond it.
+    rig = outcome.rig
+    hi = rig.log[12].sample.q_actual_deg[5] + 0.2 + rig.limits.margin_deg
+    rig.limits = JointLimits(
+        lower_deg=rig.limits.lower_deg,
+        upper_deg=(*rig.limits.upper_deg[:5], hi),
+        margin_deg=rig.limits.margin_deg,
+    )
+    q = list(rig.log[12].sent[0])
+    q[5] += 0.7
+    rig.log[12].sent[0] = tuple(q)
+    problems = check_outcome(outcome)
+    assert any(p.startswith("I2") for p in problems), problems
