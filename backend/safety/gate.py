@@ -1,0 +1,120 @@
+"""The readiness gate (motion.md 7).
+
+Evaluated on every tick with a stream active and at admission. The rows, in order; the first
+failing row is the verdict:
+
+| #  | Condition                                                 | Failure          | Class      |
+|----|-----------------------------------------------------------|------------------|------------|
+| R1 | feedback and dashboard links up; no reset; session enabled | `session`        | hard       |
+| R2 | the packet's robot type is the model's                    | `wrong_robot`    | hard       |
+| R3 | `enable_status == 1`                                      | `not_enabled`    | hard       |
+| R4 | `error_status == 0` and `robot_mode != 9`                 | `alarm`          | hard       |
+| R5 | `robot_mode` is 5 or 7                                    | `mode`           | hard       |
+| R6 | `run_queued_cmd == 1`                                     | `queue_stopped`  | hard       |
+| R7 | the motion link is up                                     | `motion_link`    | hard       |
+| R8 | the Stop latch is not set                                 | `latched`        | start only |
+| R9 | the view is fresh (core.md 4.3: F1, F2, F3)               | `stale_feedback` | soft       |
+
+A pure function; standard library only; no clock reads. A flag counts as true only when it is
+exactly ``True``; a status counts as good only when it equals the value named. R8 is checked
+only when ``starting``, and its failure is reported as hard (it never allows a stream to run).
+"""
+
+from dataclasses import dataclass
+from typing import Final
+
+__all__ = [
+    "GATE_FAILURES",
+    "HARD_FAILURES",
+    "GateInputs",
+    "GateVerdict",
+    "check_gate",
+]
+
+GATE_FAILURES: Final = (
+    "session",
+    "wrong_robot",
+    "not_enabled",
+    "alarm",
+    "mode",
+    "queue_stopped",
+    "motion_link",
+    "latched",
+    "stale_feedback",
+)
+"""The failure names of rows R1 to R9, in row order."""
+
+HARD_FAILURES: Final = frozenset(GATE_FAILURES[:7])
+"""The rows classified hard (R1 to R7). ``latched`` (start only) is also reported as hard."""
+
+_ROBOT_MODE_ERROR: Final[int] = 9
+_STREAMING_MODES: Final = (5, 7)
+
+
+@dataclass(frozen=True, slots=True)
+class GateInputs:
+    """The facts of one evaluation, read from one feedback view and the session state.
+
+    ``links_up``: the feedback and dashboard links are up. ``session_ok``: ``session_enabled`` and
+    no session reset since the stream started. ``robot_type_ok``: the packet's robot type is the
+    model's. ``fresh``: the view is fresh (F1 to F3) at the time of use.
+    """
+
+    links_up: bool
+    session_ok: bool
+    robot_type_ok: bool
+    enable_status: int
+    error_status: int
+    robot_mode: int
+    run_queued_cmd: int
+    motion_link_up: bool
+    stop_latched: bool
+    fresh: bool
+
+
+@dataclass(frozen=True, slots=True)
+class GateVerdict:
+    """``ready`` with no failure, or the first failing row's name and whether it is hard."""
+
+    ready: bool
+    failure: str | None  # the name in motion.md 7, first failing row
+    hard: bool
+
+
+_READY: Final[GateVerdict] = GateVerdict(ready=True, failure=None, hard=False)
+
+
+def _is(value: object, expected: int) -> bool:
+    """``value`` equals ``expected`` as an integer status; a bool or a non-number never does."""
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and value == expected
+
+
+def _fail(name: str) -> GateVerdict:
+    return GateVerdict(ready=False, failure=name, hard=name != "stale_feedback")
+
+
+def check_gate(inputs: GateInputs, *, starting: bool) -> GateVerdict:
+    """The first failing row of motion.md 7, or ready.
+
+    ``starting``: the evaluation is for admission or a stream's first tick, where R8 applies.
+    During a stream R8 is skipped (a Stop ends the stream through its own path).
+    """
+    if inputs.links_up is not True or inputs.session_ok is not True:
+        return _fail("session")
+    if inputs.robot_type_ok is not True:
+        return _fail("wrong_robot")
+    if not _is(inputs.enable_status, 1):
+        return _fail("not_enabled")
+    if not _is(inputs.error_status, 0) or _is(inputs.robot_mode, _ROBOT_MODE_ERROR):
+        return _fail("alarm")
+    if not any(_is(inputs.robot_mode, mode) for mode in _STREAMING_MODES):
+        return _fail("mode")
+    if not _is(inputs.run_queued_cmd, 1):
+        return _fail("queue_stopped")
+    if inputs.motion_link_up is not True:
+        return _fail("motion_link")
+    if starting is not False and inputs.stop_latched is not False:
+        return _fail("latched")
+    if inputs.fresh is not True:
+        return _fail("stale_feedback")
+    return _READY
