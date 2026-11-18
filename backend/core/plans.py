@@ -4,8 +4,10 @@ A plan's status is ``planning``, ``ready``, ``refused``, ``running``, ``done`` o
 publishes one ``plan`` event per change of status, and one per ``PROGRESS_EVENT_S`` of progress
 while planning. A ready plan turns ``void`` with ``expired`` ``PLAN_LIFETIME_S`` after it became
 ready, with ``used`` when its motion ended short of the end, with ``other_action`` when the
-orientation convention it relied on is withdrawn, and with ``arm_moved`` when a start was refused
-because the arm is no longer where the plan begins. The last ``PLANS_KEPT`` plans are kept;
+orientation convention it relied on is withdrawn, with ``arm_moved`` when a start was refused
+because the arm is no longer where the plan begins, and with ``tool_changed`` when a start was
+refused because the active tool frame is no longer the one recorded with the plan (BOARD.md
+ruling 92). The last ``PLANS_KEPT`` plans are kept;
 every plan is forgotten at a session reset.
 
 Records are immutable. ``PlanBook`` is written only under the robot core's state lock; its
@@ -67,6 +69,16 @@ class PlanRecord:
     planned: PlannedPath | None = None
     used_convention: str | None = None
     motion_id: str | None = None
+    # BOARD.md ruling 92 (A14): the active tool frame when the plan was requested (index and
+    # definition); a start with another tool active voids the plan with ``tool_changed``.
+    tool_index: int | None = None
+    tool_frame: tuple[float, ...] | None = None
+
+    def tool_matches(self, tool_index: int, tool_frame: tuple[float, ...]) -> bool:
+        """The active tool (index and definition) is the one recorded; true if none was."""
+        if self.tool_index is None or self.tool_frame is None:
+            return True
+        return tool_index == self.tool_index and tuple(tool_frame) == self.tool_frame
 
     def with_status(self, status: PlanStatus, **changes: Any) -> PlanRecord:
         """A copy with ``status`` and the other fields given."""
@@ -111,6 +123,8 @@ class PlanRecord:
             "ready_ns": self.ready_ns,
             "used_convention": self.used_convention,
             "motion_id": self.motion_id,
+            "tool_index": self.tool_index,
+            "tool_frame": None if self.tool_frame is None else list(self.tool_frame),
             "kinematics_calls": None if planned is None else planned.kinematics_calls,
             "call_ms_median": None if planned is None else planned.call_ms_median,
         }

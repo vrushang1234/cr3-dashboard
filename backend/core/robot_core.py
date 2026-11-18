@@ -16,8 +16,9 @@ Threads of one unit and what each owns (core.md 4.1):
 The recorder's own writer thread (``cr3-rec-<id>``) belongs to ``Recorder``. A socket is
 connected, used and closed only by its owning thread. Every other thread reaches the unit through
 the state lock (held for microseconds, never across I/O, logging or a blocking call), the job
-queues' locks, the exchange lock or the rings lock. Lock order: state lock, then a job-queue lock,
-the exchange lock or the rings lock; no thread takes the state lock while holding another of them.
+queues' locks, the exchange lock, the rings lock or the motion sink's lock (held for one
+non-blocking write). Lock order: state lock, then a job-queue lock, the exchange lock, the rings
+lock or the motion sink's lock; no thread takes the state lock while holding another of them.
 Control threads do no file, JSON or logging-handler work; events are handed to the event bus after
 the state lock is released, in publication order.
 
@@ -118,8 +119,10 @@ from backend.core.state_machine import (
     state_message,
 )
 from backend.core.tracker import (
+    SILENT,
     FeedbackTracker,
     TrackerCounters,
+    freshness,
     is_fresh,
     rest_reached,
 )
@@ -206,8 +209,11 @@ _RECEIVE_SLICE_S: Final[float] = 0.1  # the byte deadline is checked between sli
 _WAIT_SLICE_S: Final[float] = 0.1
 # Ruling 77: ResetRobot() is written no earlier than one tick period after the last ServoJ.
 _RESET_AFTER_SERVOJ_NS: Final[int] = round(TICK_PERIOD_S * _NS_PER_S)
-_TICK_END_POLL_NS: Final[int] = 500_000  # 0.5 ms between looks at a tick that is running
 _RATE_WINDOW_NS: Final[int] = 1 * _NS_PER_S
+# Ruling 89 (A8): two supervisor cycles in a row with a motion shown and no stream in the loop,
+# counted only from two tick periods after the motion was admitted.
+_RECONCILE_CYCLES: Final[int] = 2
+_RECONCILE_GRACE_NS: Final[int] = 2 * round(TICK_PERIOD_S * _NS_PER_S)
 _IDLE_RETRY_AFTER_NS: Final[int] = round(IDLE_RETRY_AFTER_S * _NS_PER_S)
 
 # --- rings (core.md 4.3, 4.4, 5, 12) -----------------------------------------------------------
@@ -337,6 +343,17 @@ def _now_ns() -> int:
     return time.perf_counter_ns()
 
 
+_STALE_KEYS: Final = ("rule", "age_ms", "lag_ms", "controller_dt_ms")
+
+
+def _stale_info(fault: object, detail: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """F14 (BOARD.md ruling 93): the ``stale_feedback`` figures of an event's data, taken from a
+    fault's detail, or None for any other fault or a detail that does not carry them."""
+    if fault != "stale_feedback" or not detail or detail.get("rule") is None:
+        return None
+    return {key: detail.get(key) for key in _STALE_KEYS}
+
+
 def _sleep_until_ns(deadline_ns: int) -> None:
     """Sleep with ``time.sleep`` to the absolute ``perf_counter_ns`` deadline ``deadline_ns``."""
     remaining_ns = deadline_ns - time.perf_counter_ns()
@@ -391,7 +408,8 @@ class Job:
 
     A job queued for an operation carries its ``operation_id``; it is dropped unsent once that
     operation has ended, and its reply is reported to that operation only. A planner query
-    (M5) carries its ``waiter``, which receives the reply instead.
+    (M5) carries its ``waiter``, which receives the reply instead. A ``STOP`` job carries the
+    number of the Stop latch whose sequence queued it (``stop_latch``, BOARD.md ruling 86).
     """
 
     job_class: JobClass
@@ -399,6 +417,7 @@ class Job:
     origin: ExchangeOrigin
     operation_id: str | None = None
     waiter: QueryWaiter | None = field(default=None, compare=False)
+    stop_latch: int | None = None
 
 
 JobPutResult = Literal["queued", "merged", "dropped", "busy"]
@@ -675,60 +694,72 @@ class _LoopHost:
 
 
 class _StampedSink:
-    """The loop's ``ServoSink``: the motion client, with the time of the last ``ServoJ`` sent.
+    """The loop's ``ServoSink``: the motion client, its fence, and the time of the last send.
 
-    ``last_send_ns`` is ``time.perf_counter_ns()`` taken on the motion thread right after a send
-    returned, so it is the moment the last ``ServoJ`` went out (BOARD.md ruling 59: window (b)
-    runs from there). It is one attribute, written by the motion thread only; other threads read
-    it without a lock and never wait for the motion thread. A send that raised (a partial command
-    is never executed, ruling 33) does not count.
+    BOARD.md ruling 83: the sink has a lock and a ``fenced`` flag. A send checks the flag, writes
+    and stamps the time all under the lock, and writes nothing while fenced. Before a
+    ``ResetRobot()`` is written the core sets the fence and reads the stamp under the same lock
+    (``fence``), then sleeps to one tick period after the stamp: a tick that stalled between
+    reading its mailbox and sending can therefore never write after the reset, however long it
+    stalled. The fence is lifted only when the next stream is admitted (``lift_fence``).
 
-    ``in_tick`` is true while the motion thread runs a tick (``_MotionTicker`` sets it when
-    ``wait_next`` returns and clears it when the next ``wait_next`` begins), so a tick that read
-    its mailbox before an abort and may still send is known to be running. Motion thread only.
+    The socket is non-blocking (``MotionClient``), so the lock is held for one buffered write
+    at most. Lock order: the state lock, then this lock; the motion thread takes no other lock
+    while holding it.
+
+    ``last_send_ns`` is ``time.perf_counter_ns()`` taken right after a send returned, so it is
+    the moment the last ``ServoJ`` went out (ruling 59: window (b) runs from there). It is
+    written under the lock by the motion thread only; other threads may read it without the lock
+    (one attribute read) and never wait for the motion thread. A send that raised (a partial
+    command is never executed, ruling 33) or was fenced does not count.
     """
 
-    __slots__ = ("_client", "in_tick", "last_send_ns")
+    __slots__ = ("_client", "_fenced", "_lock", "fenced_sends", "last_send_ns")
 
     def __init__(self, client: MotionClient) -> None:
         self._client = client
+        self._lock = threading.Lock()
+        self._fenced = False
         self.last_send_ns: int | None = None
-        self.in_tick = False
+        self.fenced_sends = 0  # sends refused by the fence (diagnostics)
 
     @property
     def is_connected(self) -> bool:
         """``MotionClient.is_connected``."""
         return self._client.is_connected
 
+    @property
+    def fenced(self) -> bool:
+        """The fence is set: nothing is written to the motion connection."""
+        return self._fenced
+
     def send(self, command: str) -> None:
-        """``MotionClient.send``, then the time stamp."""
-        self._client.send(command)
-        self.last_send_ns = time.perf_counter_ns()
+        """Under the lock: nothing if fenced, else ``MotionClient.send`` and the time stamp."""
+        with self._lock:
+            if self._fenced:
+                self.fenced_sends += 1
+                return
+            self._client.send(command)
+            self.last_send_ns = time.perf_counter_ns()
 
     def drain(self) -> tuple[Reply, ...]:
         """``MotionClient.drain``."""
         return self._client.drain()
 
-    def wait_before_reset(self) -> None:
-        """Ruling 77: return once ``ResetRobot()`` may be written; on a thread that sends Stop.
+    def fence(self) -> int | None:
+        """Set the fence and return the stamp of the last ``ServoJ`` written, under the lock.
 
-        The stream was aborted before the reset was queued (the sequencer returns
-        ``ABORT_STREAM`` before ``SEND_RESET``), so only a tick already running can still send
-        a ``ServoJ``: its end is awaited first (it normally takes well under a millisecond;
-        a tick still running after one tick period means a stalled motion thread, and the wait
-        gives up on it). Then the wait lasts until one tick period after the last ``ServoJ``
-        written, or not at all if none was written in that time. Each sleep is to an absolute
-        ``perf_counter_ns`` deadline; never called under the state lock.
+        Once this returns, no ``ServoJ`` is written until ``lift_fence``; the caller then sleeps
+        to one tick period after the stamp before it writes ``ResetRobot()`` (ruling 77).
         """
-        give_up_ns = time.perf_counter_ns() + _RESET_AFTER_SERVOJ_NS
-        while self.in_tick:
-            now_ns = time.perf_counter_ns()
-            if now_ns >= give_up_ns:
-                break
-            _sleep_until_ns(min(now_ns + _TICK_END_POLL_NS, give_up_ns))
-        last_ns = self.last_send_ns
-        if last_ns is not None:
-            _sleep_until_ns(last_ns + _RESET_AFTER_SERVOJ_NS)
+        with self._lock:
+            self._fenced = True
+            return self.last_send_ns
+
+    def lift_fence(self) -> None:
+        """Allow sends again: called when the next stream is admitted, never before."""
+        with self._lock:
+            self._fenced = False
 
 
 class _MotionTicker:
@@ -751,14 +782,7 @@ class _MotionTicker:
         self._ticker.start()
 
     def wait_next(self) -> Tick:
-        """Serve the motion link if due, then sleep until the next tick.
-
-        Marks the sink's ``in_tick`` false on entry (the previous tick is over) and true on
-        return (the next tick begins), for ``_StampedSink.wait_before_reset`` (ruling 77).
-        """
-        sink = self._core._servo_sink
-        if sink is not None:
-            sink.in_tick = False
+        """Serve the motion link if due, then sleep until the next tick."""
         try:
             attempted = self._core._serve_motion_link()
         except Exception:  # noqa: BLE001 - logged; the loop must keep ticking
@@ -766,10 +790,7 @@ class _MotionTicker:
             attempted = False
         if attempted:
             self._ticker.start()
-        tick = self._ticker.wait_next()
-        if sink is not None:
-            sink.in_tick = True
-        return tick
+        return self._ticker.wait_next()
 
 
 class _CoreKinematics:
@@ -983,6 +1004,7 @@ class RobotCore:
         self._times = calibrated if calibrated is not None else CalibratedTimes()
         self._calibration_source = calibration_source
         self._stop_sequencer = StopSequencer(planned_timeout_s=self._times.stop_planned_timeout_s)
+        self._stop_latches = 0  # state lock: +1 per Stop latch set (ruling 86)
         self._external = ExternalDetector()
         self._pending: _PendingOperation | None = None
         self._live_operation_id: str | None = None  # read by the workers without the lock
@@ -1105,7 +1127,13 @@ class RobotCore:
         self._streaming_id: str | None = None  # state lock: the motion the loop reports
         # State lock: (motion id, cause) of the stream the core last aborted for an event; the
         # motion's record then names that cause as its fault (ruling 73).
-        self._abort_cause: tuple[str, str] | None = None
+        # The third item is the cause's detail for the record (F14: a lost feedback link's
+        # freshness figures), or None.
+        self._abort_cause: tuple[str, str, Mapping[str, Any] | None] | None = None
+        # Ruling 89 (A8): the supervisor's check that the loop runs the motion the core shows.
+        self._motion_admitted_ns: int | None = None  # state lock: when the motion was admitted
+        self._no_stream_cycles = 0  # supervisor: cycles in a row with a motion but no stream
+        self._core_ended_id: str | None = None  # state lock: a motion the core ended itself
         # Ruling 59, attribution window (b): after a stream of ours ended, until the arm is at
         # rest by measurement and the mode no longer says running (ruling 68 a), or until
         # SETTLE_TIMEOUT_S has passed since its last ServoJ. All under the state lock.
@@ -1354,7 +1382,14 @@ class RobotCore:
                 "stop",
                 "info",
                 "Stop cleared.",
-                {"what": "cleared", "phase": None, "cause": cause, "client_id": command.client_id},
+                {
+                    "what": "cleared",
+                    "phase": None,
+                    "cause": cause,
+                    "client_id": command.client_id,
+                    "fault": None,
+                    "stale_feedback": None,
+                },
             )
         elif operation_kind is OperationKind.DISABLE:
             # disable and auto_disable reset the session before the disable is queued.
@@ -1388,7 +1423,14 @@ class RobotCore:
         return _Admission(True, data={"sent_to_robot": sent})
 
     def _latch_locked(
-        self, cause: str, message: str, now_ns: int, *, client_id: str | None, fault: bool
+        self,
+        cause: str,
+        message: str,
+        now_ns: int,
+        *,
+        client_id: str | None,
+        fault: bool,
+        detail: Mapping[str, Any] | None = None,
     ) -> bool:
         """Set the Stop latch with ``cause`` (core.md 7.5); True if it was not set before.
 
@@ -1404,9 +1446,20 @@ class RobotCore:
         disable (operator, idle timer or exit) is the exception: disabling is the safe
         direction and the Stop sequence's own last rung, so it continues and ends by its own rules
         (ruling 11).
+
+        A fault latch while the planned stop of an operator's Stop (or a Take Over's) is running
+        takes the sequence to the reset rung at once (BOARD.md ruling 84): the stream is aborted,
+        ``ResetRobot()`` is queued, the cause shown stays the first one, and the ``stop`` event
+        ``escalated`` names the fault in ``fault``; the aborted motion's record names it too.
+
+        ``detail`` is the fault's detail; for ``stale_feedback`` its rule and figures go in the
+        ``stop`` event's ``stale_feedback`` (F14, ruling 93).
         """
         control = self._control
-        first = not self._stop_sequencer.status.latched
+        before = self._stop_sequencer.status
+        first = not before.latched
+        if first:
+            self._stop_latches += 1  # ruling 86: the number of this latch's sequence
         actions = self._stop_sequencer.latch(
             cause,
             StopInputs(
@@ -1428,6 +1481,27 @@ class RobotCore:
                     "phase": self._control.stop.phase.value if self._control.stop.phase else None,
                     "cause": self._control.stop.cause,
                     "client_id": client_id,
+                    "fault": None,
+                    "stale_feedback": _stale_info(cause, detail),
+                },
+            )
+        elif self._stop_sequencer.status.phase != before.phase:
+            # Ruling 84: a fault during the planned stop of an operator's Stop.
+            after = self._stop_sequencer.status
+            self._sync_stop_view_locked()
+            self._event(
+                "stop",
+                "warning",
+                _ascii(
+                    f"Stop escalated to {after.phase}: a fault ({cause}) during the planned stop."
+                ),
+                {
+                    "what": "escalated",
+                    "phase": after.phase,
+                    "cause": after.cause,
+                    "client_id": None,
+                    "fault": cause,
+                    "stale_feedback": _stale_info(cause, detail),
                 },
             )
         self._carry_out_stop_locked(actions, now_ns, abort_cause=cause if fault else None)
@@ -1723,9 +1797,10 @@ class RobotCore:
                 fault=True,
             )
 
-    def _inputs_locked(self, control: _ControlRecord) -> StateInputs:
+    def _inputs_locked(self, control: _ControlRecord, now_ns: int) -> StateInputs:
         view = self._view
         packet = view.packet if view is not None else None
+        pending = self._pending
         return StateInputs(
             dashboard=self._links["dashboard"],
             feedback_link=self._links["feedback"],
@@ -1742,7 +1817,23 @@ class RobotCore:
             stream_active=control.motion is not None,
             queue_move_active=False,
             in_settle_time=self._in_settle_time_locked(),
+            # F15 (ruling 93): a disable of ours (operator, idle timer or shutdown) is pending,
+            # and the arm is at rest by measurement on fresh feedback.
+            disable_ours=pending is not None and pending.operation.kind is OperationKind.DISABLE,
+            at_rest=self._motionless_locked(now_ns) is True,
         )
+
+    def _lost_feedback_detail(self, now_ns: int) -> dict[str, Any]:
+        """F14: the ``stale_feedback`` detail when the feedback link itself was lost: the rule
+        is ``silent`` (nothing more arrives), with the figures of the last view."""
+        verdict = freshness(self._view, now_ns)
+        return {
+            "failure": "feedback_link_lost",
+            "rule": SILENT if self._view is not None else verdict.rule,
+            "age_ms": verdict.age_ms,
+            "lag_ms": verdict.lag_ms,
+            "controller_dt_ms": verdict.controller_dt_ms,
+        }
 
     def _session_reset_locked(
         self,
@@ -1751,6 +1842,7 @@ class RobotCore:
         code: Literal["link_lost", "alarm"],
         *,
         stream_cause: str | None,
+        stream_detail: Mapping[str, Any] | None = None,
     ) -> _ControlRecord:
         """core.md 7.5 "session reset"; returns the new record (the caller stores it).
 
@@ -1760,8 +1852,9 @@ class RobotCore:
         A motion of ours that was admitted or streaming is aborted (nothing more is sent). When
         ``stream_cause`` names the event (ruling 73), Stop is latched at once with that cause as
         a fault latch (ruling 74), the record returned is then also ``self._control``, and the
-        motion's record names the cause as its fault. ``stream_cause`` is ``None`` only for the
-        Stop sequence's own disable rung, whose latch is already set.
+        motion's record names the cause as its fault (and ``stream_detail`` as its fault
+        detail, F14). ``stream_cause`` is ``None`` only for the Stop sequence's own disable
+        rung, whose latch is already set.
         """
         operation = control.operation
         pending = self._pending
@@ -1771,7 +1864,7 @@ class RobotCore:
         self._external.reset()
         self._recorded_speed_scaling = None
         motion = control.motion
-        self._motion_reset_locked(now_ns, stream_cause, motion)
+        self._motion_reset_locked(now_ns, stream_cause, motion, stream_detail)
         reset = replace(
             control,
             session_enabled=False,
@@ -1790,6 +1883,7 @@ class RobotCore:
             now_ns,
             client_id=None,
             fault=True,
+            detail=stream_detail,
         )
         return self._control
 
@@ -1798,7 +1892,7 @@ class RobotCore:
         previous = self._snapshot
         control = self._control
         previous_control = control
-        state, reason = derive_state(self._inputs_locked(control))
+        state, reason = derive_state(self._inputs_locked(control, now_ns))
 
         # Automatic transitions (core.md 7.5).
         lost: list[Port] = []
@@ -1820,7 +1914,10 @@ class RobotCore:
         elif lost:
             # Ruling 73: a stream of ours ends with the link that was lost.
             cause = "dashboard_down" if "dashboard" in lost else "stale_feedback"
-            control = self._session_reset_locked(control, now_ns, "link_lost", stream_cause=cause)
+            detail = None if cause == "dashboard_down" else self._lost_feedback_detail(now_ns)
+            control = self._session_reset_locked(
+                control, now_ns, "link_lost", stream_cause=cause, stream_detail=detail
+            )
         elif alarm:
             control = self._session_reset_locked(control, now_ns, "alarm", stream_cause="alarm")
         view = self._view
@@ -1828,7 +1925,7 @@ class RobotCore:
         if control is not previous_control:
             # A reset (and, ruling 73, the latch it may set) changed the record.
             self._control = control
-            state, reason = derive_state(self._inputs_locked(control))
+            state, reason = derive_state(self._inputs_locked(control, now_ns))
 
         jog_caps = self._jog_caps_view(view)
         control_view = self._control_view
@@ -2094,15 +2191,17 @@ class RobotCore:
         if view != self._control.stop:
             self._control = replace(self._control, stop=view)
 
-    def _can_send_stop_locked(self) -> bool:
-        """A Stop rung's command can be sent: ``power`` and a dashboard connection up."""
-        return self._power and (
-            self._links["dashboard"].state is LinkState.UP or self._stop_channel_up
-        )
-
     def _queue_stop_job_locked(self, command: str) -> None:
-        """A ``STOP`` job: on the reserved connection when it is up, else on the main worker."""
-        job = Job(JobClass.STOP, command, "server")
+        """A ``STOP`` job: on the reserved connection when it is up, else on the main worker.
+
+        Queued whenever ``power`` is granted, also while the dashboard link is known to be down
+        (BOARD.md ruling 85): whether it is still written at the reconnect is decided there
+        (rulings 8 and 19: dropped once the sequence is at rest), and again just before it is
+        written (ruling 86). Without ``power`` nothing is queued.
+        """
+        if not self._power:
+            return
+        job = Job(JobClass.STOP, command, "server", stop_latch=self._stop_latches)
         if self._stop_channel_up:
             self._stop_jobs.put(job)
         else:
@@ -2119,15 +2218,13 @@ class RobotCore:
         """
         for action in actions:
             if action is StopAction.SEND_RESET:
-                if self._can_send_stop_locked():
-                    self._queue_stop_job_locked(reset_robot_command())
+                self._queue_stop_job_locked(reset_robot_command())
             elif action is StopAction.SEND_DISABLE:
                 # The disable rung is also a session reset (motion.md 12); the latch is set.
                 self._control = self._session_reset_locked(
                     self._control, now_ns, "link_lost", stream_cause=None
                 )
-                if self._can_send_stop_locked():
-                    self._queue_stop_job_locked(disable_robot_command())
+                self._queue_stop_job_locked(disable_robot_command())
             elif action is StopAction.ABORT_STREAM:
                 # Rung 2 (motion.md 12): the stream ends at once; nothing more is sent.
                 self._abort_stream_locked(abort_cause, self._control.motion)
@@ -2164,7 +2261,14 @@ class RobotCore:
                 "stop",
                 level,
                 message,
-                {"what": what, "phase": after.phase, "cause": after.cause, "client_id": None},
+                {
+                    "what": what,
+                    "phase": after.phase,
+                    "cause": after.cause,
+                    "client_id": None,
+                    "fault": None,
+                    "stale_feedback": None,
+                },
             )
         if not self._power and after.phase == StopPhase.AT_REST.value:
             # Without ``power`` nothing can clear the latch, so the server clears it itself once
@@ -2175,7 +2279,14 @@ class RobotCore:
                 "stop",
                 "info",
                 "Stop cleared: the arm is at rest.",
-                {"what": "cleared", "phase": None, "cause": after.cause, "client_id": None},
+                {
+                    "what": "cleared",
+                    "phase": None,
+                    "cause": after.cause,
+                    "client_id": None,
+                    "fault": None,
+                    "stale_feedback": None,
+                },
             )
 
     def _start_operation_locked(
@@ -2590,6 +2701,7 @@ class RobotCore:
         loop = self._loop
         assert loop is not None
         self._motion_epoch = self._control.session_epoch
+        self._motion_admitted_ns = now_ns
         self._motion_plan = None if plan_id is None else (request.motion_id, plan_id)
         self._control = replace(
             self._control,
@@ -2610,6 +2722,7 @@ class RobotCore:
                 "what": "started",
                 "end_reason": None,
                 "client_id": request.owner_client_id,
+                "stale_feedback": None,
             },
         )
         jog = request.jog
@@ -2629,6 +2742,10 @@ class RobotCore:
                 },
             )
         )
+        if self._servo_sink is not None:
+            # Ruling 83: the fence set before a ResetRobot() is lifted by the next admitted
+            # stream, before the loop can take its start.
+            self._servo_sink.lift_fence()
         loop.start(request)
 
     def _plan_step_locked(self, command: Command, now_ns: int) -> _Admission:
@@ -2711,6 +2828,8 @@ class RobotCore:
             client_id=client_id,
             epoch=epoch,
             created_ns=now_ns,
+            tool_index=start.tool_index,
+            tool_frame=tuple(start.tool_frame),
         )
         self._put_plan_locked(record, now_ns)
         self._plan_request = _PlanJob(
@@ -2762,9 +2881,14 @@ class RobotCore:
             reason = "session_reset"
         else:
             first = planned.path.samples[0]
-            measured = view.packet.q_actual_deg
+            packet = view.packet
+            measured = packet.q_actual_deg
             if not all(abs(first[j] - measured[j]) <= START_TOL_DEG for j in range(6)):
                 reason = "arm_moved"
+            elif not record.tool_matches(
+                packet.tool_index, tuple(float(v) for v in packet.tool_frame)
+            ):
+                reason = "tool_changed"  # ruling 92 (A14)
             elif (
                 record.used_convention is not None
                 and self._verifier.convention != record.used_convention
@@ -2822,31 +2946,40 @@ class RobotCore:
 
     # ------------------------------------------------------------------ Phase 3: supervision
 
-    def _abort_stream_locked(self, cause: str | None, motion: MotionView | None) -> None:
+    def _abort_stream_locked(
+        self,
+        cause: str | None,
+        motion: MotionView | None,
+        detail: Mapping[str, Any] | None = None,
+    ) -> None:
         """End the stream at the loop's next tick, sending nothing more (``MotionLoop.abort``).
 
         With ``cause``, the core ended ``motion`` for that event (ruling 73): unless an earlier
         abort already named a cause for the same motion, its record will carry ``cause`` as its
-        fault (``_on_motion_ended``).
+        fault, and ``detail`` (if any) as its fault detail (``_motion_ended_locked``).
         """
         if self._loop is None:
             return
         if cause is not None and motion is not None:
             known = self._abort_cause
             if known is None or known[0] != motion.motion_id:
-                self._abort_cause = (motion.motion_id, cause)
+                self._abort_cause = (motion.motion_id, cause, detail)
         self._loop.abort()
 
     def _motion_reset_locked(
-        self, now_ns: int, cause: str | None, motion: MotionView | None
+        self,
+        now_ns: int,
+        cause: str | None,
+        motion: MotionView | None,
+        detail: Mapping[str, Any] | None = None,
     ) -> None:
         """The motion part of a session reset (M5 section 7.1): the loop sends nothing more,
         the motion link closes, and every plan is forgotten (a ready plan turns ``void`` with
-        ``session_reset``; one being made is refused ``cancelled``). ``cause`` and ``motion``
-        are those of ``_abort_stream_locked``."""
+        ``session_reset``; one being made is refused ``cancelled``). ``cause``, ``motion`` and
+        ``detail`` are those of ``_abort_stream_locked``."""
         if not self._motion_enabled:
             return
-        self._abort_stream_locked(cause, motion)
+        self._abort_stream_locked(cause, motion, detail)
         self._motion_go = False
         link = self._links["motion"]
         if link.state is not LinkState.OFF or link.reason != "not_needed":
@@ -2938,8 +3071,6 @@ class RobotCore:
                 extra={"robot_id": self.robot_id},
             )
         finally:
-            if self._servo_sink is not None:
-                self._servo_sink.in_tick = False  # the loop has left; nothing more is sent
             client.close()
 
     def _serve_motion_link(self) -> bool:
@@ -3057,6 +3188,11 @@ class RobotCore:
         control = snapshot.control
         feedback_up = snapshot.feedback_link.state is LinkState.UP
         tool = packet.tool_vector_actual
+        # F14: the rule that failed and its figures travel with the gate's facts. A feedback
+        # link that is down is silent whatever the last view says (``_fresh_locked``).
+        verdict = freshness(view, now_ns)
+        fresh = feedback_up and verdict.fresh
+        stale_rule = None if fresh else (verdict.rule or SILENT)
         return LoopSample(
             packet_seq=view.packet_seq,
             t_rx_ns=view.t_rx_ns,
@@ -3074,7 +3210,11 @@ class RobotCore:
                 run_queued_cmd=packet.run_queued_cmd,
                 motion_link_up=snapshot.motion_link.state is LinkState.UP,
                 stop_latched=control.stop.latched,
-                fresh=feedback_up and is_fresh(view, now_ns),
+                fresh=fresh,
+                stale_rule=stale_rule,
+                age_ms=verdict.age_ms,
+                lag_ms=verdict.lag_ms,
+                controller_dt_ms=verdict.controller_dt_ms,
             ),
         )
 
@@ -3105,62 +3245,81 @@ class RobotCore:
         """A motion is over (motion thread): its record, the ``motion`` event, its plan."""
         now_ns = _now_ns()
         row = dict(record)
-        motion_id = row.get("motion_id")
         row["robot_id"] = self.robot_id  # cruise_s is the loop's own (ruling 64)
         row["recorded_utc"] = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-        end_reason = row.get("end_reason")
         with self._state_lock:
-            aborted_for = self._abort_cause
-            if aborted_for is not None and aborted_for[0] == motion_id:
-                self._abort_cause = None
-                # Ruling 73: a stream the core aborted for an event names that event as its
-                # fault, also after a release (ruling 57c: end_reason still says why it began to
-                # end). A fault the loop found first is kept.
-                if row.get("aborted") and row.get("fault") in (None, "aborted"):
-                    row["fault"] = aborted_for[1]
-            plan = self._motion_plan
-            plan_id = plan[1] if plan is not None and plan[0] == motion_id else None
-            row["plan_id"] = plan_id
-            if plan_id is not None:
-                self._motion_plan = None
-                kept = self._plans.get(plan_id)
-                if kept is not None and kept.status == "running" and kept.motion_id == motion_id:
-                    if end_reason == "arrived":
-                        self._put_plan_locked(kept.with_status("done", planned=None), now_ns)
-                    else:
-                        self._void_plan_locked(kept, "used", now_ns)
-            control = self._control
-            if control.motion is not None and control.motion.motion_id == motion_id:
-                self._control = replace(control, motion=None)
-            if self._streaming_id == motion_id:
-                self._streaming_id = None
-            self._open_settle_window_locked()  # ruling 59 (b), from the last ServoJ
-            fault = row.get("fault")
-            words = str(end_reason).replace("_", " ")
-            if fault:
-                words += f": {fault}"
-            self._event(
-                "motion",
-                "warning" if end_reason == "fault" else "info",
-                _ascii(f"Motion ended ({words})."),
-                {
-                    "motion_id": motion_id,
-                    "motion_kind": row.get("kind"),
-                    "what": "ended",
-                    "end_reason": end_reason,
-                    "client_id": row.get("owner_client_id"),
-                },
-            )
-            self._pending_logs.append(
-                (logging.INFO, f"motion {motion_id} ended: {end_reason}", row)
-            )
-            self._publish_locked(now_ns)
+            if row.get("motion_id") == self._core_ended_id:
+                # Ruling 89 (A8): the core already ended this motion (fault ``internal``) and
+                # published its end; the loop's late record is kept, nothing else happens.
+                self._core_ended_id = None
+                row["superseded_by_core"] = True
+            else:
+                self._motion_ended_locked(row, now_ns)
+                self._publish_locked(now_ns)
+        self._keep_motion_record(row)
+        self._flush_events()
+
+    def _keep_motion_record(self, row: dict[str, Any]) -> None:
+        """Append a finished motion's record to the ring and hand it to the record writer."""
         with self._rings_lock:
             self._motion_records.append(MappingProxyType(row))
         if self._record_store is not None:
             self._record_queue.append(row)  # written by cr3-mrec, never by this thread
             self._record_wake.set()
-        self._flush_events()
+
+    def _motion_ended_locked(self, row: dict[str, Any], now_ns: int) -> None:
+        """The end of a motion under the state lock: the cause the core aborted it for, its
+        plan, the ``MotionView``, the settle window, the ``motion`` event and the log line.
+        ``row`` (the motion record) is completed in place."""
+        motion_id = row.get("motion_id")
+        end_reason = row.get("end_reason")
+        aborted_for = self._abort_cause
+        if aborted_for is not None and aborted_for[0] == motion_id:
+            self._abort_cause = None
+            # Ruling 73: a stream the core aborted for an event names that event as its fault,
+            # also after a release (ruling 57c: end_reason still says why it began to end). A
+            # fault the loop found first is kept, except the gate's ``session``: the loop saw
+            # the reset the core made for that event, so the core's cause names it (ruling 88).
+            fault = row.get("fault")
+            if fault == "session" or (row.get("aborted") and fault in (None, "aborted")):
+                row["fault"] = aborted_for[1]
+                if aborted_for[2] is not None:
+                    row["fault_detail"] = dict(aborted_for[2])  # F14: the core's figures
+        plan = self._motion_plan
+        plan_id = plan[1] if plan is not None and plan[0] == motion_id else None
+        row["plan_id"] = plan_id
+        if plan_id is not None:
+            self._motion_plan = None
+            kept = self._plans.get(plan_id)
+            if kept is not None and kept.status == "running" and kept.motion_id == motion_id:
+                if end_reason == "arrived":
+                    self._put_plan_locked(kept.with_status("done", planned=None), now_ns)
+                else:
+                    self._void_plan_locked(kept, "used", now_ns)
+        control = self._control
+        if control.motion is not None and control.motion.motion_id == motion_id:
+            self._control = replace(control, motion=None)
+        if self._streaming_id == motion_id:
+            self._streaming_id = None
+        self._open_settle_window_locked()  # ruling 59 (b), from the last ServoJ
+        fault = row.get("fault")
+        words = str(end_reason).replace("_", " ")
+        if fault:
+            words += f": {fault}"
+        self._event(
+            "motion",
+            "warning" if end_reason == "fault" else "info",
+            _ascii(f"Motion ended ({words})."),
+            {
+                "motion_id": motion_id,
+                "motion_kind": row.get("kind"),
+                "what": "ended",
+                "end_reason": end_reason,
+                "client_id": row.get("owner_client_id"),
+                "stale_feedback": _stale_info(fault, row.get("fault_detail")),
+            },
+        )
+        self._pending_logs.append((logging.INFO, f"motion {motion_id} ended: {end_reason}", row))
 
     def _on_loop_fault(self, cause: str, detail: Mapping[str, Any]) -> None:
         """A fault of the loop (motion thread): the latch with that cause (motion.md 6)."""
@@ -3170,7 +3329,7 @@ class RobotCore:
         )
         message = f"Stop latched by the motion loop: {cause}" + (f" ({shown})." if shown else ".")
         with self._state_lock:
-            self._latch_locked(cause, message, now_ns, client_id=None, fault=True)
+            self._latch_locked(cause, message, now_ns, client_id=None, fault=True, detail=detail)
             self._pending_logs.append(
                 (logging.WARNING, f"motion fault {cause}", {"cause": cause, **dict(detail)})
             )
@@ -3529,6 +3688,8 @@ class RobotCore:
                 "sends_total": None if client is None else client.sends_total,
                 "replies_total": None if client is None else client.replies_total,
                 "error_replies_total": None if client is None else client.error_replies_total,
+                # Ruling 83: ServoJ commands the fence kept off the connection.
+                "fenced_sends": None if self._servo_sink is None else self._servo_sink.fenced_sends,
             },
         }
 
@@ -3598,6 +3759,71 @@ class RobotCore:
         """A Stop command may still be sent: latched and not yet at rest (rulings 8 and 19)."""
         stop = self._control.stop
         return stop.latched and stop.phase is not StopPhase.AT_REST
+
+    def _stop_write_wanted_locked(self, job: Job) -> bool:
+        """Ruling 86: the sequence that queued ``job`` still wants it: the Stop latch that
+        queued it is still set (not cleared by Clear Stop, and no later latch since).
+
+        Reaching ``at_rest`` does not withdraw it here: a fault latch's ``ResetRobot()`` clears
+        a target the controller may still hold for an arm that is held back (ruling 74), and a
+        frozen arm reads at rest within one supervisor cycle. Only a stream admitted after Clear
+        Stop must never receive it, and admission needs the latch clear.
+        """
+        return self._control.stop.latched and job.stop_latch == self._stop_latches
+
+    def _stop_write_ready(self, job: Job, name: str, channel: DashboardChannel) -> bool:
+        """Ruling 86: a ``STOP`` job is written only if its sequence still wants it, checked
+        just before it is written, on whichever connection; False drops it unsent.
+
+        For ``ResetRobot()`` the check and the fence of ruling 83 are made in one state-lock
+        section, so a reset the sequence no longer wants can never fence a stream admitted
+        after Clear Stop. After the wait of up to one tick period (rulings 77 and 83) the check
+        is made once more. Called on the thread that is about to write the job; the state lock
+        is never held across the wait or any I/O.
+        """
+        is_reset = name == self._reset_name
+        sink = self._servo_sink
+        last_ns: int | None = None
+        fenced = False
+        with self._state_lock:
+            if not self._stop_write_wanted_locked(job):
+                self._note_stop_unwanted_locked(job, channel)
+                return False
+            if is_reset and sink is not None:
+                last_ns = sink.fence()
+                fenced = True
+        if not fenced:
+            return True
+        if last_ns is not None:
+            _sleep_until_ns(last_ns + _RESET_AFTER_SERVOJ_NS)
+        with self._state_lock:
+            if self._stop_write_wanted_locked(job):
+                return True
+            self._note_stop_unwanted_locked(job, channel)
+            return False
+
+    def _note_stop_unwanted_locked(self, job: Job, channel: DashboardChannel) -> None:
+        """Log (after the lock is released) a Stop job dropped by ruling 86."""
+        self._pending_logs.append(
+            (
+                logging.INFO,
+                "a Stop command was no longer wanted and was not sent",
+                {"command": job.command, "channel": channel},
+            )
+        )
+
+    def _fence_before_reset(self) -> None:
+        """Rulings 77 and 83, on the thread about to write ``ResetRobot()``; never under the
+        state lock: set the motion sink's fence and read the stamp of the last ``ServoJ`` under
+        the sink's lock, then sleep to one tick period after it (at once if none was written).
+        Nothing reaches the motion connection after the fence is set, so the wait is at most one
+        tick period whatever the motion thread does meanwhile."""
+        sink = self._servo_sink
+        if sink is None:
+            return
+        last_ns = sink.fence()
+        if last_ns is not None:
+            _sleep_until_ns(last_ns + _RESET_AFTER_SERVOJ_NS)
 
     # ------------------------------------------------------------------ feedback reader
 
@@ -3866,6 +4092,8 @@ class RobotCore:
             return self._run_query_job(client, job, channel)
         name = command_name(job.command)
         reply_name = job.command.split("(", 1)[0]
+        if job.job_class is JobClass.STOP and not self._stop_write_ready(job, name, channel):
+            return None  # ruling 86: the sequence no longer wants it; nothing is written
         self._local.last_outcome = None
         try:
             if name == self._error_id_name:
@@ -3880,10 +4108,9 @@ class RobotCore:
                     outcome = getattr(self._local, "last_outcome", None)
                     return "reply_timeout" if outcome == "timeout" else "closed_by_robot"
             else:
-                if name == self._reset_name and self._servo_sink is not None:
-                    # Ruling 77: after the last ServoJ, on this Stop-sending thread, on either
-                    # connection and again for a job re-queued after a failure.
-                    self._servo_sink.wait_before_reset()
+                if name == self._reset_name and job.job_class is not JobClass.STOP:
+                    # Rulings 77 and 83 (a Stop job's reset is fenced by _stop_write_ready).
+                    self._fence_before_reset()
                 self._exchange(lambda: client.send(job.command), job.origin, channel)
         except CommandRejected:
             self._report_reply(job, reply_name, "rejected")
@@ -4085,6 +4312,16 @@ class RobotCore:
                 next_ns = now_ns + period_ns
             if self._stopping.is_set():
                 break
+            # Ruling 89 (A7): the Stop sequence first, in its own guarded step, so that an
+            # exception anywhere else in the cycle can never hold back its escalation.
+            try:
+                self._supervise_stop()
+            except Exception:  # noqa: BLE001 - logged; the supervisor must keep running
+                _log.exception(
+                    "the Stop sequence of robot %s failed",
+                    self.robot_id,
+                    extra={"robot_id": self.robot_id},
+                )
             try:
                 self._supervise()
             except Exception:  # noqa: BLE001 - logged; the supervisor must keep running
@@ -4094,14 +4331,86 @@ class RobotCore:
                     extra={"robot_id": self.robot_id},
                 )
 
+    def _supervise_stop(self) -> None:
+        """One supervisor cycle of the Stop sequence (motion.md 12), published at once."""
+        now_ns = _now_ns()
+        with self._state_lock:
+            control_before = self._control
+            self._advance_stop_locked(now_ns)
+            if self._control is not control_before or self._outbox:
+                self._publish_locked(now_ns)
+        self._flush_events()
+
+    def _reconcile_motion_locked(
+        self, now_ns: int, loop_streaming: bool, records: list[dict[str, Any]]
+    ) -> None:
+        """Ruling 89 (A8): the core's record of a running motion agrees with the loop.
+
+        A cycle counts when the core shows a motion, the loop has no stream, and the motion was
+        admitted at least ``_RECONCILE_GRACE_NS`` ago (the loop takes a start at its next tick,
+        up to one tick period later, so a cycle before that proves nothing). After two such
+        cycles in a row the motion is ended with fault ``internal`` (its ``motion`` event and a
+        record of it, appended to ``records`` for the caller to keep), Stop is latched as a
+        fault and an ``error`` notice is published.
+        """
+        motion = self._control.motion
+        admitted_ns = self._motion_admitted_ns
+        if (
+            motion is None
+            or loop_streaming
+            or admitted_ns is None
+            or now_ns - admitted_ns < _RECONCILE_GRACE_NS
+        ):
+            self._no_stream_cycles = 0
+            return
+        self._no_stream_cycles += 1
+        if self._no_stream_cycles < _RECONCILE_CYCLES:
+            return
+        self._no_stream_cycles = 0
+        self._core_ended_id = motion.motion_id
+        self._abort_stream_locked("internal", motion)  # a start still in the mailbox is refused
+        row: dict[str, Any] = {
+            "motion_id": motion.motion_id,
+            "kind": motion.kind,
+            "owner_client_id": motion.owner_client_id,
+            "end_reason": "fault",
+            "fault": "internal",
+            "fault_detail": {"reason": "the motion loop had no stream for this motion"},
+            "aborted": True,
+            "ended_ns": now_ns,
+            "robot_id": self.robot_id,
+            "recorded_by": "core",
+        }
+        self._motion_ended_locked(row, now_ns)
+        records.append(row)
+        self._latch_locked(
+            "internal",
+            "Stop latched: the server showed a motion that the motion loop was not running "
+            "(internal).",
+            now_ns,
+            client_id=None,
+            fault=True,
+        )
+        self._event(
+            "notice",
+            "error",
+            "Internal error: the server showed a motion that the motion loop was not running. "
+            "The motion was ended and Stop was set.",
+            {"code": "motion_state_mismatch"},
+        )
+
     def _supervise(self) -> None:
         """One supervisor cycle: links, polls, the operation, Stop, external control, idle."""
         go_events: Mapping[Port, threading.Event] = {
             "dashboard": self._dashboard_go,
             "feedback": self._feedback_go,
         }
+        loop = self._loop
+        # Read before the state lock: the loop's own attribute, never waits for the motion thread.
+        loop_streaming = loop is not None and loop.stream_active
         now_ns = _now_ns()
         idle_for: int | None = None
+        records: list[dict[str, Any]] = []
         with self._state_lock:
             for port, go in go_events.items():
                 link = self._links[port]
@@ -4132,8 +4441,8 @@ class RobotCore:
                 self._next_stop_poll_ns = now_ns + self._poll_period_ns
             control_before = self._control
             self._advance_operation_locked(now_ns)
-            self._advance_stop_locked(now_ns)
             if self._motion_enabled:
+                self._reconcile_motion_locked(now_ns, loop_streaming, records)
                 # Before external control: a settle time that ran out is our fault (ruling 59).
                 self._supervise_settle_locked(now_ns)
             self._detect_external_locked(now_ns)
@@ -4148,6 +4457,8 @@ class RobotCore:
             ):
                 self._publish_locked(now_ns)
             idle_for = self._idle_due_locked(now_ns)
+        for row in records:
+            self._keep_motion_record(row)
         self._flush_events()
         if idle_for is not None:
             self._idle_disable(idle_for)

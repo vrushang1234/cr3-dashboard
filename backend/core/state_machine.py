@@ -102,6 +102,10 @@ class StateInputs:
     stream_active: bool
     queue_move_active: bool
     in_settle_time: bool  # a stream of ours ended and the arm has not settled (BOARD.md ruling 59)
+    # BOARD.md F15 (ruling 93): a disable of ours (operator, idle timer or shutdown) is pending,
+    # and the arm is at rest by measurement (ruling 4) on fresh feedback.
+    disable_ours: bool = False
+    at_rest: bool = False
 
 
 _TCP_MODE_REASONS: Final[frozenset[str]] = frozenset({"tcp_mode_closed", "tcp_mode_reply"})
@@ -161,7 +165,7 @@ def derive_state(inputs: StateInputs) -> tuple[RobotState, str | None]:
         return RobotState.PAUSED, None
     # D12
     if not inputs.session_enabled:
-        if mode == 5:
+        if mode == 5 or _running_is_our_disable(inputs):
             return RobotState.ENABLED_UNCLAIMED, None
         return RobotState.EXTERNAL_CONTROL, "moved_elsewhere"
     # D13
@@ -174,9 +178,23 @@ def derive_state(inputs: StateInputs) -> tuple[RobotState, str | None]:
     if mode == 5:
         return RobotState.ENABLED_IDLE, None
     # D16: mode is 7 here (5, 6 and 10 are handled above)
-    if inputs.in_settle_time:
+    if inputs.in_settle_time or _running_is_our_disable(inputs):
         return RobotState.ENABLED_IDLE, None
     return RobotState.EXTERNAL_CONTROL, "moved_elsewhere"
+
+
+def _running_is_our_disable(inputs: StateInputs) -> bool:
+    """BOARD.md F15 (ruling 93): mode 7 that only lingers while a disable of ours is pending.
+
+    After a stream of ours ended (the settle window of ruling 59 still open) or with the arm at
+    rest by measurement, a mode still reading "running" while this server's own disable
+    (operator, idle timer or shutdown) is pending is that disable's doing, not motion from
+    elsewhere: no ``external_control`` state is derived, published or logged for it. A moving
+    arm outside the window is still ``moved_elsewhere``.
+    """
+    return (
+        inputs.robot_mode == 7 and inputs.disable_ours and (inputs.in_settle_time or inputs.at_rest)
+    )
 
 
 # ---------------------------------------------------------------------------------------------

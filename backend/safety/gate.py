@@ -58,6 +58,12 @@ class GateInputs:
     ``links_up``: the feedback and dashboard links are up. ``session_ok``: ``session_enabled`` and
     no session reset since the stream started. ``robot_type_ok``: the packet's robot type is the
     model's. ``fresh``: the view is fresh (F1 to F3) at the time of use.
+
+    The last four fields are not read by the gate: they say why the view is not fresh, for the
+    ``stale_feedback`` fault's record (BOARD.md F14, ruling 93). ``stale_rule`` is the rule that
+    failed (``silent``, ``frozen_clock``, ``backlog``), ``None`` when fresh or not known;
+    ``age_ms`` the time since the view was received, ``lag_ms`` and ``controller_dt_ms`` the
+    view's own.
     """
 
     links_up: bool
@@ -70,6 +76,10 @@ class GateInputs:
     motion_link_up: bool
     stop_latched: bool
     fresh: bool
+    stale_rule: str | None = None
+    age_ms: float | None = None
+    lag_ms: float | None = None
+    controller_dt_ms: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -62,6 +62,7 @@ from backend.safety.guard import (
     Thresholds,
     apply_guard,
     guard_window_deg,
+    step_bound_deg,
     track_window_deg,
 )
 from backend.safety.limits import JointLimits
@@ -325,6 +326,26 @@ def _lag_95(stream: _Stream) -> float | None:
     return ordered[rank - 1]
 
 
+def _stale_detail(failure: str, gate: GateInputs | None) -> dict[str, Any]:
+    """The detail of a ``stale_feedback`` fault (BOARD.md F14): which freshness rule failed and
+    its figures, from the gate's facts; ``no_sample`` with no figures when there was no sample."""
+    if gate is None:
+        return {
+            "failure": failure,
+            "rule": "no_sample",
+            "age_ms": None,
+            "lag_ms": None,
+            "controller_dt_ms": None,
+        }
+    return {
+        "failure": failure,
+        "rule": gate.stale_rule,
+        "age_ms": gate.age_ms,
+        "lag_ms": gate.lag_ms,
+        "controller_dt_ms": gate.controller_dt_ms,
+    }
+
+
 def _is_error_reply(reply: Reply) -> bool:
     """A reply with a non-zero ErrorID, or one that mentions "not tcp mode" (motion.md 3)."""
     return reply.error_id != 0 or mentions_not_tcp_mode(reply.frame)
@@ -377,6 +398,8 @@ class MotionLoop:
         self._host = host
         self._limits = limits
         self._thresholds = thresholds
+        # Ruling 91: the largest joint change between consecutive targets the guard lets out.
+        self._step_max_deg = step_bound_deg(thresholds.joint_speed_cap_deg_s, TICK_PERIOD_S)
         self._heartbeat_timeout_ns = round(float(heartbeat_timeout_ms) * 1e6)
         self._settle_timeout_ns = round(float(settle_timeout_s) * 1e9)
         # Rulings 50 and 63: a stopping phase longer than this ends the stream (stop_overrun).
@@ -533,6 +556,11 @@ class MotionLoop:
 
     # -- statistics and diagnostics ----------------------------------------------------------------
 
+    @property
+    def stream_active(self) -> bool:
+        """A stream is active (``RUNNING``, ``STOPPING`` or ``HOLDING``); one attribute read."""
+        return self._stream is not None
+
     def tick_ring(self) -> tuple[Mapping[str, Any], ...]:
         """A copy of the last ``TICK_RING_SIZE`` ticks with a stream active (motion.md 18)."""
         return self._ring.rows()
@@ -556,7 +584,7 @@ class MotionLoop:
             "faults": self._faults_total,
             "mailbox_dropped": self._mailbox_dropped,
             "internal_errors": self._internal_errors,
-            "stream_active": self._stream is not None,
+            "stream_active": self.stream_active,
         }
 
     # -- one tick --------------------------------------------------------------------------------
@@ -607,11 +635,11 @@ class MotionLoop:
             if stream is None:
                 self._idle(now_ns)
                 return
-            self._apply_heartbeats(stream, heartbeats)
+            self._apply_heartbeats(stream, heartbeats, now_ns)
             self._step(stream, sample, tick, now_ns, first=True)
             return
         if stream is not None:
-            self._apply_heartbeats(stream, heartbeats)
+            self._apply_heartbeats(stream, heartbeats, now_ns)
             self._step(stream, sample, tick, now_ns, first=False)
 
     def _count_tick(self, tick: Tick) -> None:
@@ -652,14 +680,20 @@ class MotionLoop:
             if _is_error_reply(reply):
                 self._error_replies_total += 1
 
-    def _apply_heartbeats(self, stream: _Stream, heartbeats: Mapping[str, int]) -> None:
-        """Extend a running hold motion with the heartbeats the tab sent (motion.md 11)."""
+    def _apply_heartbeats(
+        self, stream: _Stream, heartbeats: Mapping[str, int], now_ns: int
+    ) -> None:
+        """Extend a running hold motion with the heartbeats the tab sent (motion.md 11).
+
+        A heartbeat's effective time is taken as no later than ``now_ns`` (BOARD.md ruling 92,
+        A15), so a time in the future can never keep a motion alive beyond the timeout.
+        """
         effective_ns = heartbeats.get(stream.motion_id)
         if effective_ns is None or stream.state not in (_IDLE, _RUNNING):
             return
         if stream.end_reason is not None or stream.fault is not None:
             return  # the stop has begun: heartbeats are ignored
-        stream.t_alive_ns = max(stream.t_alive_ns, effective_ns)
+        stream.t_alive_ns = max(stream.t_alive_ns, min(effective_ns, now_ns))
 
     # -- starting a stream -----------------------------------------------------------------------
 
@@ -691,10 +725,11 @@ class MotionLoop:
                 "fault",
                 "stale_feedback",
                 latch=True,
-                detail={"failure": "no_sample"},
+                detail=_stale_detail("no_sample", None),
             )
             return None
-        verdict = check_gate(self._gate_inputs(sample), starting=True)
+        gate = self._gate_inputs(sample)
+        verdict = check_gate(gate, starting=True)
         if not verdict.ready:
             failure = verdict.failure or "session"
             cause = _GATE_LATCH_CAUSE.get(failure, "gate_failed")
@@ -704,11 +739,15 @@ class MotionLoop:
                 "fault",
                 cause or failure,
                 latch=cause is not None,
-                detail={"failure": failure},
+                detail=_stale_detail(failure, gate)
+                if failure == "stale_feedback"
+                else {"failure": failure},
             )
             return None
 
         stream = _Stream(request, now_ns)
+        # The start counts as the first heartbeat, its time also no later than now (ruling 92).
+        stream.t_alive_ns = min(effective_ns, now_ns)
         try:
             measured = _joints(sample.q_actual_deg)
             outcome = self._build_path(stream, measured)
@@ -885,12 +924,13 @@ class MotionLoop:
         # Step 4: readiness gate (checked in full for the first tick by _begin).
         fresh = False
         if sample is None:
-            self._fault(stream, "stale_feedback", {"failure": "no_sample"})
+            self._fault(stream, "stale_feedback", _stale_detail("no_sample", None))
             stream.aborted = True
             self._ring_append(row.done(stream, sample, fresh=False))
             self._finish(stream, now_ns)
             return
-        verdict = check_gate(self._gate_inputs(sample), starting=False)
+        gate = self._gate_inputs(sample)
+        verdict = check_gate(gate, starting=False)
         if verdict.ready:
             fresh = True
         elif verdict.hard:
@@ -904,7 +944,7 @@ class MotionLoop:
         else:
             # Soft: only freshness fails. The planned stop runs now, guarded against the last
             # fresh position; the stream cannot settle on stale data.
-            self._fault(stream, "stale_feedback", {"failure": verdict.failure})
+            self._fault(stream, "stale_feedback", _stale_detail("stale_feedback", gate))
             if stream.state == _RUNNING:
                 self._begin_stop(stream, now_ns)
         if fresh:
@@ -940,6 +980,7 @@ class MotionLoop:
                 previous_sent_deg=previous,
                 window_deg=stream.window,
                 limits=self._limits,
+                step_max_deg=self._step_max_deg,
             )
         except ValueError as exc:
             result = None
@@ -953,6 +994,11 @@ class MotionLoop:
                     "reason": result.reason,
                     "joint": None if result.joint is None else result.joint + 1,
                 }
+                if result.reason == "step":
+                    # Ruling 91: a step over the bound is not sent; the stream ends (a fault
+                    # latch, through the host).
+                    detail["excess_deg"] = result.excess_deg
+                    detail["step_limit_deg"] = self._step_max_deg
             self._fault(stream, "guard_violation", detail)
             stream.aborted = True
             self._ring_append(row.done(stream, sample, fresh=fresh))
@@ -1026,7 +1072,10 @@ class MotionLoop:
             self._monitor(stream, sample, generated, row)
         settled = False
         if stream.state == _HOLDING:
-            settled = stream.settle.update(_joints(sample.q_actual_deg), fresh)
+            # Ruling 90: only a new feedback packet counts as another still tick.
+            settled = stream.settle.update(
+                _joints(sample.q_actual_deg), fresh, packet_seq=sample.packet_seq
+            )
 
         # Step 9: tick ring, state, status.
         self._ring_append(row.done(stream, sample, fresh=fresh))

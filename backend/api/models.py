@@ -128,6 +128,7 @@ __all__ = [
     "SimResult",
     "SpeedRequest",
     "SpeedSetting",
+    "StaleFeedbackInfo",
     "StartRecording",
     "StateEvent",
     "StateEventData",
@@ -929,6 +930,19 @@ class OperationEventData(BaseModel):
     origin: Literal["operator", "idle_timer", "shutdown"]
 
 
+class StaleFeedbackInfo(BaseModel):
+    """BOARD.md F14 (ruling 93): why the feedback was not fresh when a `stale_feedback` fault
+    was raised. `rule`: `silent` (no packet for 100 ms, or the feedback link lost),
+    `frozen_clock` (the controller's timestamp did not advance), `backlog` (packets delivered
+    late), `no_sample` (no feedback at all; the figures are then null). `age_ms`: time since the
+    newest packet was received; `lag_ms` and `controller_dt_ms` of that packet (core.md 4.3)."""
+
+    rule: Literal["silent", "frozen_clock", "backlog", "no_sample"]
+    age_ms: float | None
+    lag_ms: float | None
+    controller_dt_ms: float | None
+
+
 class StopEventData(BaseModel):
     what: Literal["latched", "escalated", "at_rest", "cleared"]
     phase: (
@@ -936,6 +950,11 @@ class StopEventData(BaseModel):
     )
     cause: str | None
     client_id: str | None
+    # BOARD.md ruling 84: on `escalated`, the fault that took the planned stop of an operator's
+    # Stop to the reset rung at once (the cause stays the first one); otherwise null.
+    fault: str | None
+    # F14: when the latch's cause (or the `fault` above) is `stale_feedback`; otherwise null.
+    stale_feedback: StaleFeedbackInfo | None
 
 
 class ExternalEventData(BaseModel):
@@ -971,6 +990,8 @@ class MotionEventData(BaseModel):
         | None
     )
     client_id: str | None  # always null in events
+    # F14: on `ended`, when the motion's fault is `stale_feedback`; otherwise null.
+    stale_feedback: StaleFeedbackInfo | None
 
 
 class PointEventData(BaseModel):

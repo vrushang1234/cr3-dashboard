@@ -32,6 +32,10 @@ latch call itself, so the controller's last target is cleared at once, and the s
 from ``reset_robot`` as specified. A fault latch is always armed. Each action is still issued at
 most once per sequence, so the reset of a fault latch is never sent again by the escalation.
 
+A fault latch while an operator latch's ``planned_stop`` is running (BOARD.md ruling 84) does
+not restart the sequence but takes it to the reset rung at once, counted from the fault, with
+the first cause kept; a second operator latch changes nothing.
+
 Timing: each rung's deadline is computed once, from the deadline of the rung before it, so the
 worst case from the latch to ``estop_required`` is exactly the sum of the rung timeouts passed
 through, however the calls are spaced: for an operator latch the three rungs (4.0 s with the
@@ -157,11 +161,26 @@ class StopSequencer:
         arm not motionless. ``fault`` true (a motion fault, or a stream the core ended, BOARD.md
         rulings 73 and 74): the sequence starts in ``reset_robot``, armed, counted from
         ``inputs.now_ns``, and returns ``ABORT_STREAM`` and ``SEND_RESET`` (after
-        ``SEND_STOP_DRAG`` if drag mode of ours is on). A latch while already latched changes
-        nothing (the first cause and kind are kept) and returns no action.
+        ``SEND_STOP_DRAG`` if drag mode of ours is on).
+
+        A latch while already latched keeps the first cause. An operator latch then changes
+        nothing and returns no action. A fault latch while the sequence is in ``planned_stop``
+        (BOARD.md ruling 84) moves it to ``reset_robot`` at once, armed, counted from
+        ``inputs.now_ns``, and returns ``ABORT_STREAM`` and ``SEND_RESET`` (those not yet issued);
+        in any later phase it changes nothing.
         """
-        if self._status.latched:
-            return ()
+        status = self._status
+        if status.latched:
+            if not fault or status.phase != _PLANNED_STOP:
+                return ()
+            self._status = StopStatus(
+                latched=True,
+                phase=_RESET_ROBOT,
+                cause=status.cause,
+                armed=True,
+                phase_since_ns=inputs.now_ns,
+            )
+            return self._issue(StopAction.ABORT_STREAM, StopAction.SEND_RESET)
         armed = fault or inputs.stream_active or inputs.drag_ours or inputs.motionless is False
         self._status = StopStatus(
             latched=True,

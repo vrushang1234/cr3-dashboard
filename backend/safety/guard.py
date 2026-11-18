@@ -14,7 +14,8 @@ target sent, the limits and the window fixed when the motion started. For each j
 
 If any joint was changed the result is ``violated`` (the fault ``guard_violation``) and the changed
 target is the one sent. So no target it returns is farther than ``window[j]`` from the measured
-position, and none breaks the limit rule.
+position, none breaks the limit rule, and, given a step bound, none is farther than it from the
+previous target sent.
 
 Pure functions; standard library only; no clock reads. The generator's output is what the guard
 distrusts: a non-finite generated angle is a violation and is replaced by the previous target,
@@ -25,7 +26,11 @@ clamped and limited like any other. When no target may be sent at all, ``apply_g
 - ``previous_not_finite``: a previous target is not a finite number;
 - ``no_allowed_target``: no angle is both inside the window and allowed by the limit rule
   (possible only when the arm is measured farther than the window beyond the previous target,
-  outside the allowed range).
+  outside the allowed range);
+- ``step``: the target it would send moves some joint farther from the previous target sent
+  than the step bound (BOARD.md ruling 91): ``joint_speed_cap * tick_period * 1.05``
+  (``step_bound_deg``), whatever the generator asked for. The first target of a stream is
+  compared with the anchor, which the caller passes as the previous target.
 
 The caller then stops the motion with the guard fault and sends nothing. ``ValueError`` is kept
 for programming and configuration errors only: a wrong joint count, a window that is not finite
@@ -49,21 +54,29 @@ from backend.safety.speed import JOINT_SPEED_CEILING_DEG_S
 __all__ = [
     "GUARD_ABORT_REASONS",
     "GUARD_CEILING_DEG",
+    "STEP_BOUND_FACTOR",
     "GuardResult",
     "Thresholds",
     "apply_guard",
     "guard_window_deg",
+    "step_bound_deg",
     "track_window_deg",
 ]
 
 GUARD_CEILING_DEG: Final[float] = 10.0  # motion.md 2: the guard window never exceeds this
+STEP_BOUND_FACTOR: Final[float] = 1.05  # BOARD.md ruling 91
 
 # Bounds of motion.md 16 for the calibrated values.
 TRACK_LAG_BOUNDS_S: Final = (0.05, 0.40)
 GUARD_LAG_MIN_ABOVE_TRACK_S: Final[float] = 0.05
 GUARD_LAG_MAX_S: Final[float] = 0.50
 
-GUARD_ABORT_REASONS: Final = ("measured_not_finite", "previous_not_finite", "no_allowed_target")
+GUARD_ABORT_REASONS: Final = (
+    "measured_not_finite",
+    "previous_not_finite",
+    "no_allowed_target",
+    "step",
+)
 """The ``reason`` of an abort ``GuardResult``."""
 
 # Representable steps used to pull a clamped value back inside the window after rounding.
@@ -193,10 +206,29 @@ class GuardResult:
             raise ValueError("A result that is not an abort has a target and no reason.")
 
 
-def _abort(joint: int, reason: str) -> GuardResult:
+def _abort(joint: int, reason: str, excess_deg: float = math.inf) -> GuardResult:
     return GuardResult(
-        target_deg=None, violated=True, joint=joint, excess_deg=math.inf, abort=True, reason=reason
+        target_deg=None,
+        violated=True,
+        joint=joint,
+        excess_deg=excess_deg,
+        abort=True,
+        reason=reason,
     )
+
+
+def step_bound_deg(joint_speed_cap_deg_s: float, tick_period_s: float) -> float:
+    """BOARD.md ruling 91: the largest change of any joint between two consecutive targets,
+    ``joint_speed_cap * tick_period * STEP_BOUND_FACTOR``, deg.
+
+    ``joint_speed_cap_deg_s`` is the robot's configured joint speed cap (``Thresholds``).
+    ``ValueError`` for a cap or a period that is not a positive finite number.
+    """
+    cap = _finite("joint_speed_cap_deg_s", joint_speed_cap_deg_s)
+    period = _finite("tick_period_s", tick_period_s)
+    if cap <= 0.0 or period <= 0.0:
+        raise ValueError("The joint speed cap and the tick period must be positive.")
+    return cap * period * STEP_BOUND_FACTOR
 
 
 def _in_window(value: float, centre: float, half_width: float) -> bool:
@@ -220,6 +252,7 @@ def apply_guard(
     previous_sent_deg: Joints,
     window_deg: Joints,
     limits: JointLimits,
+    step_max_deg: float | None = None,
 ) -> GuardResult:
     """The last-line guard of motion.md 8.2.
 
@@ -227,8 +260,15 @@ def apply_guard(
     ``GUARD_CEILING_DEG`` here. Returns either a target inside the window of ``measured_deg`` that
     obeys the limit rule against ``previous_sent_deg`` (``violated`` false exactly when the
     generated target already did), or an abort result with no target (see the module docstring).
-    Never raises for any value of the three positions; ``ValueError`` only for a wrong joint count
-    or an invalid window.
+
+    ``step_max_deg`` is the step bound of BOARD.md ruling 91 (``step_bound_deg``): a target that
+    would move any joint farther than this from ``previous_sent_deg`` is never returned; the
+    result is then the abort ``step`` for the first such joint, with ``excess_deg`` the amount
+    by which the step exceeds the bound. ``None`` applies no step bound (the motion loop always
+    passes one).
+
+    Never raises for any value of the three positions; ``ValueError`` only for a wrong joint
+    count, an invalid window or an invalid step bound.
     """
     generated = joints_tuple("generated_deg", generated_deg)
     measured = joints_tuple("measured_deg", measured_deg)
@@ -236,6 +276,13 @@ def apply_guard(
     window = joints_tuple("window_deg", window_deg)
     if not all(math.isfinite(w) and w >= 0.0 for w in window):
         raise ValueError("The guard window must hold finite, non-negative angles.")
+    if step_max_deg is not None and not (
+        isinstance(step_max_deg, (int, float))
+        and not isinstance(step_max_deg, bool)
+        and math.isfinite(step_max_deg)
+        and step_max_deg > 0.0
+    ):
+        raise ValueError("The step bound must be a positive, finite angle.")
     for joint in range(len(measured)):
         if not math.isfinite(measured[joint]):
             return _abort(joint, "measured_not_finite")
@@ -257,6 +304,10 @@ def apply_guard(
         )
         if y is None:
             return _abort(joint, "no_allowed_target")
+        if step_max_deg is not None:
+            step = abs(y - previous[joint])
+            if not step <= step_max_deg:
+                return _abort(joint, "step", step - step_max_deg)
         if not math.isfinite(g) or y != g:
             if first_changed is None:
                 first_changed = joint

@@ -33,23 +33,38 @@ enters and leaves each deque once, so the cost per packet does not grow with the
 import math
 from collections import deque
 from dataclasses import dataclass
-from typing import Final
+from typing import Final, Literal
 
 from backend.core.snapshot import FeedbackView
 from backend.robot.feedback import FeedbackPacket
 
 __all__ = [
+    "BACKLOG",
     "FRESH_MAX_AGE_MS",
     "FRESH_MAX_LAG_MS",
+    "FROZEN_CLOCK",
     "LAG_WINDOW_S",
+    "NO_SAMPLE",
     "REST_ANGLE_DEG",
     "REST_SPEED_DEG_S",
     "REST_TIME_MS",
+    "SILENT",
     "FeedbackTracker",
+    "Freshness",
+    "StaleRule",
     "TrackerCounters",
+    "freshness",
     "is_fresh",
     "rest_reached",
 ]
+
+type StaleRule = Literal["silent", "frozen_clock", "backlog", "no_sample"]
+"""The freshness rule a view failed (BOARD.md F14): F1, F2, F3 of core.md 4.3, or no view."""
+
+SILENT: Final = "silent"
+FROZEN_CLOCK: Final = "frozen_clock"
+BACKLOG: Final = "backlog"
+NO_SAMPLE: Final = "no_sample"
 
 FRESH_MAX_AGE_MS: Final = 100.0
 FRESH_MAX_LAG_MS: Final = 50.0
@@ -276,15 +291,56 @@ class FeedbackTracker:
         )
 
 
-def is_fresh(view: FeedbackView | None, now_ns: int) -> bool:
-    """F1 and F2 and F3 of core.md 4.3; ``None`` is never fresh."""
+@dataclass(frozen=True, slots=True)
+class Freshness:
+    """Which freshness rule of core.md 4.3 failed, and the figures it was judged on (F14).
+
+    ``rule`` is ``None`` when the view is fresh; otherwise the first failing rule: ``silent``
+    (F1), ``frozen_clock`` (F2), ``backlog`` (F3), or ``no_sample`` when there is no view (the
+    figures are then ``None``). ``age_ms`` is the time since the view was received.
+    """
+
+    rule: StaleRule | None
+    age_ms: float | None
+    lag_ms: float | None
+    controller_dt_ms: int | None
+
+    @property
+    def fresh(self) -> bool:
+        """No rule failed."""
+        return self.rule is None
+
+
+def _failed_rule(view: FeedbackView | None, now_ns: int) -> StaleRule | None:
+    """The first of F1, F2, F3 that ``view`` fails at ``now_ns``; ``no_sample`` for ``None``."""
     if view is None:
-        return False
-    return (
-        now_ns - view.t_rx_ns <= _FRESH_MAX_AGE_NS  # F1: a silent stream
-        and view.controller_dt_ms > 0  # F2: a controller repeating a frozen packet
-        and view.lag_ms <= FRESH_MAX_LAG_MS  # F3: old packets delivered late
+        return NO_SAMPLE
+    if not now_ns - view.t_rx_ns <= _FRESH_MAX_AGE_NS:
+        return SILENT  # F1: a silent stream
+    if not view.controller_dt_ms > 0:
+        return FROZEN_CLOCK  # F2: a controller repeating a frozen packet
+    if not view.lag_ms <= FRESH_MAX_LAG_MS:
+        return BACKLOG  # F3: old packets delivered late
+    return None
+
+
+def freshness(view: FeedbackView | None, now_ns: int) -> Freshness:
+    """The verdict of ``is_fresh`` with the rule that failed and its figures (BOARD.md F14)."""
+    rule = _failed_rule(view, now_ns)
+    if view is None:
+        return Freshness(rule=rule, age_ms=None, lag_ms=None, controller_dt_ms=None)
+    return Freshness(
+        rule=rule,
+        age_ms=(now_ns - view.t_rx_ns) / _NS_PER_MS,
+        lag_ms=view.lag_ms,
+        controller_dt_ms=view.controller_dt_ms,
     )
+
+
+def is_fresh(view: FeedbackView | None, now_ns: int) -> bool:
+    """F1 and F2 and F3 of core.md 4.3; ``None`` is never fresh. The same rules as
+    ``freshness``, without building its record."""
+    return _failed_rule(view, now_ns) is None
 
 
 def rest_reached(rest_since_ns: int | None, now_ns: int) -> bool:

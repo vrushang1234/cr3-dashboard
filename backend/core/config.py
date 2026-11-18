@@ -163,6 +163,28 @@ class RobotConfig(BaseModel):
                 )
         return value
 
+    @model_validator(mode="after")
+    def _soft_range_not_empty(self) -> RobotConfig:
+        """BOARD.md ruling 92 (A13): every joint keeps room to move inside its margin.
+
+        The soft range of motion.md 8.1 is ``[lower + margin, upper - margin]``; a joint whose
+        soft range holds no angle (``upper - lower <= 2 * margin``) could never be jogged or
+        planned, so the configuration is refused with a message naming the joint.
+        """
+        limits = self.joint_limits_deg
+        if limits is None:
+            return self
+        margin = self.joint_limit_margin_deg
+        for index, (lower, upper) in enumerate(limits):
+            if lower + margin >= upper - margin:
+                raise _problem(
+                    f"joint_limits_deg[{index}]",
+                    f"[{lower}, {upper}] leaves no room to move inside the margin of {margin} deg "
+                    f"at each end (joint_limit_margin_deg); widen the limits to more than "
+                    f"{2 * margin} deg apart or lower the margin",
+                )
+        return self
+
     @field_validator("payload")
     @classmethod
     def _payload_within_model(cls, value: PayloadConfig, info: ValidationInfo) -> PayloadConfig:
