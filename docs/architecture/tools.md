@@ -5,7 +5,7 @@ Five tools the operator runs on the bench PC, and the server process they manage
 built in M2. The preflight tool is specified in `preflight.md` and is unchanged.
 
 Contents: 1 common rules · 2 setup · 3 update · 4 start and the server process · 5 doctor ·
-6 phase · 7 the UI build and its swap · 8 wrappers
+6 phase · 7 the UI build and its swap · 8 wrappers · 9 reset_check
 
 ## 1. Common rules
 
@@ -26,7 +26,8 @@ Contents: 1 common rules · 2 setup · 3 update · 4 start and the server proces
   current directory.
 - External programs (`git`, `node`, `npm`, `pip`) are run through one function that tests can
   replace. Their output is shown as it arrives. A missing program is a failed step, not a crash.
-- No tool sends anything to the robot except `doctor`, which sends `RobotMode()` only (section 5).
+- No tool sends anything to the robot except `doctor`, which sends `RobotMode()` only (section 5),
+  and `reset_check`, which sends one `ResetRobot()` after a typed confirmation (section 9).
   **On a machine that is not on the robot network, and in every test, `doctor` runs with
   `--no-robot` or with a configuration that points at a fake robot.**
 
@@ -296,3 +297,68 @@ arguments through; exits with the tool's exit code.
   `CR3_NO_PAUSE` is `1`.
 - `start.bat` is what the operator double-clicks. Closing its window is a normal way to stop the
   dashboard (`session.md` 10.2).
+
+## 9. `reset_check`
+
+```
+python -m backend.tools.reset_check --robot ID [--config PATH]
+```
+
+BOARD.md rulings 74 and 80. Every motion fault sends `ResetRobot()` at once, and nothing in the
+dashboard sends that command to an arm at rest. This tool sends it once, to an arm that is at
+rest, and records what the controller does, so that the first `ResetRobot()` this robot ever
+receives is a deliberate one. It is run during the Phase 3 robot test (`docs/robot-day.md`),
+first with the arm disabled, then with the arm enabled. It is not part of daily use.
+
+**It sends exactly one command that changes the robot: `ResetRobot()`.** Apart from that it sends
+`RobotMode()` and `GetErrorID()` and reads the feedback port. It never enables, disables, clears
+an error or moves anything, and there is no option that makes it do so.
+
+**Refusals**, checked in this order; each prints its message and sends nothing:
+
+| Rule | Message when broken | Exit |
+|---|---|---:|
+| the robot id is in the configuration | "There is no robot \"{id}\" in config.yaml." | 1 |
+| Phase 2 has passed on this robot (the phase-lock file, read only) | "ResetRobot cannot be checked on {id} before Phase 2 has passed there." | 1 |
+| no server is running; the tool holds the checkout lock while it runs, so no server can start | the `phase` tool's message | 5 |
+| standard input is a terminal | "This command must be typed at the PC." | 1 |
+| the dashboard port and the feedback port connect | "Cannot reach the robot at {host}: {reason}. Nothing was sent." | 1 |
+| during 1.0 s of observation: feedback is fresh; the mode is 4 (disabled) or 5 (enabled, idle) throughout; `GetErrorID()` lists no error; the arm is at rest by the product's rest rule (ruling 4, the same code the core uses, not a copy) | "The arm must be at rest, with no alarm, disabled or enabled and idle. Found: {what}. Nothing was sent." | 1 |
+| the operator types the confirmation `{id} reset` exactly | "Not confirmed. Nothing was sent." | 1 |
+
+Before asking it prints the robot id and host, whether the arm is enabled or disabled, the six
+joint angles, and: "This sends ResetRobot() to the robot once. Keep a hand at the emergency stop.
+Nobody is near the arm."
+
+**The run.** It writes `ResetRobot()` once on the dashboard connection and waits for the reply
+(the ordinary reply timeout of the dashboard client). It never sends it a second time, whatever
+happens. It then observes for 3.0 s: every feedback packet's mode and joint angles, and one
+`GetErrorID()` at the end. Ctrl+C before the command is written sends nothing (exit 130); after
+it, the observation is cut short and the result file says so.
+
+**Checks**, printed in the preflight's style:
+
+| Id | Check | PASS | Otherwise |
+|---|---|---|---|
+| R01 | the reply | the reply names `ResetRobot` with ErrorID 0 | FAIL, with the raw reply, or "no reply within {t} s" |
+| R02 | the arm held its position | no joint is more than 0.05 deg from its angle before the command at any time in the 3.0 s | FAIL, with the joint and the largest difference |
+| R03 | the mode | the mode in the last 0.5 s equals the mode before | WARN when it differed in between and returned (the modes seen are listed); FAIL when it ends different |
+| R04 | no alarm | `GetErrorID()` after the run lists no error | FAIL, with the ids |
+| R05 | feedback kept arriving | no gap between feedback packets longer than 100 ms | FAIL, with the longest gap |
+
+Exit 0 when no check failed, 1 otherwise. A FAIL means the fault paths of Phase 3 cannot be relied
+on as specified on this robot: the operator stops the Phase 3 test and reports the file.
+
+**The result file.** `data/reset-check/{id}-{UTC time, YYYYMMDDTHHMMSSZ}.json`, written
+atomically, `format_version` 1: `robot_id`, `host`, `server_version`, `started_utc`,
+`mode_before`, `enabled_before` (true for mode 5), `angles_before_deg`, `command`, `reply_raw`,
+`reply_error_id`, `reply_time_ms`, `modes_seen` (the distinct modes after the command, in order of
+first appearance, with the time each first appeared in ms after the write), `mode_after`,
+`largest_move_deg` and `largest_move_joint`, `longest_feedback_gap_ms`, `errors_after`,
+`observation_s`, `interrupted`, and `checks` (id, status, text). It is written whenever the command
+was written, also when a check failed or the reply never came. The diagnostics bundle includes
+this robot's reset-check files (member `robots/{id}/reset-check/{file name}`), so they arrive with
+the diagnostics the operator saves.
+
+Timing follows the conventions: `perf_counter_ns`, sleeping to absolute deadlines, never paced by
+a socket timeout.
