@@ -229,9 +229,11 @@ Stop sends nothing except the `Continue()` named above, and only when the queue 
 
 1. Double-click `scripts\start.bat`. Wait for `Dashboard: http://localhost:8000`.
 2. Open that address. In the Log panel leave **Hide exchanges** off (it reads "shown") and the
-   filter on **All**, for the whole phase. Only then does the Log list every command sent to the
-   robot and its reply; several checks pass on a command being absent, which means nothing if
-   the Log is hiding commands.
+   filter on **All**, for the whole phase. Only then does the Log list the commands sent to the
+   robot with their replies; several checks pass on a command being absent, which means nothing
+   if the Log is hiding commands. (A read-only query that is repeated and gets the same answer
+   as before is listed once, not every time. A command's line is written when its reply
+   arrives, so it can appear a moment after the thing you did next.)
 3. Work through the checks below in order and tick each one off.
 4. After any check that did not go as described: if the arm is enabled, press Disable once, then
    press **Save diagnostics** in the Diagnostics panel. Do not continue.
@@ -369,7 +371,9 @@ This checks that Stop ends a pending operation and that nothing further is sent 
 - **You must see:** the operation ends at once with the result "Stop was pressed" (code `stopped`; not "the robot did not
   confirm in time" ten seconds later). In the Log, between pressing Stop and pressing Clear Stop,
   there is **no `Continue()`, no `ResetRobot()` and no `DisableRobot()`**, and no other command
-  except the read-only queries of Phase 1 (the arm is at rest, so Stop sends nothing of its own). `EnableRobot(...)` may already have been sent before you pressed Stop. After you press
+  except the read-only queries of Phase 1 (the arm is at rest, so Stop sends nothing of its own).
+  One `EnableRobot(...)` line may appear just below the Stop line: it was sent before you
+  pressed Stop, and its line is written when the robot's reply arrives. `EnableRobot(...)` may already have been sent before you pressed Stop. After you press
   Clear Stop a `Continue()` may appear: that is normal. After Clear Stop the arm is either "disabled" or "enabled, but not by this
   dashboard session. Press Enable before moving it." It must not read "Ready."
 - **Write down:** which of the two states you saw.
