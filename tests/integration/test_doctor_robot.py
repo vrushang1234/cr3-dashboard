@@ -16,7 +16,7 @@ from backend.tools import doctor
 from tests.childproc import hold_instance
 from tests.coreutil import config_document, robot_entry, write_config
 
-IDS = [f"D{n:02d}" for n in range(1, 15)]
+IDS = [f"D{n:02d}" for n in range(1, 16)]
 
 
 def fake_runner(argv: Sequence[str], cwd: Path | None) -> int:  # noqa: ARG001
