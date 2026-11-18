@@ -3167,8 +3167,11 @@ class RobotCore:
                 self._abort_cause = None
                 # Ruling 73: a stream the core aborted for an event names that event as its
                 # fault, also after a release (ruling 57c: end_reason still says why it began to
-                # end). A fault the loop found first is kept.
-                if row.get("aborted") and row.get("fault") in (None, "aborted"):
+                # end). A fault the loop found first is kept, except the gate's ``session``: the
+                # loop saw the reset the core made for that event, so the core's cause names it
+                # (ruling 88).
+                fault = row.get("fault")
+                if fault == "session" or (row.get("aborted") and fault in (None, "aborted")):
                     row["fault"] = aborted_for[1]
             plan = self._motion_plan
             plan_id = plan[1] if plan is not None and plan[0] == motion_id else None
