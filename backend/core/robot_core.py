@@ -940,9 +940,12 @@ class RobotCore:
         self._carry_out_stop_locked(actions, now_ns)
         # Stop ends a pending operation at once: none of its queued commands, and no Continue()
         # it would have sent, reaches the robot (BOARD.md, rulings after the Phase 1 and 2 review,
-        # ruling 1). Only an operation started after this Stop may send while latched.
+        # ruling 1). Only an operation started after this Stop may send while latched. A pending
+        # disable (operator, idle timer or exit) is the exception: disabling is the safe direction
+        # and the Stop sequence's own last rung, so it continues and ends by its own rules
+        # (orchestrator's amendment to ruling 1).
         pending = self._pending
-        if pending is not None:
+        if pending is not None and pending.operation.kind is not OperationKind.DISABLE:
             self._finish_operation_locked(pending, "failed", "stopped", now_ns)
             self._control = replace(self._control, operation=None)
             self._jobs.drop_operation(pending.operation.operation_id)
