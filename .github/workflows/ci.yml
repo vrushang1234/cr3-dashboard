@@ -78,6 +78,8 @@ jobs:
       # Timing tests run alone, after the parallel part, so they do not compete for the CPU.
       # -rP prints the output of passing tests, so the log shows the timing self-test values.
       - name: Tests (pytest, serial part)
+        # Runs even when the parallel part failed, so one run reports both.
+        if: ${{ !cancelled() }}
         run: |
           source "$VENV_ACTIVATE"
           python -m pytest -n 0 -rP -m "serial and not soak"
