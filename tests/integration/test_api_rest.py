@@ -310,7 +310,18 @@ def test_the_lock_routes_need_a_client_id(server: ServerRig) -> None:
     assert "error" in response.json()
 
 
+def _links_up(server: ServerRig, robot_id: str) -> bool:
+    state = request(server, "GET", f"/robots/{robot_id}/state").json()
+    return bool(state["dashboard"]["state"] == "up" and state["feedback_link"]["state"] == "up")
+
+
 def test_stop_needs_no_lock_no_client_id_and_answers_for_every_robot(server: ServerRig) -> None:
+    # `sent_to_robot` is true only while both links are up (api.md 5.4); on a starved machine a
+    # link may be down for a moment, so wait for the condition first. The latch is not eventual.
+    for robot_id in server.robot_ids:
+        wait_until(
+            lambda robot_id=robot_id: _links_up(server, robot_id), 15.0, f"{robot_id} links up"
+        )
     response = request(server, "POST", "/stop", json={"reason": "bench"})
     assert response.status_code == 200
     robots = response.json()["robots"]

@@ -237,6 +237,13 @@ def test_stop_latches_every_robot_when_one_of_two_is_disconnected(
     rig.fakes[1].drop_connections("dashboard")
     rig.fakes[1].drop_connections("feedback")
     wait_state(rig, "disconnected", robot_id="r1")
+    # `sent_to_robot` for r0 needs both of its links up (api.md 5.4); a starved machine may have
+    # one down for a moment. Wait for that condition; the latch itself is asserted at once.
+    wait_until(
+        lambda: all(state_of(rig)[key]["state"] == "up" for key in ("dashboard", "feedback_link")),
+        15.0,
+        "r0 links up",
+    )
     response = request(rig, "POST", "/stop", json={})
     assert response.status_code == 200
     by_id = {r["robot_id"]: r for r in response.json()["robots"]}
