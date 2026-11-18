@@ -405,50 +405,26 @@ measured change in angle on a moving arm is not done here: see the note at the e
      and copy the file's path.
   5. Press **Disable**.
 
-  Save the script below as `data\check_speeds.py`, then in a Command Prompt in the `cr3-dashboard`
-  folder run it on the recording (Phase 3 has its own script for a moving arm, in its check 3):
+  Then, in a Command Prompt in the `cr3-dashboard` folder, run the speed check on the recording:
 
   ```
-  py -3.14 data\check_speeds.py data\recordings\NAME.csv
+  scripts\check_speeds.bat still data\recordings\NAME.csv
   ```
 
-  ```python
-  import csv
-  import sys
-
-  with open(sys.argv[1], encoding="utf-8", newline="") as f:
-      rows = list(csv.DictReader(f))
-  t = [float(r["host_time_s"]) for r in rows]
-  print(f"{len(rows)} rows")
-  for j in range(1, 7):
-      q = [float(r[f"q_actual_deg_j{j}"]) for r in rows]
-      v = [abs(float(r[f"qd_actual_deg_s_j{j}"])) for r in rows]
-      fastest = steepest = worst = 0.0
-      start = 0
-      for i in range(len(rows)):
-          while t[i] - t[start] > 0.2:
-              start += 1
-          span = t[i] - t[start]
-          if span < 0.19:
-              continue
-          mean_v = sum(v[start:i + 1]) / (i + 1 - start)
-          rate = abs(q[i] - q[start]) / span
-          fastest = max(fastest, mean_v)
-          steepest = max(steepest, rate)
-          worst = max(worst, abs(mean_v - rate))
-      verdict = "ok" if worst <= 0.25 else "DIFFERENT"
-      print(f"J{j}: reported speed up to {fastest:.3f} deg/s, measured up to {steepest:.3f} deg/s, "
-            f"largest difference {worst:.3f} deg/s  {verdict}")
-  ```
+  It reads the recording and nothing else. It prints the number of rows, then one line for each
+  joint with the largest speed the robot reported ("reported up to") and the largest speed worked
+  out from how the reported angle changed ("measured up to"), and ends with `Result: PASS` or
+  `Result: FAIL`.
 
 - **You must see:** about 125 rows per second, "dropped" 0, "The arm is at rest" shown while Stop
-  was latched, and in all six script lines "reported speed up to" at most 0.25 deg/s. (Ignore the
-  `ok`/`DIFFERENT` word in this phase.)
-- **Write down:** the largest "reported speed up to" value over the six lines, and the largest
+  was latched, all six lines of the speed check ending in `ok` ("reported up to" and "measured up
+  to" both at most 0.25 deg/s), and `Result: PASS`.
+- **Write down:** the largest "reported up to" value over the six lines, and the largest
   "measured up to" value. With the arm still, "measured up to" directly measures the rule that no
   joint changes by more than 0.05 deg in 200 ms (0.25 deg/s).
-- **If not:** a value above 0.25 deg/s with the arm still, or the arm not shown at rest, is a
-  failure. Write down the joint and the value, keep the recording, save diagnostics and upload both.
+- **If not:** `Result: FAIL` (a line ending in `NOT STILL`: a value above 0.25 deg/s with the arm
+  still), or the arm not shown at rest, is a failure. If the tool refuses the file, read its one
+  line and run it on the right file. Write down the joint and the value, keep the recording, save diagnostics and upload both.
   Do not mark Phase 2 as passed: the at-rest rule that Clear Stop, Take Over and shutdown depend on
   is then in doubt.
 
@@ -692,8 +668,7 @@ things this phase records (`servoj_replies` in the diagnostics): either is accep
    development mode, and close DobotStudio Pro completely. Make sure the laptop is not connected to
    the robot.
 9. Have a sheet of paper or a text file ready. You will write down results marked **Write down**.
-   For check 20 have a metal ruler or a tape measure. For check 17 you need the Python of the
-   installation (`py -3.14`) and the PID of the server (check 17 explains).
+   For check 20 have a metal ruler or a tape measure.
 
 ### Before the first motion: what `ResetRobot()` does on this robot
 
@@ -825,91 +800,38 @@ the arm first.
      speed the joint turns only a few degrees. Let go.
   3. Wait 3 seconds with the arm still. Press **Stop** in the Record panel (the recording's Stop,
      not the dashboard's Stop button) and copy the file's path.
-  4. Save the script below as `data\check_speeds_moving.py` and run it on the recording:
+  4. In a Command Prompt in the `cr3-dashboard` folder, run the speed check on the recording,
+     naming the joint you held:
 
      ```
-     py -3.14 data\check_speeds_moving.py data\recordings\NAME.csv
+     scripts\check_speeds.bat moving data\recordings\NAME.csv --joint 6
      ```
 
-     This script replaces the one in Phase 2 for every moving arm. The Phase 2 script measures
-     time with `host_time_s`, the time this PC received a packet. The dashboard reads the robot's
-     packets in bursts, and the packets of one burst share one host time, so on a moving arm the
-     time between two rows is wrong. This script uses the controller's own time stamp on each
-     packet (`controller_time_ms`) instead. For every window of 0.2 seconds it compares the mean of
-     the reported joint speed with the change in the measured angle divided by the window's
-     length.
+     It reads the recording and nothing else. Time is the controller's own time stamp on each
+     packet, not the time this PC received it (the dashboard reads the robot's packets in bursts,
+     and the packets of one burst share one receive time). For every window of 0.2 seconds it
+     compares the mean of the reported joint speed with the change in the reported angle divided
+     by the window's length.
 
-     ```python
-     import csv
-     import sys
-
-     WINDOW_S = 0.2
-
-     with open(sys.argv[1], encoding="utf-8", newline="") as f:
-         rows = list(csv.DictReader(f))
-     if len(rows) < 2:
-         sys.exit("The recording has fewer than 2 rows.")
-     # The controller's own clock. Packets read in one burst share a host time, so host_time_s
-     # cannot be used for a moving arm.
-     t = [float(r["controller_time_ms"]) / 1000.0 for r in rows]
-     host = float(rows[-1]["host_time_s"]) - float(rows[0]["host_time_s"])
-     print(f"{len(rows)} rows, controller clock {t[-1] - t[0]:.2f} s, host clock {host:.2f} s")
-     for j in range(1, 7):
-         q = [float(r[f"q_actual_deg_j{j}"]) for r in rows]
-         v = [float(r[f"qd_actual_deg_s_j{j}"]) for r in rows]
-         fastest = steepest = worst = 0.0
-         ratios = []
-         wrong_sign = 0
-         start = 0
-         for i in range(len(rows)):
-             if i > 0 and t[i] < t[i - 1]:
-                 start = i  # the controller's clock went backwards: begin again
-                 continue
-             while t[i] - t[start] > WINDOW_S:
-                 start += 1
-             span = t[i] - t[start]
-             if span < WINDOW_S - 0.01:
-                 continue
-             mean_v = sum(abs(x) for x in v[start:i + 1]) / (i + 1 - start)
-             rate = abs(q[i] - q[start]) / span
-             fastest = max(fastest, mean_v)
-             steepest = max(steepest, rate)
-             worst = max(worst, abs(mean_v - rate))
-             if rate >= 0.3:
-                 ratios.append(mean_v / rate)
-                 signed = sum(v[start:i + 1]) / (i + 1 - start)
-                 if signed * (q[i] - q[start]) < 0:
-                     wrong_sign += 1
-         if not ratios:
-             print(f"J{j}: did not move (measured up to {steepest:.3f} deg/s, "
-                   f"reported up to {fastest:.3f} deg/s)")
-             continue
-         ratios.sort()
-         middle = ratios[len(ratios) // 2]
-         verdict = "ok"
-         if worst > 0.25 or not 0.8 <= middle <= 1.25 or wrong_sign:
-             verdict = "DIFFERENT"
-         print(f"J{j}: reported speed up to {fastest:.3f} deg/s, measured up to {steepest:.3f} deg/s, "
-               f"reported/measured typically {middle:.2f}, largest difference {worst:.3f} deg/s, "
-               f"opposite sign in {wrong_sign} windows  {verdict}")
-     ```
-
-     It prints the row count and the two clocks (they agree within a few percent), then one line
-     for each joint. A joint that did not move says "did not move". A joint that moved prints the
-     largest reported speed, the largest measured speed, the usual ratio of reported to measured
-     speed, the largest difference in any window, and in how many windows the reported speed had
-     the opposite sign to the measured motion. The word at the end is `ok` only if the largest
-     difference is at most 0.25 deg/s, the usual ratio is between 0.8 and 1.25, and no window has
-     the opposite sign. Those three limits are this guide's own; if the word is `DIFFERENT`, do not
-     argue with it, report it.
+     It prints the row count and the length of the recording by the two clocks (they agree within
+     a few percent), then one line for each joint, then `Result: PASS` or `Result: FAIL`. The line
+     of the joint you named gives the largest reported speed, the largest measured speed, the
+     largest difference in any window, the typical ratio of reported to measured speed, and in how
+     many windows the reported speed had the opposite sign to the measured motion. It ends in `ok`
+     only if the largest difference is at most 0.25 deg/s, the typical ratio is between 0.8 and
+     1.25, and no window has the opposite sign; otherwise in `DIFFERENT`, or in `DID NOT MOVE`.
+     Every other joint must end in `did not move`; `MOVED` means a joint moved that you did not
+     hold. Those limits are this guide's own; if the result is FAIL, do not argue with it, report
+     it.
 - **You must see:** while you held the button, J6 moved and nothing else; it stopped when you let
   go; the Status panel's J6 angle rose; the Log shows "Motion started (joint jog)." and then
   "Motion ended (released)."; "Ready." returned; the motion status read "Stopped: the button was
-  released." The script prints "did not move" for J1 to J5, and for J6 a line ending in `ok`, with
-  reported and measured speeds both near 0.9 deg/s and a
-  ratio near 1.00.
-- **Write down:** the whole script output, and the file name of the recording.
-- **If not:** a `DIFFERENT` line, a ratio outside 0.8 to 1.25, or opposite signs means the speeds
+  released." The speed check prints `did not move` for J1 to J5, for J6 a line ending in `ok` with
+  reported and measured speeds both near 0.9 deg/s and a typical ratio near 1.00, and
+  `Result: PASS`.
+- **Write down:** the whole output of the speed check, and the file name of the recording.
+- **If not:** `Result: FAIL` (a `DIFFERENT` line, a ratio outside 0.8 to 1.25, opposite signs, or
+  a `MOVED` line for a joint you did not hold) means the speeds
   the robot reports cannot be trusted for a moving arm. Do not continue. Keep the recording, save
   diagnostics, upload both, and do not mark Phase 3 as passed. Anything else in the list "You must
   see" that did not happen: the same.
@@ -978,29 +900,27 @@ the test.
 - **Robot changes. The arm moves.** Hand near the E-stop. Speed 5 %. Each joint needs about 10
   degrees of room in both directions; if a press is refused with "Joint N is at its limit in that
   direction.", jog the other way first.
-- **Do:** save the script of check 3 as `data\check_speeds_moving.py` again if it is not there
-  (the same script, with the same three limits of ruling 72; do not change it). Then, for each
-  joint J6, J5, J4, J3, J2, J1 in that order, one recording for each joint:
+- **Do:** for each joint J6, J5, J4, J3, J2, J1 in that order, one recording for each joint,
+  judged by the same speed check as in check 3:
   1. In the Record panel type the label `speed-jN` (for example `speed-j5`) and press **Start**.
   2. Press and hold **Jn +** for about 5 seconds, let go, and wait 3 seconds with the arm still.
   3. Press and hold **Jn −** for about 5 seconds, let go, and wait 3 seconds with the arm still.
   4. Press **Stop** in the Record panel (the recording's Stop, not the dashboard's Stop button)
      and copy the file's path.
-  5. Run `py -3.14 data\check_speeds_moving.py data\recordings\NAME.csv` on that recording and
-     read the line of joint N. Use the recording of joint N for joint N's line only; the lines
-     of the other five joints in that recording are expected to say "did not move".
+  5. Run `scripts\check_speeds.bat moving data\recordings\NAME.csv --joint N` on that
+     recording, with N the joint you held. The lines of the other five joints in that recording
+     must say `did not move`.
 
   For J6, check 3 recorded the plus direction only; record J6 again here, so that all six
   recordings are made the same way and both directions are covered.
-- **You must see:** in each recording, the line of the joint you held ends in `ok`, with a
-  reported and a measured speed that agree, a usual ratio between 0.8 and 1.25, and "opposite sign
-  in 0 windows"; the other five lines say "did not move". J1 and J2, and a long tool, turn more
+- **You must see:** for each recording `Result: PASS`: the line of the joint you held ends in
+  `ok`, with a reported and a measured speed that agree, a typical ratio between 0.8 and 1.25, and
+  "opposite 0"; the other five lines end in `did not move`. J1 and J2, and a long tool, turn more
   slowly than the other joints at the same setting, so their speeds are lower than the joint
   figure in the readout under the slider; the line must still end in `ok`.
-- **Write down:** the whole output of the script for each joint, and the six recording names.
-- **If not:** a `DIFFERENT` line, a ratio outside 0.8 to 1.25, or opposite signs for any joint:
-  do not continue. Keep all recordings, save diagnostics, upload them, and do not mark Phase 3 as
-  passed. A line "did not move" for the joint you held means the joint was too slow to measure or
+- **Write down:** the whole output of the speed check for each joint, and the six recording names.
+- **If not:** `Result: FAIL` with a `DIFFERENT` or `MOVED` line for any joint: do not continue. Keep all recordings, save diagnostics, upload them, and do not mark Phase 3 as
+  passed. A line ending in `DID NOT MOVE` for the joint you held means the joint was too slow to measure or
   the press did not move it: write that down; the check is not done for that joint, and the
   reviewer decides. Anything else in the list "You must see" that did not happen: the same.
 - **If the arm does anything else:** the list in "Rules for the whole phase".
@@ -1616,8 +1536,9 @@ Finish with the arm disabled: press **Disable** and wait for "disabled".
 ### The results sheet
 
 Hand over, with the zips and the recordings: the two files of "Before the first motion" and what
-you saw or heard at the arm; the names "before" (check 2) and "after" (check 24); the script
-output and the recording of check 3; the six script outputs and six recording names of check 7;
+you saw or heard at the arm; the names "before" (check 2) and "after" (check 24); the speed
+check's output and the recording of check 3; the six outputs of the speed check and the six
+recording names of check 7;
 the time from letting go to "Ready." for each joint (check 8); the directions of check 5 for each
 joint; the rebound of check 6; the end reason of check 10 (released, connection closed or
 heartbeat lost); the angle at which check 14 stopped; the timing of check 16; for check 17: J6's
@@ -1637,8 +1558,8 @@ reach as the jog panel showed it); and anything the arm did that you did not exp
 ### Marking Phase 3 as passed
 
 Only when every check above is done, none was marked failed (a check marked "not done" needs the
-reviewer's decision), check 3 was done and its script printed `ok`, check 7 was done for every
-joint and the line of each held joint printed `ok`, checks 17 and 18 were done and their
+reviewer's decision), check 3 was done and its speed check printed `Result: PASS`, check 7 was done for
+every joint and each printed `Result: PASS`, checks 17 and 18 were done and their
 results (the angle after the reset, the alarm path) have been read by the person leading the test,
 the zips and recordings have been uploaded and their results have been reviewed:
 
