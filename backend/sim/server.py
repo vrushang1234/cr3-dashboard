@@ -40,6 +40,7 @@ _PORTS: tuple[PortName, ...] = ("dashboard", "motion", "feedback")
 _POLL_S = 0.1
 _SLEEP_SLICE_S = 0.02
 _MOTION_POLL_S = 0.02
+_READER_GRACE_S = 0.05  # the most `_prune_closed` waits for a connection's own thread
 _NOT_TCP_MODE_BODY = "not tcp mode or system is starting"
 
 
@@ -71,6 +72,9 @@ class _Conn:
     last_tx_s: float = 0.0  # feedback: perf_counter at the registration, then at each write
     writes: int = 0  # feedback: writes made to this connection
     held: list[bytes] = field(default_factory=list)  # feedback: packets held for the first write
+    # Held by whoever reads the socket: the connection's own thread around each `recv`, or
+    # `_prune_closed` around its look for a closed peer. See `_peer_closed`.
+    read_lock: threading.Lock = field(default_factory=threading.Lock)
 
 
 class _Listener:
@@ -105,7 +109,15 @@ def _shutdown_close(sock: socket.socket) -> None:
 
 
 def _peer_closed(sock: socket.socket) -> bool:
-    """True if the client has closed or reset its end (without consuming any data)."""
+    """True if the client has closed or reset its end (without consuming any data).
+
+    Only for a socket that no other thread is reading at this moment (the caller holds the
+    connection's `read_lock`). `select` saying "readable" and the peek after it are two steps: if
+    the connection's own thread took the data in between, the peek would wait for the next data
+    or the socket's timeout (0.1 s on the dashboard port), and it once did so inside
+    `FakeRobot.snapshot()`, under the state lock, which froze the simulated arm and its feedback
+    for that long.
+    """
     try:
         readable, _, _ = select.select([sock], [], [], 0)
         if not readable:
@@ -248,8 +260,32 @@ class RobotServer:
         with self._lock:
             conns = [c for listener in self._listeners.values() for c in listener.conns]
         for conn in conns:
-            if _peer_closed(conn.sock):
-                self._close_conn(conn)
+            if conn.closed:
+                continue
+            if conn.read_lock.acquire(blocking=False):
+                try:
+                    closed = _peer_closed(conn.sock)
+                finally:
+                    conn.read_lock.release()
+                if closed:
+                    self._close_conn(conn)
+            else:
+                self._let_reader_see_a_close(conn)
+
+    def _let_reader_see_a_close(self, conn: _Conn) -> None:
+        """The connection's own thread is in `recv` and notices a closed peer by itself. If
+        something is waiting on the socket (data, or the end of the stream), give that thread a
+        moment to take it, so that a caller asking right after a client hung up gets the answer
+        it would have got from the look itself. Never reads the socket; bounded."""
+        deadline = time.perf_counter() + _READER_GRACE_S
+        while not conn.closed and time.perf_counter() < deadline:
+            try:
+                readable, _, _ = select.select([conn.sock], [], [], 0)
+            except OSError, ValueError:
+                return  # the socket was closed under us: its thread is closing the connection
+            if not readable:
+                return
+            time.sleep(0.0005)
 
     def connections_open(self) -> dict[str, int]:
         self._prune_closed()
@@ -404,7 +440,8 @@ class RobotServer:
                         break
                     continue
                 try:
-                    data = conn.sock.recv(4096)
+                    with conn.read_lock:
+                        data = conn.sock.recv(4096)
                 except TimeoutError:
                     continue
                 if not data:

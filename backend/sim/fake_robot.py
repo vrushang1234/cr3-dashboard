@@ -84,6 +84,9 @@ class FakeRobot:
     def snapshot(self) -> FakeRobotSnapshot:
         """A consistent copy of the state."""
         state = self._state
+        # Looks at every socket for a closed peer: system calls, so before the state lock, which
+        # the tick thread needs every 8 ms.
+        connections_open = self._server.connections_open()
         with state.lock:
             state.settle()
             joints = state.joints_deg
@@ -108,7 +111,7 @@ class FakeRobot:
                 user_index=state.user_index,
                 tool_index=state.tool_index,
                 payload=state.payload,
-                connections_open=self._server.connections_open(),
+                connections_open=connections_open,
                 connections_total=self._server.connections_total(),
                 packets_sent_total=self._server.packets_sent_total(),
                 feedback_silences=self._server.feedback_silences(),
