@@ -68,7 +68,7 @@ class WsClient:
             if keepalive and time.perf_counter() >= next_ping:
                 self._pings += 1
                 self.send(
-                    {"type": "ping", "n": 1000 + self._pings, "t_ms": 1e6 + self._pings * 500.0}
+                    {"type": "ping", "n": 1000 + self._pings, "t_ms": time.perf_counter() * 1000.0}
                 )
                 next_ping = time.perf_counter() + 0.5
             try:
