@@ -182,6 +182,7 @@ class FakeRobot:
     # Faults.reply_trickle_interval_s (default 0.0): above 0, one byte per interval is sent in place of a reply, never a terminator
     # Faults.feedback_first_packet_hold_s (default 0.0): each feedback connection's first write is held until that long after its accept
     # Snapshot.feedback_silences: (connection, seconds, writes before it, "write" or "close") for every feedback silence of 0.1 s or more; newest last, at most 64
+    # Faults.follower_ignores_stop_hold: the arm keeps its last joint speeds, and moves past the target, once the servo target has been unchanged for 0.1 s while the arm is still moving, whether commands stopped arriving or keep repeating the same target (a hold; an extension of M5 9.1). Ends only on ResetRobot, DisableRobot, EnableRobot, an alarm or press_estop.
 
     # state
     def set_joints(self, joints_deg: Sequence[float]) -> None: ...
