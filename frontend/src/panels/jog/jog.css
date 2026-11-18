@@ -56,3 +56,8 @@
   color: var(--color-text);
   font-weight: var(--weight-medium);
 }
+
+.jog-joint__speed {
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+}

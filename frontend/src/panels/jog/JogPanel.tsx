@@ -1,11 +1,17 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { ApiError } from '../../api/client.ts';
-import type { CartesianStepRequest, MotionState, Plan, RobotDescriptor } from '../../api/types.ts';
+import type {
+  CartesianStepRequest,
+  MotionState,
+  Plan,
+  RobotDescriptor,
+  RobotState,
+} from '../../api/types.ts';
 import { Button, SegmentedControl } from '../../components/controls.tsx';
 import { HoldButton } from '../../components/HoldButton.tsx';
 import { Panel } from '../../components/display.tsx';
 import { abortAllHolds } from '../../hold/holdToRun.ts';
-import { useApi, useBootstrap, useLiveStore } from '../../live/hooks.ts';
+import { useApi, useBootstrap, useLiveStore, useRobot } from '../../live/hooks.ts';
 import { useMotionAccess, type MotionAccess } from './access.ts';
 import { LimitsSection } from './LimitsSection.tsx';
 import { END_REASON_WORDS, HINT_PLANNING, PLAN_NOT_READY, PLAN_VOID } from './text.ts';
@@ -124,12 +130,33 @@ function JointSection({
 }): ReactElement {
   const bootstrap = useBootstrap();
   const heartbeatMs = bootstrap?.control.heartbeat_interval_ms ?? 100;
+  const inForceKey = useRobot(robot.id, inForceKeyOf, 4);
+  const inForce = JSON.parse(inForceKey) as InForce;
   const reason = access.blocked ?? (planning ? HINT_PLANNING : access.busy);
   return (
     <div className="control-section" data-testid="jog-section">
       <h3 className="control-section__title">Joint jog</h3>
       <p className="control-note">
         Hold a button to move a joint. The motion stops when you let go.
+      </p>
+      <p className="control-note" data-testid="jog-in-force">
+        <span data-testid="jog-tool-reach" data-value={inForce.reachMm ?? ''}>
+          Tool reach in use: {inForce.reachMm === null ? 'unknown' : `${fmt(inForce.reachMm)} mm`}.
+        </span>{' '}
+        <span
+          data-testid="jog-calibration"
+          data-applied={inForce.applied === null ? '' : String(inForce.applied)}
+        >
+          Motion calibration:{' '}
+          {inForce.applied === null ? 'unknown' : inForce.applied ? 'applied' : 'provisional'}.
+        </span>{' '}
+        <span data-testid="jog-speed-basis">
+          Jog speeds below are at Dashboard move speed{' '}
+          {inForce.fraction === null
+            ? 'unknown'
+            : `${String(Math.round(inForce.fraction * 100))} %`}
+          .
+        </span>
       </p>
       <div className="jog-joints">
         {robot.joints.map((joint) => {
@@ -158,6 +185,7 @@ function JointSection({
             <div className="jog-joint" key={joint.index}>
               <span className="jog-joint__name">{joint.name}</span>
               <div className="jog-joint__buttons">{buttons}</div>
+              <JointSpeed index={joint.index} inForce={inForce} />
             </div>
           );
         })}
@@ -168,6 +196,42 @@ function JointSection({
         </p>
       )}
     </div>
+  );
+}
+
+/** What is in force for jogging, from the robot's newest state (ruling 71, F11 and F12). */
+interface InForce {
+  /** Each joint's jog cap, deg/s, before the Dashboard move speed; null until known. */
+  caps: number[] | null;
+  fraction: number | null;
+  reachMm: number | null;
+  /** True: the applied motion calibration; false: the provisional one; null before any state. */
+  applied: boolean | null;
+}
+
+function inForceKeyOf(state: RobotState | null): string {
+  const control = state?.control;
+  return JSON.stringify({
+    caps: control?.jog_caps_deg_s ?? null,
+    fraction: control?.speed_fraction ?? null,
+    reachMm: control?.tool_reach_mm ?? null,
+    applied: control?.calibration_applied ?? null,
+  } satisfies InForce);
+}
+
+const fmt = (value: number): string => String(Math.round(value * 10) / 10);
+
+function JointSpeed({ index, inForce }: { index: number; inForce: InForce }): ReactElement {
+  const cap = inForce.caps?.[index - 1];
+  const speed = cap === undefined || inForce.fraction === null ? null : cap * inForce.fraction;
+  return (
+    <span
+      className="jog-joint__speed"
+      data-testid={`jog-speed-j${String(index)}`}
+      data-deg-s={speed === null ? '' : speed.toFixed(2)}
+    >
+      {speed === null ? 'speed unknown' : `${fmt(speed)} deg/s`}
+    </span>
   );
 }
 

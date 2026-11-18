@@ -1011,10 +1011,14 @@ export interface components {
         ControlInfo: {
             /** At Rest */
             at_rest: boolean;
+            /** Calibration Applied */
+            calibration_applied: boolean;
             /** External Latched */
             external_latched: boolean;
             /** External Reason */
             external_reason: string | null;
+            /** Jog Caps Deg S */
+            jog_caps_deg_s: number[] | null;
             lock: components["schemas"]["LockInfo"];
             motion: components["schemas"]["MotionInfo"] | null;
             operation: components["schemas"]["OperationInfo"] | null;
@@ -1023,6 +1027,8 @@ export interface components {
             /** Speed Fraction */
             speed_fraction: number;
             stop: components["schemas"]["StopInfo"];
+            /** Tool Reach Mm */
+            tool_reach_mm: number;
         };
         /** ControlLockEvent */
         ControlLockEvent: {

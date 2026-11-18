@@ -225,6 +225,12 @@ class ControlView:
     # The motion heartbeat timeout in force for this robot (session.md 6), calibrated or
     # provisional (motion.md 16; BOARD.md ruling 65): the API reports it, never a fixed 300 ms.
     heartbeat_timeout_ms: float = 300.0
+    # What is in force (BOARD.md ruling 71, F11/F12): the jog cap of each joint at the current
+    # tool frame (motion.md 9.2, before the speed fraction; None until a packet or when the tool
+    # frame is unusable), the end effector's reach, and whether the applied calibration is used.
+    jog_caps_deg_s: Float6 | None = None
+    tool_reach_mm: float = 0.0
+    calibration_applied: bool = False
 
 
 @dataclass(frozen=True, slots=True)

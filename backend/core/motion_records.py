@@ -1,0 +1,98 @@
+"""The motion records on disk (BOARD.md ruling 71, F13): one JSON-lines file per robot.
+
+``<data dir>/state/motion-records/<robot_id>.jsonl``, one record per line, appended and flushed
+as each record is made, so a server restart during a characterisation run loses nothing. The file
+is bounded: when it passes ``MAX_BYTES`` (4 MiB, about 2000 records) the oldest half of its lines
+is dropped by an atomic rewrite. Field names are those of the in-memory record (ruling 49) plus
+``recorded_utc``, which with ``motion_id`` identifies a record when the file and memory are
+merged. Two things never go to disk: a client id (ruling 5: every ``*client_id`` is blanked) and a
+raw ``perf_counter_ns`` value (it means nothing in another process: every ``*_ns`` is blanked).
+
+Every call here is storage I/O: ``append`` is called only by the core's record-writer thread,
+never by the motion loop; ``read_all`` by the diagnostics path and at server start.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any, Final
+
+from backend.core.storage import write_atomic
+
+__all__ = ["MAX_BYTES", "MotionRecordStore", "record_key", "storable"]
+
+MAX_BYTES: Final[int] = 4 * 1024 * 1024
+
+_log = logging.getLogger("cr3.core.motion_records")
+
+
+def record_key(row: Mapping[str, Any]) -> tuple[Any, Any]:
+    """What identifies a record when the file and memory are merged."""
+    return (row.get("motion_id"), row.get("recorded_utc"))
+
+
+def storable(value: Any) -> Any:
+    """``value`` as plain JSON-ready values with client ids and raw ``*_ns`` values blanked."""
+    if isinstance(value, Mapping):
+        return {
+            str(key): None if str(key).endswith(("client_id", "_ns")) else storable(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, tuple | list):
+        return [storable(item) for item in value]
+    return value
+
+
+class MotionRecordStore:
+    """The file of one robot's motion records."""
+
+    def __init__(self, path: Path, *, max_bytes: int = MAX_BYTES) -> None:
+        self._path = Path(path)
+        self._max_bytes = max_bytes
+
+    @property
+    def path(self) -> Path:
+        return self._path
+
+    def read_all(self) -> list[dict[str, Any]]:
+        """Every record on disk, oldest first; a line that is not a JSON object is skipped."""
+        try:
+            raw = self._path.read_bytes()
+        except FileNotFoundError:
+            return []
+        except OSError:
+            _log.warning("could not read %s", self._path.name, exc_info=True)
+            return []
+        rows: list[dict[str, Any]] = []
+        for line in raw.decode("utf-8", errors="replace").splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue  # a line cut short by a kill
+            if isinstance(row, dict):
+                rows.append(row)
+        return rows
+
+    def append(self, row: Mapping[str, Any]) -> None:
+        """Append one record and flush; trims the file when it is over the bound. Never raises."""
+        try:
+            line = json.dumps(storable(row), ensure_ascii=True, separators=(",", ":"), default=str)
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            with self._path.open("ab") as handle:
+                handle.write(line.encode("ascii") + b"\n")
+                handle.flush()
+            if self._path.stat().st_size > self._max_bytes:
+                self._trim()
+        except Exception:  # noqa: BLE001 - a failed write is logged; the motion path goes on
+            _log.warning("could not write a motion record to %s", self._path.name, exc_info=True)
+
+    def _trim(self) -> None:
+        """Drop the oldest half of the lines (atomic rewrite)."""
+        lines = self._path.read_bytes().splitlines(keepends=True)
+        kept = lines[len(lines) // 2 :]
+        if kept and not kept[-1].endswith(b"\n"):
+            kept[-1] += b"\n"
+        write_atomic(self._path, b"".join(kept))

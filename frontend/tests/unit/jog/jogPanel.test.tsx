@@ -914,3 +914,37 @@ describe('joint limits', () => {
     expect(screen.getByTestId('limits-problem').textContent).toMatch(/outside its ceiling/);
   });
 });
+
+describe('what is in force (ruling 71, F11 and F12)', () => {
+  it('shows each joint its own jog speed at the Dashboard move speed', () => {
+    mount({
+      state: stateOf('enabled_idle', {
+        speed_fraction: 0.5,
+        jog_caps_deg_s: [14.9, 14.9, 18, 18, 18, 18],
+      }),
+    });
+    expect(screen.getByTestId('jog-speed-j1').getAttribute('data-deg-s')).toBe('7.45');
+    expect(screen.getByTestId('jog-speed-j1').textContent).toBe('7.5 deg/s');
+    expect(screen.getByTestId('jog-speed-j3').getAttribute('data-deg-s')).toBe('9.00');
+    expect(screen.getByTestId('jog-speed-basis').textContent).toMatch(/move speed 50 %/);
+  });
+
+  it('says so when the caps are not known yet', () => {
+    mount({ state: stateOf('enabled_idle', { jog_caps_deg_s: null }) });
+    expect(screen.getByTestId('jog-speed-j2').textContent).toBe('speed unknown');
+  });
+
+  it('shows the tool reach in use and which calibration is in force', () => {
+    mount({ state: stateOf('enabled_idle', { tool_reach_mm: 150, calibration_applied: true }) });
+    expect(screen.getByTestId('jog-tool-reach').getAttribute('data-value')).toBe('150');
+    expect(screen.getByTestId('jog-tool-reach').textContent).toMatch(/150 mm/);
+    expect(screen.getByTestId('jog-calibration').getAttribute('data-applied')).toBe('true');
+    expect(screen.getByTestId('jog-calibration').textContent).toMatch(/applied/);
+  });
+
+  it('shows the provisional calibration as provisional', () => {
+    mount({ state: stateOf('enabled_idle', { calibration_applied: false }) });
+    expect(screen.getByTestId('jog-calibration').getAttribute('data-applied')).toBe('false');
+    expect(screen.getByTestId('jog-calibration').textContent).toMatch(/provisional/);
+  });
+});

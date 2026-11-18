@@ -315,6 +315,9 @@ class StateBuilder:
                 owner_client_id=None,  # a client id is never sent to another client
             ),
             at_rest=view.at_rest,
+            jog_caps_deg_s=None if view.jog_caps_deg_s is None else list(view.jog_caps_deg_s),
+            tool_reach_mm=view.tool_reach_mm,
+            calibration_applied=view.calibration_applied,
         )
 
     def state_arguments(
