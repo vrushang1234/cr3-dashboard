@@ -8,7 +8,10 @@ the tool reads. Nothing is faked: every record was made by `MotionLoop` against 
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
+import sys
 import threading
 import time
 import zipfile
@@ -153,3 +156,41 @@ def make_bundle(tmp_path: Path, tau_factor: float, *, hold_s: float = HOLD_S) ->
 
 def cap_for(fraction: float) -> float:
     return fraction * JOG_CAP_DEG_S
+
+
+class Tty(io.StringIO):
+    """Standard input as a terminal would give it (the phase tool's tests do the same)."""
+
+    def isatty(self) -> bool:
+        return True
+
+
+def run_tool(
+    argv: list[str],
+    monkeypatch: Any,
+    typed: str | None = None,
+    *,
+    tty: bool = True,
+) -> tuple[int, str]:
+    """Run `backend.tools.characterise.main(argv)` with `typed` on its standard input."""
+    from backend.tools import characterise
+
+    stdin = Tty((typed or "") + "\n") if tty else io.StringIO((typed or "") + "\n")
+    monkeypatch.setattr(sys, "stdin", stdin)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        code = characterise.main(argv)
+    text = out.getvalue()
+    assert "Traceback" not in text
+    assert text.isascii()
+    return code, text
+
+
+def write_tool_config(folder: Path, robot_id: str = "r0", host: str = "127.0.0.1") -> Path:
+    """A configuration with one robot and an absolute data folder inside `folder`."""
+    from tests.coreutil import config_document, robot_entry, write_config
+
+    document = config_document(
+        robots=[robot_entry(robot_id, host)], server={"data_dir": str(folder / "data")}
+    )
+    return write_config(folder / "config.yaml", document)
