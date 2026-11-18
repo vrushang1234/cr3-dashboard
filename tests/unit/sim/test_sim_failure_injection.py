@@ -438,3 +438,18 @@ def test_feedback_multi_client_policies(fake_robot: FakeRobot) -> None:
             assert len(read_packets(b, 3, LOADED_S)) == 3
             # the old connection is closed: it can still hold buffered packets, then it ends
             assert len(read_to_eof(a, LOADED_S)) % PACKET_SIZE == 0
+
+
+def test_reply_trickle_sends_bytes_without_ever_completing_a_reply(fake_robot: FakeRobot) -> None:
+    fake_robot.faults.reply_trickle_interval_s = 0.01
+    with socket.create_connection((fake_robot.host, fake_robot.dashboard_port), timeout=2.0) as s:
+        s.sendall(b"RobotMode()")
+        received = b""
+        deadline = time.perf_counter() + 0.3
+        while time.perf_counter() < deadline:
+            s.settimeout(0.05)
+            with contextlib.suppress(TimeoutError):
+                received += s.recv(100)
+        fake_robot.faults.reply_trickle_interval_s = 0.0  # ends the trickle
+    assert len(received) >= 5
+    assert set(received) == {ord("x")}  # never a ';'

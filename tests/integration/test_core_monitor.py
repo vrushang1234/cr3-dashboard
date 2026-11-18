@@ -158,8 +158,10 @@ def test_only_read_only_queries_are_sent_and_the_motion_port_stays_closed(
         snap = rig.fake.snapshot()
         assert snap.connections_total["motion"] == 0
         assert snap.unmodelled_commands == ()
-        assert snap.connections_total["dashboard"] == 1
-        assert snap.connections_total["feedback"] == 1
+        # the exact connection counts belong to the link tests: a reconnect under load is not
+        # what this test is about, but a connection must have been made on both ports
+        assert snap.connections_total["dashboard"] >= 1
+        assert snap.connections_total["feedback"] >= 1
 
 
 # -- criterion 3 ----------------------------------------------------------------------------------

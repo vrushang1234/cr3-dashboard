@@ -176,8 +176,14 @@ def test_a_rejected_and_a_timed_out_idle_disable_are_retried_30_s_after_the_fail
     for rig in rigs:
         assert disables(rig) == 1
     no_retry_until(rigs, first, RETRY_S - 0.5)
-    for rig in rigs:
-        wait_until(lambda rig=rig: disables(rig) >= 2, 5.0, "the retry")  # type: ignore[misc]
+    for i, rig in enumerate(rigs):
+        # The retry is due 30 s after the FAILURE, which is at the latest the 5 s reply limit
+        # after the attempt (the robot that never answers), and the supervisor starts it at its
+        # next idle evaluation (20 ms). The latest moment is therefore first + 35 s (+ 20 ms);
+        # the wait runs to 15 s beyond that, since a loaded machine must not fail the test.
+        # "Not before" stays exact (above, and the 30 s check below).
+        left_s = first[i] + RETRY_S + 5.0 + 15.0 - time.perf_counter()
+        wait_until(lambda rig=rig: disables(rig) >= 2, max(left_s, 5.0), "the retry")  # type: ignore[misc]
         wait_for_state(rig, RobotState.DISABLED)
     time.sleep(0.5)
     for i, rig in enumerate(rigs):

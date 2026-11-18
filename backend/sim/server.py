@@ -401,6 +401,15 @@ class RobotServer:
         delay = faults.reply_delay_s + delays.get(name, 0.0) + delays.get("*", 0.0)
         if delay > 0.0 and self._sleep_until(time.perf_counter() + delay):
             return False
+        if faults.reply_trickle_interval_s > 0.0:
+            # bytes that never complete a reply: one byte per interval until the connection
+            # ends, the fault is cleared or the fake robot stops
+            while faults.reply_trickle_interval_s > 0.0 and not conn.closed:
+                if not self._send(conn, b"x"):
+                    return False
+                if self._sleep_until(time.perf_counter() + faults.reply_trickle_interval_s):
+                    return False
+            return True
         raw = faults.raw_reply_by_command
         if name in raw or "*" in raw:
             return self._send(conn, raw[name] if name in raw else raw["*"])
