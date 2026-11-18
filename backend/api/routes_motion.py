@@ -90,7 +90,13 @@ def motion_refusal_text(code: str | None, details: dict[str, Any] | None = None)
     if code == "at_limit" and details and isinstance(details.get("joint"), int):
         return f"Joint {details['joint']} is at its limit in that direction."
     if code == "plan_void" and details and isinstance(details.get("reason"), str):
-        return f"The plan is no longer valid ({details['reason']}). Ask for a new one."
+        reason = details["reason"]
+        if reason == "tool_changed":  # BOARD.md ruling 92 (A14)
+            return (
+                "The plan is no longer valid: the robot's active tool changed after it was "
+                "planned. Ask for a new one."
+            )
+        return f"The plan is no longer valid ({reason}). Ask for a new one."
     return text
 
 

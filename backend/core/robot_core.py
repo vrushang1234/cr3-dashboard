@@ -2774,6 +2774,8 @@ class RobotCore:
             client_id=client_id,
             epoch=epoch,
             created_ns=now_ns,
+            tool_index=start.tool_index,
+            tool_frame=tuple(start.tool_frame),
         )
         self._put_plan_locked(record, now_ns)
         self._plan_request = _PlanJob(
@@ -2825,9 +2827,14 @@ class RobotCore:
             reason = "session_reset"
         else:
             first = planned.path.samples[0]
-            measured = view.packet.q_actual_deg
+            packet = view.packet
+            measured = packet.q_actual_deg
             if not all(abs(first[j] - measured[j]) <= START_TOL_DEG for j in range(6)):
                 reason = "arm_moved"
+            elif not record.tool_matches(
+                packet.tool_index, tuple(float(v) for v in packet.tool_frame)
+            ):
+                reason = "tool_changed"  # ruling 92 (A14)
             elif (
                 record.used_convention is not None
                 and self._verifier.convention != record.used_convention

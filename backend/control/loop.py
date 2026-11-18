@@ -615,11 +615,11 @@ class MotionLoop:
             if stream is None:
                 self._idle(now_ns)
                 return
-            self._apply_heartbeats(stream, heartbeats)
+            self._apply_heartbeats(stream, heartbeats, now_ns)
             self._step(stream, sample, tick, now_ns, first=True)
             return
         if stream is not None:
-            self._apply_heartbeats(stream, heartbeats)
+            self._apply_heartbeats(stream, heartbeats, now_ns)
             self._step(stream, sample, tick, now_ns, first=False)
 
     def _count_tick(self, tick: Tick) -> None:
@@ -660,14 +660,20 @@ class MotionLoop:
             if _is_error_reply(reply):
                 self._error_replies_total += 1
 
-    def _apply_heartbeats(self, stream: _Stream, heartbeats: Mapping[str, int]) -> None:
-        """Extend a running hold motion with the heartbeats the tab sent (motion.md 11)."""
+    def _apply_heartbeats(
+        self, stream: _Stream, heartbeats: Mapping[str, int], now_ns: int
+    ) -> None:
+        """Extend a running hold motion with the heartbeats the tab sent (motion.md 11).
+
+        A heartbeat's effective time is taken as no later than ``now_ns`` (BOARD.md ruling 92,
+        A15), so a time in the future can never keep a motion alive beyond the timeout.
+        """
         effective_ns = heartbeats.get(stream.motion_id)
         if effective_ns is None or stream.state not in (_IDLE, _RUNNING):
             return
         if stream.end_reason is not None or stream.fault is not None:
             return  # the stop has begun: heartbeats are ignored
-        stream.t_alive_ns = max(stream.t_alive_ns, effective_ns)
+        stream.t_alive_ns = max(stream.t_alive_ns, min(effective_ns, now_ns))
 
     # -- starting a stream -----------------------------------------------------------------------
 
@@ -717,6 +723,8 @@ class MotionLoop:
             return None
 
         stream = _Stream(request, now_ns)
+        # The start counts as the first heartbeat, its time also no later than now (ruling 92).
+        stream.t_alive_ns = min(effective_ns, now_ns)
         try:
             measured = _joints(sample.q_actual_deg)
             outcome = self._build_path(stream, measured)
