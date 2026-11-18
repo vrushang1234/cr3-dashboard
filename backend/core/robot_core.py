@@ -391,7 +391,8 @@ class Job:
 
     A job queued for an operation carries its ``operation_id``; it is dropped unsent once that
     operation has ended, and its reply is reported to that operation only. A planner query
-    (M5) carries its ``waiter``, which receives the reply instead.
+    (M5) carries its ``waiter``, which receives the reply instead. A ``STOP`` job carries the
+    number of the Stop latch whose sequence queued it (``stop_latch``, BOARD.md ruling 86).
     """
 
     job_class: JobClass
@@ -399,6 +400,7 @@ class Job:
     origin: ExchangeOrigin
     operation_id: str | None = None
     waiter: QueryWaiter | None = field(default=None, compare=False)
+    stop_latch: int | None = None
 
 
 JobPutResult = Literal["queued", "merged", "dropped", "busy"]
@@ -985,6 +987,7 @@ class RobotCore:
         self._times = calibrated if calibrated is not None else CalibratedTimes()
         self._calibration_source = calibration_source
         self._stop_sequencer = StopSequencer(planned_timeout_s=self._times.stop_planned_timeout_s)
+        self._stop_latches = 0  # state lock: +1 per Stop latch set (ruling 86)
         self._external = ExternalDetector()
         self._pending: _PendingOperation | None = None
         self._live_operation_id: str | None = None  # read by the workers without the lock
@@ -1421,6 +1424,8 @@ class RobotCore:
         control = self._control
         before = self._stop_sequencer.status
         first = not before.latched
+        if first:
+            self._stop_latches += 1  # ruling 86: the number of this latch's sequence
         actions = self._stop_sequencer.latch(
             cause,
             StopInputs(
@@ -2137,7 +2142,7 @@ class RobotCore:
         """
         if not self._power:
             return
-        job = Job(JobClass.STOP, command, "server")
+        job = Job(JobClass.STOP, command, "server", stop_latch=self._stop_latches)
         if self._stop_channel_up:
             self._stop_jobs.put(job)
         else:
@@ -3648,6 +3653,58 @@ class RobotCore:
         stop = self._control.stop
         return stop.latched and stop.phase is not StopPhase.AT_REST
 
+    def _stop_write_wanted_locked(self, job: Job) -> bool:
+        """Ruling 86: the sequence that queued ``job`` still wants it: the Stop latch that
+        queued it is still set (not cleared by Clear Stop, and no later latch since).
+
+        Reaching ``at_rest`` does not withdraw it here: a fault latch's ``ResetRobot()`` clears
+        a target the controller may still hold for an arm that is held back (ruling 74), and a
+        frozen arm reads at rest within one supervisor cycle. Only a stream admitted after Clear
+        Stop must never receive it, and admission needs the latch clear.
+        """
+        return self._control.stop.latched and job.stop_latch == self._stop_latches
+
+    def _stop_write_ready(self, job: Job, name: str, channel: DashboardChannel) -> bool:
+        """Ruling 86: a ``STOP`` job is written only if its sequence still wants it, checked
+        just before it is written, on whichever connection; False drops it unsent.
+
+        For ``ResetRobot()`` the check and the fence of ruling 83 are made in one state-lock
+        section, so a reset the sequence no longer wants can never fence a stream admitted
+        after Clear Stop. After the wait of up to one tick period (rulings 77 and 83) the check
+        is made once more. Called on the thread that is about to write the job; the state lock
+        is never held across the wait or any I/O.
+        """
+        is_reset = name == self._reset_name
+        sink = self._servo_sink
+        last_ns: int | None = None
+        fenced = False
+        with self._state_lock:
+            if not self._stop_write_wanted_locked(job):
+                self._note_stop_unwanted_locked(job, channel)
+                return False
+            if is_reset and sink is not None:
+                last_ns = sink.fence()
+                fenced = True
+        if not fenced:
+            return True
+        if last_ns is not None:
+            _sleep_until_ns(last_ns + _RESET_AFTER_SERVOJ_NS)
+        with self._state_lock:
+            if self._stop_write_wanted_locked(job):
+                return True
+            self._note_stop_unwanted_locked(job, channel)
+            return False
+
+    def _note_stop_unwanted_locked(self, job: Job, channel: DashboardChannel) -> None:
+        """Log (after the lock is released) a Stop job dropped by ruling 86."""
+        self._pending_logs.append(
+            (
+                logging.INFO,
+                "a Stop command was no longer wanted and was not sent",
+                {"command": job.command, "channel": channel},
+            )
+        )
+
     def _fence_before_reset(self) -> None:
         """Rulings 77 and 83, on the thread about to write ``ResetRobot()``; never under the
         state lock: set the motion sink's fence and read the stamp of the last ``ServoJ`` under
@@ -3928,6 +3985,8 @@ class RobotCore:
             return self._run_query_job(client, job, channel)
         name = command_name(job.command)
         reply_name = job.command.split("(", 1)[0]
+        if job.job_class is JobClass.STOP and not self._stop_write_ready(job, name, channel):
+            return None  # ruling 86: the sequence no longer wants it; nothing is written
         self._local.last_outcome = None
         try:
             if name == self._error_id_name:
@@ -3942,9 +4001,8 @@ class RobotCore:
                     outcome = getattr(self._local, "last_outcome", None)
                     return "reply_timeout" if outcome == "timeout" else "closed_by_robot"
             else:
-                if name == self._reset_name:
-                    # Rulings 77 and 83: after the last ServoJ, on this Stop-sending thread, on
-                    # either connection and again for a job re-queued after a failure.
+                if name == self._reset_name and job.job_class is not JobClass.STOP:
+                    # Rulings 77 and 83 (a Stop job's reset is fenced by _stop_write_ready).
                     self._fence_before_reset()
                 self._exchange(lambda: client.send(job.command), job.origin, channel)
         except CommandRejected:
