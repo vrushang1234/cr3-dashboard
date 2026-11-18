@@ -78,6 +78,13 @@ class RobotDiagnostics:
     # M4 section 7.1: the last 200 finished operations (id, kind, origin, client_id, start_ns,
     # end_ns, outcome, code), oldest first.
     operations: tuple[Mapping[str, Any], ...] = ()
+    # motion.md 18 (M5), present only for a robot whose motion capabilities are granted
+    # (``motion_health`` None otherwise): the tick ring, the last 200 motion records, the motion
+    # health record, and the kept plans without their samples plus the last refused plan.
+    motion_tail: tuple[Mapping[str, Any], ...] = ()
+    motion_records: tuple[Mapping[str, Any], ...] = ()
+    motion_health: Mapping[str, Any] | None = None
+    plans: tuple[Mapping[str, Any], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -284,6 +291,29 @@ def _robot_members(
     emit(prefix + "recordings.json", recordings)
     emit(prefix + "status_bytes.jsonl", status_bytes)
     emit(prefix + "operations.jsonl", operations)
+    try:
+        has_motion = diag().motion_health is not None
+    except Exception:  # noqa: BLE001 - the members above already report the failure
+        has_motion = False
+    if not has_motion:
+        return
+
+    def motion_tail() -> str:
+        return _jsonl(_relative_ns(row, start_ns) for row in diag().motion_tail)
+
+    def motion_records() -> str:
+        return _jsonl(_redact(_relative_ns(row, start_ns)) for row in diag().motion_records)
+
+    def motion_health() -> str:
+        return _dumps(_redact(diag().motion_health))
+
+    def plans() -> str:
+        return _jsonl(_redact(_relative_ns(row, start_ns)) for row in diag().plans)
+
+    emit(prefix + "motion_tail.jsonl", motion_tail)
+    emit(prefix + "motion_records.jsonl", motion_records)
+    emit(prefix + "motion_health.json", motion_health)
+    emit(prefix + "plans.jsonl", plans)
 
 
 def _plain_packet(packet: Any) -> dict[str, Any] | None:

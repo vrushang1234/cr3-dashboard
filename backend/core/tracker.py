@@ -7,6 +7,11 @@ For packet k of a connection, with ``rx_ms = t_rx_ns / 1e6``::
     lag_ms(k) = off(k) - base(k)
     controller_dt_ms(k) = timestamp_ms(k) - timestamp_ms(k-1)      # 0 for the first packet
 
+A difference of more than 1000 ms between ``controller_dt_ms`` and the receive interval is a
+controller clock step (the window is emptied, ``clock_steps`` counted), except when the
+controller's clock moved forward and the receive came later than it says: then the host was late
+(a delayed reader), the window is kept, and the late packets show their lag (BOARD.md F5).
+
 Offsets are kept in integer nanoseconds, so no rounding enters the comparison. The 30 s minimum
 and the 10 s maximum are sliding-window extrema kept in monotonic deques: each holds at most the
 packets of its window, and nothing grows while the stream runs.
@@ -141,7 +146,12 @@ class FeedbackTracker:
         else:
             controller_dt_ms = timestamp_ms - self._prev_timestamp_ms
             rx_dt_ns = t_rx_ns - self._prev_rx_ns
-            if abs(controller_dt_ms * _NS_PER_MS - rx_dt_ns) > _CLOCK_STEP_NS:
+            step_ns = rx_dt_ns - controller_dt_ms * _NS_PER_MS
+            # The host was late, not the controller's clock (BOARD.md follow-up F5): the
+            # controller's clock moved on normally while the receive came more than a second
+            # later. The base window is kept, so the lag of these late packets is seen.
+            host_late = controller_dt_ms > 0 and step_ns > _CLOCK_STEP_NS
+            if abs(step_ns) > _CLOCK_STEP_NS and not host_late:
                 base_window.clear()
                 self._clock_steps += 1
             if controller_dt_ms <= 0:
