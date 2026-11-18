@@ -76,23 +76,25 @@ test('E03 demo motion on @gpu', async ({ page, server }) => {
       timeout: 3_000,
     })
     .toBe(true);
-  // Each plot's samples rise by 125 +/- 15 per second over 4 s, with no gap.
+  // Each plot takes every packet the robot sent over the 4 s window (about 125 a second on an
+  // idle machine; a loaded one sends fewer, so the robot's own count is the reference), no gap.
   const canvas = page.getByTestId('panel-viewer').locator('canvas').first();
   const shotA = await canvas.screenshot();
   const start = await plotCounts(page);
+  const sentStart = (await server.snapshot()).packets_sent_total;
   const t0 = performance.now();
   await expect
     .poll(() => performance.now() - t0, { timeout: 8_000, intervals: [100] })
     .toBeGreaterThan(4_000);
   const end = await plotCounts(page);
-  const seconds = (performance.now() - t0) / 1000;
+  const sent = (await server.snapshot()).packets_sent_total - sentStart;
   const shotB = await canvas.screenshot();
   for (const [i, id] of PLOT_IDS.entries()) {
-    const rate =
-      ((end[i] as { samples: number }).samples - (start[i] as { samples: number }).samples) /
-      seconds;
-    expect(rate, `${id} samples per second`).toBeGreaterThanOrEqual(110);
-    expect(rate, `${id} samples per second`).toBeLessThanOrEqual(140);
+    const samples =
+      (end[i] as { samples: number }).samples - (start[i] as { samples: number }).samples;
+    console.log(`E03 ${id}: ${String(samples)} samples, robot sent ${String(sent)}`);
+    expect(samples, `${id} samples against packets sent`).toBeGreaterThanOrEqual(sent - 25);
+    expect(samples, `${id} samples against packets sent`).toBeLessThanOrEqual(sent + 25);
     // No gap during the window. A gap can still be drawn once before it while the 3D model loads
     // on CPU-rendered WebGL (the main thread stalls past stale_after_ms); see the report.
     expect((end[i] as { gaps: number }).gaps, `${id} gaps`).toBe((start[i] as { gaps: number }).gaps);

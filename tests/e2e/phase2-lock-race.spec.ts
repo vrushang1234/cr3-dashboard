@@ -1,7 +1,8 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, pickPort, SimServer, test } from './fixtures.ts';
+import { removeFolder } from './processes.ts';
 
 /**
  * Regression for the lock race: right after load the page used to offer Enable while the server
@@ -30,7 +31,7 @@ test('the first lock-requiring action, the moment it is offered, is accepted', a
     } finally {
       await page.close();
       await server.stop();
-      rmSync(dir, { recursive: true, force: true });
+      removeFolder(dir);
     }
   }
 });
