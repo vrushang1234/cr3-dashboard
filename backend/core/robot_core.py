@@ -208,6 +208,10 @@ _WAIT_SLICE_S: Final[float] = 0.1
 # Ruling 77: ResetRobot() is written no earlier than one tick period after the last ServoJ.
 _RESET_AFTER_SERVOJ_NS: Final[int] = round(TICK_PERIOD_S * _NS_PER_S)
 _RATE_WINDOW_NS: Final[int] = 1 * _NS_PER_S
+# Ruling 89 (A8): two supervisor cycles in a row with a motion shown and no stream in the loop,
+# counted only from two tick periods after the motion was admitted.
+_RECONCILE_CYCLES: Final[int] = 2
+_RECONCILE_GRACE_NS: Final[int] = 2 * round(TICK_PERIOD_S * _NS_PER_S)
 _IDLE_RETRY_AFTER_NS: Final[int] = round(IDLE_RETRY_AFTER_S * _NS_PER_S)
 
 # --- rings (core.md 4.3, 4.4, 5, 12) -----------------------------------------------------------
@@ -1111,6 +1115,10 @@ class RobotCore:
         # State lock: (motion id, cause) of the stream the core last aborted for an event; the
         # motion's record then names that cause as its fault (ruling 73).
         self._abort_cause: tuple[str, str] | None = None
+        # Ruling 89 (A8): the supervisor's check that the loop runs the motion the core shows.
+        self._motion_admitted_ns: int | None = None  # state lock: when the motion was admitted
+        self._no_stream_cycles = 0  # supervisor: cycles in a row with a motion but no stream
+        self._core_ended_id: str | None = None  # state lock: a motion the core ended itself
         # Ruling 59, attribution window (b): after a stream of ours ended, until the arm is at
         # rest by measurement and the mode no longer says running (ruling 68 a), or until
         # SETTLE_TIMEOUT_S has passed since its last ServoJ. All under the state lock.
@@ -2640,6 +2648,7 @@ class RobotCore:
         loop = self._loop
         assert loop is not None
         self._motion_epoch = self._control.session_epoch
+        self._motion_admitted_ns = now_ns
         self._motion_plan = None if plan_id is None else (request.motion_id, plan_id)
         self._control = replace(
             self._control,
@@ -3157,65 +3166,78 @@ class RobotCore:
         """A motion is over (motion thread): its record, the ``motion`` event, its plan."""
         now_ns = _now_ns()
         row = dict(record)
-        motion_id = row.get("motion_id")
         row["robot_id"] = self.robot_id  # cruise_s is the loop's own (ruling 64)
         row["recorded_utc"] = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-        end_reason = row.get("end_reason")
         with self._state_lock:
-            aborted_for = self._abort_cause
-            if aborted_for is not None and aborted_for[0] == motion_id:
-                self._abort_cause = None
-                # Ruling 73: a stream the core aborted for an event names that event as its
-                # fault, also after a release (ruling 57c: end_reason still says why it began to
-                # end). A fault the loop found first is kept, except the gate's ``session``: the
-                # loop saw the reset the core made for that event, so the core's cause names it
-                # (ruling 88).
-                fault = row.get("fault")
-                if fault == "session" or (row.get("aborted") and fault in (None, "aborted")):
-                    row["fault"] = aborted_for[1]
-            plan = self._motion_plan
-            plan_id = plan[1] if plan is not None and plan[0] == motion_id else None
-            row["plan_id"] = plan_id
-            if plan_id is not None:
-                self._motion_plan = None
-                kept = self._plans.get(plan_id)
-                if kept is not None and kept.status == "running" and kept.motion_id == motion_id:
-                    if end_reason == "arrived":
-                        self._put_plan_locked(kept.with_status("done", planned=None), now_ns)
-                    else:
-                        self._void_plan_locked(kept, "used", now_ns)
-            control = self._control
-            if control.motion is not None and control.motion.motion_id == motion_id:
-                self._control = replace(control, motion=None)
-            if self._streaming_id == motion_id:
-                self._streaming_id = None
-            self._open_settle_window_locked()  # ruling 59 (b), from the last ServoJ
-            fault = row.get("fault")
-            words = str(end_reason).replace("_", " ")
-            if fault:
-                words += f": {fault}"
-            self._event(
-                "motion",
-                "warning" if end_reason == "fault" else "info",
-                _ascii(f"Motion ended ({words})."),
-                {
-                    "motion_id": motion_id,
-                    "motion_kind": row.get("kind"),
-                    "what": "ended",
-                    "end_reason": end_reason,
-                    "client_id": row.get("owner_client_id"),
-                },
-            )
-            self._pending_logs.append(
-                (logging.INFO, f"motion {motion_id} ended: {end_reason}", row)
-            )
-            self._publish_locked(now_ns)
+            if row.get("motion_id") == self._core_ended_id:
+                # Ruling 89 (A8): the core already ended this motion (fault ``internal``) and
+                # published its end; the loop's late record is kept, nothing else happens.
+                self._core_ended_id = None
+                row["superseded_by_core"] = True
+            else:
+                self._motion_ended_locked(row, now_ns)
+                self._publish_locked(now_ns)
+        self._keep_motion_record(row)
+        self._flush_events()
+
+    def _keep_motion_record(self, row: dict[str, Any]) -> None:
+        """Append a finished motion's record to the ring and hand it to the record writer."""
         with self._rings_lock:
             self._motion_records.append(MappingProxyType(row))
         if self._record_store is not None:
             self._record_queue.append(row)  # written by cr3-mrec, never by this thread
             self._record_wake.set()
-        self._flush_events()
+
+    def _motion_ended_locked(self, row: dict[str, Any], now_ns: int) -> None:
+        """The end of a motion under the state lock: the cause the core aborted it for, its
+        plan, the ``MotionView``, the settle window, the ``motion`` event and the log line.
+        ``row`` (the motion record) is completed in place."""
+        motion_id = row.get("motion_id")
+        end_reason = row.get("end_reason")
+        aborted_for = self._abort_cause
+        if aborted_for is not None and aborted_for[0] == motion_id:
+            self._abort_cause = None
+            # Ruling 73: a stream the core aborted for an event names that event as its fault,
+            # also after a release (ruling 57c: end_reason still says why it began to end). A
+            # fault the loop found first is kept, except the gate's ``session``: the loop saw
+            # the reset the core made for that event, so the core's cause names it (ruling 88).
+            fault = row.get("fault")
+            if fault == "session" or (row.get("aborted") and fault in (None, "aborted")):
+                row["fault"] = aborted_for[1]
+        plan = self._motion_plan
+        plan_id = plan[1] if plan is not None and plan[0] == motion_id else None
+        row["plan_id"] = plan_id
+        if plan_id is not None:
+            self._motion_plan = None
+            kept = self._plans.get(plan_id)
+            if kept is not None and kept.status == "running" and kept.motion_id == motion_id:
+                if end_reason == "arrived":
+                    self._put_plan_locked(kept.with_status("done", planned=None), now_ns)
+                else:
+                    self._void_plan_locked(kept, "used", now_ns)
+        control = self._control
+        if control.motion is not None and control.motion.motion_id == motion_id:
+            self._control = replace(control, motion=None)
+        if self._streaming_id == motion_id:
+            self._streaming_id = None
+        self._open_settle_window_locked()  # ruling 59 (b), from the last ServoJ
+        fault = row.get("fault")
+        words = str(end_reason).replace("_", " ")
+        if fault:
+            words += f": {fault}"
+        self._event(
+            "motion",
+            "warning" if end_reason == "fault" else "info",
+            _ascii(f"Motion ended ({words})."),
+            {
+                "motion_id": motion_id,
+                "motion_kind": row.get("kind"),
+                "what": "ended",
+                "end_reason": end_reason,
+                "client_id": row.get("owner_client_id"),
+            },
+        )
+        self._pending_logs.append((logging.INFO, f"motion {motion_id} ended: {end_reason}", row))
 
     def _on_loop_fault(self, cause: str, detail: Mapping[str, Any]) -> None:
         """A fault of the loop (motion thread): the latch with that cause (motion.md 6)."""
@@ -4208,6 +4230,16 @@ class RobotCore:
                 next_ns = now_ns + period_ns
             if self._stopping.is_set():
                 break
+            # Ruling 89 (A7): the Stop sequence first, in its own guarded step, so that an
+            # exception anywhere else in the cycle can never hold back its escalation.
+            try:
+                self._supervise_stop()
+            except Exception:  # noqa: BLE001 - logged; the supervisor must keep running
+                _log.exception(
+                    "the Stop sequence of robot %s failed",
+                    self.robot_id,
+                    extra={"robot_id": self.robot_id},
+                )
             try:
                 self._supervise()
             except Exception:  # noqa: BLE001 - logged; the supervisor must keep running
@@ -4217,14 +4249,86 @@ class RobotCore:
                     extra={"robot_id": self.robot_id},
                 )
 
+    def _supervise_stop(self) -> None:
+        """One supervisor cycle of the Stop sequence (motion.md 12), published at once."""
+        now_ns = _now_ns()
+        with self._state_lock:
+            control_before = self._control
+            self._advance_stop_locked(now_ns)
+            if self._control is not control_before or self._outbox:
+                self._publish_locked(now_ns)
+        self._flush_events()
+
+    def _reconcile_motion_locked(
+        self, now_ns: int, loop_streaming: bool, records: list[dict[str, Any]]
+    ) -> None:
+        """Ruling 89 (A8): the core's record of a running motion agrees with the loop.
+
+        A cycle counts when the core shows a motion, the loop has no stream, and the motion was
+        admitted at least ``_RECONCILE_GRACE_NS`` ago (the loop takes a start at its next tick,
+        up to one tick period later, so a cycle before that proves nothing). After two such
+        cycles in a row the motion is ended with fault ``internal`` (its ``motion`` event and a
+        record of it, appended to ``records`` for the caller to keep), Stop is latched as a
+        fault and an ``error`` notice is published.
+        """
+        motion = self._control.motion
+        admitted_ns = self._motion_admitted_ns
+        if (
+            motion is None
+            or loop_streaming
+            or admitted_ns is None
+            or now_ns - admitted_ns < _RECONCILE_GRACE_NS
+        ):
+            self._no_stream_cycles = 0
+            return
+        self._no_stream_cycles += 1
+        if self._no_stream_cycles < _RECONCILE_CYCLES:
+            return
+        self._no_stream_cycles = 0
+        self._core_ended_id = motion.motion_id
+        self._abort_stream_locked("internal", motion)  # a start still in the mailbox is refused
+        row: dict[str, Any] = {
+            "motion_id": motion.motion_id,
+            "kind": motion.kind,
+            "owner_client_id": motion.owner_client_id,
+            "end_reason": "fault",
+            "fault": "internal",
+            "fault_detail": {"reason": "the motion loop had no stream for this motion"},
+            "aborted": True,
+            "ended_ns": now_ns,
+            "robot_id": self.robot_id,
+            "recorded_by": "core",
+        }
+        self._motion_ended_locked(row, now_ns)
+        records.append(row)
+        self._latch_locked(
+            "internal",
+            "Stop latched: the server showed a motion that the motion loop was not running "
+            "(internal).",
+            now_ns,
+            client_id=None,
+            fault=True,
+        )
+        self._event(
+            "notice",
+            "error",
+            "Internal error: the server showed a motion that the motion loop was not running. "
+            "The motion was ended and Stop was set.",
+            {"code": "motion_state_mismatch"},
+        )
+
     def _supervise(self) -> None:
         """One supervisor cycle: links, polls, the operation, Stop, external control, idle."""
         go_events: Mapping[Port, threading.Event] = {
             "dashboard": self._dashboard_go,
             "feedback": self._feedback_go,
         }
+        loop = self._loop
+        # Read before the state lock: the loop's own attribute, never waits for the motion thread.
+        loop_streaming = loop is not None and loop.stream_active
         now_ns = _now_ns()
         idle_for: int | None = None
+        records: list[dict[str, Any]] = []
         with self._state_lock:
             for port, go in go_events.items():
                 link = self._links[port]
@@ -4255,8 +4359,8 @@ class RobotCore:
                 self._next_stop_poll_ns = now_ns + self._poll_period_ns
             control_before = self._control
             self._advance_operation_locked(now_ns)
-            self._advance_stop_locked(now_ns)
             if self._motion_enabled:
+                self._reconcile_motion_locked(now_ns, loop_streaming, records)
                 # Before external control: a settle time that ran out is our fault (ruling 59).
                 self._supervise_settle_locked(now_ns)
             self._detect_external_locked(now_ns)
@@ -4271,6 +4375,8 @@ class RobotCore:
             ):
                 self._publish_locked(now_ns)
             idle_for = self._idle_due_locked(now_ns)
+        for row in records:
+            self._keep_motion_record(row)
         self._flush_events()
         if idle_for is not None:
             self._idle_disable(idle_for)

@@ -533,6 +533,11 @@ class MotionLoop:
 
     # -- statistics and diagnostics ----------------------------------------------------------------
 
+    @property
+    def stream_active(self) -> bool:
+        """A stream is active (``RUNNING``, ``STOPPING`` or ``HOLDING``); one attribute read."""
+        return self._stream is not None
+
     def tick_ring(self) -> tuple[Mapping[str, Any], ...]:
         """A copy of the last ``TICK_RING_SIZE`` ticks with a stream active (motion.md 18)."""
         return self._ring.rows()
@@ -556,7 +561,7 @@ class MotionLoop:
             "faults": self._faults_total,
             "mailbox_dropped": self._mailbox_dropped,
             "internal_errors": self._internal_errors,
-            "stream_active": self._stream is not None,
+            "stream_active": self.stream_active,
         }
 
     # -- one tick --------------------------------------------------------------------------------
