@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hypothesis import settings
+from hypothesis import is_hypothesis_test, settings
 
 from backend.core.capabilities import ALL_CAPABILITIES, Capability
 from backend.core.config import Config
@@ -39,20 +39,27 @@ settings.register_profile("cr3", derandomize=True, deadline=None, print_blob=Tru
 settings.load_profile("cr3")
 
 
-@pytest.fixture(autouse=True)
-def _bounded_gc_pauses() -> None:
-    """Keep the collector's pauses short during a test, the way the server does.
+@pytest.fixture
+def _bounded_gc_pauses(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Keep the collector's pauses short while a fake robot runs in this process.
 
     The server calls `gc.freeze()` once it listens (`backend/api/runtime.py`), so a full
     collection never walks the objects made at start-up. A pytest process is the opposite: after
     thousands of tests its heap is large, and a full collection stops every thread in it for 60 to
     320 ms (measured). A test's fake robot, core and motion loop all live in that one process, so
     such a pause looks to the product exactly like a robot that went silent, and it rightly
-    reports stale feedback. Before each test, collect what the previous one left and freeze what
-    remains: a collection during the test then walks only that test's own objects.
+    reports stale feedback. While a test has a fake robot or a server, the heap as it stood is
+    frozen: a collection then walks only that test's own objects. It is unfrozen afterwards
+    (also undoing the freeze of a server started in this process), because a frozen heap hides
+    referrers from `gc.get_referrers`, which hypothesis relies on; for the same reason a property
+    test is left alone.
     """
-    gc.collect()
+    if is_hypothesis_test(request.function):
+        yield  # hypothesis needs the referrers; a property test measures no timing
+        return
     gc.freeze()
+    yield
+    gc.unfreeze()
 
 
 # Dashboard ports of fake robots that deliberately outlive a single test (module-scoped).
@@ -71,7 +78,7 @@ def module_fake_robot() -> Iterator[FakeRobot]:
 
 
 @pytest.fixture
-def fake_robot_factory() -> Iterator[FakeRobotFactory]:
+def fake_robot_factory(_bounded_gc_pauses: None) -> Iterator[FakeRobotFactory]:
     """Build and start a fake robot from a config; every one is stopped afterwards."""
     robots: list[FakeRobot] = []
 
@@ -188,7 +195,7 @@ ServerFactory = Callable[..., ServerRig]
 
 
 @pytest.fixture
-def server_factory(tmp_path: Path) -> Iterator[ServerFactory]:
+def server_factory(tmp_path: Path, _bounded_gc_pauses: None) -> Iterator[ServerFactory]:
     """Build real servers (uvicorn in a thread) on fake robots; every one is stopped afterwards."""
     rigs: list[ServerRig] = []
 
