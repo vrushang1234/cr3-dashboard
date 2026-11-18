@@ -17,7 +17,6 @@ at once. ``motion_state`` goes to the owner only.
 
 import asyncio
 import contextlib
-import json
 import logging
 import time
 from collections.abc import Mapping
@@ -38,7 +37,7 @@ from backend.api.routes_motion import (
 )
 from backend.api.routes_server import control_settings
 from backend.api.routes_views import lock_info
-from backend.api.ws_telemetry import ConnectionClosing, WsConn, handshake
+from backend.api.ws_telemetry import ConnectionClosing, WsConn, handshake, parse_frame
 from backend.core.drivers import Command
 from backend.core.selftest import WebProbeResults
 from backend.core.state_machine import CommandKind, RobotState
@@ -537,10 +536,7 @@ class ControlHub:
                     conn.gone = True
                     return
                 text = message.get("text")
-                try:
-                    obj = json.loads(text) if text is not None else None
-                except ValueError:
-                    obj = None
+                obj = parse_frame(text)
                 if not isinstance(obj, dict):
                     conn.request_close(4400, "bad_message", "A frame was not a JSON object.")
                     return
@@ -737,6 +733,8 @@ class ControlHub:
         if owned is None:
             return
         owned.stop_sent = True
+        # ``parsed.reason`` is the page's release reason, already checked against the fixed list
+        # (ruling 99). Passing it to the core, which records it, is the core's part of the ruling.
         self._submit_motion(
             parsed.robot_id,
             CommandKind.MOTION_STOP,

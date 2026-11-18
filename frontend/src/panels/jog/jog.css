@@ -1,4 +1,5 @@
-/* The jog panel. Rows wrap, so nothing overlaps or is clipped from 1280 px wide upwards. */
+/* The jog panel, 8 of 12 columns beside the 3D view (4). Rows wrap, so nothing overlaps or is
+   clipped from 1280 px wide upwards. */
 .jog-panel {
   display: flex;
   flex-direction: column;
@@ -40,6 +41,12 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-3) var(--space-4);
+}
+
+.jog-limits-review {
+  margin: 0;
+  padding-left: var(--space-4);
+  font-size: var(--text-sm);
 }
 
 .jog-limits__joint {

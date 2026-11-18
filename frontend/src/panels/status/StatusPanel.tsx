@@ -154,7 +154,7 @@ export function StatusPanel({ robot }: StatusPanelProps): ReactElement {
   const flags = feedback?.flags;
 
   return (
-    <Panel title="Status" className="span-8" data-testid="panel-status">
+    <Panel title="Status" className="span-12" data-testid="panel-status">
       <div className="status-panel">
         <div className="status-joints" role="table" aria-label="Joints">
           {robot.joints.map((joint, i) => {

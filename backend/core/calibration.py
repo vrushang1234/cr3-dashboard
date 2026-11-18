@@ -11,11 +11,13 @@ another robot is never read.
 
 ``load_calibration`` applies a document only if its ``robot_id`` and ``host`` equal the
 configuration's; it clamps every value to the bounds of motion.md 16. A file it cannot use gives
-the provisional values, and the reason is in ``problems`` so that the caller can publish an
-``error`` notice. A usable file whose thresholds are inconsistent at the robot's configured joint
-speed cap (ruling 61: the tracking window must be smaller than the guard window at every speed up
-to the cap) is **refused**: ``thresholds`` is ``None``, the reason is in ``refusal``, and motion
-stays unavailable for that robot. ``GUARD_CEILING_DEG`` and the margins are never calibrated.
+the provisional values (one measured at a joint speed cap lower than the configured one is such a
+file, ruling 95: the arm was not measured at the speed now allowed), and the reason is in
+``problems`` so that the caller can publish an ``error`` notice. A usable file whose thresholds
+are inconsistent at the robot's configured joint speed cap (ruling 61: the tracking window must be
+smaller than the guard window at every speed up to the cap) is **refused**: ``thresholds`` is
+``None``, the reason is in ``refusal``, and motion stays unavailable for that robot.
+``GUARD_CEILING_DEG`` and the margins are never calibrated.
 
 Storage calls: made at server start by the driver (never on a control thread) and by the tool.
 """
@@ -59,6 +61,7 @@ _GUARD_LAG_MAX_S: Final = 0.50
 _SETTLE_BOUNDS_S: Final = (0.5, 2.0)
 _STOP_PLANNED_BOUNDS_S: Final = (1.0, 2.5)
 _HEARTBEAT_BOUNDS_MS: Final = (200.0, 300.0)
+_CAP_TOLERANCE_DEG_S: Final = 1e-6
 _VALUE_KEYS: Final = (
     "TRACK_LAG_S",
     "GUARD_LAG_S",
@@ -166,6 +169,19 @@ def load_calibration(
         return provisional(
             f"{path.name} is for robot {robot.id} at {document.get('host')!r}, but the robot is "
             f"configured at {robot.address.host}."
+        )
+    measured = document.get("measured")
+    try:
+        measured_cap = _number(measured, "v_cap_deg_s") if isinstance(measured, Mapping) else None
+    except ValueError:
+        measured_cap = None
+    if measured_cap is None:
+        return provisional(f"{path.name} does not say the joint speed cap it was measured at.")
+    if measured_cap < joint_speed_cap_deg_s - _CAP_TOLERANCE_DEG_S:
+        return provisional(
+            f"{path.name} was measured at a joint speed cap of {measured_cap:g} deg/s, below the "
+            f"configured {joint_speed_cap_deg_s:g} deg/s: the arm was not measured at the speed "
+            "now allowed."
         )
     values = document.get("values")
     if not isinstance(values, Mapping):

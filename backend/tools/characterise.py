@@ -11,7 +11,10 @@ files.
 Record layout assumed (the specification names only some of the fields): one JSON object per
 line of ``robots/<id>/motion_records.jsonl``, with ``kind``, ``joint`` (1 to 6), ``direction``
 (1 or -1), ``speed_fraction``, ``end_reason``, ``cruise_s`` and the fields of ``motion.md`` 16.
-A joint, direction or fraction may also sit in a nested ``request`` mapping.
+A joint, direction or fraction may also sit in a nested ``request`` mapping. Since ruling 94 a
+record also carries ``recorded_utc``, ``host``, ``simulated``, ``server_instance_id``,
+``joint_speed_cap_deg_s``, ``tool_reach_mm`` and ``payload``; ``report`` uses only the records
+that the real robot produced in one deliberate session (``_select``).
 """
 
 import argparse
@@ -20,6 +23,7 @@ import math
 import sys
 import zipfile
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
@@ -27,6 +31,7 @@ from typing import Any, Final
 from backend.core.calibration import calibration_path, write_calibration
 from backend.core.config import Config, RobotConfig, load_config, resolve_data_dir
 from backend.core.errors import ConfigError, StorageError
+from backend.session.instance_lock import InstanceLocks
 from backend.tools._common import (
     EXIT_CONFIG,
     EXIT_FAILED,
@@ -38,7 +43,6 @@ from backend.tools._common import (
     guard,
     running_message,
     say,
-    server_running,
 )
 from backend.tools._robots import find_robot
 
@@ -53,6 +57,9 @@ _FRACTION_TOL: Final = 1e-6
 _HEARTBEAT_ALLOWED_TRAVEL_DEG: Final = 8.0
 _DEFAULT_JOINT_CAP_DEG_S: Final = 36.0
 _RECORDS_MEMBER: Final = "motion_records.jsonl"
+_SETUP_KEYS: Final = ("joint_speed_cap_deg_s", "tool_reach_mm", "payload")
+_NEW_KEYS: Final = ("host", "simulated", "server_instance_id", *_SETUP_KEYS)
+_SPEED_TOL_DEG_S: Final = 1e-6
 
 _TRACK_BOUNDS: Final = (0.05, 0.40)
 _SETTLE_BOUNDS: Final = (0.5, 2.0)
@@ -74,24 +81,39 @@ def _clamp(value: float, lower: float, upper: float) -> float:
     return min(max(value, lower), upper)
 
 
-def derive_values(
+def _derive(
     *, tau_s: float, settle_s: float, d_cap_deg: float, v_cap_deg_s: float
-) -> dict[str, float]:
-    """The derived parameters of ``motion.md`` 16, each clamped to its bounds."""
+) -> tuple[dict[str, float], dict[str, float]]:
+    """The derived parameters of ``motion.md`` 16, each clamped, and the raw values of those
+    that the clamp changed."""
+    raw_heartbeat = 1000.0 * (_HEARTBEAT_ALLOWED_TRAVEL_DEG - d_cap_deg) / v_cap_deg_s
     track = _clamp(2.0 * tau_s, *_TRACK_BOUNDS)
     guard_lag = _clamp(3.0 * tau_s, track + 0.05, 0.50)
     settle = _clamp(2.0 * settle_s, *_SETTLE_BOUNDS)
     stop_planned = _clamp(0.5 + settle, 1.0, 2.5)
-    heartbeat = _clamp(
-        1000.0 * (_HEARTBEAT_ALLOWED_TRAVEL_DEG - d_cap_deg) / v_cap_deg_s, *_HEARTBEAT_BOUNDS
-    )
-    return {
+    heartbeat = _clamp(raw_heartbeat, *_HEARTBEAT_BOUNDS)
+    values = {
         "TRACK_LAG_S": track,
         "GUARD_LAG_S": guard_lag,
         "SETTLE_TIMEOUT_S": settle,
         "STOP_PLANNED_TIMEOUT_S": stop_planned,
         "HEARTBEAT_TIMEOUT_MS": heartbeat,
     }
+    raw = {
+        "TRACK_LAG_S": 2.0 * tau_s,
+        "GUARD_LAG_S": 3.0 * tau_s,
+        "SETTLE_TIMEOUT_S": 2.0 * settle_s,
+        "STOP_PLANNED_TIMEOUT_S": 0.5 + settle,
+        "HEARTBEAT_TIMEOUT_MS": raw_heartbeat,
+    }
+    return values, {name: raw[name] for name in _VALUE_KEYS if abs(raw[name] - values[name]) > 1e-9}
+
+
+def derive_values(
+    *, tau_s: float, settle_s: float, d_cap_deg: float, v_cap_deg_s: float
+) -> dict[str, float]:
+    """The derived parameters of ``motion.md`` 16, each clamped to its bounds."""
+    return _derive(tau_s=tau_s, settle_s=settle_s, d_cap_deg=d_cap_deg, v_cap_deg_s=v_cap_deg_s)[0]
 
 
 def _number(value: Any) -> float | None:
@@ -171,6 +193,135 @@ def _read_records(zip_path: Path, robot_id: str) -> list[Mapping[str, Any]] | st
     return records
 
 
+def _time(value: Any) -> datetime | None:
+    """A UTC time written as ISO 8601 (``Z`` or an offset; no offset means UTC), else None."""
+    if not isinstance(value, str):
+        return None
+    try:
+        moment = datetime.fromisoformat(value.strip())
+    except ValueError:
+        return None
+    return moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment.astimezone(UTC)
+
+
+def _since(text: str) -> datetime:
+    moment = _time(text)
+    if moment is None:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a UTC time such as 2026-01-31T14:05:00Z")
+    return moment
+
+
+def _same(first: Any, second: Any) -> bool:
+    first_number, second_number = _number(first), _number(second)
+    if first_number is not None and second_number is not None:
+        return math.isclose(first_number, second_number, rel_tol=1e-9, abs_tol=1e-9)
+    return bool(first == second)
+
+
+def _setup(record: Mapping[str, Any]) -> tuple[Any, ...]:
+    """The cap, reach and payload in force when a record was made."""
+    return tuple(record.get(name) for name in _SETUP_KEYS)
+
+
+@dataclass(slots=True)
+class _Selection:
+    """The records a calibration is made from, and an account of those left out."""
+
+    records: list[Mapping[str, Any]] = field(default_factory=list)
+    left_out: dict[str, int] = field(default_factory=dict)
+    run: str | None = None
+    first_utc: str | None = None
+    last_utc: str | None = None
+    v_cap_deg_s: float | None = None
+    since: datetime | None = None
+
+    def drop(self, reason: str) -> None:
+        self.left_out[reason] = self.left_out.get(reason, 0) + 1
+
+
+_Dated = tuple[datetime | None, Mapping[str, Any]]
+
+
+def _select(
+    records: Sequence[Mapping[str, Any]], *, host: str | None, since: datetime | None
+) -> _Selection:
+    """Keep only the records of one deliberate session of the real robot (ruling 94).
+
+    A record is left out when it lacks the fields of ruling 94(a), was simulated, was made at
+    another host than ``host``, or has a ``fault`` (also when it ended ``released``). Of those that
+    remain, only the records with the cap, reach and payload of the newest one are kept; then, by
+    default, only those of the newest server run, or with ``since`` every one made at or after it.
+    """
+    result = _Selection(since=since)
+    base: list[_Dated] = []
+    for record in records:
+        if any(record.get(key) is None for key in _NEW_KEYS) or not isinstance(
+            record.get("simulated"), bool
+        ):
+            result.drop(
+                "without the fields that name the robot, run and setup (an older record format)"
+            )
+        elif record["simulated"]:
+            result.drop("made on the simulator")
+        elif record["host"] != host:
+            result.drop("made at another host than the configuration's")
+        elif record.get("fault") is not None:
+            result.drop("that ended in a fault")
+        else:
+            base.append((_time(record.get("recorded_utc")), record))
+    if not base:
+        return result
+    earliest = datetime.min.replace(tzinfo=UTC)
+    newest = max(range(len(base)), key=lambda i: (base[i][0] or earliest, i))
+    newest_record = base[newest][1]
+    setup = _setup(newest_record)
+    same: list[_Dated] = []
+    for dated in base:
+        if all(_same(a, b) for a, b in zip(_setup(dated[1]), setup, strict=True)):
+            same.append(dated)
+        else:
+            result.drop("made with another joint speed cap, tool reach or payload than the newest")
+    chosen: list[Mapping[str, Any]] = []
+    if since is None:
+        run = newest_record["server_instance_id"]
+        for _, record in same:
+            if record["server_instance_id"] == run:
+                chosen.append(record)
+            else:
+                result.drop("of an older server run")
+    else:
+        for moment, record in same:
+            if moment is not None and moment >= since:
+                chosen.append(record)
+            else:
+                result.drop("made before --since, or without a usable time")
+    result.records = chosen
+    if chosen:
+        result.run = ", ".join(sorted({str(record["server_instance_id"]) for record in chosen}))
+        stamps = sorted(str(record.get("recorded_utc")) for record in chosen)
+        result.first_utc, result.last_utc = stamps[0], stamps[-1]
+        result.v_cap_deg_s = _number(newest_record.get("joint_speed_cap_deg_s"))
+    return result
+
+
+def _print_account(selection: _Selection, total: int) -> None:
+    """Say which records were used and how many were left out, and why."""
+    if selection.records:
+        what = (
+            f"every record made at or after {selection.since:%Y-%m-%dT%H:%M:%SZ}"
+            if selection.since is not None
+            else "the newest server run that has any"
+        )
+        say(
+            f"Used: {len(selection.records)} of {total} records, {what} (server run(s) "
+            f"{selection.run}, {selection.first_utc} to {selection.last_utc})."
+        )
+    else:
+        say(f"Used: none of the {total} records.")
+    for reason, count in selection.left_out.items():
+        say(f"Left out: {count} {'record' if count == 1 else 'records'} {reason}.")
+
+
 def _analyse(
     records: Sequence[Mapping[str, Any]],
 ) -> tuple[dict[Cell, list[dict[str, float]]], list[Cell]]:
@@ -246,11 +397,17 @@ def _report(options: argparse.Namespace) -> int:
         return EXIT_FAILED
     loaded = _load_config(options.config)
     robot = find_robot(loaded[0], options.robot) if loaded is not None else None
-    v_cap = (
+    selection = _select(
+        records, host=robot.address.host if robot is not None else None, since=options.since
+    )
+    configured_cap = (
         loaded[0].limits.joint_speed_cap_deg_s if loaded is not None else _DEFAULT_JOINT_CAP_DEG_S
     )
-    covered, missing = _analyse(records)
+    # The arm was measured at the cap of the records, which may be lower than the configured one.
+    v_cap = selection.v_cap_deg_s if selection.v_cap_deg_s is not None else configured_cap
+    covered, missing = _analyse(selection.records)
     say(f"Characterisation of robot {options.robot} from {zip_path.name}: {len(records)} records.")
+    _print_account(selection, len(records))
     _print_table(covered)
     complete = not missing
     if complete:
@@ -265,7 +422,7 @@ def _report(options: argparse.Namespace) -> int:
     measured = _measured(covered, v_cap)
     values: dict[str, float] | None = None
     if measured is not None:
-        values = derive_values(**measured)
+        values, clamped = _derive(**measured)
         say(
             f"Measured: tau {measured['tau_s']:.3f} s, settle {measured['settle_s']:.3f} s, "
             f"stop distance at full speed {measured['d_cap_deg']:.2f} deg, "
@@ -274,6 +431,31 @@ def _report(options: argparse.Namespace) -> int:
         say("Derived values (clamped to their bounds):")
         for name in _VALUE_KEYS:
             say(f"  {name} = {values[name]:.3f}")
+        if clamped:
+            say(
+                "Clamped: "
+                + ", ".join(
+                    f"{name} ({clamped[name]:.3f} -> {values[name]:.3f})" for name in clamped
+                )
+                + "."
+            )
+        if (
+            "HEARTBEAT_TIMEOUT_MS" in clamped
+            and clamped["HEARTBEAT_TIMEOUT_MS"] < values["HEARTBEAT_TIMEOUT_MS"]
+        ):
+            travel = (
+                measured["d_cap_deg"]
+                + measured["v_cap_deg_s"] * values["HEARTBEAT_TIMEOUT_MS"] / 1000.0
+            )
+            say(
+                f"The {_HEARTBEAT_ALLOWED_TRAVEL_DEG:g}-degree rule cannot be met at this cap: "
+                f"with the shortest heartbeat timeout the arm can travel {travel:.1f} deg."
+            )
+        if v_cap < configured_cap - _SPEED_TOL_DEG_S:
+            say(
+                f"The records were measured at {v_cap:g} deg/s, below the configured cap of "
+                f"{configured_cap:g} deg/s: apply will refuse this document."
+            )
     if loaded is None:
         say("config.yaml could not be used, so no calibration document was written.")
         say("Give --config PATH or fix config.yaml, then run report again.")
@@ -310,7 +492,9 @@ def _report(options: argparse.Namespace) -> int:
     return EXIT_FAILED
 
 
-def _validate_document(document: Any, robot: RobotConfig) -> str | None:
+def _validate_document(
+    document: Any, robot: RobotConfig, *, joint_speed_cap_deg_s: float
+) -> str | None:
     """None when ``document`` may be applied to ``robot``, else the reason it may not."""
     if not isinstance(document, dict) or document.get("format_version") != FORMAT_VERSION:
         return "The file is not a motion calibration of format version 1."
@@ -333,6 +517,12 @@ def _validate_document(document: Any, robot: RobotConfig) -> str | None:
     tau, settle, d_cap, v_cap = (number or 0.0 for number in taken)
     if v_cap <= 0.0 or tau < 0.0 or settle < 0.0 or d_cap < 0.0:
         return "The file has an out-of-range measurement."
+    if v_cap < joint_speed_cap_deg_s - _SPEED_TOL_DEG_S:
+        return (
+            f"The file was measured at a joint speed cap of {v_cap:g} deg/s, below the configured "
+            f"{joint_speed_cap_deg_s:g} deg/s: the arm was not measured at the speed now allowed. "
+            "Measure again at the configured cap."
+        )
     expected = derive_values(tau_s=tau, settle_s=settle, d_cap_deg=d_cap, v_cap_deg_s=v_cap)
     for key, number in zip(_VALUE_KEYS, derived, strict=True):
         if abs(expected[key] - (number or 0.0)) > 1e-6:
@@ -355,16 +545,29 @@ def _apply(options: argparse.Namespace) -> int:
     except (OSError, ValueError) as exc:
         say(f"{options.file} cannot be read as a calibration document: {exc}.")
         return EXIT_FAILED
-    problem = _validate_document(document, robot)
+    problem = _validate_document(
+        document, robot, joint_speed_cap_deg_s=config.limits.joint_speed_cap_deg_s
+    )
     if problem is not None:
         say(problem)
         say("Nothing was changed.")
         return EXIT_FAILED
-    info = server_running(data_dir)
-    if info is not None:
-        say(running_message(info))
+    # The checkout lock and the robot lock keep a server from starting while this runs, and
+    # refuse to run while one is running (the same two locks the server takes).
+    locks = InstanceLocks(data_dir, need_robot_lock=True)
+    holder = locks.acquire()
+    if holder is not None:
+        say(running_message(holder))
         say("Stop the dashboard first. The change takes effect when it is started again.")
         return EXIT_RUNNING
+    try:
+        return _confirm_and_store(robot, data_dir, document)
+    finally:
+        locks.release()
+
+
+def _confirm_and_store(robot: RobotConfig, data_dir: Path, document: Mapping[str, Any]) -> int:
+    """Ask for the confirmation and store the document. The locks are held."""
     if not sys.stdin.isatty():
         say("This command must be typed at the PC.")
         return EXIT_FAILED
@@ -401,6 +604,13 @@ def _parser() -> argparse.ArgumentParser:
     report.add_argument("zip", type=Path, metavar="ZIP")
     report.add_argument("--robot", required=True, metavar="ID")
     report.add_argument("--config", type=Path, default=None, metavar="PATH")
+    report.add_argument(
+        "--since",
+        type=_since,
+        default=None,
+        metavar="UTC_TIME",
+        help="use every usable record made at or after this time (default: the newest server run)",
+    )
     apply = commands.add_parser("apply", help="store a calibration document for the server")
     apply.add_argument("file", type=Path, metavar="FILE")
     apply.add_argument("--robot", required=True, metavar="ID")

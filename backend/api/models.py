@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Annotated, Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, JsonValue, model_validator
 
 __all__ = [
     "ERROR_STATUS",
@@ -109,6 +109,7 @@ __all__ = [
     "RecordingEventData",
     "RecordingInfo",
     "RecordingList",
+    "ReleaseReason",
     "RobotDescriptor",
     "RobotState",
     "RobotStateName",
@@ -242,9 +243,24 @@ ERROR_STATUS: Final[dict[str, int]] = {
 
 
 class _Request(BaseModel):
-    """Base of every request model: unknown fields are rejected."""
+    """Base of every request model, REST and WebSocket (ruling 97).
 
-    model_config = ConfigDict(extra="forbid")
+    Unknown fields are rejected, and so is every value of the wrong JSON type: a number is a
+    JSON number (no string, no boolean; an integer field takes no fraction), a boolean is a
+    boolean, a string is a string, and ``NaN`` and ``Infinity`` are not numbers.
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+
+def _whole_number(value: object) -> object:
+    """Refuse what a ``Literal`` of integers lets through: ``True`` equals 1 and so does 1.0."""
+    if type(value) is not int:
+        raise ValueError("must be an integer, not a boolean or a fraction")
+    return value
+
+
+Direction = Annotated[Literal[-1, 1], BeforeValidator(_whole_number)]
 
 
 class ErrorBody(BaseModel):
@@ -715,7 +731,7 @@ class CartesianStepRequest(_Request):
     kind: Literal["cartesian_step"]
     frame: Literal["base", "tool"]
     axis: Literal["x", "y", "z", "rx", "ry", "rz"]
-    direction: Literal[-1, 1]
+    direction: Direction
     step: float  # x, y, z: 1, 5 or 10 (mm); rx, ry, rz: 1 or 5 (deg)
 
     @model_validator(mode="after")
@@ -1221,7 +1237,7 @@ class LockRelease(_Request):  # phase 2
 class JointJog(_Request):
     kind: Literal["joint_jog"]
     joint: int = Field(ge=1)  # 1-based; the upper bound is the robot's joint_count
-    direction: Literal[-1, 1]
+    direction: Direction
 
 
 class RunPlan(_Request):
@@ -1245,12 +1261,30 @@ class MotionHeartbeat(_Request):  # phase 3
     t_ms: float
 
 
+# The names the page gives its releases (frontend/src/hold/holdToRun.ts, HOLD_STOP_REASONS).
+ReleaseReason = Literal[
+    "pointerup",
+    "pointercancel",
+    "lostpointercapture",
+    "left-window",
+    "blur",
+    "hidden",
+    "contextmenu",
+    "pagehide",
+    "disabled",
+    "unmount",
+    "aborted",
+    "stalled",
+    "callback-error",
+]
+
+
 class MotionStop(_Request):  # phase 3
     type: Literal["motion_stop"]
     robot_id: str
     motion_id: str
     t_ms: float
-    reason: str  # the UI's release reason, for the log
+    reason: ReleaseReason  # why the page let go (ruling 99)
 
 
 ControlClientMessage = Annotated[

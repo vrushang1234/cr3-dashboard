@@ -33,7 +33,7 @@ export const MOTION_FAULT_WORDS = {
   tracking_error: 'the arm did not follow its commanded path',
   stalled: 'the arm stalled',
   stale_feedback: 'the robot stopped reporting during motion',
-  gate_failed: 'a check before the move failed',
+  gate_failed: "the robot's state stopped allowing motion",
   guard_violation: 'a limit was about to be crossed',
   tool_speed: 'the tool speed went above its cap',
   servoj_rejected: 'the robot refused a motion command',
@@ -74,6 +74,7 @@ export const STOP_CAUSE_WORDS: Record<string, string> = {
   orientation_check: MOTION_FAULT_WORDS.orientation_check,
   alarm: MOTION_FAULT_WORDS.alarm,
   dashboard_down: MOTION_FAULT_WORDS.dashboard_down,
+  halt_failed: 'the arm did not stop for the take-over',
 };
 
 export const EXTERNAL_REASON_WORDS: Record<string, string> = {
