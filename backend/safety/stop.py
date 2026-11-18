@@ -12,20 +12,33 @@ Phases, in order (``PHASES``):
 | Phase          | On entry                       | To at_rest when          | Escalates when     |
 |----------------|--------------------------------|--------------------------|--------------------|
 | planned_stop   | SEND_STOP_DRAG if drag is ours | motionless and no stream | armed, after 1.5 s |
-| reset_robot    | ABORT_STREAM, SEND_RESET       | motionless               | after 1.0 s        |
+| reset_robot    | ABORT_STREAM, SEND_RESET (1)   | motionless               | after 1.0 s        |
 | disable_robot  | SEND_DISABLE                   | motionless               | after 1.5 s        |
 | estop_required | (the UI shows the instruction) | motionless               | never              |
 | at_rest        | --                             | --                       | --                 |
+
+(1) A fault latch enters ``reset_robot`` directly, with these actions, at the latch.
 
 An unarmed sequence does not escalate while the arm stays still. It becomes armed as soon as
 fresh feedback shows the arm moving (or a stream becomes active), and then escalates on the
 normal schedule counted from that moment, so an arm seen moving after Stop is never left
 without escalation.
 
+Two kinds of latch (BOARD.md ruling 74). The caller says which: a Stop the operator pressed, and
+Take Over, start in ``planned_stop`` (``latch(cause, inputs)``); a Stop latched by a motion fault
+or because the core ended a stream (ruling 73) starts at the reset rung
+(``latch(cause, inputs, fault=True)``): ``ABORT_STREAM`` and ``SEND_RESET`` are returned by the
+latch call itself, so the controller's last target is cleared at once, and the sequence goes on
+from ``reset_robot`` as specified. A fault latch is always armed. Each action is still issued at
+most once per sequence, so the reset of a fault latch is never sent again by the escalation.
+
 Timing: each rung's deadline is computed once, from the deadline of the rung before it, so the
-worst case from the latch to ``estop_required`` is exactly the sum of the three rung timeouts
-(4.0 s with the defaults) however the calls are spaced. At most one phase change happens per
-call, so every rung's command is issued on its own call.
+worst case from the latch to ``estop_required`` is exactly the sum of the rung timeouts passed
+through, however the calls are spaced: for an operator latch the three rungs (4.0 s with the
+defaults); for a fault latch, whose reset rung is counted from the latch, the reset and disable
+rungs only (2.5 s with the defaults), never longer than for an operator latch. At most one phase
+change happens per call, so every rung's command is issued on its own call (a fault latch's
+reset is the latch call's).
 """
 
 import math
@@ -109,8 +122,9 @@ def _timeout_ns(name: str, value_s: float) -> int:
 class StopSequencer:
     """The Stop latch's escalation ladder (motion.md 12).
 
-    ``latch`` starts a sequence in ``planned_stop``; ``advance`` is called by the supervisor every
-    20 ms; ``clear`` ends a sequence that has reached ``at_rest``. Not thread-safe: one owner.
+    ``latch`` starts a sequence in ``planned_stop`` (a fault latch: in ``reset_robot``);
+    ``advance`` is called by the supervisor every 20 ms; ``clear`` ends a sequence that has
+    reached ``at_rest``. Not thread-safe: one owner.
     """
 
     def __init__(
@@ -133,27 +147,36 @@ class StopSequencer:
         """The present state; an immutable record."""
         return self._status
 
-    def latch(self, cause: str, inputs: StopInputs) -> tuple[StopAction, ...]:
-        """Set the latch and start the sequence in ``planned_stop``.
+    def latch(
+        self, cause: str, inputs: StopInputs, *, fault: bool = False
+    ) -> tuple[StopAction, ...]:
+        """Set the latch and start the sequence.
 
-        The sequence is armed if a stream is active, drag mode of ours is on, or fresh feedback
-        shows the arm not motionless. A latch while already latched changes nothing (the first
-        cause is kept) and returns no action.
+        ``fault`` false (the operator's Stop, Take Over): the sequence starts in ``planned_stop``
+        and is armed if a stream is active, drag mode of ours is on, or fresh feedback shows the
+        arm not motionless. ``fault`` true (a motion fault, or a stream the core ended, BOARD.md
+        rulings 73 and 74): the sequence starts in ``reset_robot``, armed, counted from
+        ``inputs.now_ns``, and returns ``ABORT_STREAM`` and ``SEND_RESET`` (after
+        ``SEND_STOP_DRAG`` if drag mode of ours is on). A latch while already latched changes
+        nothing (the first cause and kind are kept) and returns no action.
         """
         if self._status.latched:
             return ()
-        armed = inputs.stream_active or inputs.drag_ours or inputs.motionless is False
+        armed = fault or inputs.stream_active or inputs.drag_ours or inputs.motionless is False
         self._status = StopStatus(
             latched=True,
-            phase=_PLANNED_STOP,
+            phase=_RESET_ROBOT if fault else _PLANNED_STOP,
             cause=cause,
             armed=armed,
             phase_since_ns=inputs.now_ns,
         )
         self._issued = set()
+        actions: list[StopAction] = []
         if inputs.drag_ours:
-            return self._issue(StopAction.SEND_STOP_DRAG)
-        return ()
+            actions.append(StopAction.SEND_STOP_DRAG)
+        if fault:
+            actions += (StopAction.ABORT_STREAM, StopAction.SEND_RESET)
+        return self._issue(*actions)
 
     def advance(self, inputs: StopInputs) -> tuple[StopAction, ...]:
         """One supervisor cycle: at most one phase change, and the actions of the phase entered.

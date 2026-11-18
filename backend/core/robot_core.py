@@ -311,6 +311,17 @@ _LATCHED_REASON: Final[Mapping[str, str]] = MappingProxyType(
         "moved_elsewhere": "moved_during_session",
     }
 )
+# BOARD.md ruling 73: when the core ends a stream of ours, Stop latches with a cause that names
+# the event, in the vocabulary of the gate and the loop, and the motion record's fault says the
+# same. The words of each cause's ``stop`` event.
+_STREAM_END_WORDS: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "dashboard_down": "the dashboard link was lost during a motion",
+        "stale_feedback": "the feedback link was lost during a motion",
+        "alarm": "the robot raised an alarm, or the emergency stop was pressed, during a motion",
+        "gate_failed": "the arm was disabled or changed during a motion",
+    }
+)
 _IDLE_STATES: Final[frozenset[RobotState]] = frozenset(
     {RobotState.ENABLED_IDLE, RobotState.ENABLED_UNCLAIMED, RobotState.STOP_LATCHED}
 )
@@ -1046,6 +1057,9 @@ class RobotCore:
         self._motion_epoch = -1  # the session epoch the active motion was admitted in
         self._motion_plan: tuple[str, str] | None = None  # state lock: (motion id, plan id)
         self._streaming_id: str | None = None  # state lock: the motion the loop reports
+        # State lock: (motion id, cause) of the stream the core last aborted for an event; the
+        # motion's record then names that cause as its fault (ruling 73).
+        self._abort_cause: tuple[str, str] | None = None
         # Ruling 59, attribution window (b): after a stream of ours ended, until the arm is at
         # rest by measurement and the mode no longer says running (ruling 68 a), or until
         # SETTLE_TIMEOUT_S has passed since its last ServoJ. All under the state lock.
@@ -1298,7 +1312,10 @@ class RobotCore:
             )
         elif operation_kind is OperationKind.DISABLE:
             # disable and auto_disable reset the session before the disable is queued.
-            self._control = self._session_reset_locked(self._control, now_ns, "link_lost")
+            # Ruling 73: a stream of ours cannot run on a disabled arm (the gate's R3).
+            self._control = self._session_reset_locked(
+                self._control, now_ns, "link_lost", stream_cause="gate_failed"
+            )
         return self._start_operation_locked(operation_kind, command, now_ns)
 
     def _stop_locked(self, command: Command, now_ns: int) -> _Admission:
@@ -1307,7 +1324,9 @@ class RobotCore:
         words = "Stop latched"
         if isinstance(reason, str) and reason:
             words += f" ({_ascii(reason[:200])})"
-        self._latch_locked("operator", f"{words}.", now_ns, client_id=command.client_id)
+        self._latch_locked(
+            "operator", f"{words}.", now_ns, client_id=command.client_id, fault=False
+        )
         # A planned stop of any stream (core.md 7.4), whose end reason is ``stop``.
         if self._loop is not None and self._control.motion is not None:
             self._loop.end(None, "stop")
@@ -1323,15 +1342,20 @@ class RobotCore:
         return _Admission(True, data={"sent_to_robot": sent})
 
     def _latch_locked(
-        self, cause: str, message: str, now_ns: int, *, client_id: str | None
+        self, cause: str, message: str, now_ns: int, *, client_id: str | None, fault: bool
     ) -> bool:
         """Set the Stop latch with ``cause`` (core.md 7.5); True if it was not set before.
 
         The first latch publishes the ``stop`` event ``latched`` with ``message`` and starts the
-        sequence. Stop ends a pending operation at once: none of its queued commands, and no
-        Continue() it would have sent, reaches the robot (BOARD.md, rulings after the Phase 1 and
-        2 review, ruling 1). Only an operation started after this latch may send while latched. A
-        pending disable (operator, idle timer or exit) is the exception: disabling is the safe
+        sequence. ``fault`` is false only for the Stop the operator pressed (Take Over included),
+        whose sequence makes its planned stop first; a latch for a motion fault or for a stream
+        the core ended starts at the reset rung: the stream is aborted and ``ResetRobot()`` is
+        sent at once (BOARD.md ruling 74).
+
+        Stop ends a pending operation at once: none of its queued commands, and no Continue() it
+        would have sent, reaches the robot (BOARD.md, rulings after the Phase 1 and 2 review,
+        ruling 1). Only an operation started after this latch may send while latched. A pending
+        disable (operator, idle timer or exit) is the exception: disabling is the safe
         direction and the Stop sequence's own last rung, so it continues and ends by its own rules
         (ruling 11).
         """
@@ -1345,6 +1369,7 @@ class RobotCore:
                 motionless=self._motionless_locked(now_ns),
                 drag_ours=control.drag_ours,
             ),
+            fault=fault,
         )
         if first:
             self._sync_stop_view_locked()
@@ -1359,7 +1384,7 @@ class RobotCore:
                     "client_id": client_id,
                 },
             )
-        self._carry_out_stop_locked(actions, now_ns)
+        self._carry_out_stop_locked(actions, now_ns, abort_cause=cause if fault else None)
         pending = self._pending
         if pending is not None and pending.operation.kind is not OperationKind.DISABLE:
             self._finish_operation_locked(pending, "failed", "stopped", now_ns)
@@ -1651,6 +1676,7 @@ class RobotCore:
                 "ended (not_settled).",
                 now_ns,
                 client_id=None,
+                fault=True,
             )
 
     def _inputs_locked(self, control: _ControlRecord) -> StateInputs:
@@ -1675,12 +1701,23 @@ class RobotCore:
         )
 
     def _session_reset_locked(
-        self, control: _ControlRecord, now_ns: int, code: Literal["link_lost", "alarm"]
+        self,
+        control: _ControlRecord,
+        now_ns: int,
+        code: Literal["link_lost", "alarm"],
+        *,
+        stream_cause: str | None,
     ) -> _ControlRecord:
         """core.md 7.5 "session reset"; returns the new record (the caller stores it).
 
         The pending operation fails with ``code`` unless it is ``disable``; the latch and
         ``external_latched`` survive; the external-control detector starts again.
+
+        A motion of ours that was admitted or streaming is aborted (nothing more is sent). When
+        ``stream_cause`` names the event (ruling 73), Stop is latched at once with that cause as
+        a fault latch (ruling 74), the record returned is then also ``self._control``, and the
+        motion's record names the cause as its fault. ``stream_cause`` is ``None`` only for the
+        Stop sequence's own disable rung, whose latch is already set.
         """
         operation = control.operation
         pending = self._pending
@@ -1689,8 +1726,9 @@ class RobotCore:
             operation = None
         self._external.reset()
         self._recorded_speed_scaling = None
-        self._motion_reset_locked(now_ns)
-        return replace(
+        motion = control.motion
+        self._motion_reset_locked(now_ns, stream_cause, motion)
+        reset = replace(
             control,
             session_enabled=False,
             drag_ours=False,
@@ -1698,11 +1736,24 @@ class RobotCore:
             operation=operation,
             motion=None,
         )
+        if stream_cause is None or motion is None:
+            return reset
+        self._control = reset
+        words = _STREAM_END_WORDS.get(stream_cause, "the motion was ended")
+        self._latch_locked(
+            stream_cause,
+            f"Stop latched: {words} ({stream_cause}).",
+            now_ns,
+            client_id=None,
+            fault=True,
+        )
+        return self._control
 
     def _publish_locked(self, now_ns: int) -> None:
         """Derive, apply the automatic transitions, build and swap the snapshot (core.md 4.6)."""
         previous = self._snapshot
         control = self._control
+        previous_control = control
         state, reason = derive_state(self._inputs_locked(control))
 
         # Automatic transitions (core.md 7.5).
@@ -1723,12 +1774,15 @@ class RobotCore:
             # raise the epoch again (M4 T4.6 criterion 2: the epoch rises by one).
             pass
         elif lost:
-            control = self._session_reset_locked(control, now_ns, "link_lost")
+            # Ruling 73: a stream of ours ends with the link that was lost.
+            cause = "dashboard_down" if "dashboard" in lost else "stale_feedback"
+            control = self._session_reset_locked(control, now_ns, "link_lost", stream_cause=cause)
         elif alarm:
-            control = self._session_reset_locked(control, now_ns, "alarm")
+            control = self._session_reset_locked(control, now_ns, "alarm", stream_cause="alarm")
         view = self._view
         at_rest = self._at_rest_locked(view, control, now_ns)
-        if control is not self._control:
+        if control is not previous_control:
+            # A reset (and, ruling 73, the latch it may set) changed the record.
             self._control = control
             state, reason = derive_state(self._inputs_locked(control))
 
@@ -2011,20 +2065,29 @@ class RobotCore:
         else:
             self._jobs.put(job)
 
-    def _carry_out_stop_locked(self, actions: tuple[StopAction, ...], now_ns: int) -> None:
-        """Carry out the Stop sequencer's actions (motion.md 12)."""
+    def _carry_out_stop_locked(
+        self, actions: tuple[StopAction, ...], now_ns: int, *, abort_cause: str | None = None
+    ) -> None:
+        """Carry out the Stop sequencer's actions (motion.md 12).
+
+        ``abort_cause`` is the cause of a fault latch (ruling 74), whose ``ABORT_STREAM`` comes
+        with the latch: the aborted motion's record names it as its fault. ``None`` for the
+        escalation of the operator's Stop.
+        """
         for action in actions:
             if action is StopAction.SEND_RESET:
                 if self._can_send_stop_locked():
                     self._queue_stop_job_locked(reset_robot_command())
             elif action is StopAction.SEND_DISABLE:
-                # The disable rung is also a session reset (motion.md 12).
-                self._control = self._session_reset_locked(self._control, now_ns, "link_lost")
+                # The disable rung is also a session reset (motion.md 12); the latch is set.
+                self._control = self._session_reset_locked(
+                    self._control, now_ns, "link_lost", stream_cause=None
+                )
                 if self._can_send_stop_locked():
                     self._queue_stop_job_locked(disable_robot_command())
-            elif action is StopAction.ABORT_STREAM and self._loop is not None:
+            elif action is StopAction.ABORT_STREAM:
                 # Rung 2 (motion.md 12): the stream ends at once; nothing more is sent.
-                self._loop.abort()
+                self._abort_stream_locked(abort_cause, self._control.motion)
             # SEND_STOP_DRAG: drag mode is never started by this build (M6), so drag_ours is
             # always false and it is never returned.
 
@@ -2288,7 +2351,10 @@ class RobotCore:
             return
         latched = _LATCHED_REASON.get(reason, reason)
         # A planned stop of any stream (none before M5), a session reset, and the latch.
-        control = self._session_reset_locked(control, now_ns, "link_lost")
+        # Ruling 73: a stream of ours ended by something done elsewhere is a gate failure.
+        control = self._session_reset_locked(
+            control, now_ns, "link_lost", stream_cause="gate_failed"
+        )
         self._control = replace(control, external_latched=True, external_reason=latched)
         detail = latched.replace("_", " ")
         self._event(
@@ -2713,14 +2779,31 @@ class RobotCore:
 
     # ------------------------------------------------------------------ Phase 3: supervision
 
-    def _motion_reset_locked(self, now_ns: int) -> None:
+    def _abort_stream_locked(self, cause: str | None, motion: MotionView | None) -> None:
+        """End the stream at the loop's next tick, sending nothing more (``MotionLoop.abort``).
+
+        With ``cause``, the core ended ``motion`` for that event (ruling 73): unless an earlier
+        abort already named a cause for the same motion, its record will carry ``cause`` as its
+        fault (``_on_motion_ended``).
+        """
+        if self._loop is None:
+            return
+        if cause is not None and motion is not None:
+            known = self._abort_cause
+            if known is None or known[0] != motion.motion_id:
+                self._abort_cause = (motion.motion_id, cause)
+        self._loop.abort()
+
+    def _motion_reset_locked(
+        self, now_ns: int, cause: str | None, motion: MotionView | None
+    ) -> None:
         """The motion part of a session reset (M5 section 7.1): the loop sends nothing more,
         the motion link closes, and every plan is forgotten (a ready plan turns ``void`` with
-        ``session_reset``; one being made is refused ``cancelled``)."""
+        ``session_reset``; one being made is refused ``cancelled``). ``cause`` and ``motion``
+        are those of ``_abort_stream_locked``."""
         if not self._motion_enabled:
             return
-        if self._loop is not None:
-            self._loop.abort()
+        self._abort_stream_locked(cause, motion)
         self._motion_go = False
         link = self._links["motion"]
         if link.state is not LinkState.OFF or link.reason != "not_needed":
@@ -2982,6 +3065,14 @@ class RobotCore:
         row["recorded_utc"] = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         end_reason = row.get("end_reason")
         with self._state_lock:
+            aborted_for = self._abort_cause
+            if aborted_for is not None and aborted_for[0] == motion_id:
+                self._abort_cause = None
+                # Ruling 73: a stream the core aborted for an event names that event as its
+                # fault, also after a release (ruling 57c: end_reason still says why it began to
+                # end). A fault the loop found first is kept.
+                if row.get("aborted") and row.get("fault") in (None, "aborted"):
+                    row["fault"] = aborted_for[1]
             plan = self._motion_plan
             plan_id = plan[1] if plan is not None and plan[0] == motion_id else None
             row["plan_id"] = plan_id
@@ -3034,7 +3125,7 @@ class RobotCore:
         )
         message = f"Stop latched by the motion loop: {cause}" + (f" ({shown})." if shown else ".")
         with self._state_lock:
-            self._latch_locked(cause, message, now_ns, client_id=None)
+            self._latch_locked(cause, message, now_ns, client_id=None, fault=True)
             self._pending_logs.append(
                 (logging.WARNING, f"motion fault {cause}", {"cause": cause, **dict(detail)})
             )
@@ -3341,6 +3432,7 @@ class RobotCore:
                         "no longer verified (orientation_check).",
                         now_ns,
                         client_id=None,
+                        fault=True,
                     )
                     if self._loop is not None:
                         self._loop.end(motion.motion_id, "fault")

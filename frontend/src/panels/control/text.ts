@@ -24,7 +24,8 @@ export const STOP_PHASE_WORDS: Record<string, string> = {
 /**
  * Every fault the server can name for a motion (the `fault` of a motion record, and the cause of
  * the Stop it sets): `backend/control/loop.py` `_fault` and `_refuse` calls, the names in
- * `_GATE_LATCH_CAUSE`, and `backend/core/robot_core.py` (`not_settled`, `orientation_check`).
+ * `_GATE_LATCH_CAUSE`, and `backend/core/robot_core.py` (`not_settled`, `orientation_check`, and
+ * the causes of a stream the core ended, `_STREAM_END_WORDS`: `alarm`, `dashboard_down`).
  * Short fragments saying what happened. `tests/unit/control/faultWords.test.ts` keeps its own
  * copy of the list of codes: change both together.
  */
@@ -47,12 +48,14 @@ export const MOTION_FAULT_WORDS = {
   aborted: 'the motion was cancelled',
   session: 'this dashboard session was no longer enabled',
   alarm: 'the robot has an alarm',
+  dashboard_down: 'the dashboard link to the robot was lost',
   latched: 'Stop was already set',
 } satisfies Record<string, string>;
 
 /**
  * Fragments that follow "Stop is set because": every cause of a Stop. A Stop's cause is
- * `operator` or the name of a fault that sets it (`backend/safety/stop.py`, `robot_core.py`).
+ * `operator` or the name of a fault that sets it (`backend/safety/stop.py`, `robot_core.py`),
+ * including the causes of a stream the core ended (BOARD.md ruling 73).
  */
 export const STOP_CAUSE_WORDS: Record<string, string> = {
   operator: 'Stop was pressed',
@@ -69,6 +72,8 @@ export const STOP_CAUSE_WORDS: Record<string, string> = {
   generator_error: MOTION_FAULT_WORDS.generator_error,
   motion_link_lost: MOTION_FAULT_WORDS.motion_link_lost,
   orientation_check: MOTION_FAULT_WORDS.orientation_check,
+  alarm: MOTION_FAULT_WORDS.alarm,
+  dashboard_down: MOTION_FAULT_WORDS.dashboard_down,
 };
 
 export const EXTERNAL_REASON_WORDS: Record<string, string> = {

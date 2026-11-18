@@ -8,9 +8,11 @@
  *  - MOTION_FAULTS: the `fault` of a motion record: the `_fault(...)` and `_refuse(..., "fault",
  *    ...)` names in `backend/control/loop.py`, the values of `_GATE_LATCH_CAUSE` and the gate's
  *    failure names that become a fault (`backend/safety/gate.py`), `not_settled` and
- *    `orientation_check` from `backend/core/robot_core.py`.
+ *    `orientation_check` from `backend/core/robot_core.py`, and the causes of a stream the core
+ *    ended (`_STREAM_END_WORDS` in `robot_core.py`: `alarm`, `dashboard_down`).
  *  - STOP_CAUSES: `StopInfo.cause`: `operator` (`robot_core.py`, a Stop request) and every fault
- *    that sets the Stop latch (`_on_loop_fault`, `not_settled`, `orientation_check`).
+ *    that sets the Stop latch (`_on_loop_fault`, `not_settled`, `orientation_check`, and the
+ *    causes of a stream the core ended, `_STREAM_END_WORDS` in `robot_core.py`).
  */
 import { describe, expect, it } from 'vitest';
 import {
@@ -50,6 +52,7 @@ const MOTION_FAULTS = [
   'aborted',
   'session',
   'alarm',
+  'dashboard_down',
   'latched',
 ];
 
@@ -68,6 +71,8 @@ const STOP_CAUSES = [
   'generator_error',
   'motion_link_lost',
   'orientation_check',
+  'alarm',
+  'dashboard_down',
 ];
 
 describe('wording for every code the server can send', () => {
