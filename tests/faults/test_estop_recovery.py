@@ -33,15 +33,18 @@ def alarm_ids(rig: CoreRig) -> set[int]:
     return {*controller, *(i for joint in servos for i in joint)}
 
 
-def recover(rig: CoreRig, *, latched: bool = False) -> None:
+def recover(rig: CoreRig, *, latched: bool = False, external: bool = True) -> None:
     """clear_error, power_on, enable (and clear_stop if a latch is set) and nothing else."""
     assert submit(rig, CommandKind.CLEAR_ERROR).accepted
     wait_no_operation(rig)
-    if latched:
+    if latched and external:
         # the arm kept drifting while no stream of ours existed: core.md 6.2 latched that as
         # external control, which only an acknowledgement clears
         assert snap(rig).control.external_latched is True
         assert submit(rig, CommandKind.ACKNOWLEDGE_EXTERNAL).accepted
+    elif latched:
+        # ruling 59(c): motion during a Stop sequence is never external control
+        assert snap(rig).control.external_latched is False
     wait_for_state(rig, RobotState.POWERED_OFF)
     assert submit(rig, CommandKind.POWER_ON).accepted
     wait_for_state(rig, RobotState.DISABLED, 10.0)
@@ -165,7 +168,7 @@ def test_estop_during_a_stop_sequence_ends_it_and_recovery_clears_the_latch(
     rig.fake.release_estop()
     rig.fake.faults.reset_ignored = False
     rig.fake.faults.disable_ignored = False
-    recover(rig, latched=True)
+    recover(rig, latched=True, external=False)  # ruling 59(c): no external-control latch to clear
     assert snap(rig).control.stop.latched is False
 
 
