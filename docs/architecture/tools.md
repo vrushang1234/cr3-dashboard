@@ -428,36 +428,55 @@ no server, no lock, and it may run while the dashboard runs.
 
 **Input.** The CSV of a recording (`core.md`, the recorder): the columns `controller_time_ms`,
 `host_time_s`, and for j = 1 to 6 `q_actual_deg_j{j}` and `qd_actual_deg_s_j{j}`. A file that
-cannot be read, lacks a column, has a cell that is not a number, or has fewer than two rows is
-refused with one line naming the problem (exit 1).
+cannot be read, lacks a column, has a cell that is not a finite number, or has fewer than two rows
+is refused with one line naming the problem (exit 1). So is a recording in which nothing can be
+measured: one that covers less than 1.0 s by the controller's clock, or that has no window (below)
+at all. A check that passed because there was nothing to look at would be a wrong pass.
 
-**The measurement**, the same for both modes. Time is the controller's own stamp
+**Windows**, the same for both modes. Time is the controller's own stamp
 (`controller_time_ms / 1000`); the host's time is not used, because the dashboard reads packets in
 bursts and the packets of one burst share a host time. For every row `i`, the window is the rows
 from the earliest row `s` with `t[i] - t[s] <= 0.2 s` up to `i`; windows shorter than 0.19 s are
 skipped; where the controller's time goes backwards the windows start again at that row. In each
-window, per joint: `mean_v` is the mean of the absolute reported speeds, `rate` is
-`|q[i] - q[s]| / (t[i] - t[s])`, and the signed mean of the reported speeds is compared with the
-sign of `q[i] - q[s]`. Per joint over all windows: the largest `mean_v` ("reported up to"), the
-largest `rate` ("measured up to"), the largest `|mean_v - rate|` ("largest difference"); over the
-windows with `rate >= 0.3 deg/s`: the median of `mean_v / rate` ("typical ratio") and the number of
-windows whose signs are opposite. A joint with no window at `rate >= 0.3 deg/s` did not move.
+window, per joint: `speed[i]` is the mean of the reported speeds (signed) and `rate[i]` is
+`(q[i] - q[s]) / (t[i] - t[s])` (signed). A window is a moving window when `|rate[i]| >= 0.3
+deg/s`; a joint with no moving window did not move.
+
+**Figures per joint**, over all its windows: "reported up to" is the largest `|speed|`; "measured
+up to" is the largest `|rate|`; "typical ratio" is the median of `|speed| / |rate|` over the moving
+windows (for an even count, the mean of the two middle values); "opposite" is the number of moving
+windows in which `speed` and `rate` have opposite signs.
+
+**How far the reported speed trails**, for a joint that moved. A controller may filter the speed
+it reports, so that it trails the angle by some tens of milliseconds; that is not a disagreement,
+and it is measured on its own. For each shift `k` of whole rows from -25 to +50 (about -0.2 s to
++0.4 s at the robot's 8 ms), the cost is the mean of `|speed[i + k] - rate[i]|` over the rows `i`
+for which both windows exist in the same stretch of the controller's clock and at least one of
+the two is a moving window. The shift with the smallest cost is taken (of equal costs, the one
+nearest zero). "Trails by" is that shift times the median time between rows, in milliseconds
+(negative when the reported speed leads). "Largest difference" is the largest
+`|speed[i + k] - rate[i]|` at that shift, over the same rows. For a joint that did not move,
+"largest difference" is taken at shift 0 over all windows and "trails by" is not given.
 
 **`still`.** Every joint must have "reported up to" at most 0.25 deg/s and "measured up to" at
 most 0.25 deg/s (the rest rule: no joint changes by more than 0.05 deg in 200 ms). One line per
 joint ending in `ok` or `NOT STILL`.
 
-**`moving --joint N`.** Joint N must have moved, with "largest difference" at most 0.25 deg/s,
-"typical ratio" from 0.8 to 1.25, and no window of opposite sign: its line ends in `ok`, otherwise
-`DIFFERENT`, or `DID NOT MOVE` if it did not move. Every other joint must not have moved: its line
-ends in `did not move`, otherwise `MOVED`. `--joint` is required and is 1 to 6.
+**`moving --joint N`.** Joint N must have moved, and its line ends in `ok` only if all four hold:
+the typical ratio is from 0.8 to 1.25 (the scale is right); no moving window has the opposite sign;
+the reported speed trails or leads by at most 200 ms (the length of the rest rule's own window);
+and the largest difference is at most 0.25 deg/s plus 10 % of that joint's "measured up to".
+Otherwise the line ends in `DIFFERENT`, or in `DID NOT MOVE` if it did not move. Every other joint
+must not have moved: its line ends in `did not move`, otherwise `MOVED`. `--joint` is required and
+is 1 to 6. These limits are the checklist's own (BOARD.md ruling 109).
 
 **Output.** First line: the number of rows and the length of the recording by the controller's
-clock and by the host's. Then one line per joint with the figures above to three decimals (the
-ratio to two). Last line: `Result: PASS` or `Result: FAIL`. Exit 0 on PASS, 1 on FAIL or a refused
-file, 2 for invalid options. ASCII only; no traceback (section 1).
+clock and by the host's. Then one line per joint with its figures to three decimals (the ratio to
+two, the delay in whole milliseconds). Last line: `Result: PASS` or `Result: FAIL`. Exit 0 on
+PASS, 1 on FAIL or a refused file, 2 for invalid options (the usage text of `argparse`). ASCII
+only; no traceback (section 1).
 
 The figures are computed by one pure function of the rows (no I/O), which the tests call directly;
-the three limits and the 0.3 deg/s and 0.2 s constants are named constants in the module.
+every limit and constant above is a named constant in the module.
 
 Wrappers `scripts/check_speeds.bat` and `scripts/check_speeds.sh` (section 8).
