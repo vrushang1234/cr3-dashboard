@@ -133,7 +133,7 @@ def test_the_robot_returning_does_not_disturb_the_control_connection_or_the_lock
     # "the links drop and return: the lock is unchanged" (session.md 5)
     assert request(rig, "GET", "/robots/r0/state").status_code == 200
     refused = request(rig, "POST", "/robots/r0/disable", client_id="tab-b")
-    assert refused.json()["error"]["details"]["holder_client_id"] == "tab-a"
+    assert refused.json()["error"]["details"]["holder_client_id"] is None  # ruling 5
 
 
 def test_stop_still_answers_while_the_robot_is_down(

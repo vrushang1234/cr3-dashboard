@@ -65,7 +65,9 @@ def test_the_first_tab_holds_control_and_the_second_does_not(server: ServerRig) 
             assert a_states[robot_id]["you_hold"] is True
             assert a_states[robot_id]["lock"]["holder_client_id"] == "tab-a"
             assert b_states[robot_id]["you_hold"] is False
-            assert b_states[robot_id]["lock"]["holder_client_id"] == "tab-a"
+            # ruling 5: the second tab sees the label and you_hold, never the holder's id
+            assert b_states[robot_id]["lock"]["holder_client_id"] is None
+            assert b_states[robot_id]["lock"]["holder_label"]
 
 
 def test_confirmation_text_enable_disable_and_the_second_tab_is_refused(server: ServerRig) -> None:
@@ -80,7 +82,7 @@ def test_confirmation_text_enable_disable_and_the_second_tab_is_refused(server: 
         # the second tab is refused on every lock route
         refused = post(server, "/robots/r0/confirmations", "tab-b", json={"action": "enable"})
         assert (refused.status_code, refused.json()["error"]["code"]) == (403, "not_lock_holder")
-        assert refused.json()["error"]["details"]["holder_client_id"] == "tab-a"
+        assert refused.json()["error"]["details"]["holder_client_id"] is None  # ruling 5
         # the holder enables: 202 with an operation id
         server.fakes[0].clear_received()
         wait_until(lambda: at_rest(server), 5.0, "at rest")

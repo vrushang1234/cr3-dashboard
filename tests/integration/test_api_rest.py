@@ -169,7 +169,9 @@ def test_unknown_paths_and_robots_answer_with_an_error_response(server: ServerRi
     assert "error" in wrong_method.json()
 
 
-def test_validation_errors_are_replaced_by_the_error_response(server: ServerRig) -> None:
+def test_validation_errors_are_replaced_by_the_error_response_but_stop_is_lenient(
+    server: ServerRig,
+) -> None:
     for body in ({"fraction": "fast"}, {"fraction": 0.5, "extra": 1}, {}):
         response = request(server, "PUT", "/robots/r0/speed", json=body, client_id="c1")
         assert response.status_code in (403, 422), body  # the lock check may come first
@@ -185,7 +187,9 @@ def test_validation_errors_are_replaced_by_the_error_response(server: ServerRig)
             "Content-Type": "application/json",
         },
     )
-    assert (response.status_code, error_of(response)["code"]) == (422, "invalid_request")
+    # Ruling 6: Stop is the one request that is lenient about its body; it latches regardless.
+    assert response.status_code == 200
+    assert all(robot["latched"] for robot in response.json()["robots"])
 
 
 # -- the order of checks (session.md 1) ---------------------------------------------------------
