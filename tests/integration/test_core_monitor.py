@@ -312,22 +312,23 @@ def test_one_alarms_event_per_change_and_polls_do_not_flood_the_log(
 
 # -- criterion 10 ---------------------------------------------------------------------------------
 
-# Phase 2 (M4) implemented the `power` capability; what is left are the Phase 3 and 4 commands.
-PHASE_3_AND_4 = [
-    k
-    for k in CommandKind
-    if COMMAND_CAPABILITY[k] not in (None, Capability.MONITOR, Capability.POWER)
+# Phases 2 (M4) and 3 (M5) implemented `power`, `jog` and `step`; what is left are the Phase 4
+# commands (`goto`, `points`, `drag`, `gripper`).
+IMPLEMENTED = (None, Capability.MONITOR, Capability.POWER, Capability.JOG, Capability.STEP)
+PHASE_4 = [k for k in CommandKind if COMMAND_CAPABILITY[k] not in IMPLEMENTED]
+PHASE_3_MOTION = [
+    k for k in CommandKind if COMMAND_CAPABILITY[k] in (Capability.JOG, Capability.STEP)
 ]
 
 
-def test_every_later_phase_command_is_not_implemented_and_changes_nothing(
+def test_every_phase_4_command_is_not_implemented_and_changes_nothing(
     rigs: list[CoreRig],
 ) -> None:
     rig = rigs[0]
     wait_for_state(rig, RobotState.DISABLED)
     rig.fake.clear_received()
     before = rig.core.snapshot().control
-    for kind in PHASE_3_AND_4:
+    for kind in PHASE_4:
         result = rig.core.submit(command(kind, "r0"))
         assert (result.accepted, result.code) == (False, "not_implemented"), kind
         assert result.operation_id is None
@@ -342,6 +343,27 @@ def test_every_later_phase_command_is_not_implemented_and_changes_nothing(
         "motion",
         "drag_ours",
     ):
+        assert getattr(after, field) == getattr(before, field), field
+    assert {r.name for r in rig.fake.received()} <= READ_ONLY
+    assert rig.core.snapshot().state is RobotState.DISABLED
+
+
+def test_phase_3_motion_commands_are_refused_by_the_state_in_a_disabled_arm_and_change_nothing(
+    rigs: list[CoreRig],
+) -> None:
+    # Phase 3 is implemented: `jog_start`, `plan_step` and `run_plan` are no longer
+    # `not_implemented`; in DISABLED the command table refuses them `state_refused`.
+    rig = rigs[0]
+    wait_for_state(rig, RobotState.DISABLED)
+    rig.fake.clear_received()
+    before = rig.core.snapshot().control
+    for kind in PHASE_3_MOTION:
+        result = rig.core.submit(command(kind, "r0"))
+        assert (result.accepted, result.code) == (False, "state_refused"), kind
+        assert result.operation_id is None
+    time.sleep(0.2)
+    after = rig.core.snapshot().control
+    for field in ("session_enabled", "session_epoch", "stop", "external_latched", "operation"):
         assert getattr(after, field) == getattr(before, field), field
     assert {r.name for r in rig.fake.received()} <= READ_ONLY
     assert rig.core.snapshot().state is RobotState.DISABLED
@@ -433,15 +455,20 @@ def test_without_monitor_the_unit_opens_no_socket_and_reports_phase_locked(
     rig.core.stop()
 
 
-def test_capability_statuses_of_a_simulated_core_in_m4(core_factory: CoreFactory) -> None:
+def test_capability_statuses_of_a_simulated_core_in_m5(core_factory: CoreFactory) -> None:
     rig = core_factory()
     statuses = {s.capability: s for s in rig.core.capability_statuses()}
     assert [s.capability for s in rig.core.capability_statuses()] == list(Capability)
     for cap in (Capability.MONITOR, Capability.RECORD, Capability.POWER):
         assert statuses[cap].available
         assert statuses[cap].reason is None
+    for cap in (Capability.JOG, Capability.STEP):  # no joint limits configured in this rig
+        assert statuses[cap].implemented is True
+        assert statuses[cap].unlocked is True
+        assert statuses[cap].available is False
+        assert statuses[cap].reason == "limits_not_configured"
     for cap in Capability:
-        if cap not in (Capability.MONITOR, Capability.RECORD, Capability.POWER):
+        if cap not in (*IMPLEMENTED[1:], Capability.RECORD):
             assert statuses[cap].implemented is False
             assert statuses[cap].reason == "not_implemented"
             assert statuses[cap].unlocked is True  # a simulated robot has everything unlocked

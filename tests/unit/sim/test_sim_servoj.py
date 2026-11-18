@@ -892,3 +892,66 @@ def test_servo_faults_are_reachable_through_set_fault_and_the_snapshot_is_json(
     json.dumps(data)
     assert data["servo_target_deg"] is None
     assert data["servoj_total"] == 0
+
+
+def _hold_stream(sock: socket.socket, target: Sequence[float], t: float, duration_s: float) -> None:
+    """Send the same target every 30 ms, as the core's holding stream does."""
+    end = time.perf_counter() + duration_s
+    while time.perf_counter() < end:
+        sock.sendall(servoj(target, t=t).encode("ascii"))
+        time.sleep(0.03)
+
+
+def test_the_drift_starts_while_a_holding_stream_repeats_an_unchanged_target(
+    make: Callable[..., FakeRobot], motion_of: Callable[[FakeRobot], socket.socket]
+) -> None:
+    robot = make()
+    robot.faults.follower_ignores_stop_hold = True
+    sock = motion_of(robot)
+    target = shifted(1, 5.0)
+    _hold_stream(sock, target, 0.2, 0.9)  # commands never stop arriving
+    snap = robot.snapshot()
+    assert snap.joints_deg[0] > Q[0] + 5.5  # carried past the held target
+    assert snap.joint_speeds_deg_s[0] > 3.0  # and still moving at its last speed
+    first = snap.joints_deg[0]
+    _hold_stream(sock, target, 0.2, 0.2)
+    assert robot.snapshot().joints_deg[0] > first
+
+
+def test_without_the_fault_a_holding_stream_settles_on_the_target(
+    make: Callable[..., FakeRobot], motion_of: Callable[[FakeRobot], socket.socket]
+) -> None:
+    robot = make()
+    sock = motion_of(robot)
+    target = shifted(1, 5.0)
+    _hold_stream(sock, target, 0.1, 1.5)
+    snap = robot.snapshot()
+    assert snap.joints_deg[0] == pytest.approx(Q[0] + 5.0, abs=1e-3)
+    assert snap.joint_speeds_deg_s == (0.0,) * 6
+
+
+def test_a_holding_stream_ends_the_drift_only_by_reset_or_disable(
+    make: Callable[..., FakeRobot], motion_of: Callable[[FakeRobot], socket.socket]
+) -> None:
+    robot = make()
+    robot.faults.follower_ignores_stop_hold = True
+    sock = motion_of(robot)
+    _hold_stream(sock, shifted(1, 5.0), 0.2, 0.7)
+    assert robot.snapshot().joint_speeds_deg_s[0] > 3.0
+    _hold_stream(sock, shifted(1, 5.0), 0.2, 0.2)  # more of the same target changes nothing
+    assert robot.snapshot().joint_speeds_deg_s[0] > 3.0
+    dash_exchange(robot, "DisableRobot()")
+    wait_until(lambda: robot.snapshot().joint_speeds_deg_s == (0.0,) * 6, 1.0, "stopped")
+    assert robot.snapshot().servo_target_deg is None
+
+
+def test_a_hold_that_has_already_reached_its_target_does_not_drift(
+    make: Callable[..., FakeRobot], motion_of: Callable[[FakeRobot], socket.socket]
+) -> None:
+    robot = make()
+    robot.faults.follower_ignores_stop_hold = True
+    sock = motion_of(robot)
+    _hold_stream(sock, shifted(1, 0.002), 0.02, 0.5)  # snaps in about 0.06 s, inside the 0.1 s
+    snap = robot.snapshot()
+    assert snap.joints_deg[0] == pytest.approx(Q[0] + 0.002, abs=1e-3)
+    assert snap.joint_speeds_deg_s == (0.0,) * 6

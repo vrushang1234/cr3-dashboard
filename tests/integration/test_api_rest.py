@@ -3,17 +3,15 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Iterator
 
 import pytest
 
 from tests.serverutil import ServerRig, request
 from tests.support import wait_until
+from tests.wsutil import control
 
-PHASE_3_AND_4_ROUTES = [
-    ("POST", "/robots/{id}/plans", 3, {"kind": "joint_step"}),
-    ("GET", "/robots/{id}/plans/p1", 3, None),
-    ("DELETE", "/robots/{id}/plans/p1", 3, None),
-    ("PUT", "/robots/{id}/config/joint-limits", 3, {}),
+LATER_PHASE_ROUTES = [
     ("GET", "/robots/{id}/points", 4, None),
     ("POST", "/robots/{id}/points", 4, {}),
     ("PATCH", "/robots/{id}/points/pt1", 4, {}),
@@ -63,7 +61,16 @@ def test_bootstrap_lists_every_robot_with_its_descriptor(server: ServerRig) -> N
         assert by_name["monitor"]["available"] is True
         assert by_name["power"]["implemented"] is True
         assert by_name["power"]["available"] is True
-        assert by_name["jog"]["implemented"] is False
+        # Phase 3 is implemented; these simulated robots have no joint limits configured, so the
+        # motion capabilities are unlocked and implemented but unavailable (core.md 3.1).
+        for name in ("jog", "step"):
+            assert by_name[name]["implemented"] is True
+            assert by_name[name]["unlocked"] is True
+            assert by_name[name]["available"] is False
+            assert by_name[name]["reason"] == "limits_not_configured"
+        for name in ("points", "goto", "drag", "gripper"):
+            assert by_name[name]["implemented"] is False
+            assert by_name[name]["reason"] == "not_implemented"
 
 
 def test_robots_and_one_robot(server: ServerRig) -> None:
@@ -256,8 +263,8 @@ def test_robot_before_implemented_before_lock(server: ServerRig) -> None:
 # -- Phase 3 and 4 routes -------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("method", "path", "phase", "body"), PHASE_3_AND_4_ROUTES)
-def test_phase_3_and_4_routes_answer_501_with_their_phase_and_have_no_effect(
+@pytest.mark.parametrize(("method", "path", "phase", "body"), LATER_PHASE_ROUTES)
+def test_later_phase_routes_answer_501_with_their_phase_and_have_no_effect(
     server: ServerRig, method: str, path: str, phase: int, body: dict | None
 ) -> None:
     server.fakes[0].clear_received()
@@ -275,6 +282,71 @@ def test_phase_3_and_4_routes_answer_501_with_their_phase_and_have_no_effect(
     assert error["robot_id"] == "r0"
     time.sleep(0.05)
     assert {r.name for r in server.fakes[0].received()} <= {"robotmode", "geterrorid"}
+
+
+# -- Phase 3 routes (M5 7.2) -------------------------------------------------------------------
+
+
+@pytest.fixture
+def holder(server: ServerRig) -> Iterator[str]:
+    """A control connection that holds the lock of every robot (the first hello gets it)."""
+    client, _welcome, _states = control(server, "c1")
+    try:
+        yield "c1"
+    finally:
+        client.close()
+
+
+def test_a_plan_request_with_a_malformed_body_is_422_and_has_no_effect(
+    server: ServerRig, holder: str
+) -> None:
+    server.fakes[0].clear_received()
+    response = request(
+        server, "POST", "/robots/r0/plans", json={"kind": "joint_step"}, client_id=holder
+    )
+    assert response.status_code == 422
+    assert error_of(response)["code"] == "invalid_request"
+    assert error_of(response)["robot_id"] == "r0"
+    time.sleep(0.05)
+    assert {r.name for r in server.fakes[0].received()} <= {"robotmode", "geterrorid"}
+
+
+def test_a_goto_point_plan_request_is_still_501_for_phase_4(server: ServerRig, holder: str) -> None:
+    server.fakes[0].clear_received()
+    body = {"kind": "goto_point", "point_id": "pt1", "path": "joint"}
+    response = request(server, "POST", "/robots/r0/plans", json=body, client_id=holder)
+    assert response.status_code == 501
+    assert error_of(response)["code"] == "not_implemented"
+    assert error_of(response)["details"] == {"phase": 4}
+    time.sleep(0.05)
+    assert {r.name for r in server.fakes[0].received()} <= {"robotmode", "geterrorid"}
+
+
+def test_a_plan_request_without_the_lock_is_refused_by_the_lock(server: ServerRig) -> None:
+    body = {"kind": "cartesian_step", "frame": "base", "axis": "x", "direction": 1, "step": 1}
+    response = request(server, "POST", "/robots/r0/plans", json=body, client_id="nobody")
+    assert (response.status_code, error_of(response)["code"]) == (403, "not_lock_holder")
+
+
+def test_an_unknown_plan_is_404_not_found(server: ServerRig) -> None:
+    response = request(server, "GET", "/robots/r0/plans/p1", client_id="c1")
+    assert (response.status_code, error_of(response)["code"]) == (404, "not_found")
+
+
+def test_deleting_an_unknown_plan_is_404_not_found(server: ServerRig, holder: str) -> None:
+    response = request(server, "DELETE", "/robots/r0/plans/p1", client_id=holder)
+    assert (response.status_code, error_of(response)["code"]) == (404, "not_found")
+
+
+def test_a_joint_limits_request_with_a_malformed_body_is_422(
+    server: ServerRig, holder: str
+) -> None:
+    for body in ({}, {"joint_limits_deg": [[-1.0, 1.0]]}):
+        response = request(
+            server, "PUT", "/robots/r0/config/joint-limits", json=body, client_id=holder
+        )
+        assert response.status_code == 422, body
+        assert error_of(response)["code"] == "invalid_request"
 
 
 # -- Phase 2 routes without the lock ------------------------------------------------------------

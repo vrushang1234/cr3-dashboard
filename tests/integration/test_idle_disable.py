@@ -63,7 +63,11 @@ def test_an_unclaimed_enabled_arm_is_disabled(core_factory: CoreFactory) -> None
     wait_for_state(rig, RobotState.ENABLED_UNCLAIMED)
     wait_until(lambda: disables(rig) == 1, IDLE_S + 3.0, "idle disable")
     wait_for_state(rig, RobotState.DISABLED)
-    assert len(idle_notices(rig)) == 1
+    # F4: the notice is published when the disable has succeeded, one supervisor cycle after the
+    # state reads disabled, not at that moment.
+    wait_until(lambda: len(idle_notices(rig)) == 1, 3.0, "the idle notice, after the success")
+    time.sleep(0.5)
+    assert len(idle_notices(rig)) == 1  # still once
 
 
 def test_a_latched_stop_at_rest_is_disabled(core_factory: CoreFactory) -> None:
@@ -86,7 +90,11 @@ def test_an_arm_in_error_is_not_disabled_until_its_state_allows(core_factory: Co
     rig.fake.set_alarms()  # the alarm goes away: the state allows the disable
     wait_until(lambda: disables(rig) == 1, 3.0, "disable as soon as the state allows")
     wait_for_state(rig, RobotState.DISABLED)
-    assert len(idle_notices(rig)) == 1
+    # F4: the notice is published when the disable has succeeded, one supervisor cycle after the
+    # state reads disabled, not at that moment.
+    wait_until(lambda: len(idle_notices(rig)) == 1, 3.0, "the idle notice, after the success")
+    time.sleep(0.5)
+    assert len(idle_notices(rig)) == 1  # still once
 
 
 def test_a_paused_queue_is_not_disabled_until_its_state_allows(core_factory: CoreFactory) -> None:

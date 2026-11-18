@@ -113,8 +113,35 @@ def test_registry_with_a_phase_lock_at_each_level(
         else:
             assert result.code != "phase_locked"
             assert statuses[Capability.POWER].available is True
-            assert statuses[Capability.JOG].reason == "not_implemented"
+            # with only phases 0 to 2 passed, the motion capabilities are implemented but locked
+            for cap in (Capability.JOG, Capability.STEP):
+                assert statuses[cap].implemented is True
+                assert statuses[cap].reason == "phase_locked"
+            motion = registry.submit(command(CommandKind.JOG_START, "r0"))
+            assert (motion.accepted, motion.code) == (False, "phase_locked")
+            assert statuses[Capability.GOTO].reason == "not_implemented"
         assert fake.snapshot().connections_total["motion"] == 0
+    finally:
+        registry.stop()
+
+
+def test_with_phases_0_to_2_passed_the_motion_capabilities_are_unlocked_not_phase_locked(
+    tmp_path: Path, fake_robot_factory: FakeRobotFactory
+) -> None:
+    fake = fake_robot_factory(FAST)
+    grants = {"r0": grant_for(2, simulated=False)}
+    registry = make_registry(tmp_path, [fake], grants=grants, simulated=frozenset())
+    try:
+        registry.start()
+        wait_until(lambda: registry.snapshot("r0").state is RobotState.DISABLED, 5.0)
+        statuses = {s.capability: s for s in registry.unit("r0").capability_statuses()}
+        for cap in (Capability.JOG, Capability.STEP):
+            assert statuses[cap].unlocked is True
+            assert statuses[cap].reason == "limits_not_configured"  # none configured in this rig
+        result = registry.submit(command(CommandKind.JOG_START, "r0"))
+        assert result.code != "phase_locked"
+        assert registry.submit(command(CommandKind.PLAN_GOTO, "r0")).code != "phase_locked"
+        assert statuses[Capability.GOTO].reason == "not_implemented"
     finally:
         registry.stop()
 

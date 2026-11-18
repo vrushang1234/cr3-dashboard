@@ -99,8 +99,14 @@ def test_robot_driver_registry() -> None:
     driver = robot_driver("dobot_cr_v3")
     assert driver.name == "dobot_cr_v3"
     assert dict(driver.models()) == dict(ROBOT_MODELS)
-    assert driver.implemented() == frozenset(  # M4: power is implemented
-        {Capability.MONITOR, Capability.RECORD, Capability.POWER}
+    assert driver.implemented() == frozenset(  # M4: power; M5: jog and step
+        {
+            Capability.MONITOR,
+            Capability.RECORD,
+            Capability.POWER,
+            Capability.JOG,
+            Capability.STEP,
+        }
     )
     with pytest.raises(KeyError):
         robot_driver("other")
@@ -176,11 +182,14 @@ def test_registry_runs_two_robots_independently(
     result = registry.submit(Command("r1", CommandKind.REFRESH_ALARMS, {}, "operator", "c"))
     assert result.accepted
     # Phase 2 is implemented: an enable without the session layer's confirmation is refused by the
-    # guard (G3), a Phase 3 command is still not implemented.
+    # guard (G3), a Phase 3 command is implemented (the state refuses it in DISABLED), a Phase 4
+    # command is still not implemented.
     refused = registry.submit(Command("r0", CommandKind.ENABLE, {}, "operator", "c"))
     assert refused.accepted is False
     assert refused.code != "not_implemented"
-    later = registry.submit(Command("r0", CommandKind.JOG_START, {}, "operator", "c"))
+    jog = registry.submit(Command("r0", CommandKind.JOG_START, {}, "operator", "c"))
+    assert (jog.accepted, jog.code) == (False, "state_refused")
+    later = registry.submit(Command("r0", CommandKind.PLAN_GOTO, {}, "operator", "c"))
     assert (later.accepted, later.code) == (False, "not_implemented")
 
 
