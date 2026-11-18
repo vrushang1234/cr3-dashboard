@@ -52,3 +52,30 @@ export async function receivedNames(
 ): Promise<string[]> {
   return (await server.received()).map((c) => c.name);
 }
+
+/** True when any part of the element with this test id is inside the window. */
+export async function inWindow(page: Page, testId: string): Promise<boolean> {
+  return page.evaluate((id) => {
+    const el = document.querySelector(`[data-testid="${id}"]`);
+    if (el === null) return false;
+    const r = el.getBoundingClientRect();
+    return r.bottom > 0 && r.top < window.innerHeight && r.right > 0 && r.left < window.innerWidth;
+  }, testId);
+}
+
+/**
+ * Scroll the plots panel into view, as a person would, and wait until the plots are being fed.
+ * The plots are fed only while their panel is on screen, and where it sits depends on how tall the
+ * page is, so no test may count on it being visible at load. `block: 'end'` leaves as much of the
+ * page above it in view as the window allows (E18 needs the 3D view in view as well).
+ */
+export async function showPlots(page: Page, block: 'nearest' | 'end' = 'nearest'): Promise<void> {
+  await page.getByTestId('panel-plots').evaluate((el, b) => {
+    el.scrollIntoView({ block: b });
+  }, block);
+  await expect.poll(() => inWindow(page, 'plot-angle')).toBe(true);
+  const samples = async (): Promise<number> =>
+    Number(await page.getByTestId('plot-angle').getAttribute('data-samples'));
+  const first = await samples();
+  await expect.poll(samples, { timeout: slow(10_000) }).toBeGreaterThan(first + 1);
+}

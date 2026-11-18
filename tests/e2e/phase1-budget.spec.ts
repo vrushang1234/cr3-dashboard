@@ -1,7 +1,9 @@
 import { dataValue, expect, openLive, test, watch } from './fixtures.ts';
+import { inWindow, showPlots } from './helpers2.ts';
 import { slow } from './slow.ts';
 
-// The plots and the 3D view must both be on screen while the budget is measured.
+// The plots and the 3D view must both be on screen while the budget is measured: the window is
+// tall enough for part of each, and the test scrolls so that both are in view and checks it.
 test.use({ viewport: { width: 1280, height: 1500 } });
 
 test('E18 rendering budget under 4x CPU throttling @gpu', async ({ page, server, context }) => {
@@ -19,6 +21,9 @@ test('E18 rendering budget under 4x CPU throttling @gpu', async ({ page, server,
   expect((await server.api('POST', '/selftest', { duration_s: 30 })).status).toBe(202);
   await expect(page.getByTestId('selftest-progress')).toHaveAttribute('data-running', 'true');
   await page.waitForTimeout(1_500);
+  // The clicks above scroll the page; bring the plots back in, with the 3D view still in view.
+  await showPlots(page, 'end');
+  expect(await inWindow(page, 'panel-viewer'), 'the 3D view is in the window').toBe(true);
   const session = await context.newCDPSession(page);
   await session.send('Emulation.setCPUThrottlingRate', { rate: 4 });
   const mark = performance.now();

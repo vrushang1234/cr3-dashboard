@@ -1,10 +1,7 @@
 import type { Page } from '@playwright/test';
 import { dataValue, expect, openLive, test, watch } from './fixtures.ts';
+import { showPlots } from './helpers2.ts';
 import { bound, slow } from './slow.ts';
-
-// Plots are fed only while their panel is on screen (M3 section 4.3), so the tests that need
-// them use a tall window that shows the whole page at once. E01 and E02 do not depend on it.
-test.use({ viewport: { width: 1280, height: 1500 } });
 
 test('E01 open the page', async ({ page, server }) => {
   const seen = watch(page);
@@ -81,6 +78,9 @@ test('E03 demo motion on @gpu', async ({ page, server }) => {
   // idle machine; a loaded one sends fewer, so the robot's own count is the reference), no gap.
   const canvas = page.getByTestId('panel-viewer').locator('canvas').first();
   const shotA = await canvas.screenshot();
+  // Plots are fed only while their panel is on screen (M3 section 4.3): scroll to it, as a person
+  // would, after the screenshot (which scrolls to the 3D view) and before counting.
+  await showPlots(page);
   const start = await plotCounts(page);
   const sentStart = (await server.snapshot()).packets_sent_total;
   const t0 = performance.now();
