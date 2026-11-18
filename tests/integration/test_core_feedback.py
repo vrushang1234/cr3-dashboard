@@ -36,6 +36,7 @@ def test_a_healthy_stream_is_fresh(core_factory: CoreFactory) -> None:
     assert snap(rig).control.at_rest is True
 
 
+@pytest.mark.serial  # an exact backlog count: a starved machine adds a cycle of its own (ruling 29)
 def test_a_backlog_burst_counts_once_publishes_the_last_packet_and_records_every_packet(
     core_factory: CoreFactory,
     tmp_path: Path,  # noqa: ARG001

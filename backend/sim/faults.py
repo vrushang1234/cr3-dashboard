@@ -61,6 +61,7 @@ class Faults:
         self.silent_commands: frozenset[str] = frozenset()
         self.close_on_commands: frozenset[str] = frozenset()
         self.raw_reply_by_command: dict[str, bytes] = {}
+        self.reply_trickle_interval_s: float = 0.0
         self.error_id_by_command: dict[str, int] = {}
         self.echo_style: EchoStyle = EchoStyle.EXACT
         self.reply_suffix: bytes = b""
