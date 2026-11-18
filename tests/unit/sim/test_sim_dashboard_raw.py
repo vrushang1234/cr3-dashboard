@@ -243,17 +243,18 @@ def test_unmodelled_commands_from_the_specification_are_tracked(fake_robot: Fake
 
 def test_motion_port_records_commands_and_never_replies(fake_robot: FakeRobot) -> None:
     with connect(fake_robot.host, fake_robot.motion_port) as sock:
-        sock.sendall(b"ServoJ(1,2,3,4,5,6,t=0.100,lookahead_time=50.0,gain=500.0)")
-        sock.sendall(b"ServoJ(1,2,3,4,5,6)\n")
+        sock.sendall(b"MovJ(1,2,3,4,5,6,t=0.100,lookahead_time=50.0,gain=500.0)")
+        sock.sendall(b"MovJ(1,2,3,4,5,6)\n")
         wait_until(lambda: len(fake_robot.received()) == 2, what="two motion commands")
         sock.settimeout(0.3)
         with pytest.raises(TimeoutError):
             sock.recv(10)
     records = fake_robot.received()
     assert [r.port for r in records] == ["motion", "motion"]
-    assert [r.name for r in records] == ["servoj", "servoj"]
-    assert records[0].text.startswith("ServoJ(1,2,3,4,5,6,t=0.100")
-    assert fake_robot.snapshot().unmodelled_commands == ("servoj",)
+    assert [r.name for r in records] == ["movj", "movj"]
+    assert records[0].text.startswith("MovJ(1,2,3,4,5,6,t=0.100")
+    # ServoJ is modelled since M5 (test_sim_servoj.py); any other name on 30003 is unmodelled
+    assert fake_robot.snapshot().unmodelled_commands == ("movj",)
     assert fake_robot.snapshot().connections_total["motion"] == 1
 
 

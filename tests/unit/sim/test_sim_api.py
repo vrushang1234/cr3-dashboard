@@ -29,6 +29,7 @@ def test_exported_names() -> None:
         "MultiClientPolicy",
         "PortName",
         "ReceivedCommand",
+        "ServoJReply",
         "TcpModeFault",
     }
     for name in sim.__all__:
@@ -72,6 +73,8 @@ def test_config_fields_and_defaults() -> None:
         "quaternion_populated",
         "clock_start_ms",
         "time_scale",
+        "joint_limits_deg",
+        "servo_speed_limit_deg_s",
     ]
     config = FakeRobotConfig()
     assert (config.host, config.dashboard_port, config.motion_port, config.feedback_port) == (
@@ -131,6 +134,12 @@ def test_record_fields() -> None:
         "packets_sent_total",
         "feedback_silences",
         "unmodelled_commands",
+        "servo_target_deg",
+        "servoj_total",
+        "last_servoj_ns",
+        "servoj_accepted_total",
+        "servoj_ignored_total",
+        "last_servoj_outcome",
     ]
     assert ReceivedCommand.__dataclass_params__.frozen  # type: ignore[attr-defined]
     assert FakeRobotSnapshot.__dataclass_params__.frozen  # type: ignore[attr-defined]

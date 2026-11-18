@@ -36,6 +36,7 @@ class FakeRobot:
             powered=self._config.initial_powered,
             enabled=self._config.initial_enabled,
             speed_ratio=self._config.studio_speed_ratio,
+            soft_limits_deg=self._config.joint_limits_deg,
         )
         self._server = RobotServer(self._config, self._state, self._model, self._faults)
 
@@ -88,6 +89,7 @@ class FakeRobot:
             joints = state.joints_deg
             tool = state.tool_frames[state.tool_index]
             user = state.user_frames[state.user_index]
+            servoj_total, last_servoj_ns, accepted, ignored, outcome = self._server.servo_stats()
             return FakeRobotSnapshot(
                 joints_deg=joints,
                 joint_speeds_deg_s=state.speeds_deg_s,
@@ -111,6 +113,12 @@ class FakeRobot:
                 packets_sent_total=self._server.packets_sent_total(),
                 feedback_silences=self._server.feedback_silences(),
                 unmodelled_commands=self._server.unmodelled(),
+                servo_target_deg=state.servo_target_deg,
+                servoj_total=servoj_total,
+                last_servoj_ns=last_servoj_ns,
+                servoj_accepted_total=accepted,
+                servoj_ignored_total=ignored,
+                last_servoj_outcome=outcome,
             )
 
     def received(self) -> tuple[ReceivedCommand, ...]:

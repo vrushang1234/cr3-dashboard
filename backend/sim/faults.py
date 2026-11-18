@@ -5,7 +5,14 @@ from __future__ import annotations
 import threading
 from enum import Enum
 
-__all__ = ["EchoStyle", "Faults", "IkFailureMode", "MultiClientPolicy", "TcpModeFault"]
+__all__ = [
+    "EchoStyle",
+    "Faults",
+    "IkFailureMode",
+    "MultiClientPolicy",
+    "ServoJReply",
+    "TcpModeFault",
+]
 
 
 class TcpModeFault(Enum):
@@ -39,6 +46,13 @@ class IkFailureMode(Enum):
     ERROR_AND_ALARM = "error_and_alarm"
 
 
+class ServoJReply(Enum):
+    """Whether the motion port answers ServoJ (the guide says no; prior work reported yes)."""
+
+    NONE = "none"
+    OK = "ok"
+
+
 class Faults:
     """Switches for failure injection (fake-robot.md section 6).
 
@@ -50,6 +64,8 @@ class Faults:
     def __init__(self) -> None:
         object.__setattr__(self, "_counter_lock", threading.Lock())
         object.__setattr__(self, "_ik_calls", 0)
+        object.__setattr__(self, "_ik_jump_calls", 0)
+        object.__setattr__(self, "_servoj_calls", 0)
         self.reset()
 
     def reset(self) -> None:
@@ -75,6 +91,20 @@ class Faults:
         self.kinematics_delay_s: float = 0.0
         # from the second InverseSolution on: the elbow-flipped configuration
         self.ik_other_branch: bool = False
+        # kinematics failure modes (M5)
+        self.fk_fail_always: bool = False
+        self.ik_jump_after_calls: int | None = None
+        self.ik_jump_deg: float = 20.0
+        self.ik_other_alarm: int | None = None
+        self.quaternion_offset_deg: float = 0.0
+        # motion port and the ServoJ follower (M5)
+        self.servoj_reply: ServoJReply = ServoJReply.NONE
+        self.servoj_error_after: int | None = None
+        self.follower_tau_factor: float = 1.0
+        self.follower_delay_s: float = 0.0
+        self.follower_frozen: bool = False
+        self.follower_ignores_stop_hold: bool = False
+        self.motion_no_read: bool = False
         # feedback
         self.feedback_silent: bool = False
         self.feedback_stop_after_packets: int | None = None
@@ -106,10 +136,30 @@ class Faults:
             # "the n-th InverseSolution since the value was set": restart the count.
             with self._counter_lock:
                 object.__setattr__(self, "_ik_calls", 0)
+        elif name == "ik_jump_after_calls":
+            with self._counter_lock:
+                object.__setattr__(self, "_ik_jump_calls", 0)
+        elif name == "servoj_error_after":
+            with self._counter_lock:
+                object.__setattr__(self, "_servoj_calls", 0)
 
     def next_ik_call_number(self) -> int:
         """Count one InverseSolution call and return its number (1, 2, ...)."""
         with self._counter_lock:
             n: int = self._ik_calls + 1
             object.__setattr__(self, "_ik_calls", n)
+            return n
+
+    def next_ik_jump_call_number(self) -> int:
+        """Count one InverseSolution call for `ik_jump_after_calls` and return its number."""
+        with self._counter_lock:
+            n: int = self._ik_jump_calls + 1
+            object.__setattr__(self, "_ik_jump_calls", n)
+            return n
+
+    def next_servoj_call_number(self) -> int:
+        """Count one ServoJ for `servoj_error_after` and return its number (1, 2, ...)."""
+        with self._counter_lock:
+            n: int = self._servoj_calls + 1
+            object.__setattr__(self, "_servoj_calls", n)
             return n
