@@ -482,7 +482,7 @@ class MotionInfo(BaseModel):  # phase 3
     motion_id: str
     kind: Literal["joint_jog", "cartesian_step", "goto_joint", "goto_linear"]
     status: Literal["running", "stopping"]
-    owner_client_id: str
+    owner_client_id: str | None  # always null: a client id is never sent to another client
 
 
 class ControlInfo(BaseModel):
@@ -873,7 +873,7 @@ class SelftestEventData(BaseModel):
 
 class ClientEventData(BaseModel):
     what: Literal["connected", "disconnected"]
-    client_id: str
+    client_id: str | None  # always null: a client id is a secret of its tab
     client_label: str
     channel: Literal["telemetry", "control"]
 
@@ -891,7 +891,7 @@ class OperationEventData(BaseModel):
         "power_on", "enable", "disable", "clear_error", "clear_stop", "drag_start", "drag_stop"
     ]
     what: Literal["started", "succeeded", "failed"]
-    code: ErrorCode | Literal["timeout", "rejected", "link_lost", "alarm"] | None
+    code: ErrorCode | Literal["timeout", "rejected", "link_lost", "alarm", "stopped"] | None
     client_id: str | None
     origin: Literal["operator", "idle_timer", "shutdown"]
 
@@ -937,7 +937,7 @@ class MotionEventData(BaseModel):
         ]
         | None
     )
-    client_id: str
+    client_id: str | None  # always null in events
 
 
 class PointEventData(BaseModel):

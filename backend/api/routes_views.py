@@ -152,11 +152,17 @@ def robot_descriptor(
 # --------------------------------------------------------------------------- state
 
 
-def lock_info(builder: StateBuilder, view: LockView) -> models.LockInfo:
-    """The API form of a lock (``since_ms`` is server time)."""
+def lock_info(
+    builder: StateBuilder, view: LockView, viewer_id: str | None = None
+) -> models.LockInfo:
+    """The API form of a lock (``since_ms`` is server time).
+
+    The holder's client id is a secret: it is given only to the holder (``viewer_id``), and
+    everyone else gets null with the holder's label."""
+    holds = viewer_id is not None and view.holder_client_id == viewer_id
     return models.LockInfo(
         available=view.available,
-        holder_client_id=view.holder_client_id,
+        holder_client_id=view.holder_client_id if holds else None,
         holder_label=view.holder_label,
         since_ms=None if view.since_ns is None else builder.server_ms(view.since_ns),
     )
@@ -306,7 +312,7 @@ class StateBuilder:
                 motion_id=motion.motion_id,
                 kind=motion.kind,
                 status=motion.status,
-                owner_client_id=motion.owner_client_id,
+                owner_client_id=None,  # a client id is never sent to another client
             ),
             at_rest=view.at_rest,
         )
@@ -406,10 +412,11 @@ def event_model(event: Event, *, start_ns: int) -> BaseModel:
         "level": event.level,
         "message": event.message,
     }
+    data = plain(event.data)
+    if isinstance(data, dict):  # client ids are secrets: an event goes to every client
+        data = {k: (None if k.endswith("client_id") else v) for k, v in data.items()}
     try:
-        return _EVENT_ADAPTER.validate_python(
-            {**base, "kind": event.kind, "data": plain(event.data)}
-        )
+        return _EVENT_ADAPTER.validate_python({**base, "kind": event.kind, "data": data})
     except ValueError:
         return models.NoticeEvent.model_validate(
             {**base, "kind": "notice", "data": {"code": "event_invalid"}}

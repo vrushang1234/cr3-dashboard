@@ -66,7 +66,7 @@ export function useControlAccess(robot: RobotDescriptor): ControlAccess {
   const available = power?.available === true;
   const socketOpen = connection.control === 'open';
   const youHold = socketOpen && available && control?.youHold === true;
-  const free = control?.lock.holder_client_id == null;
+  const free = control?.lock.holder_label == null;
   let hint: string | null = null;
   if (!available) hint = power?.message ?? 'Not available';
   else if (!socketOpen) hint = 'Not connected to the dashboard server';
