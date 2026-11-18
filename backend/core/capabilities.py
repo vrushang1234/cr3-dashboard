@@ -62,8 +62,13 @@ def capability_statuses(
     limits_configured: bool,
     passed: int | None,
     simulated: bool,
+    motion_refused: bool = False,
 ) -> tuple[CapabilityStatus, ...]:
-    """Return the nine statuses in table order."""
+    """Return the nine statuses in table order.
+
+    ``motion_refused``: the robot's motion calibration was refused at start (BOARD.md ruling
+    61), so its motion capabilities are unavailable with ``calibration_inconsistent`` (ruling 69).
+    """
     result: list[CapabilityStatus] = []
     for capability in Capability:
         phase = CAPABILITY_PHASE[capability]
@@ -85,6 +90,13 @@ def capability_statuses(
         elif capability in _NEEDS_LIMITS and not limits_configured:
             reason = "limits_not_configured"
             message = "The joint limits are not configured; set joint_limits_deg in config.yaml."
+        elif capability in _NEEDS_LIMITS and motion_refused:
+            reason = "calibration_inconsistent"
+            message = (
+                "The motion calibration does not fit the configured joint speed cap; motion is "
+                "unavailable until the calibration or the cap is changed and the dashboard is "
+                "started again."
+            )
         else:
             message = "Available."
         result.append(

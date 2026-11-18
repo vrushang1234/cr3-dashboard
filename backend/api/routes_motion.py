@@ -66,6 +66,10 @@ _PLAN_REQUEST: Final[TypeAdapter[Any]] = TypeAdapter(models.PlanRequest)
 _REFUSAL_TEXT: Final[dict[str, str]] = {
     "at_limit": "That joint is at its limit in that direction.",
     "limits_not_configured": "The joint limits are not configured for this robot.",
+    "calibration_inconsistent": (
+        "The motion calibration of this robot does not fit the configured joint speed cap; "
+        "motion is unavailable."
+    ),
     "not_ready": "The arm is not ready to move.",
     "not_at_rest": "The arm is not at rest.",
     "feedback_not_fresh": "The robot's feedback is not fresh.",

@@ -1,5 +1,6 @@
 """Phase 1 routes about the server and the robots' state (``api.md`` 4)."""
 
+import math
 import time
 from typing import TYPE_CHECKING, Any, Final
 
@@ -13,6 +14,7 @@ from backend.api.middleware import ApiError, invalid_request
 from backend.api.routes_views import SPEED_FRACTION_AT_START, SPEED_FRACTION_MIN
 from backend.core.drivers import Command
 from backend.core.errors import UnknownRobot
+from backend.core.registry import DeviceRegistry
 from backend.core.state_machine import CommandKind
 
 if TYPE_CHECKING:
@@ -22,6 +24,7 @@ __all__ = [
     "CONTROL_SETTINGS",
     "STALE_AFTER_MS",
     "context_of",
+    "control_settings",
     "empty_body",
     "json_response",
     "parse_body",
@@ -38,6 +41,25 @@ CONTROL_SETTINGS: Final = models.ControlSettings(
     heartbeat_timeout_ms=300,
     lock_grace_s=5.0,
 )
+"""The defaults; ``control_settings`` puts in the robots' own heartbeat timeout."""
+
+
+def control_settings(registry: DeviceRegistry) -> models.ControlSettings:
+    """The control settings with each robot's ``ControlView.heartbeat_timeout_ms`` (ruling 69 F9).
+
+    The settings are one for the whole server, so with several robots the shortest timeout is
+    sent, rounded down: a page that beats often enough for it beats often enough for every robot.
+    """
+    timeouts = [
+        registry.snapshot(robot_id).control.heartbeat_timeout_ms for robot_id in registry.robot_ids
+    ]
+    usable = [value for value in timeouts if math.isfinite(value) and value > 0]
+    if not usable:
+        return CONTROL_SETTINGS
+    return CONTROL_SETTINGS.model_copy(
+        update={"heartbeat_timeout_ms": max(1, math.floor(min(usable)))}
+    )
+
 
 _REFUSAL_TEXT: Final = {
     "phase_locked": "This function is locked until the earlier phase has passed on this robot.",
@@ -148,7 +170,7 @@ async def bootstrap(request: Request) -> Response:
                 plot_batch_ms=server.plot_batch_ms,
                 stale_after_ms=STALE_AFTER_MS,
             ),
-            control=CONTROL_SETTINGS,
+            control=control_settings(runtime.registry),
             speed_fraction_min=SPEED_FRACTION_MIN,
             speed_fraction_at_start=SPEED_FRACTION_AT_START,
             robots=[runtime.descriptors[robot_id] for robot_id in runtime.registry.robot_ids],

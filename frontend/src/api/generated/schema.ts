@@ -803,7 +803,7 @@ export interface components {
         /** Bye */
         Bye: {
             /** Code */
-            code: ("invalid_request" | "token_missing" | "token_invalid" | "bad_host" | "bad_origin" | "build_mismatch" | "not_found" | "unknown_robot" | "not_implemented" | "shutting_down" | "not_lock_holder" | "lock_held" | "halt_failed" | "phase_locked" | "state_refused" | "busy" | "dashboard_down" | "feedback_not_fresh" | "not_at_rest" | "not_ready" | "not_latched" | "stop_in_progress" | "not_external" | "limits_not_configured" | "no_end_effector" | "end_effector_down" | "not_homed" | "at_limit" | "confirmation_void" | "plan_void" | "late" | "not_synced" | "motion_active" | "bad_message" | "already_recording" | "not_recording" | "disk_low" | "selftest_running" | "storage_error" | "internal") | ("slow_client" | "replaced" | "shutdown");
+            code: ("invalid_request" | "token_missing" | "token_invalid" | "bad_host" | "bad_origin" | "build_mismatch" | "not_found" | "unknown_robot" | "not_implemented" | "shutting_down" | "not_lock_holder" | "lock_held" | "halt_failed" | "phase_locked" | "state_refused" | "busy" | "dashboard_down" | "feedback_not_fresh" | "not_at_rest" | "not_ready" | "not_latched" | "stop_in_progress" | "not_external" | "limits_not_configured" | "calibration_inconsistent" | "no_end_effector" | "end_effector_down" | "not_homed" | "at_limit" | "confirmation_void" | "plan_void" | "late" | "not_synced" | "motion_active" | "bad_message" | "already_recording" | "not_recording" | "disk_low" | "selftest_running" | "storage_error" | "internal") | ("slow_client" | "replaced" | "shutdown");
             /** Message */
             message: string;
             /**
@@ -828,7 +828,7 @@ export interface components {
             /** Phase */
             phase: number;
             /** Reason */
-            reason: ("not_implemented" | "phase_locked" | "no_end_effector" | "limits_not_configured") | null;
+            reason: ("not_implemented" | "phase_locked" | "no_end_effector" | "limits_not_configured" | "calibration_inconsistent") | null;
             /** Unlocked */
             unlocked: boolean;
         };
@@ -1079,7 +1079,7 @@ export interface components {
         /** ControlState */
         ControlState: {
             /** Code */
-            code: ("invalid_request" | "token_missing" | "token_invalid" | "bad_host" | "bad_origin" | "build_mismatch" | "not_found" | "unknown_robot" | "not_implemented" | "shutting_down" | "not_lock_holder" | "lock_held" | "halt_failed" | "phase_locked" | "state_refused" | "busy" | "dashboard_down" | "feedback_not_fresh" | "not_at_rest" | "not_ready" | "not_latched" | "stop_in_progress" | "not_external" | "limits_not_configured" | "no_end_effector" | "end_effector_down" | "not_homed" | "at_limit" | "confirmation_void" | "plan_void" | "late" | "not_synced" | "motion_active" | "bad_message" | "already_recording" | "not_recording" | "disk_low" | "selftest_running" | "storage_error" | "internal") | null;
+            code: ("invalid_request" | "token_missing" | "token_invalid" | "bad_host" | "bad_origin" | "build_mismatch" | "not_found" | "unknown_robot" | "not_implemented" | "shutting_down" | "not_lock_holder" | "lock_held" | "halt_failed" | "phase_locked" | "state_refused" | "busy" | "dashboard_down" | "feedback_not_fresh" | "not_at_rest" | "not_ready" | "not_latched" | "stop_in_progress" | "not_external" | "limits_not_configured" | "calibration_inconsistent" | "no_end_effector" | "end_effector_down" | "not_homed" | "at_limit" | "confirmation_void" | "plan_void" | "late" | "not_synced" | "motion_active" | "bad_message" | "already_recording" | "not_recording" | "disk_low" | "selftest_running" | "storage_error" | "internal") | null;
             lock: components["schemas"]["LockInfo"];
             /** Message */
             message: string;
@@ -1227,7 +1227,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "invalid_request" | "token_missing" | "token_invalid" | "bad_host" | "bad_origin" | "build_mismatch" | "not_found" | "unknown_robot" | "not_implemented" | "shutting_down" | "not_lock_holder" | "lock_held" | "halt_failed" | "phase_locked" | "state_refused" | "busy" | "dashboard_down" | "feedback_not_fresh" | "not_at_rest" | "not_ready" | "not_latched" | "stop_in_progress" | "not_external" | "limits_not_configured" | "no_end_effector" | "end_effector_down" | "not_homed" | "at_limit" | "confirmation_void" | "plan_void" | "late" | "not_synced" | "motion_active" | "bad_message" | "already_recording" | "not_recording" | "disk_low" | "selftest_running" | "storage_error" | "internal";
+            code: "invalid_request" | "token_missing" | "token_invalid" | "bad_host" | "bad_origin" | "build_mismatch" | "not_found" | "unknown_robot" | "not_implemented" | "shutting_down" | "not_lock_holder" | "lock_held" | "halt_failed" | "phase_locked" | "state_refused" | "busy" | "dashboard_down" | "feedback_not_fresh" | "not_at_rest" | "not_ready" | "not_latched" | "stop_in_progress" | "not_external" | "limits_not_configured" | "calibration_inconsistent" | "no_end_effector" | "end_effector_down" | "not_homed" | "at_limit" | "confirmation_void" | "plan_void" | "late" | "not_synced" | "motion_active" | "bad_message" | "already_recording" | "not_recording" | "disk_low" | "selftest_running" | "storage_error" | "internal";
             /** Details */
             details: {
                 [key: string]: components["schemas"]["JsonValue"];
@@ -1238,14 +1238,14 @@ export interface components {
             robot_id: string | null;
         };
         /** @enum {string} */
-        ErrorCode: "invalid_request" | "token_missing" | "token_invalid" | "bad_host" | "bad_origin" | "build_mismatch" | "not_found" | "unknown_robot" | "not_implemented" | "shutting_down" | "not_lock_holder" | "lock_held" | "halt_failed" | "phase_locked" | "state_refused" | "busy" | "dashboard_down" | "feedback_not_fresh" | "not_at_rest" | "not_ready" | "not_latched" | "stop_in_progress" | "not_external" | "limits_not_configured" | "no_end_effector" | "end_effector_down" | "not_homed" | "at_limit" | "confirmation_void" | "plan_void" | "late" | "not_synced" | "motion_active" | "bad_message" | "already_recording" | "not_recording" | "disk_low" | "selftest_running" | "storage_error" | "internal";
+        ErrorCode: "invalid_request" | "token_missing" | "token_invalid" | "bad_host" | "bad_origin" | "build_mismatch" | "not_found" | "unknown_robot" | "not_implemented" | "shutting_down" | "not_lock_holder" | "lock_held" | "halt_failed" | "phase_locked" | "state_refused" | "busy" | "dashboard_down" | "feedback_not_fresh" | "not_at_rest" | "not_ready" | "not_latched" | "stop_in_progress" | "not_external" | "limits_not_configured" | "calibration_inconsistent" | "no_end_effector" | "end_effector_down" | "not_homed" | "at_limit" | "confirmation_void" | "plan_void" | "late" | "not_synced" | "motion_active" | "bad_message" | "already_recording" | "not_recording" | "disk_low" | "selftest_running" | "storage_error" | "internal";
         /** ErrorMessage */
         ErrorMessage: {
             /**
              * Code
              * @enum {string}
              */
-            code: "invalid_request" | "token_missing" | "token_invalid" | "bad_host" | "bad_origin" | "build_mismatch" | "not_found" | "unknown_robot" | "not_implemented" | "shutting_down" | "not_lock_holder" | "lock_held" | "halt_failed" | "phase_locked" | "state_refused" | "busy" | "dashboard_down" | "feedback_not_fresh" | "not_at_rest" | "not_ready" | "not_latched" | "stop_in_progress" | "not_external" | "limits_not_configured" | "no_end_effector" | "end_effector_down" | "not_homed" | "at_limit" | "confirmation_void" | "plan_void" | "late" | "not_synced" | "motion_active" | "bad_message" | "already_recording" | "not_recording" | "disk_low" | "selftest_running" | "storage_error" | "internal";
+            code: "invalid_request" | "token_missing" | "token_invalid" | "bad_host" | "bad_origin" | "build_mismatch" | "not_found" | "unknown_robot" | "not_implemented" | "shutting_down" | "not_lock_holder" | "lock_held" | "halt_failed" | "phase_locked" | "state_refused" | "busy" | "dashboard_down" | "feedback_not_fresh" | "not_at_rest" | "not_ready" | "not_latched" | "stop_in_progress" | "not_external" | "limits_not_configured" | "calibration_inconsistent" | "no_end_effector" | "end_effector_down" | "not_homed" | "at_limit" | "confirmation_void" | "plan_void" | "late" | "not_synced" | "motion_active" | "bad_message" | "already_recording" | "not_recording" | "disk_low" | "selftest_running" | "storage_error" | "internal";
             /** Details */
             details: {
                 [key: string]: components["schemas"]["JsonValue"];
@@ -1737,7 +1737,7 @@ export interface components {
         /** MotionState */
         MotionState: {
             /** Code */
-            code: ("invalid_request" | "token_missing" | "token_invalid" | "bad_host" | "bad_origin" | "build_mismatch" | "not_found" | "unknown_robot" | "not_implemented" | "shutting_down" | "not_lock_holder" | "lock_held" | "halt_failed" | "phase_locked" | "state_refused" | "busy" | "dashboard_down" | "feedback_not_fresh" | "not_at_rest" | "not_ready" | "not_latched" | "stop_in_progress" | "not_external" | "limits_not_configured" | "no_end_effector" | "end_effector_down" | "not_homed" | "at_limit" | "confirmation_void" | "plan_void" | "late" | "not_synced" | "motion_active" | "bad_message" | "already_recording" | "not_recording" | "disk_low" | "selftest_running" | "storage_error" | "internal") | null;
+            code: ("invalid_request" | "token_missing" | "token_invalid" | "bad_host" | "bad_origin" | "build_mismatch" | "not_found" | "unknown_robot" | "not_implemented" | "shutting_down" | "not_lock_holder" | "lock_held" | "halt_failed" | "phase_locked" | "state_refused" | "busy" | "dashboard_down" | "feedback_not_fresh" | "not_at_rest" | "not_ready" | "not_latched" | "stop_in_progress" | "not_external" | "limits_not_configured" | "calibration_inconsistent" | "no_end_effector" | "end_effector_down" | "not_homed" | "at_limit" | "confirmation_void" | "plan_void" | "late" | "not_synced" | "motion_active" | "bad_message" | "already_recording" | "not_recording" | "disk_low" | "selftest_running" | "storage_error" | "internal") | null;
             /** End Reason */
             end_reason: ("released" | "arrived" | "heartbeat_lost" | "connection_closed" | "lock_lost" | "stop" | "fault" | "halted") | null;
             /** Message */
@@ -1838,7 +1838,7 @@ export interface components {
             /** Client Id */
             client_id: string | null;
             /** Code */
-            code: ("invalid_request" | "token_missing" | "token_invalid" | "bad_host" | "bad_origin" | "build_mismatch" | "not_found" | "unknown_robot" | "not_implemented" | "shutting_down" | "not_lock_holder" | "lock_held" | "halt_failed" | "phase_locked" | "state_refused" | "busy" | "dashboard_down" | "feedback_not_fresh" | "not_at_rest" | "not_ready" | "not_latched" | "stop_in_progress" | "not_external" | "limits_not_configured" | "no_end_effector" | "end_effector_down" | "not_homed" | "at_limit" | "confirmation_void" | "plan_void" | "late" | "not_synced" | "motion_active" | "bad_message" | "already_recording" | "not_recording" | "disk_low" | "selftest_running" | "storage_error" | "internal") | ("timeout" | "rejected" | "link_lost" | "alarm" | "stopped") | null;
+            code: ("invalid_request" | "token_missing" | "token_invalid" | "bad_host" | "bad_origin" | "build_mismatch" | "not_found" | "unknown_robot" | "not_implemented" | "shutting_down" | "not_lock_holder" | "lock_held" | "halt_failed" | "phase_locked" | "state_refused" | "busy" | "dashboard_down" | "feedback_not_fresh" | "not_at_rest" | "not_ready" | "not_latched" | "stop_in_progress" | "not_external" | "limits_not_configured" | "calibration_inconsistent" | "no_end_effector" | "end_effector_down" | "not_homed" | "at_limit" | "confirmation_void" | "plan_void" | "late" | "not_synced" | "motion_active" | "bad_message" | "already_recording" | "not_recording" | "disk_low" | "selftest_running" | "storage_error" | "internal") | ("timeout" | "rejected" | "link_lost" | "alarm" | "stopped") | null;
             /**
              * Op
              * @enum {string}

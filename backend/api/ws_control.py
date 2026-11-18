@@ -36,7 +36,7 @@ from backend.api.routes_motion import (
     motion_refusal_text,
     plan_binding,
 )
-from backend.api.routes_server import CONTROL_SETTINGS
+from backend.api.routes_server import control_settings
 from backend.api.routes_views import lock_info
 from backend.api.ws_telemetry import ConnectionClosing, WsConn, handshake
 from backend.core.drivers import Command
@@ -457,7 +457,7 @@ class ControlHub:
                     instance_id=runtime.instance_id,
                     client_id=hello.client_id,
                     client_label=ClientRegistry.label(hello.client_id),
-                    settings=CONTROL_SETTINGS,
+                    settings=control_settings(runtime.registry),
                     selftest_running=runtime.selftest.status().running,
                 )
             )

@@ -106,6 +106,7 @@ from backend.core.snapshot import (
     link_message,
 )
 from backend.core.state_machine import (
+    COMMAND_CAPABILITY,
     CommandKind,
     GuardFacts,
     RobotState,
@@ -839,10 +840,13 @@ class RobotCore:
         (motion.md 16), provisional (checked at the joint speed cap) when not given.
         ``motion_refused``: the calibration was refused at start (BOARD.md ruling 61), so motion
         stays unavailable: no motion thread is started and the motion port is never opened.
+        Its motion capabilities report, and its motion commands answer, ``calibration_inconsistent``
+        (BOARD.md ruling 69, F8).
         """
         self.robot_id: str = robot.id
         self._robot = robot
         self._spec = spec
+        self._motion_refused = motion_refused
         self._implemented = implemented
         self._granted = granted
         self._simulated = simulated
@@ -1173,13 +1177,25 @@ class RobotCore:
         now_ns = _now_ns()
         with self._state_lock:
             state = self.snapshot().state
+            plan_capability = self._plan_capability_locked(kind, command.params)
+            capability = (
+                plan_capability if plan_capability is not None else COMMAND_CAPABILITY.get(kind)
+            )
+            if (
+                self._motion_refused
+                and capability in _MOTION_CAPABILITIES
+                and capability in self._implemented
+                and capability in self._granted
+            ):
+                # Ruling 69 F8: after steps 1 and 2 of core.md 7.3, the refused calibration.
+                return CommandResult(False, "calibration_inconsistent", state, None)
             verdict = check_command(
                 kind,
                 state,
                 self._guard_facts_locked(now_ns, command.params, kind),
                 implemented=self._implemented,
                 granted=self._granted,
-                plan_capability=self._plan_capability_locked(kind, command.params),
+                plan_capability=plan_capability,
             )
             if not verdict.allowed:
                 return CommandResult(False, verdict.code, state, None)
@@ -1467,6 +1483,7 @@ class RobotCore:
             limits_configured=self._robot.joint_limits_deg is not None,
             passed=passed,
             simulated=self._simulated,
+            motion_refused=self._motion_refused,
         )
 
     # ------------------------------------------------------------------ publication

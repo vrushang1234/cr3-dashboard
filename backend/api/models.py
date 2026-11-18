@@ -176,6 +176,7 @@ ErrorCode = Literal[
     "stop_in_progress",
     "not_external",
     "limits_not_configured",
+    "calibration_inconsistent",
     "no_end_effector",
     "end_effector_down",
     "not_homed",
@@ -220,6 +221,7 @@ ERROR_STATUS: Final[dict[str, int]] = {
     "stop_in_progress": 409,
     "not_external": 409,
     "limits_not_configured": 409,
+    "calibration_inconsistent": 409,
     "no_end_effector": 409,
     "end_effector_down": 409,
     "not_homed": 409,
@@ -311,7 +313,13 @@ class CapabilityStatus(BaseModel):
     unlocked: bool
     available: bool
     reason: (
-        Literal["not_implemented", "phase_locked", "no_end_effector", "limits_not_configured"]
+        Literal[
+            "not_implemented",
+            "phase_locked",
+            "no_end_effector",
+            "limits_not_configured",
+            "calibration_inconsistent",
+        ]
         | None
     )
     message: str  # "" when available
