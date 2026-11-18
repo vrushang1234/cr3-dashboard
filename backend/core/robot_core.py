@@ -118,10 +118,10 @@ from backend.core.state_machine import (
     state_message,
 )
 from backend.core.tracker import (
-    REST_TIME_MS,
     FeedbackTracker,
     TrackerCounters,
     is_fresh,
+    rest_reached,
 )
 from backend.robot.alarms import AlarmTable, DescribedAlarm
 from backend.robot.dashboard import POWER_COMMANDS, ControlDashboard, ReadOnlyDashboard
@@ -207,7 +207,6 @@ _WAIT_SLICE_S: Final[float] = 0.1
 # Ruling 77: ResetRobot() is written no earlier than one tick period after the last ServoJ.
 _RESET_AFTER_SERVOJ_NS: Final[int] = round(TICK_PERIOD_S * _NS_PER_S)
 _TICK_END_POLL_NS: Final[int] = 500_000  # 0.5 ms between looks at a tick that is running
-_REST_TIME_NS: Final[int] = round(REST_TIME_MS * _NS_PER_MS)
 _RATE_WINDOW_NS: Final[int] = 1 * _NS_PER_S
 _IDLE_RETRY_AFTER_NS: Final[int] = round(IDLE_RETRY_AFTER_S * _NS_PER_S)
 
@@ -1634,12 +1633,10 @@ class RobotCore:
     def _at_rest_locked(
         self, view: FeedbackView | None, control: _ControlRecord, now_ns: int
     ) -> bool:
-        rest_since = self._rest_since_ns
         return (
             self._fresh_locked(view, now_ns)
             and control.motion is None
-            and rest_since is not None
-            and now_ns - rest_since >= _REST_TIME_NS
+            and rest_reached(self._rest_since_ns, now_ns)
         )
 
     def _in_settle_time_locked(self) -> bool:
@@ -2081,8 +2078,7 @@ class RobotCore:
         """The reader's rest rule without its "no stream" clause; ``None``: feedback not fresh."""
         if not self._fresh_locked(self._view, now_ns):
             return None
-        rest_since = self._rest_since_ns
-        return rest_since is not None and now_ns - rest_since >= _REST_TIME_NS
+        return rest_reached(self._rest_since_ns, now_ns)
 
     def _sync_stop_view_locked(self) -> None:
         """Publish the sequencer's status as the control record's ``StopView``."""
