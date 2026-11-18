@@ -572,6 +572,10 @@ _LATCHED_ONLY_REASONS: Final[frozenset[str]] = frozenset(
         "speed_ratio_changed",
         "drag_started_during_session",
         "moved_during_session",
+        # Ruling 7 (BOARD.md, rulings after the Phase 1 and 2 review).
+        "mode_brake_open_during_session",
+        "mode_recording_during_session",
+        "mode_jog_during_session",
     }
 )
 

@@ -5,13 +5,17 @@ calls ``advance`` every supervisor cycle with the facts it has gathered and queu
 returns, until the step reports ``succeeded`` or ``failed``. The module reads no clock: time
 arrives in ``OperationFacts.now_ns`` (the caller's ``time.perf_counter_ns()``).
 
-Failure codes: ``rejected`` (a rejected reply to a command this operation sent), ``timeout`` (at
-its timeout; ``clear_error`` reports ``alarm`` instead), ``alarm`` (an alarm during ``power_on``
-or ``enable``) and ``link_lost`` (the dashboard link dropped, or a command this operation sent got
-no reply, which closes that link; ``disable`` keeps waiting through both). A dropped feedback link
-resets the session, and the core fails the pending operation then (core.md 7.5).
+Failure codes: ``rejected`` (a rejected reply to a command this operation sent, or one of its
+commands dropped unsent), ``timeout`` (at its timeout; ``clear_error`` reports ``alarm`` instead),
+``alarm`` (an alarm during ``power_on`` or ``enable``) and ``link_lost`` (the dashboard link
+dropped, or a command this operation sent got no reply, which closes that link; ``disable`` keeps
+waiting through both). A dropped feedback link resets the session, and the core fails the pending
+operation then (core.md 7.5); the core also fails it with ``stopped`` when Stop is pressed.
 
-Decisions about the arm's state are taken on fresh feedback only.
+No operation succeeds on feedback alone: every command it queued must first have been sent and
+answered with ErrorID 0 (a ``disable``'s missing reply counts as answered, protocol.md 4.2), and
+only then is the feedback condition looked at (BOARD.md, rulings after the Phase 1 and 2 review,
+ruling 2). Decisions about the arm's state are taken on fresh feedback only.
 """
 
 from collections.abc import Mapping
@@ -81,7 +85,7 @@ _BUILT_LATER: Final[frozenset[OperationKind]] = frozenset(
     {OperationKind.DRAG_START, OperationKind.DRAG_STOP}
 )
 
-ReplyResult = Literal["ok", "rejected", "no_reply"]
+ReplyResult = Literal["ok", "rejected", "no_reply", "unsent"]
 DoneOutcome = Literal["succeeded", "failed"]
 
 
@@ -90,7 +94,8 @@ class OperationFacts:
     """What the core knows at one supervisor cycle.
 
     ``replies`` lists the replies to this robot's commands since the previous call, oldest first:
-    ``(command name, "ok" | "rejected" | "no_reply")``.
+    ``(command name, "ok" | "rejected" | "no_reply" | "unsent")``; ``unsent``: the core dropped
+    the queued command without sending it.
     """
 
     now_ns: int
@@ -134,6 +139,7 @@ class Operation:
         self._deadline_ns: int = now_ns + round(self.timeout_s * _NS_PER_S)
         self._begun: bool = False
         self._sent: set[str] = set()
+        self._answered: set[str] = set()  # sent and answered with ErrorID 0
         self._result: OperationStep | None = None
         # enable
         self._paused_since_ns: int | None = None
@@ -205,7 +211,7 @@ class Operation:
     # -- per kind ----------------------------------------------------------------------------
 
     def _advance_power_on(self, facts: OperationFacts) -> OperationStep:
-        if facts.fresh and facts.robot_mode == _MODE_DISABLED:
+        if self._all_answered() and facts.fresh and facts.robot_mode == _MODE_DISABLED:
             return self._finish("succeeded", None)
         return _NOTHING
 
@@ -228,7 +234,8 @@ class Operation:
 
         # The confirmation must hold on fresh feedback without a break.
         confirmed = (
-            facts.fresh
+            self._all_answered()
+            and facts.fresh
             and facts.enable_status == 1
             and facts.robot_mode == _MODE_ENABLED
             and facts.run_queued_cmd == 1
@@ -244,13 +251,14 @@ class Operation:
         return OperationStep(send=send, done=None, code=None)
 
     def _advance_disable(self, facts: OperationFacts) -> OperationStep:
-        if facts.fresh and facts.enable_status == 0:
+        if self._all_answered() and facts.fresh and facts.enable_status == 0:
             return self._finish("succeeded", None)
         return _NOTHING
 
     def _advance_clear_error(self, facts: OperationFacts) -> OperationStep:
         if (
             self._clear_reply_ok
+            and self._all_answered()
             and facts.fresh
             and facts.error_status == 0
             and facts.robot_mode != _MODE_ERROR
@@ -266,7 +274,7 @@ class Operation:
             if facts.enable_status == 1 and facts.run_queued_cmd == 0:
                 return self._send(_CONTINUE)
             return self._finish("succeeded", None)
-        if facts.run_queued_cmd == 1:
+        if self._all_answered() and facts.run_queued_cmd == 1:
             return self._finish("succeeded", None)
         return _NOTHING
 
@@ -279,11 +287,23 @@ class Operation:
                 continue
             if result == "rejected":
                 return "rejected"
-            if result == "no_reply" and self.kind is not OperationKind.DISABLE:
-                return "link_lost"
-            if result == "ok" and name == _CLEAR_ERROR:
-                self._clear_reply_ok = True
+            if result == "unsent":
+                # Dropped from the queue unsent; when the dashboard link has gone, that is why.
+                lost = not facts.dashboard_up and self.kind is not OperationKind.DISABLE
+                return "link_lost" if lost else "rejected"
+            if result == "no_reply":
+                if self.kind is not OperationKind.DISABLE:
+                    return "link_lost"
+                self._answered.add(name)  # protocol.md 4.2: a disable may get no reply
+            if result == "ok":
+                self._answered.add(name)
+                if name == _CLEAR_ERROR:
+                    self._clear_reply_ok = True
         return None
+
+    def _all_answered(self) -> bool:
+        """Every command this operation queued was sent and answered (ruling 2)."""
+        return self._sent <= self._answered
 
     def _send(self, *names: str) -> OperationStep:
         self._sent.update(names)
