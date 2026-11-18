@@ -204,6 +204,9 @@ _INVALID_NS: Final[int] = 1 * _NS_PER_S
 _DRAIN_MAX_S: Final[float] = 0.02
 _RECEIVE_SLICE_S: Final[float] = 0.1  # the byte deadline is checked between slices
 _WAIT_SLICE_S: Final[float] = 0.1
+# Ruling 77: ResetRobot() is written no earlier than one tick period after the last ServoJ.
+_RESET_AFTER_SERVOJ_NS: Final[int] = round(TICK_PERIOD_S * _NS_PER_S)
+_TICK_END_POLL_NS: Final[int] = 500_000  # 0.5 ms between looks at a tick that is running
 _REST_TIME_NS: Final[int] = round(REST_TIME_MS * _NS_PER_MS)
 _RATE_WINDOW_NS: Final[int] = 1 * _NS_PER_S
 _IDLE_RETRY_AFTER_NS: Final[int] = round(IDLE_RETRY_AFTER_S * _NS_PER_S)
@@ -333,6 +336,13 @@ _STOP_ESTOP_TEXT: Final[str] = (
 
 def _now_ns() -> int:
     return time.perf_counter_ns()
+
+
+def _sleep_until_ns(deadline_ns: int) -> None:
+    """Sleep with ``time.sleep`` to the absolute ``perf_counter_ns`` deadline ``deadline_ns``."""
+    remaining_ns = deadline_ns - time.perf_counter_ns()
+    if remaining_ns > 0:
+        time.sleep(remaining_ns / _NS_PER_S)
 
 
 # ===============================================================================================
@@ -673,13 +683,18 @@ class _StampedSink:
     runs from there). It is one attribute, written by the motion thread only; other threads read
     it without a lock and never wait for the motion thread. A send that raised (a partial command
     is never executed, ruling 33) does not count.
+
+    ``in_tick`` is true while the motion thread runs a tick (``_MotionTicker`` sets it when
+    ``wait_next`` returns and clears it when the next ``wait_next`` begins), so a tick that read
+    its mailbox before an abort and may still send is known to be running. Motion thread only.
     """
 
-    __slots__ = ("_client", "last_send_ns")
+    __slots__ = ("_client", "in_tick", "last_send_ns")
 
     def __init__(self, client: MotionClient) -> None:
         self._client = client
         self.last_send_ns: int | None = None
+        self.in_tick = False
 
     @property
     def is_connected(self) -> bool:
@@ -694,6 +709,27 @@ class _StampedSink:
     def drain(self) -> tuple[Reply, ...]:
         """``MotionClient.drain``."""
         return self._client.drain()
+
+    def wait_before_reset(self) -> None:
+        """Ruling 77: return once ``ResetRobot()`` may be written; on a thread that sends Stop.
+
+        The stream was aborted before the reset was queued (the sequencer returns
+        ``ABORT_STREAM`` before ``SEND_RESET``), so only a tick already running can still send
+        a ``ServoJ``: its end is awaited first (it normally takes well under a millisecond;
+        a tick still running after one tick period means a stalled motion thread, and the wait
+        gives up on it). Then the wait lasts until one tick period after the last ``ServoJ``
+        written, or not at all if none was written in that time. Each sleep is to an absolute
+        ``perf_counter_ns`` deadline; never called under the state lock.
+        """
+        give_up_ns = time.perf_counter_ns() + _RESET_AFTER_SERVOJ_NS
+        while self.in_tick:
+            now_ns = time.perf_counter_ns()
+            if now_ns >= give_up_ns:
+                break
+            _sleep_until_ns(min(now_ns + _TICK_END_POLL_NS, give_up_ns))
+        last_ns = self.last_send_ns
+        if last_ns is not None:
+            _sleep_until_ns(last_ns + _RESET_AFTER_SERVOJ_NS)
 
 
 class _MotionTicker:
@@ -716,7 +752,14 @@ class _MotionTicker:
         self._ticker.start()
 
     def wait_next(self) -> Tick:
-        """Serve the motion link if due, then sleep until the next tick."""
+        """Serve the motion link if due, then sleep until the next tick.
+
+        Marks the sink's ``in_tick`` false on entry (the previous tick is over) and true on
+        return (the next tick begins), for ``_StampedSink.wait_before_reset`` (ruling 77).
+        """
+        sink = self._core._servo_sink
+        if sink is not None:
+            sink.in_tick = False
         try:
             attempted = self._core._serve_motion_link()
         except Exception:  # noqa: BLE001 - logged; the loop must keep ticking
@@ -724,7 +767,10 @@ class _MotionTicker:
             attempted = False
         if attempted:
             self._ticker.start()
-        return self._ticker.wait_next()
+        tick = self._ticker.wait_next()
+        if sink is not None:
+            sink.in_tick = True
+        return tick
 
 
 class _CoreKinematics:
@@ -893,6 +939,7 @@ class RobotCore:
             }
         )
         self._disable_name = command_name(disable_robot_command())
+        self._reset_name = command_name(reset_robot_command())
         self._error_id_name = command_name(get_error_id_command())
         created_ns = _now_ns()
         self._attendance: Callable[[], int] = (
@@ -2895,6 +2942,8 @@ class RobotCore:
                 extra={"robot_id": self.robot_id},
             )
         finally:
+            if self._servo_sink is not None:
+                self._servo_sink.in_tick = False  # the loop has left; nothing more is sent
             client.close()
 
     def _serve_motion_link(self) -> bool:
@@ -3835,6 +3884,10 @@ class RobotCore:
                     outcome = getattr(self._local, "last_outcome", None)
                     return "reply_timeout" if outcome == "timeout" else "closed_by_robot"
             else:
+                if name == self._reset_name and self._servo_sink is not None:
+                    # Ruling 77: after the last ServoJ, on this Stop-sending thread, on either
+                    # connection and again for a job re-queued after a failure.
+                    self._servo_sink.wait_before_reset()
                 self._exchange(lambda: client.send(job.command), job.origin, channel)
         except CommandRejected:
             self._report_reply(job, reply_name, "rejected")
