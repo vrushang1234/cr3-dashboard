@@ -54,7 +54,7 @@ export const MOTION_FAULT_WORDS = {
   dashboard_down: 'the dashboard link to the robot was lost',
   latched: 'Stop was already set',
   internal: 'an internal error in the server ended the motion',
-  halt_failed: 'the arm did not stop for the take-over',
+  halt_failed: 'the arm did not stop when the dashboard asked it to',
 } satisfies Record<string, string>;
 
 /**

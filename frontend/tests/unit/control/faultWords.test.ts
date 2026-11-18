@@ -57,6 +57,7 @@ const MOTION_FAULTS = [
   'dashboard_down',
   'latched',
   'internal',
+  'halt_failed',
 ];
 
 const STOP_CAUSES = [

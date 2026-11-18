@@ -457,7 +457,7 @@ clear, or it happens again, save diagnostics first. The causes, as the page show
 | the orientation the move relied on is no longer verified | `orientation_check` | While a step ran, the angle convention the plan relied on was no longer verified. | Save diagnostics. |
 | the robot has an alarm | `alarm` | The robot raised an alarm during the motion, or the physical E-stop was pressed. The Log says "the robot raised an alarm, or the emergency stop was pressed, during a motion". | Read the alarm list. After the E-stop: release it, Clear Errors, Power On, Clear Stop, Enable (section 9). |
 | the dashboard link to the robot was lost | `dashboard_down` | The connection the dashboard uses for commands dropped during the motion. | Wait for the dashboard to reconnect; Enable again if the top bar asks. |
-| the arm did not stop for the take-over | `halt_failed` | A take-over, or the shutdown of the dashboard, asked the arm to stop and it did not come to rest in time. | If the arm is still moving, the physical E-stop. Save diagnostics. |
+| the arm did not stop when the dashboard asked it to | `halt_failed` | A take-over, or the shutdown of the dashboard, asked the arm to stop and it did not come to rest in time. | If the arm is still moving, the physical E-stop. Save diagnostics. |
 | an internal error in the server ended the motion | `internal` | The server's own check found that its record of a motion and the motion loop disagreed, so it ended the motion. The Log also shows an error notice "Internal error: the server showed a motion that the motion loop was not running." | Save diagnostics and report it. |
 
 **A stopped feed.** A stale-feedback fault says which freshness rule failed and the numbers it was

@@ -311,7 +311,7 @@ arm is still moving, the physical E-stop.** The page's words are the same in
 | `orientation_check` | the orientation the move relied on is no longer verified | The angle convention a running step relied on stopped being verified. Save diagnostics. |
 | `alarm` | the robot has an alarm | The robot raised an alarm during the motion, or the physical E-stop was pressed (the Log says "the robot raised an alarm, or the emergency stop was pressed, during a motion"). Read the alarm list; after the E-stop see "After the physical E-stop" (section 8). |
 | `dashboard_down` | the dashboard link to the robot was lost | The command connection dropped during the motion (the Log says "the dashboard link was lost during a motion"). Wait for the dashboard to reconnect; Enable again if the top bar asks. |
-| `halt_failed` | the arm did not stop for the take-over | A take-over or a shutdown asked the arm to stop and it did not come to rest in time. If it is moving, the physical E-stop. Save diagnostics. |
+| `halt_failed` | the arm did not stop when the dashboard asked it to | A take-over or a shutdown asked the arm to stop and it did not come to rest in time. If it is moving, the physical E-stop. Save diagnostics. |
 | `internal` | an internal error in the server ended the motion | The Log also shows an error notice (see "Notices in the Log"). Save diagnostics and report it. |
 
 **A stale-feedback fault carries which rule failed and numbers.** `rule` is `silent` (no packet for
