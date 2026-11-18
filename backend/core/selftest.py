@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import gc
 import json
+import logging
 import math
 import threading
 import time
@@ -19,7 +20,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from backend.control.ticker import PeriodicTicker
-from backend.core.errors import CoreError
+from backend.core.errors import CoreError, StorageError
 from backend.core.platform_support import process_priority
 from backend.core.recording import RecordingError
 from backend.core.state_machine import RobotState
@@ -53,6 +54,7 @@ _LATE_NS: Final[int] = 5_000_000  # a tick that woke more than 5 ms after due is
 _NS_PER_MS: Final[int] = 1_000_000
 _NS_PER_S: Final[int] = 1_000_000_000
 _JOIN_TIMEOUT_S: Final[float] = 3.0
+_log: Final = logging.getLogger(__name__)
 _UTC_FORMAT: Final[str] = "%Y-%m-%dT%H:%M:%SZ"
 _STAMP_FORMAT: Final[str] = "%Y%m%dT%H%M%SZ"
 _BAD_STATES: Final = frozenset({RobotState.DISCONNECTED, RobotState.NOT_IN_TCP_MODE})
@@ -287,6 +289,7 @@ class _Run:
         self.probes: list[_Probe] = []
         self.started_recordings: dict[str, str] = {}  # robot id -> name of the run's own recording
         self.recording_errors: dict[str, str] = {}
+        self.unfinished_recordings: set[str] = set()
         self.recording_dropped_at_start: dict[str, int] = {}
         self.backlog_at_start: dict[str, int] = {}
         self.gc_start_ns: int | None = None
@@ -424,7 +427,17 @@ class SelfTest:
             if robot_id in run.started_recordings:
                 try:
                     info = recorder.stop(reason="operator")
-                except RecordingError:
+                except RecordingError as exc:
+                    if recorder.active() is not None:
+                        # The writer has not finished: its file may still be open, so the
+                        # recording is kept (never deleted while it is being written).
+                        run.unfinished_recordings.add(robot_id)
+                        _log.warning(
+                            "The self-test recording %s of %s did not stop (%s); it is kept.",
+                            run.started_recordings[robot_id],
+                            robot_id,
+                            exc,
+                        )
                     continue
                 if before is not None:
                     dropped[robot_id] = info.dropped_rows - before
@@ -436,8 +449,16 @@ class SelfTest:
 
     def _delete_recordings(self, run: _Run) -> None:
         for robot_id, name in run.started_recordings.items():
-            with contextlib.suppress(RecordingError):
+            if robot_id in run.unfinished_recordings:
+                continue  # already logged by _finish_recordings
+            try:
                 self._registry.unit(robot_id).recorder().delete(name)
+            except (RecordingError, StorageError) as exc:
+                # The recording stays on disk and in the list; say so, never hide it.
+                path = getattr(exc, "path", None) or name
+                _log.warning(
+                    "The self-test recording %s of %s could not be deleted: %s", path, robot_id, exc
+                )
 
     # ------------------------------------------------------------------ evaluation
 

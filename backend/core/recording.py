@@ -443,8 +443,11 @@ class Recorder:
             handle.flush()
         except OSError:
             failed = True
-        with contextlib.suppress(OSError):
+        try:
             handle.close()
+        except OSError as exc:
+            failed = True
+            _log.warning("The recording file %s could not be closed: %s", session.csv_path, exc)
         if failed and reason != "error":
             reason = "error"
         try:
