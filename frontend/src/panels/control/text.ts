@@ -35,6 +35,9 @@ export const EXTERNAL_REASON_WORDS: Record<string, string> = {
   speed_ratio_changed: 'its speed setting was changed from somewhere else',
   drag_started_during_session: 'drag mode was started from somewhere else',
   moved_during_session: 'the arm was moved from somewhere else',
+  mode_brake_open_during_session: 'a brake was opened from somewhere else',
+  mode_recording_during_session: 'trajectory recording was started from somewhere else',
+  mode_jog_during_session: 'the arm was jogged from somewhere else',
   drag_started_elsewhere: 'drag mode was started from somewhere else',
   moved_elsewhere: 'the arm was moved from somewhere else',
 };

@@ -76,11 +76,11 @@ jobs:
           python -m pytest -n 4 -m "not soak and not serial"
 
       # Timing tests run alone, after the parallel part, so they do not compete for the CPU.
-      # Exit code 5 (nothing collected) is accepted until tests carry the marker.
+      # -rP prints the output of passing tests, so the log shows the timing self-test values.
       - name: Tests (pytest, serial part)
         run: |
           source "$VENV_ACTIVATE"
-          python -m pytest -n 0 -m "serial and not soak" || [ $? -eq 5 ]
+          python -m pytest -n 0 -rP -m "serial and not soak"
 
   # The UI does not exist yet. `hashFiles` returns an empty string while
   # frontend/package.json is missing, so every Node step is skipped until then.
