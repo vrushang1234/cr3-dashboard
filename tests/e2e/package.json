@@ -1,0 +1,19 @@
+{
+  "name": "cr3-dashboard-e2e",
+  "version": "0.1.0",
+  "private": true,
+  "description": "End-to-end browser tests of the CR3 dashboard against a real server on the simulator.",
+  "type": "module",
+  "engines": {
+    "node": ">=26.0.0 <27"
+  },
+  "scripts": {
+    "test": "playwright test",
+    "test:gpu": "PW_HW_GPU=1 playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@types/node": "26.6.6",
+    "typescript": "6.0.3"
+  }
+}

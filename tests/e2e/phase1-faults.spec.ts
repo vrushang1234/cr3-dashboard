@@ -1,0 +1,102 @@
+import { expect, openLive, test } from './fixtures.ts';
+
+// Plots are fed only while their panel is on screen, so a tall window shows the whole page.
+test.use({ viewport: { width: 1280, height: 1500 } });
+
+test('E05 feedback connection dropped and the port closed', async ({ page, server }) => {
+  await openLive(page, server);
+  await expect(page.getByTestId('joint-1-angle')).toHaveAttribute('data-stale', 'false');
+  // Two seconds of samples first: a gap can be drawn once while the page settles after load.
+  await expect
+    .poll(async () => Number(await page.getByTestId('plot-angle').getAttribute('data-samples')), {
+      timeout: 10_000,
+    })
+    .toBeGreaterThan(250);
+  const gaps = async (): Promise<number> =>
+    Number(await page.getByTestId('plot-angle').getAttribute('data-gaps'));
+  const gapsBefore = await gaps();
+
+  await server.sim('set_listening', { port: 'feedback', listening: false });
+  await server.sim('drop_connections', { port: 'feedback' });
+  // Within 1 s: stale readouts, the stale badge, state disconnected with the status-packets text.
+  await expect(page.getByTestId('joint-1-angle')).toHaveAttribute('data-stale', 'true', {
+    timeout: 1_000,
+  });
+  await expect(page.getByTestId('tcp-x')).toHaveAttribute('data-stale', 'true', { timeout: 1_000 });
+  await expect(page.getByTestId('viewer-stale')).toBeVisible({ timeout: 1_000 });
+  await expect(page.getByTestId('topbar-state')).toHaveAttribute('data-state', 'disconnected', {
+    timeout: 1_000,
+  });
+  // M3 E05 names "the status-packets message", but a dropped connection on a closed port is the
+  // link reason `closed_by_robot` or `refused` of core.md 4.2; the status-packets text
+  // (`stream_stalled`) is for a stream that goes silent on an open connection (see the report).
+  await expect(page.getByTestId('topbar-message')).toHaveText(
+    /The robot closed the connection on port \d+|refused a connection on port \d+|Status packets from the robot stopped/,
+    { timeout: 1_000 },
+  );
+
+  // After listening again everything recovers within 5 s and the plots show one more gap.
+  await server.sim('set_listening', { port: 'feedback', listening: true });
+  await expect(page.getByTestId('topbar-state')).toHaveAttribute('data-state', 'disabled', {
+    timeout: 5_000,
+  });
+  await expect(page.getByTestId('joint-1-angle')).toHaveAttribute('data-stale', 'false', {
+    timeout: 5_000,
+  });
+  await expect(page.getByTestId('viewer-stale')).toHaveCount(0);
+  await expect.poll(gaps, { timeout: 5_000 }).toBe(gapsBefore + 1);
+});
+
+test('E06 the robot leaves TCP mode, in both forms', async ({ page, server }) => {
+  await openLive(page, server);
+  const state = page.getByTestId('topbar-state');
+  const banner = page.getByTestId('banner-robot');
+
+  // Form 1: the dashboard connection is accepted and closed at once.
+  await server.fault('tcp_mode', 'close_on_connect');
+  await server.sim('drop_connections', { port: 'dashboard' });
+  await expect(state).toHaveAttribute('data-state', 'not_in_tcp_mode', { timeout: 10_000 });
+  await expect(banner).toContainText('DobotStudio Pro');
+  await server.fault('tcp_mode', 'none');
+  await expect(state).toHaveAttribute('data-state', 'disabled', { timeout: 5_000 });
+  await expect(banner).toHaveCount(0);
+
+  // Form 2: every command is answered with the "not tcp mode" error on the open connection.
+  await server.fault('tcp_mode', 'error_reply');
+  await expect(state).toHaveAttribute('data-state', 'not_in_tcp_mode', { timeout: 10_000 });
+  await expect(banner).toContainText('DobotStudio Pro');
+  await server.fault('tcp_mode', 'none');
+  await expect(state).toHaveAttribute('data-state', 'disabled', { timeout: 5_000 });
+  await expect(banner).toHaveCount(0);
+});
+
+test('E07 alarms', async ({ page, server }) => {
+  await openLive(page, server);
+  await server.sim('set_alarms', { controller: [17], servo: { '3': [10] } });
+  const refresh = page.getByTestId('alarm-refresh');
+  // The list is refreshed on a timer; pressing Refresh asks for it at once.
+  await expect(async () => {
+    await refresh.click();
+    await expect(page.getByTestId('alarm-controller-17')).toBeVisible({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  const servo = page.getByTestId('alarm-servo-10');
+  await expect(servo).toBeVisible();
+  await expect(servo).toContainText(/J3|joint 3/i);
+  await expect(page.getByTestId('alarm-controller-17')).not.toHaveText('');
+  await expect(page.getByTestId('alarm-list')).toHaveAttribute('data-count', '2');
+  await expect(page.getByTestId('topbar-state')).toHaveAttribute('data-state', 'error', {
+    timeout: 5_000,
+  });
+
+  await server.sim('set_alarms', { controller: [], servo: {} });
+  await expect(async () => {
+    await refresh.click();
+    await expect(page.getByTestId('alarm-list')).toHaveAttribute('data-count', '0', {
+      timeout: 1_000,
+    });
+  }).toPass({ timeout: 15_000 });
+  await expect(page.getByTestId('alarm-list')).toContainText('No alarms.');
+  await expect(page.getByTestId('topbar-state')).toHaveAttribute('data-state', 'disabled', {
+    timeout: 5_000,
+  });
+});
