@@ -7,7 +7,7 @@ its setters and faults). Times are `time.perf_counter_ns()` readings: the event 
 (`ReceivedCommand.time_ns`) all use that clock in this one process, so they compare directly.
 
 Written from the specification only (`motion.md` 4 to 12, `core.md` 7, `M5-phase3-motion.md` 7.1
-and 10, `fake-robot.md`, `BOARD.md` rulings 1 to 72).
+and 10, `fake-robot.md`, `BOARD.md` rulings 1 to 76).
 """
 
 from __future__ import annotations
@@ -49,6 +49,20 @@ STALE_SILENCE_S = 0.25  # core.md 4.3: no byte for this long closes the feedback
 SLACK_S = 0.020
 ONE_TICK_S = TICK_S + SLACK_S
 ONE_TICK_AFTER_PACKET_S = FEEDBACK_PERIOD_S + ONE_TICK_S
+F1_STALE_S = 0.100  # core.md 4.3 F1: a view older than this is not fresh (motion.md 7, R9)
+
+# The Stop sequence (motion.md 12) is advanced by the supervisor every 20 ms, and a STOP job waits
+# for the request in flight on the dashboard connection.
+SUPERVISOR_S = 0.020
+RUNG_TOLERANCE_S = 0.1
+# Ruling 74/76: a fault latch sends ResetRobot() with the latch itself; it reaches the fake robot
+# within one supervisor cycle (plus this machine's scheduling slack) of the latch.
+RESET_AT_LATCH_S = SUPERVISOR_S + SLACK_S
+# Ruling 76: from a fault latch, DisableRobot() after the reset rung and the E-stop instruction
+# after the disable rung, both timed from the latch.
+FAULT_DISABLE_AFTER_S = STOP_RESET_TIMEOUT_S
+FAULT_ESTOP_AFTER_S = STOP_RESET_TIMEOUT_S + STOP_DISABLE_TIMEOUT_S
+QUERIES = frozenset({"robotmode", "geterrorid", "getangle", "getpose"})
 
 # Configured limits far from the default start position on every joint (J3's ceiling is 155).
 LIMITS_DEG: tuple[tuple[float, float], ...] = (
@@ -311,6 +325,58 @@ class MotionRig:
 
     def dashboard_received(self, after_ns: int = 0) -> list[ReceivedCommand]:
         return [r for r in self.fake.received() if r.port == "dashboard" and r.time_ns > after_ns]
+
+    def dashboard_named(
+        self, name: str, after_ns: int = 0, before_ns: int | None = None
+    ) -> list[ReceivedCommand]:
+        """The dashboard commands called `name` (lower case) the fake robot received."""
+        return [
+            r
+            for r in self.dashboard_received(after_ns)
+            if r.name == name and (before_ns is None or r.time_ns <= before_ns)
+        ]
+
+    def wait_dashboard(self, name: str, after_ns: int, timeout_s: float = 4.0) -> ReceivedCommand:
+        """The first dashboard command `name` received after `after_ns`, once it has arrived."""
+        wait_until(
+            lambda: bool(self.dashboard_named(name, after_ns)),
+            timeout_s,
+            f"{name} on the dashboard port",
+        )
+        return self.dashboard_named(name, after_ns)[0]
+
+    def assert_reset_at_latch(self, latched: Event) -> ReceivedCommand:
+        """Rulings 74 and 76: the fault latch `latched` began at the reset rung, and one
+        `ResetRobot()` reached the fake robot within one supervisor cycle of it. The event is
+        published just after the latch and the reset is sent by another thread, so either may be
+        first by a little."""
+        assert latched.data["what"] == "latched", latched.data
+        assert latched.data["phase"] == "reset_robot", (
+            f"ruling 74: a fault latch starts at the reset rung, not {latched.data['phase']!r}"
+        )
+        reset = self.wait_dashboard("resetrobot", latched.t_ns - int(0.5e9), 2.0)
+        delay_ms = ms(reset.time_ns - latched.t_ns)
+        assert abs(delay_ms) <= RESET_AT_LATCH_S * 1000, (
+            f"ResetRobot() arrived {delay_ms:.1f} ms after the fault latch "
+            f"(bound {RESET_AT_LATCH_S * 1000:.0f} ms, ruling 74)"
+        )
+        return reset
+
+    def assert_no_servoj_after(self, reset: ReceivedCommand) -> None:
+        """Ruling 74: the reset clears the controller's target, so no `ServoJ` may reach the
+        robot after it (one that does gives the arm a target again, which it goes on to as soon
+        as it can move). Checked once the sequence has had time to end, not straight away."""
+        late = self.servojs(reset.time_ns)
+        assert not late, (
+            f"{len(late)} ServoJ reached the robot after ResetRobot(), the first "
+            f"{ms(late[0].time_ns - reset.time_ns):.2f} ms after it: {late[0].text} "
+            "(ruling 74: the controller holds a target again)"
+        )
+
+    def assert_one_reset(self, after_ns: int) -> None:
+        """`ResetRobot()` arrived exactly once after `after_ns` (never twice, ruling 76)."""
+        resets = self.dashboard_named("resetrobot", after_ns)
+        assert len(resets) == 1, [ms(r.time_ns - after_ns) for r in resets]
 
     def wait_servoj(self, count: int = 1, after_ns: int = 0, timeout_s: float = 3.0) -> None:
         wait_until(

@@ -1,10 +1,12 @@
 """T5.10 criteria 5 and 6 through the real core: every fault of a stream, mid-jog, mid-step, on
 the first tick and during the planned stop (`M5-phase3-motion.md` 7.1 and 10.1, `motion.md` 6, 7
-and 11, rulings 57c and 60).
+and 11, rulings 57c, 60, 73, 74 and 76).
 
 Each case asserts on the product (the motion's end reason and fault, its record, the Stop latch
-and its cause) and on what the fake robot received and did (no `ServoJ` later than one tick after
-the event that forbids it, by the fake robot's own record of arrivals; the arm at rest), then
+and its exact cause, the Stop sequence starting at the reset rung) and on what the fake robot
+received and did (no `ServoJ` later than one tick after the event that forbids it, `ResetRobot()`
+at the latch and only once, `DisableRobot()` only where the arm cannot be shown at rest, by the
+fake robot's own record of arrivals; the arm at rest, and still once the fault is undone), then
 recovers as an operator would and checks that the next motion moves the arm. The checks are in
 `tests/faultcases.py`. The feedback faults are in `test_feedback_during_motion.py`.
 
@@ -25,6 +27,8 @@ from tests.faultcases import (
     DASHBOARD,
     DISABLED,
     ESTOP,
+    FEEDBACK_DROPPED,
+    FEEDBACK_SILENT,
     FROZEN,
     JUMP,
     LAGGING,
@@ -32,6 +36,7 @@ from tests.faultcases import (
     MOTION_LINK,
     NOT_READ,
     QUEUE,
+    RULING_76_CAUSE,
     SERVOJ_ERROR,
     FaultCase,
     run_case,
@@ -64,6 +69,23 @@ MID_JOG = [
 MID_STEP = [FROZEN, MOTION_LINK, SERVOJ_ERROR, ALARM, ESTOP, DISABLED, QUEUE, DASHBOARD, LOCK_LOST]
 FIRST_TICK = [FROZEN, MOTION_LINK, SERVOJ_ERROR, NOT_READ, ALARM, DISABLED, QUEUE]
 STOPPING = [MOTION_LINK, SERVOJ_ERROR, ALARM, ESTOP, DISABLED, QUEUE, DASHBOARD]
+
+
+def test_each_event_that_ends_a_stream_expects_one_exact_cause() -> None:
+    """Ruling 76's names, one per case, so that a wrong name fails: the Stop cause and the
+    record's fault are both exactly this name (an alarm and the E-stop are `alarm`)."""
+    ended_by_the_core = [ALARM, ESTOP, DISABLED, QUEUE, DASHBOARD]
+    ended_by_the_core += [FEEDBACK_DROPPED, FEEDBACK_SILENT]
+    assert {case.name for case in ended_by_the_core} == set(RULING_76_CAUSE)
+    for case in ended_by_the_core:
+        assert case.faults == {RULING_76_CAUSE[case.name]}, case.name
+        assert case.latch == "fault", case.name
+    assert set(RULING_76_CAUSE.values()) == {
+        "alarm",
+        "gate_failed",
+        "dashboard_down",
+        "stale_feedback",
+    }
 
 
 @pytest.mark.parametrize("case", MID_JOG, ids=str)

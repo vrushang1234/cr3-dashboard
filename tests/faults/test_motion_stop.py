@@ -5,12 +5,16 @@ and 68, through the real core against the fake robot.
   loop makes its planned stop, nothing is sent after at rest, and jog is refused until Clear Stop.
   With `follower_ignores_stop_hold` the rungs `ResetRobot` and `DisableRobot` arrive at their
   times; the loop's own stopping is bounded (`stop_overrun`, rulings 50 and 63), also with a
-  calibrated `STOP_PLANNED_TIMEOUT_S` on a robot that is not simulated.
+  calibrated `STOP_PLANNED_TIMEOUT_S` on a robot that is not simulated. The operator's Stop keeps
+  its planned stop first and sends no `ResetRobot` to an arm that stopped (ruling 74).
 - Rulings 59 and 68: the arm's own settling after a released or aborted stream is never external
   control; an arm that never settles is `not_settled` with Stop latched; an arm at rest whose mode
   says running latches nothing; real external motion with no stream is latched when it is above
   the rest thresholds and not when it is below them; a second jog right after a release is
   accepted.
+- Rulings 74 and 76 where a fault latch meets an arm that ignores the reset (`reset_ignored`):
+  `ResetRobot` at the latch, `DisableRobot` 1.0 s after it. The fault latch's own tests are in
+  `test_motion_fault_latch.py`.
 
 Every test measures real time, so the file runs in the serial pass.
 """
@@ -30,7 +34,10 @@ from backend.core.snapshot import StopPhase
 from backend.core.state_machine import CommandKind, RobotState
 from tests.conftest import CoreFactory
 from tests.motionrig import (
+    FAULT_DISABLE_AFTER_S,
     ONE_TICK_S,
+    QUERIES,
+    RUNG_TOLERANCE_S,
     SETTLE_TIMEOUT_S,
     STOP_DISABLE_TIMEOUT_S,
     STOP_PLANNED_TIMEOUT_S,
@@ -46,10 +53,6 @@ from tests.motionrig import (
 from tests.support import wait_until
 
 pytestmark = pytest.mark.serial
-
-# the supervisor runs every 20 ms, and a STOP job waits for the request in flight
-RUNG_TOLERANCE_S = 0.1
-QUERIES = {"robotmode", "geterrorid", "getangle", "getpose"}
 
 
 def _latched_at_once(rig: MotionRig) -> int:
@@ -103,6 +106,11 @@ def test_stop_during_a_jog_latches_at_once_stops_as_planned_and_refuses_jog_unti
     assert end.data["end_reason"] == "stop"
     record = rig.record(motion_id)
     assert (record["end_reason"], record["fault"]) == ("stop", None)
+    # ruling 74: the operator's Stop keeps the planned stop first; only a fault latch starts at
+    # the reset rung
+    latched = rig.stop_event("latched", t_stop)
+    assert latched is not None
+    assert latched.data["phase"] == "planned_stop", latched.data
     # 4.5 deg/s, stop limits 180 deg/s^2 and 1800 deg/s^3 (motion.md 5.4): 0.225 deg, plus the
     # one target already on its way
     _assert_planned_stop(rig, t_stop, 1, 0.225 + 4.5 * TICK_S + 0.05)
@@ -116,6 +124,7 @@ def test_stop_during_a_jog_latches_at_once_stops_as_planned_and_refuses_jog_unti
     # ruling 1: while latched only the Stop sequence's own commands are sent; this arm stopped
     # in the planned stop, so nothing but queries
     names = {r.name for r in rig.dashboard_received(t_stop)}
+    assert "resetrobot" not in names, "the operator's Stop sent ResetRobot() to an arm that stopped"
     assert names <= QUERIES, f"something other than a query was sent while latched: {names}"
     # refused until Clear Stop, and nothing reaches the robot
     for kind in (CommandKind.JOG_START,):
@@ -263,9 +272,16 @@ def test_a_halted_stream_the_arm_ignores_ends_at_the_calibrated_times(
 ) -> None:
     """`halt` is a planned stop with no latch, so only the loop can end a stop the arm ignores:
     `not_settled` at the calibrated settle time after the profile ended, well inside the
-    calibrated stop timeout (rulings 50 and 63); Stop is latched (ruling 59) and the Stop
-    sequence sends `ResetRobot` the calibrated 1.0 s after that latch."""
+    calibrated stop timeout (rulings 50, 63 and 75); Stop is latched (ruling 59).
+
+    Before ruling 74 the Stop sequence then sent `ResetRobot` the calibrated stop timeout (1.0 s)
+    after the latch. A `not_settled` latch is a fault latch now: `ResetRobot` goes with the latch,
+    so the calibrated stop timeout no longer times it (it still bounds the stream, checked here,
+    and the operator's Stop, in the next test). For the drift to outlast the reset, as on a
+    controller that does not act on it, the fake robot ignores `ResetRobot`; the reset rung then
+    lasts its own 1.0 s (`STOP_RESET_TIMEOUT_S`, not calibrated) and `DisableRobot` ends it."""
     rig = _calibrated_rig(core_factory, tmp_path)
+    rig.fake.faults.reset_ignored = True
     motion_id, result = rig.jog(1, 1)
     assert result.accepted, result
     rig.wait_fake_moving(1, 3.0)
@@ -286,10 +302,18 @@ def test_a_halted_stream_the_arm_ignores_ends_at_the_calibrated_times(
     assert stop.cause == "not_settled", stop
     latched = rig.stop_event("latched", t_halt)
     assert latched is not None
+    rig.assert_reset_at_latch(latched)
+    time.sleep(0.1)
     assert abs(rig.fake.snapshot().joint_speeds_deg_s[0]) > 0.1, "precondition: still drifting"
-    reset = _wait_command(rig, "resetrobot", t_halt)[0]
-    assert abs(ms(reset.time_ns - latched.t_ns) / 1000 - CALIBRATED_STOP_S) <= RUNG_TOLERANCE_S
-    rig.wait_stop_event("at_rest", t_halt, timeout_s=4.0)
+    disable = _wait_command(rig, "disablerobot", latched.t_ns)[0]
+    assert abs(ms(disable.time_ns - latched.t_ns) / 1000 - FAULT_DISABLE_AFTER_S) <= (
+        RUNG_TOLERANCE_S
+    )
+    assert rig.stop_event("escalated", latched.t_ns, "disable_robot") is not None
+    at_rest = rig.wait_stop_event("at_rest", t_halt, timeout_s=4.0)
+    rig.assert_one_reset(t_halt)
+    commands = {r.name for r in rig.dashboard_received(t_halt) if r.time_ns <= at_rest.t_ns}
+    assert commands - QUERIES == {"resetrobot", "disablerobot"}, commands
     assert not rig.servojs(last.time_ns)
 
 
@@ -366,8 +390,13 @@ def test_a_released_jog_settling_is_never_external_control(
 def test_an_aborted_streams_settling_is_never_external_control(
     core_factory: CoreFactory, tau_factor: float
 ) -> None:
+    """Rulings 59 and 68: an arm that goes on to its last target after an abort is never taken
+    for external control. Since ruling 74 the abort's latch sends `ResetRobot`, which stops the
+    fake arm at once; a controller may not act on it at once, so here the fake robot ignores it
+    and the arm settles on its own, as it did before the ruling."""
     rig = enabled_rig(core_factory)
     rig.fake.faults.follower_tau_factor = tau_factor
+    rig.fake.faults.reset_ignored = True
     t0 = time.perf_counter_ns()
     motion_id, result = rig.jog(1, 1)
     assert result.accepted, result
@@ -377,6 +406,9 @@ def test_an_aborted_streams_settling_is_never_external_control(
     end = rig.wait_motion_end(motion_id)
     rig.stop_heartbeats()
     assert abs(rig.fake.snapshot().joint_speeds_deg_s[0]) > 0.5, "precondition: still moving"
+    latched = rig.stop_event("latched", t0)
+    assert latched is not None
+    rig.assert_reset_at_latch(latched)
     stays(
         lambda: not rig.snap().control.external_latched,
         SETTLE_TIMEOUT_S + 0.8,
@@ -386,7 +418,15 @@ def test_an_aborted_streams_settling_is_never_external_control(
     stop = rig.snap().control.stop
     assert stop.latched, stop
     assert stop.cause == "gate_failed", stop
-    assert rig.record(motion_id)["end_reason"] == end.data["end_reason"] == "fault"
+    record = rig.record(motion_id)
+    assert record["end_reason"] == end.data["end_reason"] == "fault"
+    assert record["fault"] == "gate_failed", record["fault"]
+    # the arm settled on its own well inside the reset rung: nothing more was sent
+    at_rest = rig.wait_stop_event("at_rest", latched.t_ns)
+    assert at_rest.t_ns - latched.t_ns < FAULT_DISABLE_AFTER_S * 1e9
+    rig.assert_one_reset(t0)
+    assert not rig.dashboard_named("disablerobot", t0)
+    rig.fake.faults.reset_ignored = False
     rig.wait_fake_at_rest()
     rig.recover()
     rig.jog_works()
@@ -395,7 +435,13 @@ def test_an_aborted_streams_settling_is_never_external_control(
 def test_an_arm_that_never_settles_is_not_settled_with_stop_latched(
     core_factory: CoreFactory,
 ) -> None:
+    """Rulings 59 and 68: a released jog whose arm never settles ends `not_settled` at the settle
+    time, with Stop latched and no external control. Before ruling 74 the Stop sequence's reset
+    came 1.5 s after the latch and stopped the drift; now the reset goes with the latch (the plain
+    case is in `test_motion_fault_latch.py`). Here the fake robot ignores the reset, so the drift
+    outlasts it and the sequence escalates: `DisableRobot` 1.0 s after the latch ends it."""
     rig = enabled_rig(core_factory)
+    rig.fake.faults.reset_ignored = True
     t0 = time.perf_counter_ns()
     motion_id, result = rig.jog(1, 1)
     assert result.accepted, result
@@ -415,12 +461,21 @@ def test_an_arm_that_never_settles_is_not_settled_with_stop_latched(
     assert stop.cause == "not_settled", stop
     _no_external(rig, t0)
     assert "external_control" not in [e.data["current"] for e in rig.state_events(t0)]
-    # the Stop sequence takes over: ResetRobot 1.5 s after the latch stops the drift
+    # the Stop sequence takes over at the reset rung (rulings 74 and 76)
     latched = rig.stop_event("latched", t0)
     assert latched is not None
-    rig.wait_stop_event("at_rest", latched.t_ns, timeout_s=4.0)
-    reset = next(r for r in rig.dashboard_received(latched.t_ns) if r.name == "resetrobot")
-    assert abs(ms(reset.time_ns - latched.t_ns) / 1000 - STOP_PLANNED_TIMEOUT_S) <= 0.1
+    rig.assert_reset_at_latch(latched)
+    time.sleep(0.1)
+    assert abs(rig.fake.snapshot().joint_speeds_deg_s[0]) > 0.5, "precondition: still drifting"
+    disable = _wait_command(rig, "disablerobot", latched.t_ns)[0]
+    assert abs(ms(disable.time_ns - latched.t_ns) / 1000 - FAULT_DISABLE_AFTER_S) <= (
+        RUNG_TOLERANCE_S
+    )
+    at_rest = rig.wait_stop_event("at_rest", latched.t_ns, timeout_s=4.0)
+    assert at_rest.t_ns > disable.time_ns
+    rig.assert_one_reset(t0)
+    _no_external(rig, t0)
+    rig.fake.faults.reset_ignored = False
     rig.fake.faults.follower_ignores_stop_hold = False
     rig.wait_fake_at_rest()
     rig.recover()

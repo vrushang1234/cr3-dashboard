@@ -1,11 +1,18 @@
 """`M5-phase3-motion.md` 10.1: feedback faults mid-jog and mid-step, through the real core.
 
 `feedback_pause_s`, `feedback_delay_s`, `feedback_timestamp_frozen`, a silent stream and a dropped
-feedback connection: the motion stops, Stop is latched with `stale_feedback` (or, for a lost link,
-by ruling 60), no `ServoJ` arrives more than one tick after the link was declared down, while
-freshness fails every target stays within the guard window of the last true position
-(`motion.md` 7), the fake arm comes to rest, and the next motion works after recovery. The checks
-are in `tests/faultcases.py`. Real time is measured, so the file runs in the serial pass.
+feedback connection: the motion ends, Stop is latched with `stale_feedback` and the record's fault
+says the same (rulings 60, 73 and 76), `ResetRobot()` arrives at the latch, no `ServoJ` arrives
+more than one tick after the link was declared down, while freshness fails every target stays
+within the guard window of the last true position (`motion.md` 7), the fake arm comes to rest, and
+the next motion works after recovery.
+
+A silent stream stays silent until the Stop sequence has reached its disable rung: freshness (F1,
+100 ms) ends the stream and latches, no `ServoJ` arrives later than F1 plus one tick after the
+silence began, the link goes down at 0.25 s, and since stale data is never at rest `DisableRobot()`
+arrives 1.0 s after the latch (ruling 76); then feedback returns and the sequence ends at rest.
+The checks are in `tests/faultcases.py`. Real time is measured, so the file runs in the serial
+pass.
 """
 
 from __future__ import annotations
