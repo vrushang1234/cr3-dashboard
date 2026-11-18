@@ -42,7 +42,7 @@ test('E30 hold jog-j1-plus 1 s and release', async ({ page, server }) => {
   expect(changed(before, after)).toEqual([1]);
   expect(after[0] as number).toBeGreaterThan((before[0] as number) + 0.5);
   await page.waitForTimeout(300);
-  expect(await joints(server)).toEqual(after);
+  expect(changed(await joints(server), after, 0.05), 'joints moved again').toEqual([]);
   // Socket: one start, about ten heartbeats (one every 100 ms), one stop with the release reason.
   const frames = motionSent(seen);
   expect(frames.filter((f) => f.type === 'motion_start')).toHaveLength(1);

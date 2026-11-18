@@ -28,6 +28,11 @@ export async function enableArm(page: Page): Promise<void> {
   await expect(dialog).toBeVisible();
   await page.getByTestId('confirm-dialog').getByRole('button', { name: 'Enable' }).click();
   await expect(stateOf(page)).toHaveAttribute('data-state', 'enabled_idle', { timeout: slow(10_000) });
+  // The operation's own status line settles a moment after the state (on a slow machine E29 saw
+  // it still pending); callers that compare the page before and after must not catch it changing.
+  await expect(page.locator('[data-testid="operation-status"][data-pending="true"]')).toHaveCount(0, {
+    timeout: slow(10_000),
+  });
 }
 
 /** Flip one of the Simulator panel's switches. */
