@@ -51,6 +51,8 @@ test('E05 feedback connection dropped and the port closed', async ({ page, serve
   // first_packet_seq draws one, so a page or server that is itself stalled for longer than the
   // stale limit during the five seconds draws more; the outage must draw at least one.
   await expect.poll(gaps, { timeout: 5_000 }).toBeGreaterThanOrEqual(gapsBefore + 1);
+  // On a machine that is not starved (not a shared CI runner) one outage draws exactly one gap.
+  if (process.env['CI'] === undefined) expect(await gaps()).toBe(gapsBefore + 1);
 });
 
 test('E06 the robot leaves TCP mode, in both forms', async ({ page, server }) => {
