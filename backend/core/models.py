@@ -18,6 +18,9 @@ class RobotModelSpec:
     limit_ceilings_deg: tuple[tuple[float, float], ...]
     max_payload_kg: float
     ui_model: str | None
+    # motion.md 2: entry j bounds the distance from joint j's axis to the flange centre in any
+    # configuration (the sum of the URDF joint-origin offsets of joints j+1 to 6), mm.
+    lever_base_mm: tuple[float, float, float, float, float, float]
 
 
 ROBOT_MODELS: Final[Mapping[str, RobotModelSpec]] = MappingProxyType(
@@ -36,6 +39,7 @@ ROBOT_MODELS: Final[Mapping[str, RobotModelSpec]] = MappingProxyType(
             ),
             max_payload_kg=3.0,
             ui_model="cr3",
+            lever_base_mm=(758.4, 758.4, 484.4, 221.0, 105.0, 0.0),
         )
     }
 )

@@ -35,13 +35,35 @@ import time
 import uuid
 from collections import deque
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import IntEnum
 from itertools import islice
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final, Literal
 
+from backend.control.loop import (
+    PLAN_SPEED_FACTOR,
+    START_TOL_DEG,
+    LoopSample,
+    MotionLoop,
+    MotionRequest,
+)
+from backend.control.orientation import ConventionVerifier
+from backend.control.path import MIN_PATH_DEG, path_limits
+from backend.control.planner import (
+    STEP_MAX_DEG,
+    STEP_MAX_MM,
+    KinematicsFailure,
+    PlannedPath,
+    Planner,
+    PlanRefused,
+    PlanStart,
+    Pose6,
+)
+from backend.control.profile import TICK_PERIOD_S, profile_duration_s
+from backend.control.ticker import PeriodicTicker, Tick
+from backend.core.calibration import PROVISIONAL, CalibratedTimes, load_calibration
 from backend.core.capabilities import (
     CAPABILITY_PHASE,
     Capability,
@@ -60,6 +82,7 @@ from backend.core.events import EventBus, EventLevel
 from backend.core.external import ExternalDetector, ExternalFacts
 from backend.core.models import ROBOT_MODELS, RobotModelSpec
 from backend.core.operations import Operation, OperationFacts, OperationKind
+from backend.core.plans import PROGRESS_EVENT_S, PlanBook, PlanRecord
 from backend.core.recording import Recorder, RecordingInfo
 from backend.core.snapshot import (
     AlarmView,
@@ -109,6 +132,7 @@ from backend.robot.errors import (
 )
 from backend.robot.feedback import FeedbackPacket, decode
 from backend.robot.modes import robot_mode_name, robot_type_name
+from backend.robot.motion import MotionClient
 from backend.robot.transport import Exchange, PacketStream, TextChannel
 from backend.robot.wire import (
     ErrorIds,
@@ -119,11 +143,18 @@ from backend.robot.wire import (
     disable_robot_command,
     enable_robot_command,
     get_error_id_command,
+    inverse_solution_command,
+    parse_numbers,
     parse_reply,
+    positive_solution_command,
     power_on_command,
     reset_robot_command,
     robot_mode_command,
 )
+from backend.safety.gate import GateInputs, check_gate
+from backend.safety.guard import Thresholds
+from backend.safety.limits import JointLimits, jog_goal
+from backend.safety.speed import jog_caps_deg_s, lever_arms_mm
 from backend.safety.stop import StopAction, StopInputs, StopSequencer
 
 __all__ = [
@@ -138,11 +169,13 @@ __all__ = [
     "JobClass",
     "JobPutResult",
     "JobQueue",
+    "QueryWaiter",
     "RobotCore",
 ]
 
 _log = logging.getLogger("cr3.core.robot_core")
 _exchange_log = logging.getLogger("cr3.core.exchange")
+_motion_log = logging.getLogger("cr3.control.motion")
 
 # --- timing (core.md 4.2 to 4.5) ---------------------------------------------------------------
 RETRY_DELAYS_S: Final[tuple[float, ...]] = (0.2, 0.5, 1.0, 2.0)  # then 2.0 for ever
@@ -181,6 +214,30 @@ SPEED_FRACTION_AT_START: Final[float] = 0.25
 PAYLOAD_MASS_TOL_KG: Final[float] = 0.01  # gripper.md 10
 PAYLOAD_CENTER_TOL_MM: Final[float] = 0.1
 _STATUS_BYTES: Final = slice(1008, 1040)  # PLAN.md section 6, Phase 2
+
+# --- Phase 3 (motion.md 3, 4, 13, 15; M5 section 7.1) -----------------------------------------
+MOTION_CONNECT_TIMEOUT_S: Final[float] = 1.0  # motion.md 3: the only blocking call
+KINEMATICS_REPLY_TIMEOUT_S: Final[float] = 2.0  # M5 7.1: each planner call, one QUERY job
+IK_ALARM_WATCH_S: Final[float] = 0.5  # motion.md 13.1: an alarm this soon after a rejected ik
+STREAM_SETTLE_TIME_S: Final[float] = 0.5  # core.md 7.2 D16 and 6.2: after a stream of ours
+VERIFIER_EVERY_CYCLES: Final[int] = 10  # motion.md 15: five times a second at 20 ms
+MOTION_RECORDS_KEPT: Final[int] = 200  # motion.md 18
+SLOW_KINEMATICS_MS: Final[float] = 10.0  # motion.md 17: a slower median call publishes a notice
+_KINEMATICS_WAIT_S: Final[float] = 2.0 * KINEMATICS_REPLY_TIMEOUT_S + 0.5  # in flight + own
+_MOTION_STOP_REASONS: Final[frozenset[str]] = frozenset(
+    {"released", "connection_closed", "lock_lost"}
+)
+_STEP_FRAMES: Final[frozenset[str]] = frozenset({"base", "tool"})
+_STEP_LINEAR_AXES: Final[frozenset[str]] = frozenset({"x", "y", "z"})
+_STEP_ROTATION_AXES: Final[frozenset[str]] = frozenset({"rx", "ry", "rz"})
+_MOTION_CAPABILITIES: Final[frozenset[Capability]] = frozenset(
+    {Capability.JOG, Capability.STEP, Capability.GOTO}
+)
+_IK_ALARM_TEXT: Final[str] = (
+    "The robot raised an alarm when it was asked for a pose it cannot reach. Straight-line "
+    "motion (Cartesian steps) is switched off for this robot until the dashboard is restarted; "
+    "set straight_line_motion: false for it in config.yaml. Joint jog still works."
+)
 
 # --- job queue bounds (core.md 4.4) ------------------------------------------------------------
 QUERY_BOUND: Final[int] = 64
@@ -272,18 +329,47 @@ class JobClass(IntEnum):
     POLL = 3
 
 
+class QueryWaiter:
+    """Where the dashboard worker hands the answer of one planner query (M5 section 7.1).
+
+    ``done`` is called once by the worker (or by whoever drops the job unsent); the planning
+    thread waits in ``wait``. A waiter whose caller gave up is ``cancelled``: its job is not sent.
+    """
+
+    __slots__ = ("_event", "_result", "cancelled")
+
+    def __init__(self) -> None:
+        self._event = threading.Event()
+        self._result: tuple[str, Any] | None = None
+        self.cancelled = False
+
+    def done(self, kind: Literal["ok", "rejected", "error"], value: Any) -> None:
+        """Record the outcome (the first one counts) and wake the waiting thread."""
+        if self._result is None:
+            self._result = (kind, value)
+        self._event.set()
+
+    def wait(self, timeout_s: float) -> tuple[str, Any] | None:
+        """The outcome, or None if none came within ``timeout_s`` (the job is then cancelled)."""
+        if not self._event.wait(timeout_s):
+            self.cancelled = True
+        return self._result
+
+
 @dataclass(frozen=True, slots=True)
 class Job:
     """One request for the dashboard worker.
 
     A job queued for an operation carries its ``operation_id``; it is dropped unsent once that
-    operation has ended, and its reply is reported to that operation only.
+    operation has ended, and its reply is reported to that operation only. A planner query
+    (M5) carries its ``waiter``, which receives the reply instead.
     """
 
     job_class: JobClass
     command: str  # the request exactly as it will be sent
     origin: ExchangeOrigin
     operation_id: str | None = None
+    waiter: QueryWaiter | None = field(default=None, compare=False)
 
 
 JobPutResult = Literal["queued", "merged", "dropped", "busy"]
@@ -517,6 +603,122 @@ class _CoreRecorder(Recorder):
             callback()
 
 
+@dataclass(frozen=True, slots=True)
+class _PlanJob:
+    """One plan request for the planning thread (M5 section 7.1)."""
+
+    plan_id: str
+    generation: int  # the request counter at admission; a newer request cancels this one
+    epoch: int  # the session epoch at admission
+    start: PlanStart
+    frame: str
+    axis: str
+    direction: int
+    step: float
+    lever_mm: tuple[float, float, float, float, float, float]
+
+
+class _LoopHost:
+    """The core's side of ``MotionLoop`` (``LoopHost``); every method returns at once, no I/O."""
+
+    __slots__ = ("_core",)
+
+    def __init__(self, core: RobotCore) -> None:
+        self._core = core
+
+    def sample(self) -> LoopSample | None:
+        """The newest feedback view as the loop needs it: one reference read of the snapshot."""
+        return self._core._loop_sample()
+
+    def stream_status(
+        self, motion_id: str | None, status: Literal["running", "stopping"] | None
+    ) -> None:
+        """The stream's state changed (one short state-lock section)."""
+        self._core._on_stream_status(motion_id, status)
+
+    def motion_ended(self, record: Mapping[str, Any]) -> None:
+        """The motion is over: its record of motion.md 18."""
+        self._core._on_motion_ended(record)
+
+    def fault(self, cause: str, detail: Mapping[str, Any]) -> None:
+        """A fault of the loop: sets the Stop latch with ``cause``."""
+        self._core._on_loop_fault(cause, detail)
+
+
+class _MotionTicker:
+    """The loop's ticker, with the motion link served between ticks while no stream is active.
+
+    ``MotionLoop.run`` calls ``wait_next`` between ticks; before sleeping to the next due time
+    the motion thread connects or closes the motion link as the supervisor scheduled it
+    (motion.md 3). After a connection attempt, which may block for up to 1.0 s, the ticker starts
+    again, so the time spent connecting is never counted as skipped ticks.
+    """
+
+    __slots__ = ("_core", "_ticker")
+
+    def __init__(self, core: RobotCore) -> None:
+        self._core = core
+        self._ticker = PeriodicTicker(TICK_PERIOD_S)
+
+    def start(self) -> None:
+        """Take ``t0`` (``PeriodicTicker.start``)."""
+        self._ticker.start()
+
+    def wait_next(self) -> Tick:
+        """Serve the motion link if due, then sleep until the next tick."""
+        try:
+            attempted = self._core._serve_motion_link()
+        except Exception:  # noqa: BLE001 - logged; the loop must keep ticking
+            _log.exception("serving the motion link failed")
+            attempted = False
+        if attempted:
+            self._ticker.start()
+        return self._ticker.wait_next()
+
+
+class _CoreKinematics:
+    """The planner's ``Kinematics`` over ``QUERY`` jobs of the dashboard worker (motion.md 13.1).
+
+    Each call is one job; the planning thread waits for its answer. A newer plan request or a
+    session reset turns the next call into ``cancelled``.
+    """
+
+    __slots__ = ("_core", "_job")
+
+    def __init__(self, core: RobotCore, job: _PlanJob) -> None:
+        self._core = core
+        self._job = job
+
+    def fk(self, joints_deg: tuple[float, ...], *, user: int, tool: int) -> Pose6:
+        """``PositiveSolution(j1..j6, user, tool)``."""
+        command = positive_solution_command(joints_deg, user, tool)
+        return self._core._kinematics_call(self._job, command, inverse=False)
+
+    def ik(
+        self, pose: Pose6, *, user: int, tool: int, seed_deg: tuple[float, ...]
+    ) -> tuple[float, float, float, float, float, float]:
+        """``InverseSolution(x, y, z, rx, ry, rz, user, tool, 1, {seed})``."""
+        command = inverse_solution_command(pose, user, tool, seed_deg)
+        return self._core._kinematics_call(self._job, command, inverse=True)
+
+
+def _is_int(value: object) -> bool:
+    """An ``int`` that is not a ``bool``."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _plan_void(reason: str) -> _Admission:
+    """``plan_void`` with its session.md 7 reason (motion.md 6)."""
+    return _Admission(False, "plan_void", data={"reason": reason})
+
+
+def _shown_value(value: object) -> str:
+    """A fault detail's value in a message: numbers to four significant digits."""
+    if isinstance(value, float):
+        return f"{value:.4g}"
+    return str(value)
+
+
 def _alarm_json(alarm: DescribedAlarm) -> dict[str, Any]:
     """An alarm as the API's ``Alarm`` (api.md 5.2)."""
     info = alarm.info
@@ -584,11 +786,19 @@ class RobotCore:
         poll_period_s: float,
         idle_disable_s: float = 600.0,
         attendance: Callable[[], int] | None = None,
+        joint_speed_cap_deg_s: float = 18.0,
+        tool_speed_cap_mm_s: float = 250.0,
+        thresholds: Thresholds | None = None,
+        calibrated: CalibratedTimes | None = None,
+        calibration_source: str = PROVISIONAL,
     ) -> None:
         """Build the unit; nothing is started and no socket is opened.
 
         ``attendance`` returns the ``perf_counter_ns`` of the last attendance touch (the
         registry's clock, session.md 9); without it the unit counts from its construction.
+        ``joint_speed_cap_deg_s`` and ``tool_speed_cap_mm_s`` are the configured caps (core.md
+        2.1); ``thresholds``, ``calibrated`` and ``calibration_source`` the calibration in use
+        (motion.md 16), provisional when not given.
         """
         self.robot_id: str = robot.id
         self._robot = robot
@@ -661,7 +871,10 @@ class RobotCore:
         self._local = threading.local()  # the exchange captured by each worker thread
 
         # Phase 2 decision objects; every call to them is made under the state lock.
-        self._stop_sequencer = StopSequencer()
+        self._thresholds = thresholds if thresholds is not None else Thresholds()
+        self._times = calibrated if calibrated is not None else CalibratedTimes()
+        self._calibration_source = calibration_source
+        self._stop_sequencer = StopSequencer(planned_timeout_s=self._times.stop_planned_timeout_s)
         self._external = ExternalDetector()
         self._pending: _PendingOperation | None = None
         self._live_operation_id: str | None = None  # read by the workers without the lock
@@ -738,6 +951,65 @@ class RobotCore:
         self._operation_ring: deque[Mapping[str, Any]] = deque(maxlen=OPERATION_RING)
         self._status_ring: deque[Mapping[str, Any]] = deque(maxlen=STATUS_BYTES_RING)
 
+        # Phase 3 (motion.md; M5 section 7.1). The motion threads exist only when a motion
+        # capability is granted and implemented, ``power`` is too, and the joint limits are
+        # configured: otherwise the motion port is never opened (core.md 3.1).
+        self._joint_cap_deg_s = float(joint_speed_cap_deg_s)
+        self._tool_cap_mm_s = float(tool_speed_cap_mm_s)
+        limits_deg = robot.joint_limits_deg
+        self._joint_limits: JointLimits | None = (
+            None
+            if limits_deg is None
+            else JointLimits(
+                lower_deg=tuple(pair[0] for pair in limits_deg),  # type: ignore[arg-type]
+                upper_deg=tuple(pair[1] for pair in limits_deg),  # type: ignore[arg-type]
+                margin_deg=robot.joint_limit_margin_deg,
+            )
+        )
+        self._motion_enabled = (
+            self._monitor
+            and self._power
+            and bool(_MOTION_CAPABILITIES & granted & implemented)
+            and self._joint_limits is not None
+        )
+        self._motion_client: MotionClient | None = None
+        self._loop: MotionLoop | None = None
+        if self._motion_enabled and self._joint_limits is not None:
+            self._motion_client = MotionClient(
+                self._host, self._ports["motion"], connect_timeout_s=MOTION_CONNECT_TIMEOUT_S
+            )
+            self._loop = MotionLoop(
+                self._motion_client,
+                _LoopHost(self),
+                limits=self._joint_limits,
+                thresholds=self._thresholds,
+                heartbeat_timeout_ms=self._times.heartbeat_timeout_ms,
+                settle_timeout_s=self._times.settle_timeout_s,
+            )
+        self._motion_go = False  # state lock: the supervisor scheduled a motion link attempt
+        self._motion_epoch = -1  # the session epoch the active motion was admitted in
+        self._motion_plan: tuple[str, str] | None = None  # state lock: (motion id, plan id)
+        self._streaming_id: str | None = None  # state lock: the motion the loop reports
+        self._stream_ended_ns: int | None = None  # state lock: when a stream of ours last ended
+        self._straight_lines = robot.straight_line_motion  # may be switched off (rulings on M4-M6)
+        self._verifier = ConventionVerifier()
+        self._verifier_status = self._verifier.status
+        self._verifier_cycle = 0
+        self._plans = PlanBook()
+        self._plan_generation = 0  # state lock: +1 per plan request and per session reset
+        self._plan_request: _PlanJob | None = None  # state lock: waiting for the planning thread
+        self._plan_wake = threading.Event()
+        self._plan_progress_ns: dict[str, int] = {}  # planning thread: last progress event
+        self._ik_watch_until_ns: int | None = None  # state lock: motion.md 13.1
+        self._ik_alarms = 0
+        self._kin_calls = 0  # planning thread only
+        self._kin_rejected = 0
+        self._kin_errors = 0
+        self._kin_ms_total = 0.0
+        self._kin_ms_max = 0.0
+        self._motion_records: deque[Mapping[str, Any]] = deque(maxlen=MOTION_RECORDS_KEPT)
+        self._pending_logs: deque[tuple[int, str, Mapping[str, Any]]] = deque()
+
         self._snapshot: RobotSnapshot | None = None
         with self._state_lock:
             self._publish_locked(now_ns)
@@ -780,6 +1052,15 @@ class RobotCore:
                         target=self._stop_worker_main, name=f"cr3-stop-{rid}", daemon=True
                     )
                 )
+            if self._motion_enabled:
+                threads.append(
+                    threading.Thread(
+                        target=self._motion_main, name=f"cr3-motion-{rid}", daemon=True
+                    )
+                )
+                threads.append(
+                    threading.Thread(target=self._plan_main, name=f"cr3-plan-{rid}", daemon=True)
+                )
             self._threads = tuple(threads)
             for thread in self._threads:
                 thread.start()
@@ -793,6 +1074,7 @@ class RobotCore:
             self._feedback_go.set()
             self._jobs.wake()
             self._stop_jobs.wake()
+            self._plan_wake.set()
             reader = self._threads[0] if self._threads else None
             if reader is not None:
                 reader.join(max(deadline - time.perf_counter(), 0.0))
@@ -810,10 +1092,14 @@ class RobotCore:
             if self._monitor:
                 now_ns = _now_ns()
                 with self._state_lock:
-                    for port in ("dashboard", "feedback"):
+                    ports: tuple[Port, ...] = ("dashboard", "feedback")
+                    if self._motion_enabled:
+                        ports += ("motion",)
+                    for port in ports:
                         self._set_link_locked(
                             port, LinkState.OFF, "shutdown", now_ns, attempts=0, next_ns=None
                         )
+                    self._motion_go = False
                     self._publish_locked(now_ns)
                 self._flush_events()
 
@@ -836,9 +1122,10 @@ class RobotCore:
             verdict = check_command(
                 kind,
                 state,
-                self._guard_facts_locked(now_ns, command.params),
+                self._guard_facts_locked(now_ns, command.params, kind),
                 implemented=self._implemented,
                 granted=self._granted,
+                plan_capability=self._plan_capability_locked(kind, command.params),
             )
             if not verdict.allowed:
                 return CommandResult(False, verdict.code, state, None)
@@ -864,10 +1151,23 @@ class RobotCore:
             return _Admission(True)
         if kind is CommandKind.STOP:
             return self._stop_locked(command, now_ns)
-        if kind in (CommandKind.MOTION_HEARTBEAT, CommandKind.MOTION_STOP, CommandKind.HALT):
-            # They act only on the active motion (and halt makes its planned stop); in this
-            # build no motion ever exists, so they have nothing to do.
+        if kind is CommandKind.MOTION_HEARTBEAT:
+            self._heartbeat_locked(params)
             return _Admission(True)
+        if kind is CommandKind.MOTION_STOP:
+            self._motion_stop_locked(params)
+            return _Admission(True)
+        if kind is CommandKind.HALT:
+            # core.md 7.4: the planned stop of any stream, no latch (take over, shutdown step 2).
+            if self._loop is not None and self._control.motion is not None:
+                self._loop.end(None, "halted")
+            return _Admission(True)
+        if kind is CommandKind.JOG_START:
+            return self._jog_start_locked(command, now_ns)
+        if kind is CommandKind.PLAN_STEP:
+            return self._plan_step_locked(command, now_ns)
+        if kind is CommandKind.RUN_PLAN:
+            return self._run_plan_locked(command, now_ns)
         if kind is CommandKind.SET_SPEED:
             fraction = params.get("fraction")
             if (
@@ -914,46 +1214,14 @@ class RobotCore:
 
     def _stop_locked(self, command: Command, now_ns: int) -> _Admission:
         """``stop``: latch now, before ``submit`` returns (core.md 7.4, motion.md 12)."""
-        control = self._control
-        first = not self._stop_sequencer.status.latched
-        actions = self._stop_sequencer.latch(
-            "operator",
-            StopInputs(
-                now_ns=now_ns,
-                stream_active=control.motion is not None,
-                motionless=self._motionless_locked(now_ns),
-                drag_ours=control.drag_ours,
-            ),
-        )
-        if first:
-            self._sync_stop_view_locked()
-            reason = command.params.get("reason")
-            words = "Stop latched"
-            if isinstance(reason, str) and reason:
-                words += f" ({_ascii(reason[:200])})"
-            self._event(
-                "stop",
-                "warning",
-                f"{words}.",
-                {
-                    "what": "latched",
-                    "phase": self._control.stop.phase.value if self._control.stop.phase else None,
-                    "cause": self._control.stop.cause,
-                    "client_id": command.client_id,
-                },
-            )
-        self._carry_out_stop_locked(actions, now_ns)
-        # Stop ends a pending operation at once: none of its queued commands, and no Continue()
-        # it would have sent, reaches the robot (BOARD.md, rulings after the Phase 1 and 2 review,
-        # ruling 1). Only an operation started after this Stop may send while latched. A pending
-        # disable (operator, idle timer or exit) is the exception: disabling is the safe direction
-        # and the Stop sequence's own last rung, so it continues and ends by its own rules
-        # (orchestrator's amendment to ruling 1).
-        pending = self._pending
-        if pending is not None and pending.operation.kind is not OperationKind.DISABLE:
-            self._finish_operation_locked(pending, "failed", "stopped", now_ns)
-            self._control = replace(self._control, operation=None)
-            self._jobs.drop_operation(pending.operation.operation_id)
+        reason = command.params.get("reason")
+        words = "Stop latched"
+        if isinstance(reason, str) and reason:
+            words += f" ({_ascii(reason[:200])})"
+        self._latch_locked("operator", f"{words}.", now_ns, client_id=command.client_id)
+        # A planned stop of any stream (core.md 7.4), whose end reason is ``stop``.
+        if self._loop is not None and self._control.motion is not None:
+            self._loop.end(None, "stop")
         # api.md 5.4: false without ``power`` or when the robot is not connected. Connected is
         # both links up (core.md 7.2, D1); the dashboard link alone can still read up for a
         # while after the robot has gone, because a closed idle connection is noticed only on
@@ -964,6 +1232,51 @@ class RobotCore:
             and self._links["feedback"].state is LinkState.UP
         )
         return _Admission(True, data={"sent_to_robot": sent})
+
+    def _latch_locked(
+        self, cause: str, message: str, now_ns: int, *, client_id: str | None
+    ) -> bool:
+        """Set the Stop latch with ``cause`` (core.md 7.5); True if it was not set before.
+
+        The first latch publishes the ``stop`` event ``latched`` with ``message`` and starts the
+        sequence. Stop ends a pending operation at once: none of its queued commands, and no
+        Continue() it would have sent, reaches the robot (BOARD.md, rulings after the Phase 1 and
+        2 review, ruling 1). Only an operation started after this latch may send while latched. A
+        pending disable (operator, idle timer or exit) is the exception: disabling is the safe
+        direction and the Stop sequence's own last rung, so it continues and ends by its own rules
+        (ruling 11).
+        """
+        control = self._control
+        first = not self._stop_sequencer.status.latched
+        actions = self._stop_sequencer.latch(
+            cause,
+            StopInputs(
+                now_ns=now_ns,
+                stream_active=control.motion is not None,
+                motionless=self._motionless_locked(now_ns),
+                drag_ours=control.drag_ours,
+            ),
+        )
+        if first:
+            self._sync_stop_view_locked()
+            self._event(
+                "stop",
+                "warning",
+                _ascii(message),
+                {
+                    "what": "latched",
+                    "phase": self._control.stop.phase.value if self._control.stop.phase else None,
+                    "cause": self._control.stop.cause,
+                    "client_id": client_id,
+                },
+            )
+        self._carry_out_stop_locked(actions, now_ns)
+        pending = self._pending
+        if pending is not None and pending.operation.kind is not OperationKind.DISABLE:
+            self._finish_operation_locked(pending, "failed", "stopped", now_ns)
+            self._control = replace(self._control, operation=None)
+            self._jobs.drop_operation(pending.operation.operation_id)
+        return first
 
     def plot_samples(self, after_seq: int, *, limit: int = 500) -> tuple[PlotSample, ...]:
         """The samples with ``packet_seq > after_seq``, oldest first, at most ``limit``."""
@@ -998,6 +1311,22 @@ class RobotCore:
             raw = tuple(self._raw_ring)
             status_bytes = tuple(dict(row) for row in self._status_ring)
             operations = tuple(dict(row) for row in self._operation_ring)
+            records = tuple(dict(row) for row in self._motion_records)
+        loop = self._loop
+        if loop is None:
+            return RobotDiagnostics(
+                exchanges=exchanges,
+                state_history=history,
+                feedback_ring=raw,
+                timing=self._timing_json(),
+                status_bytes=status_bytes,
+                operations=operations,
+            )
+        kept = self._plans.records()
+        plans = [record.to_diagnostics() for record in kept]
+        refused = self._plans.last_refused
+        if refused is not None and all(record.plan_id != refused.plan_id for record in kept):
+            plans.append(refused.to_diagnostics())
         return RobotDiagnostics(
             exchanges=exchanges,
             state_history=history,
@@ -1005,7 +1334,21 @@ class RobotCore:
             timing=self._timing_json(),
             status_bytes=status_bytes,
             operations=operations,
+            motion_tail=loop.tick_ring(),
+            motion_records=records,
+            motion_health=self._motion_health(loop),
+            plans=tuple(plans),
         )
+
+    def plan(self, plan_id: str) -> Mapping[str, Any] | None:
+        """The plan ``plan_id`` as the api.md ``Plan`` in plain values, or None; never blocks.
+
+        A plan is kept until ``PLANS_KEPT`` newer ones exist or the session is reset.
+        """
+        record = self._plans.get(plan_id)
+        if record is None:
+            return None
+        return MappingProxyType(record.to_api(_now_ns()))
 
     # ------------------------------------------------------------------ helpers for the API
 
@@ -1107,7 +1450,12 @@ class RobotCore:
             and now_ns - rest_since >= _REST_TIME_NS
         )
 
-    def _inputs_locked(self, control: _ControlRecord) -> StateInputs:
+    def _in_settle_time_locked(self, now_ns: int) -> bool:
+        """Within ``STREAM_SETTLE_TIME_S`` after a stream of ours ended (core.md 7.2 D16, 6.2)."""
+        ended = self._stream_ended_ns
+        return ended is not None and now_ns - ended < STREAM_SETTLE_TIME_S * _NS_PER_S
+
+    def _inputs_locked(self, control: _ControlRecord, now_ns: int) -> StateInputs:
         view = self._view
         packet = view.packet if view is not None else None
         return StateInputs(
@@ -1125,7 +1473,7 @@ class RobotCore:
             drag_ours=control.drag_ours,
             stream_active=control.motion is not None,
             queue_move_active=False,
-            in_settle_time=False,
+            in_settle_time=self._in_settle_time_locked(now_ns),
         )
 
     def _session_reset_locked(
@@ -1143,6 +1491,7 @@ class RobotCore:
             operation = None
         self._external.reset()
         self._recorded_speed_scaling = None
+        self._motion_reset_locked(now_ns)
         return replace(
             control,
             session_enabled=False,
@@ -1156,7 +1505,7 @@ class RobotCore:
         """Derive, apply the automatic transitions, build and swap the snapshot (core.md 4.6)."""
         previous = self._snapshot
         control = self._control
-        state, reason = derive_state(self._inputs_locked(control))
+        state, reason = derive_state(self._inputs_locked(control, now_ns))
 
         # Automatic transitions (core.md 7.5).
         lost: list[Port] = []
@@ -1183,7 +1532,7 @@ class RobotCore:
         at_rest = self._at_rest_locked(view, control, now_ns)
         if control is not self._control:
             self._control = control
-            state, reason = derive_state(self._inputs_locked(control))
+            state, reason = derive_state(self._inputs_locked(control, now_ns))
 
         control_view = self._control_view
         if (
@@ -1325,10 +1674,20 @@ class RobotCore:
             plot_samples_dropped=0,
         )
 
-    def _guard_facts_locked(self, now_ns: int, params: Mapping[str, Any]) -> GuardFacts:
-        """The guard facts; the session layer's facts travel in ``params`` (M4 section 7.1)."""
+    def _guard_facts_locked(
+        self, now_ns: int, params: Mapping[str, Any], kind: CommandKind | None = None
+    ) -> GuardFacts:
+        """The guard facts; the session layer's facts travel in ``params`` (M4 section 7.1).
+
+        ``gate_ready`` is the readiness gate of motion.md 7 at admission (every row, R8
+        included); it is evaluated only for the commands that start a motion.
+        """
         view = self._view
         control = self._control
+        gate_ready = False
+        if kind in (CommandKind.JOG_START, CommandKind.RUN_PLAN):
+            gate = self._gate_inputs_locked(now_ns)
+            gate_ready = gate is not None and check_gate(gate, starting=True).ready
         return GuardFacts(
             dashboard_up=self._links["dashboard"].state is LinkState.UP,
             feedback_fresh=self._fresh_locked(view, now_ns),
@@ -1339,7 +1698,7 @@ class RobotCore:
             external_latched=control.external_latched,
             operation_pending=self._pending is not None,
             limits_configured=self._robot.joint_limits_deg is not None,
-            gate_ready=False,
+            gate_ready=gate_ready,
             command_late=params.get("late") is True,
             confirmation_ok=params.get("confirmation_ok") is True,
             plan_ok=params.get("plan_ok") is True,
@@ -1354,7 +1713,15 @@ class RobotCore:
         self._flush_events()
 
     def _flush_events(self) -> None:
-        """Hand queued events to the bus in order; never waits for another thread."""
+        """Hand queued events to the bus in order, then the queued log lines (motion.md 18);
+        never waits for another thread."""
+        logs = self._pending_logs
+        while logs:
+            try:
+                level, text, data = logs.popleft()
+            except IndexError:
+                break
+            _motion_log.log(level, "%s", text, extra={"robot_id": self.robot_id, "data": data})
         outbox = self._outbox
         while outbox:
             if not self._emit_lock.acquire(blocking=False):
@@ -1451,8 +1818,11 @@ class RobotCore:
                 self._control = self._session_reset_locked(self._control, now_ns, "link_lost")
                 if self._can_send_stop_locked():
                     self._queue_stop_job_locked(disable_robot_command())
-            # ABORT_STREAM: no stream exists before M5. SEND_STOP_DRAG: drag mode is never
-            # started by this build (M6), so drag_ours is always false and it is never returned.
+            elif action is StopAction.ABORT_STREAM and self._loop is not None:
+                # Rung 2 (motion.md 12): the stream ends at once; nothing more is sent.
+                self._loop.abort()
+            # SEND_STOP_DRAG: drag mode is never started by this build (M6), so drag_ours is
+            # always false and it is never returned.
 
     def _advance_stop_locked(self, now_ns: int) -> None:
         """One supervisor cycle of the Stop sequence."""
@@ -1603,6 +1973,20 @@ class RobotCore:
         with self._rings_lock:
             self._operation_ring.append(row)
         self._operation_event_locked(pending, outcome, code)
+        if pending.origin == "idle_timer" and outcome == "succeeded":
+            # BOARD.md follow-up F4: the notice is given when the disable has succeeded, once
+            # per period of absence.
+            fired_for = self._idle_fired_for_ns
+            if fired_for is not None and self._idle_notice_for_ns != fired_for:
+                self._idle_notice_for_ns = fired_for
+                minutes = self._idle_disable_ns / _NS_PER_S / 60.0
+                self._event(
+                    "notice",
+                    "warning",
+                    f"No browser has been connected for {minutes:g} minutes. "
+                    "The arm has been disabled.",
+                    {"code": "idle_disable"},
+                )
 
     def _advance_operation_locked(self, now_ns: int) -> None:
         """One supervisor cycle of the pending operation (core.md 7.4)."""
@@ -1689,7 +2073,7 @@ class RobotCore:
                 recorded_speed_scaling=self._recorded_speed_scaling,
                 drag_ours=control.drag_ours,
                 stream_active=control.motion is not None,
-                in_settle_time=False,
+                in_settle_time=self._in_settle_time_locked(now_ns),
                 explaining_operation=None if pending is None else pending.operation.kind,
             )
         )
@@ -1725,10 +2109,11 @@ class RobotCore:
         return attended_ns
 
     def _idle_disable(self, attended_ns: int) -> None:
-        """Submit ``auto_disable`` (origin ``idle_timer``); on acceptance, the notice (once per
-        attendance time). A failed idle disable, whatever its code, clears ``_idle_fired_for_ns``
-        so the timer starts a new one while its condition holds, no sooner than
-        ``IDLE_RETRY_AFTER_S`` after the failure (BOARD.md, rulings 17 and 26)."""
+        """Submit ``auto_disable`` (origin ``idle_timer``). The notice is published when that
+        disable succeeds, once per attendance time (BOARD.md follow-up F4). A failed idle
+        disable, whatever its code, clears ``_idle_fired_for_ns`` so the timer starts a new one
+        while its condition holds, no sooner than ``IDLE_RETRY_AFTER_S`` after the failure
+        (BOARD.md, rulings 17 and 26)."""
         previous = self._idle_fired_for_ns
         # Set before submit: an operation that fails inside submit must be able to clear it.
         self._idle_fired_for_ns = attended_ns
@@ -1744,19 +2129,1048 @@ class RobotCore:
         if not result.accepted:
             self._idle_fired_for_ns = previous
             return  # refused in this state (or busy): checked again next cycle
-        if self._idle_notice_for_ns == attended_ns:
-            return
-        self._idle_notice_for_ns = attended_ns
-        minutes = self._idle_disable_ns / _NS_PER_S / 60.0
-        self._events.publish(
-            kind="notice",
-            level="warning",
-            robot_id=self.robot_id,
-            message=(
-                f"No browser has been connected for {minutes:g} minutes. The arm has been disabled."
-            ),
-            data={"code": "idle_disable"},
+
+    # ------------------------------------------------------------------ Phase 3: admission
+
+    def _gate_inputs_locked(self, now_ns: int) -> GateInputs | None:
+        """The facts of the readiness gate (motion.md 7) at admission; None without a view."""
+        view = self._view
+        if view is None:
+            return None
+        packet = view.packet
+        control = self._control
+        links = self._links
+        client = self._motion_client
+        return GateInputs(
+            links_up=links["dashboard"].state is LinkState.UP
+            and links["feedback"].state is LinkState.UP,
+            session_ok=control.session_enabled,
+            robot_type_ok=packet.robot_type == self._spec.robot_type,
+            enable_status=packet.enable_status,
+            error_status=packet.error_status,
+            robot_mode=packet.robot_mode,
+            run_queued_cmd=packet.run_queued_cmd,
+            motion_link_up=links["motion"].state is LinkState.UP
+            and client is not None
+            and client.is_connected,
+            stop_latched=control.stop.latched,
+            fresh=self._fresh_locked(view, now_ns),
         )
+
+    def _plan_capability_locked(
+        self, kind: CommandKind, params: Mapping[str, Any]
+    ) -> Capability | None:
+        """For ``run_plan``: the capability of the plan it names (``step`` or ``goto``).
+
+        A plan this core does not know (never made, forgotten at a reset) is taken as a step,
+        the only kind Phase 3 makes, so that its refusal is ``plan_void`` rather than the
+        ``not_implemented`` of the Phase 4 ``goto`` capability.
+        """
+        if kind is not CommandKind.RUN_PLAN:
+            return None
+        plan_id = params.get("plan_id")
+        record = self._plans.get(plan_id) if isinstance(plan_id, str) else None
+        if record is None or record.kind == "cartesian_step":
+            return Capability.STEP
+        return Capability.GOTO
+
+    def _lever_mm(self, packet: FeedbackPacket) -> tuple[float, float, float, float, float, float]:
+        """motion.md 9.1: the lever arms with the active tool frame and the end effector's reach.
+
+        Raises ``ValueError`` for a tool frame that is not finite.
+        """
+        tool = packet.tool_frame
+        offset = math.sqrt(tool[0] * tool[0] + tool[1] * tool[1] + tool[2] * tool[2])
+        end_effector = self._robot.end_effector
+        reach = end_effector.reach_mm if end_effector is not None else 0.0
+        return lever_arms_mm(self._spec.lever_base_mm, tool_offset_mm=offset, reach_mm=reach)
+
+    def _heartbeat_locked(self, params: Mapping[str, Any]) -> None:
+        """``motion_heartbeat``: hands the active motion its effective time (session.md 6)."""
+        motion = self._control.motion
+        motion_id = params.get("motion_id")
+        effective = params.get("effective_ns")
+        if self._loop is None or motion is None or motion_id != motion.motion_id:
+            return
+        if _is_int(effective):
+            self._loop.heartbeat(motion.motion_id, effective)
+
+    def _motion_stop_locked(self, params: Mapping[str, Any]) -> None:
+        """``motion_stop``: the planned stop of the active motion it names (motion.md 6)."""
+        motion = self._control.motion
+        if self._loop is None or motion is None or params.get("motion_id") != motion.motion_id:
+            return
+        reason = params.get("reason")
+        if reason not in _MOTION_STOP_REASONS:
+            reason = "released"
+        self._loop.end(motion.motion_id, str(reason))
+
+    def _jog_start_locked(self, command: Command, now_ns: int) -> _Admission:
+        """``jog_start`` after the table and guards (motion.md 6): ``at_limit``, then start."""
+        loop = self._loop
+        limits = self._joint_limits
+        view = self._view
+        if loop is None or limits is None or view is None:
+            return _Admission(False, "not_implemented")
+        params = command.params
+        motion_id = params.get("motion_id")
+        joint = params.get("joint")
+        direction = params.get("direction")
+        effective = params.get("effective_ns")
+        if (
+            not isinstance(motion_id, str)
+            or not motion_id
+            or not _is_int(joint)
+            or not 1 <= joint <= 6
+            or not _is_int(direction)
+            or direction not in (1, -1)
+            or not _is_int(effective)
+        ):
+            return _Admission(False, "invalid_request")
+        packet = view.packet
+        if jog_goal(limits, joint - 1, direction, packet.q_actual_deg[joint - 1]) is None:
+            return _Admission(False, "at_limit", data={"joint": joint})
+        try:
+            lever = self._lever_mm(packet)
+            caps = jog_caps_deg_s(self._joint_cap_deg_s, self._tool_cap_mm_s, lever)
+        except ValueError:
+            return _Admission(False, "not_ready")
+        request = MotionRequest(
+            motion_id=motion_id,
+            kind="joint_jog",
+            owner_client_id=command.client_id or "",
+            hold=True,
+            effective_ns=effective,
+            speed_fraction=self._control.speed_fraction,
+            joint_caps_deg_s=caps,
+            tool_cap_mm_s=self._tool_cap_mm_s,
+            jog=(joint - 1, direction),
+            planned=None,
+        )
+        self._start_motion_locked(request, None, now_ns)
+        return _Admission(True, data={"motion_id": motion_id})
+
+    def _start_motion_locked(
+        self, request: MotionRequest, plan_id: str | None, now_ns: int
+    ) -> None:
+        """An admitted motion: the snapshot shows it at once; the loop starts it next tick."""
+        loop = self._loop
+        assert loop is not None
+        self._motion_epoch = self._control.session_epoch
+        self._motion_plan = None if plan_id is None else (request.motion_id, plan_id)
+        self._control = replace(
+            self._control,
+            motion=MotionView(
+                motion_id=request.motion_id,
+                kind=request.kind,
+                status="running",
+                owner_client_id=request.owner_client_id,
+            ),
+        )
+        self._event(
+            "motion",
+            "info",
+            f"Motion started ({request.kind.replace('_', ' ')}).",
+            {
+                "motion_id": request.motion_id,
+                "motion_kind": request.kind,
+                "what": "started",
+                "end_reason": None,
+                "client_id": request.owner_client_id,
+            },
+        )
+        jog = request.jog
+        self._pending_logs.append(
+            (
+                logging.INFO,
+                f"motion {request.motion_id} started: {request.kind}",
+                {
+                    "motion_id": request.motion_id,
+                    "kind": request.kind,
+                    "joint": None if jog is None else jog[0] + 1,
+                    "direction": None if jog is None else jog[1],
+                    "plan_id": plan_id,
+                    "speed_fraction": request.speed_fraction,
+                    "joint_caps_deg_s": list(request.joint_caps_deg_s),
+                    "t_ns": now_ns,
+                },
+            )
+        )
+        loop.start(request)
+
+    def _plan_step_locked(self, command: Command, now_ns: int) -> _Admission:
+        """``plan_step`` (motion.md 13, 14.3): take the view, record the plan, wake the planner.
+
+        A plan still being made is cancelled (``refused``, ``cancelled``).
+        """
+        view = self._view
+        if self._loop is None or self._joint_limits is None or view is None:
+            return _Admission(False, "not_implemented")
+        params = command.params
+        plan_id = params.get("plan_id")
+        frame = params.get("frame")
+        axis = params.get("axis")
+        direction = params.get("direction")
+        step = params.get("step")
+        rotation = axis in _STEP_ROTATION_AXES
+        bound = STEP_MAX_DEG if rotation else STEP_MAX_MM
+        if (
+            not isinstance(plan_id, str)
+            or not plan_id
+            or self._plans.get(plan_id) is not None
+            or frame not in _STEP_FRAMES
+            or not (rotation or axis in _STEP_LINEAR_AXES)
+            or not _is_int(direction)
+            or direction not in (1, -1)
+            or isinstance(step, bool)
+            or not isinstance(step, int | float)
+            or not math.isfinite(step)
+            or not 0.0 < step <= bound
+        ):
+            return _Admission(False, "invalid_request")
+        packet = view.packet
+        try:
+            start = PlanStart(
+                joints_deg=packet.q_actual_deg,
+                pose=packet.tool_vector_actual,
+                user_index=packet.user_index,
+                tool_index=packet.tool_index,
+                user_frame=packet.user_frame,
+                tool_frame=packet.tool_frame,
+            )
+            lever = self._lever_mm(packet)
+        except ValueError:
+            return _Admission(False, "not_ready")
+        client_id = params.get("client_id")
+        if not isinstance(client_id, str):
+            client_id = command.client_id
+        for record in self._plans.records():
+            if record.status == "planning":
+                self._refuse_plan_locked(
+                    record,
+                    {
+                        "code": "cancelled",
+                        "message": "Planning was cancelled by a newer request.",
+                        "sample_index": None,
+                        "joint": None,
+                        "pose": None,
+                    },
+                    now_ns,
+                )
+        self._plan_generation += 1
+        epoch = self._control.session_epoch
+        record = PlanRecord(
+            plan_id=plan_id,
+            robot_id=self.robot_id,
+            kind="cartesian_step",
+            request=MappingProxyType(
+                {
+                    "kind": "cartesian_step",
+                    "frame": frame,
+                    "axis": axis,
+                    "direction": direction,
+                    "step": step,
+                }
+            ),
+            status="planning",
+            run_mode="click",
+            progress=0.0,
+            client_id=client_id,
+            epoch=epoch,
+            created_ns=now_ns,
+        )
+        self._put_plan_locked(record, now_ns)
+        self._plan_request = _PlanJob(
+            plan_id=plan_id,
+            generation=self._plan_generation,
+            epoch=epoch,
+            start=start,
+            frame=str(frame),
+            axis=str(axis),
+            direction=direction,
+            step=float(step),
+            lever_mm=lever,
+        )
+        self._plan_wake.set()
+        return _Admission(True, data={"plan_id": plan_id})
+
+    def _run_plan_locked(self, command: Command, now_ns: int) -> _Admission:
+        """``run_plan`` after the table and guards (motion.md 6): the plan's own checks, then
+        the start. Refusals are ``plan_void`` with a session.md 7 reason in ``data``."""
+        loop = self._loop
+        view = self._view
+        if loop is None or view is None:
+            return _Admission(False, "not_implemented")
+        params = command.params
+        motion_id = params.get("motion_id")
+        plan_id = params.get("plan_id")
+        effective = params.get("effective_ns")
+        if (
+            not isinstance(motion_id, str)
+            or not motion_id
+            or not isinstance(plan_id, str)
+            or not _is_int(effective)
+        ):
+            return _Admission(False, "invalid_request")
+        record = self._plans.get(plan_id)
+        if record is None:
+            return _plan_void("unknown")
+        if record.status in ("running", "done"):
+            return _plan_void("used")
+        if record.status == "void":
+            return _plan_void(record.void_reason or "unknown")
+        planned = record.planned
+        if record.status != "ready" or planned is None:
+            return _plan_void("unknown")
+        reason: str | None = None
+        if record.expired(now_ns):
+            reason = "expired"
+        elif record.epoch != self._control.session_epoch:
+            reason = "session_reset"
+        else:
+            first = planned.path.samples[0]
+            measured = view.packet.q_actual_deg
+            if not all(abs(first[j] - measured[j]) <= START_TOL_DEG for j in range(6)):
+                reason = "arm_moved"
+            elif (
+                record.used_convention is not None
+                and self._verifier.convention != record.used_convention
+            ):
+                reason = "other_action"
+        if reason is not None:
+            self._void_plan_locked(record, reason, now_ns)
+            return _plan_void(reason)
+        cap = self._joint_cap_deg_s
+        request = MotionRequest(
+            motion_id=motion_id,
+            kind=record.kind,
+            owner_client_id=command.client_id or "",
+            hold=record.run_mode == "hold",
+            effective_ns=effective,
+            speed_fraction=self._control.speed_fraction,
+            joint_caps_deg_s=(cap, cap, cap, cap, cap, cap),
+            tool_cap_mm_s=self._tool_cap_mm_s,
+            jog=None,
+            planned=planned,
+        )
+        self._put_plan_locked(record.with_status("running", motion_id=motion_id), now_ns)
+        self._start_motion_locked(request, plan_id, now_ns)
+        return _Admission(True, data={"motion_id": motion_id})
+
+    # ------------------------------------------------------------------ Phase 3: plan records
+
+    def _plan_event_locked(self, record: PlanRecord, now_ns: int) -> None:
+        """One ``plan`` event (api.md 7) carrying the plan."""
+        level: EventLevel = "info"
+        message = f"Plan {record.status}."
+        if record.status == "refused" and record.refusal is not None:
+            level = "warning"
+            message = f"Plan refused: {record.refusal.get('message')}"
+        elif record.status == "void":
+            message = f"Plan void ({record.void_reason})."
+        elif record.status == "planning" and record.progress > 0.0:
+            message = f"Planning: {100.0 * record.progress:.0f} %."
+        self._event("plan", level, _ascii(message), {"plan": record.to_api(now_ns)})
+
+    def _put_plan_locked(self, record: PlanRecord, now_ns: int, *, event: bool = True) -> None:
+        self._plans.put(record)
+        if event:
+            self._plan_event_locked(record, now_ns)
+
+    def _void_plan_locked(self, record: PlanRecord, reason: str, now_ns: int) -> None:
+        self._put_plan_locked(record.with_status("void", void_reason=reason, planned=None), now_ns)
+
+    def _refuse_plan_locked(
+        self, record: PlanRecord, refusal: Mapping[str, Any], now_ns: int
+    ) -> None:
+        self._put_plan_locked(
+            record.with_status("refused", refusal=MappingProxyType(dict(refusal))), now_ns
+        )
+
+    # ------------------------------------------------------------------ Phase 3: supervision
+
+    def _motion_reset_locked(self, now_ns: int) -> None:
+        """The motion part of a session reset (M5 section 7.1): the loop sends nothing more,
+        the motion link closes, and every plan is forgotten (a ready plan turns ``void`` with
+        ``session_reset``; one being made is refused ``cancelled``)."""
+        if not self._motion_enabled:
+            return
+        if self._loop is not None:
+            self._loop.abort()
+        self._motion_go = False
+        link = self._links["motion"]
+        if link.state is not LinkState.OFF or link.reason != "not_needed":
+            self._set_link_locked(
+                "motion", LinkState.OFF, "not_needed", now_ns, attempts=0, next_ns=None
+            )
+        self._plan_generation += 1
+        self._plan_request = None
+        for record in self._plans.forget_all():
+            if record.status == "planning":
+                refused = record.with_status(
+                    "refused",
+                    refusal=MappingProxyType(
+                        {
+                            "code": "cancelled",
+                            "message": "Planning was cancelled: the session was reset.",
+                            "sample_index": None,
+                            "joint": None,
+                            "pose": None,
+                        }
+                    ),
+                )
+                self._plan_event_locked(refused, now_ns)
+            elif record.status in ("ready", "running"):
+                void = record.with_status("void", void_reason="session_reset", planned=None)
+                self._plan_event_locked(void, now_ns)
+
+    def _supervise_motion_locked(self, now_ns: int) -> None:
+        """One supervisor cycle of Phase 3: schedule the motion link (motion.md 3), expire
+        ready plans, and watch for an alarm after a rejected ``ik`` (motion.md 13.1)."""
+        link = self._links["motion"]
+        wanted = self._control.session_enabled and not self._stopping.is_set()
+        if not wanted:
+            if link.state is not LinkState.OFF or link.reason != "not_needed":
+                self._set_link_locked(
+                    "motion", LinkState.OFF, "not_needed", now_ns, attempts=0, next_ns=None
+                )
+            self._motion_go = False
+        elif link.state is LinkState.OFF:
+            self._set_link_locked(
+                "motion", LinkState.CONNECTING, "starting", now_ns, attempts=0, next_ns=None
+            )
+            self._motion_go = True
+        elif (
+            link.state is LinkState.DOWN
+            and link.next_attempt_ns is not None
+            and now_ns >= link.next_attempt_ns
+        ):
+            self._set_link_locked(
+                "motion",
+                LinkState.DOWN,
+                link.reason,
+                now_ns,
+                attempts=link.attempts,
+                next_ns=None,
+            )
+            self._motion_go = True
+        for record in self._plans.records():
+            if record.expired(now_ns):
+                self._void_plan_locked(record, "expired", now_ns)
+        until = self._ik_watch_until_ns
+        if until is not None:
+            view = self._view
+            packet = view.packet if view is not None else None
+            if packet is not None and (packet.error_status == 1 or packet.robot_mode == 9):
+                self._ik_watch_until_ns = None
+                self._ik_alarms += 1
+                self._straight_lines = False
+                self._event(
+                    "notice", "warning", _IK_ALARM_TEXT, {"code": "ik_failure_raises_alarm"}
+                )
+            elif now_ns > until:
+                self._ik_watch_until_ns = None
+
+    # ------------------------------------------------------------------ Phase 3: motion thread
+
+    def _motion_main(self) -> None:
+        """``cr3-motion-<id>``: the motion loop (motion.md 4); owns the motion port's socket."""
+        loop = self._loop
+        client = self._motion_client
+        if loop is None or client is None:
+            return
+        try:
+            loop.run(_MotionTicker(self), self._stopping)  # type: ignore[arg-type]
+        except Exception:  # noqa: BLE001 - logged; the socket is closed below
+            _log.exception(
+                "the motion loop of robot %s failed",
+                self.robot_id,
+                extra={"robot_id": self.robot_id},
+            )
+        finally:
+            client.close()
+
+    def _serve_motion_link(self) -> bool:
+        """Between ticks: connect or close the motion link (motion.md 3). Motion thread only.
+
+        Connects only when the supervisor scheduled an attempt and no stream is active; closes
+        the socket once the link is not wanted (session reset, not enabled, stopping). Returns
+        True when a connection attempt was made.
+        """
+        client = self._motion_client
+        loop = self._loop
+        if client is None or loop is None:
+            return False
+        wanted = self._control.session_enabled and not self._stopping.is_set()
+        link = self._links["motion"]
+        if not wanted:
+            if client.is_connected:
+                client.close()
+            return False
+        if client.is_connected:
+            if link.state is not LinkState.UP:
+                client.close()  # opened for a session that has since been reset
+            return False
+        if link.state is LinkState.UP:
+            # Lost by a send or a drain of the loop (the client closed itself).
+            now_ns = _now_ns()
+            with self._state_lock:
+                old = self._links["motion"]
+                if old.state is LinkState.UP:
+                    attempts = old.attempts + 1
+                    delay_s = _retry_delay_s(attempts, "closed_by_robot")
+                    self._set_link_locked(
+                        "motion",
+                        LinkState.DOWN,
+                        "closed_by_robot",
+                        now_ns,
+                        attempts=attempts,
+                        next_ns=now_ns + round(delay_s * _NS_PER_S),
+                    )
+                    self._publish_locked(now_ns)
+            self._flush_events()
+            return False
+        if not self._motion_go or loop.statistics().get("stream_active"):
+            return False
+        now_ns = _now_ns()
+        with self._state_lock:
+            if not self._motion_go or not self._control.session_enabled:
+                return False
+            self._motion_go = False
+            epoch = self._control.session_epoch
+            old = self._links["motion"]
+            self._set_link_locked(
+                "motion",
+                LinkState.CONNECTING,
+                old.reason or "starting",
+                now_ns,
+                attempts=old.attempts,
+                next_ns=None,
+            )
+            self._publish_locked(now_ns)
+        self._flush_events()
+        failure: str | None = None
+        try:
+            client.connect()
+        except ConnectFailed as exc:
+            failure = exc.reason
+        except Exception:  # noqa: BLE001 - logged; the attempt failed and is retried
+            _log.exception(
+                "robot %s: the motion link attempt failed",
+                self.robot_id,
+                extra={"robot_id": self.robot_id},
+            )
+            failure = "protocol_error"
+        now_ns = _now_ns()
+        keep = False
+        with self._state_lock:
+            control = self._control
+            current = self._links["motion"]
+            if current.state is LinkState.CONNECTING:
+                if failure is not None:
+                    attempts = current.attempts + 1
+                    delay_s = _retry_delay_s(attempts, failure)
+                    self._set_link_locked(
+                        "motion",
+                        LinkState.DOWN,
+                        failure,
+                        now_ns,
+                        attempts=attempts,
+                        next_ns=now_ns + round(delay_s * _NS_PER_S),
+                    )
+                elif control.session_enabled and control.session_epoch == epoch:
+                    keep = True
+                    self._set_link_locked(
+                        "motion", LinkState.UP, None, now_ns, attempts=0, next_ns=None
+                    )
+            self._publish_locked(now_ns)
+        self._flush_events()
+        if failure is None and not keep:
+            client.close()
+        return True
+
+    # ------------------------------------------------------------------ Phase 3: LoopHost
+
+    def _loop_sample(self) -> LoopSample | None:
+        """The loop's sample: one reference read of the published snapshot, which is always
+        self-consistent; freshness is evaluated now. Never waits for the reader."""
+        snapshot = self._snapshot
+        if snapshot is None:
+            return None
+        view = snapshot.feedback
+        if view is None:
+            return None
+        now_ns = _now_ns()
+        packet = view.packet
+        control = snapshot.control
+        feedback_up = snapshot.feedback_link.state is LinkState.UP
+        tool = packet.tool_vector_actual
+        return LoopSample(
+            packet_seq=view.packet_seq,
+            t_rx_ns=view.t_rx_ns,
+            timestamp_ms=packet.timestamp_ms,
+            q_actual_deg=packet.q_actual_deg,
+            tool_xyz_mm=(tool[0], tool[1], tool[2]),
+            tcp_speed_reported=packet.tcp_speed_actual,
+            gate=GateInputs(
+                links_up=feedback_up and snapshot.dashboard.state is LinkState.UP,
+                session_ok=control.session_enabled and control.session_epoch == self._motion_epoch,
+                robot_type_ok=packet.robot_type == self._spec.robot_type,
+                enable_status=packet.enable_status,
+                error_status=packet.error_status,
+                robot_mode=packet.robot_mode,
+                run_queued_cmd=packet.run_queued_cmd,
+                motion_link_up=snapshot.motion_link.state is LinkState.UP,
+                stop_latched=control.stop.latched,
+                fresh=feedback_up and is_fresh(view, now_ns),
+            ),
+        )
+
+    def _on_stream_status(
+        self, motion_id: str | None, status: Literal["running", "stopping"] | None
+    ) -> None:
+        """The stream's status changed (motion thread): the snapshot's ``MotionView``."""
+        now_ns = _now_ns()
+        with self._state_lock:
+            control = self._control
+            motion = control.motion
+            if status is None:
+                streaming = self._streaming_id
+                self._streaming_id = None
+                self._stream_ended_ns = now_ns
+                if motion is None or motion.motion_id != streaming:
+                    return
+                self._control = replace(control, motion=None)
+            else:
+                self._streaming_id = motion_id
+                if motion is None or motion.motion_id != motion_id or motion.status == status:
+                    return
+                self._control = replace(control, motion=replace(motion, status=status))
+            self._publish_locked(now_ns)
+        self._flush_events()
+
+    def _on_motion_ended(self, record: Mapping[str, Any]) -> None:
+        """A motion is over (motion thread): its record, the ``motion`` event, its plan."""
+        now_ns = _now_ns()
+        row = dict(record)
+        motion_id = row.get("motion_id")
+        row["robot_id"] = self.robot_id
+        row["cruise_s"] = self._cruise_s(row)
+        end_reason = row.get("end_reason")
+        with self._state_lock:
+            plan = self._motion_plan
+            plan_id = plan[1] if plan is not None and plan[0] == motion_id else None
+            row["plan_id"] = plan_id
+            if plan_id is not None:
+                self._motion_plan = None
+                kept = self._plans.get(plan_id)
+                if kept is not None and kept.status == "running" and kept.motion_id == motion_id:
+                    if end_reason == "arrived":
+                        self._put_plan_locked(kept.with_status("done", planned=None), now_ns)
+                    else:
+                        self._void_plan_locked(kept, "used", now_ns)
+            control = self._control
+            if control.motion is not None and control.motion.motion_id == motion_id:
+                self._control = replace(control, motion=None)
+            if self._streaming_id == motion_id:
+                self._streaming_id = None
+            fault = row.get("fault")
+            words = str(end_reason).replace("_", " ")
+            if fault:
+                words += f": {fault}"
+            self._event(
+                "motion",
+                "warning" if end_reason == "fault" else "info",
+                _ascii(f"Motion ended ({words})."),
+                {
+                    "motion_id": motion_id,
+                    "motion_kind": row.get("kind"),
+                    "what": "ended",
+                    "end_reason": end_reason,
+                    "client_id": row.get("owner_client_id"),
+                },
+            )
+            self._pending_logs.append(
+                (logging.INFO, f"motion {motion_id} ended: {end_reason}", row)
+            )
+            self._publish_locked(now_ns)
+        with self._rings_lock:
+            self._motion_records.append(MappingProxyType(row))
+        self._flush_events()
+
+    def _on_loop_fault(self, cause: str, detail: Mapping[str, Any]) -> None:
+        """A fault of the loop (motion thread): the latch with that cause (motion.md 6)."""
+        now_ns = _now_ns()
+        shown = ", ".join(
+            f"{key} {_shown_value(value)}" for key, value in detail.items() if key != "motion_id"
+        )
+        message = f"Stop latched by the motion loop: {cause}" + (f" ({shown})." if shown else ".")
+        with self._state_lock:
+            self._latch_locked(cause, message, now_ns, client_id=None)
+            self._pending_logs.append(
+                (logging.WARNING, f"motion fault {cause}", {"cause": cause, **dict(detail)})
+            )
+            self._publish_locked(now_ns)
+        self._flush_events()
+
+    def _cruise_s(self, row: Mapping[str, Any]) -> float:
+        """The time the motion spent at cruise (``v >= 0.9 v_s`` while running; motion.md 16),
+        from the tick ring: the record's ``cruise_s`` (BOARD.md ruling 49)."""
+        loop = self._loop
+        v_s = row.get("v_s")
+        if loop is None or not isinstance(v_s, int | float) or not v_s > 0.0:
+            return 0.0
+        motion_id = row.get("motion_id")
+        threshold = 0.9 * v_s
+        ticks = sum(
+            1
+            for tick in loop.tick_ring()
+            if tick["motion_id"] == motion_id
+            and tick["state"] == "running"
+            and tick["v"] >= threshold
+        )
+        return ticks * TICK_PERIOD_S
+
+    # ------------------------------------------------------------------ Phase 3: planning thread
+
+    def _plan_main(self) -> None:
+        """``cr3-plan-<id>``: makes one plan at a time (motion.md 13); may be slow."""
+        while not self._stopping.is_set():
+            if not self._plan_wake.wait(_WAIT_SLICE_S):
+                continue
+            self._plan_wake.clear()
+            with self._state_lock:
+                job = self._plan_request
+                self._plan_request = None
+            if job is None or self._stopping.is_set():
+                continue
+            try:
+                self._make_plan(job)
+            except Exception:  # noqa: BLE001 - logged; the plan is refused, the thread lives
+                _log.exception(
+                    "the planner of robot %s failed",
+                    self.robot_id,
+                    extra={"robot_id": self.robot_id},
+                )
+                self._plan_refused(
+                    job, "controller_error", "Planning failed with an internal error."
+                )
+
+    def _make_plan(self, job: _PlanJob) -> None:
+        limits = self._joint_limits
+        assert limits is not None
+        kinematics = _CoreKinematics(self, job) if self._straight_lines else None
+        planner = Planner(
+            limits=limits,
+            lever_mm=job.lever_mm,
+            kinematics=kinematics,
+            convention=lambda: self._verifier.convention,
+            progress=lambda fraction: self._plan_progress(job, fraction),
+        )
+        try:
+            planned = planner.plan_step(
+                job.start, frame=job.frame, axis=job.axis, direction=job.direction, step=job.step
+            )
+        except PlanRefused as exc:
+            self._plan_refused(
+                job,
+                exc.code,
+                exc.message,
+                sample_index=exc.sample_index,
+                joint=exc.joint,
+                pose=exc.pose,
+            )
+            return
+        except ValueError as exc:
+            self._plan_refused(job, "controller_error", f"The request cannot be planned: {exc}.")
+            return
+        self._plan_ready(job, planned)
+
+    def _plan_progress(self, job: _PlanJob, fraction: float) -> None:
+        now_ns = _now_ns()
+        with self._state_lock:
+            record = self._plans.get(job.plan_id)
+            if record is None or record.status != "planning":
+                return
+            record = replace(record, progress=min(max(float(fraction), 0.0), 1.0))
+            last = self._plan_progress_ns.get(job.plan_id, record.created_ns)
+            due = now_ns - last >= PROGRESS_EVENT_S * _NS_PER_S
+            if due:
+                self._plan_progress_ns = {job.plan_id: now_ns}
+            self._put_plan_locked(record, now_ns, event=due)
+        if due:
+            self._flush_events()
+
+    def _plan_refused(
+        self,
+        job: _PlanJob,
+        code: str,
+        message: str,
+        *,
+        sample_index: int | None = None,
+        joint: int | None = None,
+        pose: Pose6 | None = None,
+    ) -> None:
+        if code == "orientation_unverified":
+            message = f"{message} {self._orientation_words()}"
+        elif (
+            code == "kinematics_mismatch"
+            and self._robot.straight_line_motion
+            and not self._straight_lines
+        ):
+            message = (
+                "Straight-line motion was switched off for this robot because it raised an alarm "
+                "for a pose it cannot reach. Joint jog still works."
+            )
+        refusal = {
+            "code": code,
+            "message": _ascii(message.strip()),
+            "sample_index": sample_index,
+            "joint": joint,
+            "pose": None if pose is None else list(pose),
+        }
+        now_ns = _now_ns()
+        with self._state_lock:
+            record = self._plans.get(job.plan_id)
+            if record is None or record.status != "planning":
+                return
+            self._refuse_plan_locked(record, refusal, now_ns)
+        self._flush_events()
+
+    def _plan_ready(self, job: _PlanJob, planned: PlannedPath) -> None:
+        summary = self._plan_summary(planned)
+        if planned.call_ms_median > SLOW_KINEMATICS_MS:
+            self._events.publish(
+                kind="notice",
+                level="warning",
+                robot_id=self.robot_id,
+                message=(
+                    f"The robot's kinematics queries took {planned.call_ms_median:.1f} ms each "
+                    f"(median) while planning; above {SLOW_KINEMATICS_MS:g} ms planning is slow."
+                ),
+                data={"code": "kinematics_slow"},
+            )
+        now_ns = _now_ns()
+        with self._state_lock:
+            record = self._plans.get(job.plan_id)
+            if record is None or record.status != "planning":
+                return
+            if self._control.session_epoch != job.epoch:
+                return
+            self._put_plan_locked(
+                record.with_status(
+                    "ready",
+                    ready_ns=now_ns,
+                    summary=MappingProxyType(summary),
+                    planned=planned,
+                    used_convention=planned.used_convention,
+                    progress=1.0,
+                ),
+                now_ns,
+            )
+        self._flush_events()
+
+    def _plan_summary(self, planned: PlannedPath) -> dict[str, Any]:
+        """The api.md ``PlanSummary``, for the speed fraction in force now (motion.md 13.4)."""
+        path = planned.path
+        duration_s = 0.0
+        tool_speed = 0.0
+        if planned.metrics.d_deg >= MIN_PATH_DEG:
+            cap = self._joint_cap_deg_s
+            limits = path_limits(
+                planned.metrics,
+                speed_fraction=self._control.speed_fraction,
+                joint_caps_deg_s=(cap, cap, cap, cap, cap, cap),
+                tool_cap_mm_s=self._tool_cap_mm_s,
+                factor=PLAN_SPEED_FACTOR,
+            )
+            duration_s = profile_duration_s(path.length, limits)
+            tool_speed = limits.tool_speed_mm_s
+        return {
+            "samples": len(path.samples),
+            "duration_s": duration_s,
+            "tool_travel_mm": planned.tool_travel_mm,
+            "tool_speed_mm_s": tool_speed,
+            "joint_travel_deg": list(planned.joint_travel_deg),
+            "start_joints_deg": list(planned.start_joints_deg),
+            "end_joints_deg": list(path.samples[-1]),
+            "end_pose": list(planned.end_pose),
+        }
+
+    def _kinematics_call(
+        self, job: _PlanJob, command: str, *, inverse: bool
+    ) -> tuple[float, float, float, float, float, float]:
+        """One planner query as one ``QUERY`` job (motion.md 13.1). Planning thread only."""
+        waiter = QueryWaiter()
+        with self._state_lock:
+            if (
+                job.generation != self._plan_generation
+                or job.epoch != self._control.session_epoch
+                or self._stopping.is_set()
+            ):
+                raise KinematicsFailure("cancelled")
+            if self._links["dashboard"].state is not LinkState.UP:
+                raise KinematicsFailure("error", "the dashboard link is down")
+            if self._jobs.put(Job(JobClass.QUERY, command, "operator", waiter=waiter)) == "busy":
+                raise KinematicsFailure("error", "the dashboard's command queue is full")
+        began = time.perf_counter()
+        result = waiter.wait(_KINEMATICS_WAIT_S)
+        elapsed_ms = (time.perf_counter() - began) * 1000.0
+        self._kin_calls += 1
+        self._kin_ms_total += elapsed_ms
+        self._kin_ms_max = max(self._kin_ms_max, elapsed_ms)
+        if result is None:
+            self._kin_errors += 1
+            raise KinematicsFailure("error", "no answer in time")
+        kind, value = result
+        if kind == "rejected":
+            self._kin_rejected += 1
+            if inverse:
+                with self._state_lock:
+                    self._ik_watch_until_ns = _now_ns() + round(IK_ALARM_WATCH_S * _NS_PER_S)
+            raise KinematicsFailure("rejected", f"ErrorID {value}")
+        if kind != "ok":
+            self._kin_errors += 1
+            raise KinematicsFailure("error", str(value))
+        try:
+            a, b, c, d, e, f = parse_numbers(str(value), 6)
+        except MalformedReply:
+            self._kin_errors += 1
+            raise KinematicsFailure("error", "the answer is not six numbers") from None
+        return (a, b, c, d, e, f)
+
+    # ------------------------------------------------------------------ Phase 3: orientation
+
+    def _orientation_words(self) -> str:
+        """What an ``orientation_unverified`` refusal tells the operator (BOARD.md ruling 53)."""
+        verifier = self._verifier
+        status = verifier.status
+        if status == "unavailable":
+            return (
+                "The controller has not reported a usable orientation quaternion in this run, so "
+                "the convention cannot be verified."
+            )
+        if status == "contradicted":
+            return (
+                "The controller's quaternion matches neither angle convention, so these moves "
+                "stay refused until the dashboard is restarted."
+            )
+        needed = verifier.poses_needed
+        if needed <= 0:
+            return ""
+        noun = "orientation is" if needed == 1 else "orientations are"
+        return f"{needed} more clearly different tool {noun} needed."
+
+    def _run_verifier(self) -> None:
+        """motion.md 15, five times a second on the newest fresh view (supervisor thread)."""
+        snapshot = self._snapshot
+        view = snapshot.feedback if snapshot is not None else None
+        if (
+            snapshot is None
+            or view is None
+            or snapshot.feedback_link.state is not LinkState.UP
+            or not is_fresh(view, _now_ns())
+        ):
+            return
+        packet = view.packet
+        verifier = self._verifier
+        verifier.update(packet.tool_vector_actual[3:], packet.actual_quaternion)
+        status = verifier.status
+        previous = self._verifier_status
+        if status == previous:
+            return
+        self._verifier_status = status
+        convention = verifier.convention
+        now_ns = _now_ns()
+        with self._state_lock:
+            if status == "verified":
+                words = f"The robot's angle convention is verified: {convention}."
+            elif status == "contradicted":
+                words = (
+                    "The robot's orientation quaternion contradicts the angle convention; steps "
+                    "that turn the tool or follow its axes are refused for this run."
+                )
+            else:
+                words = f"The robot's angle convention is {status}. {self._orientation_words()}"
+            self._event(
+                "notice",
+                "warning" if status == "contradicted" else "info",
+                _ascii(words.strip()),
+                {"code": "orientation_convention", "status": status},
+            )
+            if previous == "verified":
+                for record in self._plans.records():
+                    if record.status == "ready" and record.used_convention is not None:
+                        self._void_plan_locked(record, "other_action", now_ns)
+                plan = self._motion_plan
+                motion = self._control.motion
+                kept = self._plans.get(plan[1]) if plan is not None else None
+                if (
+                    plan is not None
+                    and motion is not None
+                    and motion.motion_id == plan[0]
+                    and kept is not None
+                    and kept.used_convention is not None
+                ):
+                    self._latch_locked(
+                        "orientation_check",
+                        "Stop latched: the orientation convention the running move relied on is "
+                        "no longer verified (orientation_check).",
+                        now_ns,
+                        client_id=None,
+                    )
+                    if self._loop is not None:
+                        self._loop.end(motion.motion_id, "fault")
+            self._publish_locked(now_ns)
+        self._flush_events()
+
+    # ------------------------------------------------------------------ Phase 3: health
+
+    def _motion_health(self, loop: MotionLoop) -> dict[str, Any]:
+        """The motion health record of motion.md 18 (``motion_health.json``)."""
+        statistics = dict(loop.statistics())
+        verifier = self._verifier
+        thresholds = self._thresholds
+        times = self._times
+        calls = self._kin_calls
+        client = self._motion_client
+        return {
+            "format_version": 1,
+            "loop": statistics,
+            "servoj_replies": statistics.get("servoj_replies"),
+            "calibration": {
+                "source": self._calibration_source,
+                "provisional": self._calibration_source == PROVISIONAL,
+                "values": {
+                    "TRACK_LAG_S": thresholds.track_lag_s,
+                    "GUARD_LAG_S": thresholds.guard_lag_s,
+                    "SETTLE_TIMEOUT_S": times.settle_timeout_s,
+                    "STOP_PLANNED_TIMEOUT_S": times.stop_planned_timeout_s,
+                    "HEARTBEAT_TIMEOUT_MS": times.heartbeat_timeout_ms,
+                },
+            },
+            "orientation": {
+                "status": verifier.status,
+                "convention": verifier.convention,
+                "discriminating_poses": dict(verifier.discriminating_poses),
+                "poses_needed": verifier.poses_needed,
+            },
+            "kinematics": {
+                "straight_line_motion_configured": self._robot.straight_line_motion,
+                "straight_line_motion": self._straight_lines,
+                "calls": calls,
+                "rejected": self._kin_rejected,
+                "errors": self._kin_errors,
+                "call_ms_mean": self._kin_ms_total / calls if calls else None,
+                "call_ms_max": self._kin_ms_max if calls else None,
+            },
+            "ik_failure_raises_alarm": self._ik_alarms,
+            "motion_port": {
+                "sends_total": None if client is None else client.sends_total,
+                "replies_total": None if client is None else client.replies_total,
+                "error_replies_total": None if client is None else client.error_replies_total,
+            },
+        }
 
     # ------------------------------------------------------------------ thread helpers
 
@@ -1809,6 +3223,9 @@ class RobotCore:
         ):
             keep_id = pending.operation.operation_id
         for job in self._jobs.clear(keep_stop=True):
+            if job.waiter is not None:
+                job.waiter.done("error", "the dashboard link was lost before it was sent")
+                continue
             if job.operation_id is None:
                 continue
             if job.operation_id == keep_id:
@@ -2085,6 +3502,8 @@ class RobotCore:
         """
         if job.operation_id is not None and job.operation_id != self._live_operation_id:
             return None  # its operation has ended: nothing more is sent for it
+        if job.waiter is not None:
+            return self._run_query_job(client, job, channel)
         name = command_name(job.command)
         reply_name = job.command.split("(", 1)[0]
         self._local.last_outcome = None
@@ -2123,6 +3542,32 @@ class RobotCore:
                 self._report_reply(job, reply_name, "no_reply")
             raise
         self._report_reply(job, reply_name, "ok")
+        return None
+
+    def _run_query_job(
+        self, client: ReadOnlyDashboard, job: Job, channel: DashboardChannel
+    ) -> str | None:
+        """A planner query (M5 section 7.1): send it and hand the reply body to its waiter.
+
+        A waiter that has given up is not sent. A link failure is handed to the waiter as an
+        error and raised for the worker, which marks the link down; the query is not re-queued.
+        """
+        waiter = job.waiter
+        assert waiter is not None
+        if waiter.cancelled:
+            return None
+        try:
+            reply = self._exchange(lambda: client.send(job.command), job.origin, channel)
+        except CommandRejected as exc:
+            waiter.done("rejected", exc.error_id)
+            return None
+        except CommandNotAllowed:
+            waiter.done("error", "the dashboard client refused the query")
+            return None
+        except (NotInTcpMode, TransportError, ProtocolError) as exc:
+            waiter.done("error", type(exc).__name__)
+            raise
+        waiter.done("ok", reply.body)
         return None
 
     def _report_reply(self, job: Job, name: str, result: ReplyResult) -> None:
@@ -2325,6 +3770,8 @@ class RobotCore:
             self._advance_operation_locked(now_ns)
             self._advance_stop_locked(now_ns)
             self._detect_external_locked(now_ns)
+            if self._motion_enabled:
+                self._supervise_motion_locked(now_ns)
             if (
                 self._control is not control_before
                 or self._outbox
@@ -2337,6 +3784,11 @@ class RobotCore:
         self._flush_events()
         if idle_for is not None:
             self._idle_disable(idle_for)
+        if self._motion_enabled:
+            self._verifier_cycle += 1
+            if self._verifier_cycle >= VERIFIER_EVERY_CYCLES:
+                self._verifier_cycle = 0
+                self._run_verifier()
 
     # ------------------------------------------------------------------ reserved Stop connection
 
@@ -2494,8 +3946,17 @@ class DobotCrV3Driver:
         return MappingProxyType({"CR3": ROBOT_MODELS["CR3"]})
 
     def implemented(self) -> frozenset[Capability]:
-        """Monitoring, recording and power; the other capabilities arrive with Phases 3 and 4."""
-        return frozenset({Capability.MONITOR, Capability.RECORD, Capability.POWER})
+        """Monitoring, recording, power, joint jog and Cartesian steps; the other capabilities
+        arrive with Phase 4."""
+        return frozenset(
+            {
+                Capability.MONITOR,
+                Capability.RECORD,
+                Capability.POWER,
+                Capability.JOG,
+                Capability.STEP,
+            }
+        )
 
     def create(
         self,
@@ -2509,7 +3970,8 @@ class DobotCrV3Driver:
         end_effector: EndEffectorDriver | None,
         attendance: Callable[[], int] | None = None,
     ) -> RobotCore:
-        """Build the robot's core. Reads the alarm tables; opens no socket."""
+        """Build the robot's core. Reads the alarm tables and the motion calibration (motion.md
+        16; a simulated robot always uses the provisional values); opens no socket."""
         try:
             spec = self.models()[robot.model]
         except KeyError:
@@ -2532,6 +3994,21 @@ class DobotCrV3Driver:
             if not end_effector.implemented():
                 implemented = implemented - {Capability.GRIPPER}
         recorder = _CoreRecorder(robot, config.recording, data_dir=data_dir, events=events)
+        thresholds, times, source = Thresholds(), CalibratedTimes(), PROVISIONAL
+        if not simulated and _MOTION_CAPABILITIES & granted & implemented:
+            problems: list[str] = []
+            thresholds, times, source = load_calibration(data_dir, robot, problems=problems)
+            for problem in problems:
+                events.publish(
+                    kind="notice",
+                    level="error",
+                    robot_id=robot.id,
+                    message=_ascii(
+                        f"The motion calibration cannot be used ({problem}); the provisional "
+                        "values are in use."
+                    ),
+                    data={"code": "calibration_unusable"},
+                )
         return RobotCore(
             robot,
             spec=spec,
@@ -2545,6 +4022,11 @@ class DobotCrV3Driver:
             poll_period_s=robot.alarm_refresh_s,
             idle_disable_s=config.server.idle_disable_s,
             attendance=attendance,
+            joint_speed_cap_deg_s=config.limits.joint_speed_cap_deg_s,
+            tool_speed_cap_mm_s=config.limits.tool_speed_cap_mm_s,
+            thresholds=thresholds,
+            calibrated=times,
+            calibration_source=source,
         )
 
 

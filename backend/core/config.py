@@ -94,6 +94,8 @@ class EndEffectorConfig(BaseModel):
     driver: Literal["dh_ag145"]
     name: Annotated[Str, Field(pattern=_PRINTABLE_PATTERN)] = "DH AG-105-145"
     slave_id: Annotated[Int, Field(ge=1, le=247)] = 1
+    # motion.md 2: flange centre to the farthest point of the end effector (lever arms only).
+    reach_mm: Annotated[Float, Field(ge=0.0, le=500.0)] = 200.0
 
 
 class RobotConfig(BaseModel):
@@ -112,6 +114,8 @@ class RobotConfig(BaseModel):
     end_effector: EndEffectorConfig | None = None
     alarm_refresh_s: Annotated[Float, Field(ge=0.5, le=30.0)] = 2.0
     reserve_stop_connection: Bool = False
+    # motion.md 2 and 17: false switches off every use of the controller's kinematics commands.
+    straight_line_motion: Bool = True
 
     @model_validator(mode="before")
     @classmethod

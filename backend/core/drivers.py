@@ -54,7 +54,9 @@ class CommandResult:
     """The outcome of admitting a command (core.md 7.3); not the robot's result.
 
     ``data`` carries plain values some commands return at once (M4 section 7.1): ``stop`` gives
-    ``{"sent_to_robot": bool}``, ``set_speed`` gives ``{"fraction": float}``.
+    ``{"sent_to_robot": bool}``, ``set_speed`` gives ``{"fraction": float}``. A ``plan_void``
+    refusal of ``run_plan`` by the core gives ``{"reason": str}`` (a session.md 7 reason); an
+    ``at_limit`` refusal of ``jog_start`` gives ``{"joint": int}`` (1 to 6).
     """
 
     accepted: bool
@@ -113,6 +115,10 @@ class RobotUnit(Protocol):
 
     def diagnostics_view(self) -> RobotDiagnostics:
         """Copies of the diagnostic rings of core.md 12."""
+        ...
+
+    def plan(self, plan_id: str) -> Mapping[str, Any] | None:
+        """The plan ``plan_id`` as the api.md ``Plan`` in plain values, or None; never blocks."""
         ...
 
 
