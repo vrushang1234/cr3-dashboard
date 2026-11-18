@@ -16,6 +16,7 @@ import pytest
 from backend.tools import characterise
 from backend.tools._common import EXIT_CONFIG, EXIT_FAILED, EXIT_OK
 from tests.charutil import run_tool, write_tool_config
+from tests.coreutil import config_document, robot_entry, write_config
 
 FRACTIONS = (0.05, 0.25, 0.5, 1.0)
 
@@ -50,7 +51,9 @@ def test_the_formulas_of_motion_md_16_inside_their_bounds() -> None:
         (0.15, 0.30, 0.45),  # no clamp
     ],
 )
-def test_the_tracking_and_guard_lags_and_their_clamps(tau: float, track: float, guard: float) -> None:
+def test_the_tracking_and_guard_lags_and_their_clamps(
+    tau: float, track: float, guard: float
+) -> None:
     v = derive(tau_s=tau)
     assert v["TRACK_LAG_S"] == pytest.approx(track)
     assert v["GUARD_LAG_S"] == pytest.approx(guard)
@@ -90,7 +93,7 @@ def test_the_heartbeat_timeout_lets_the_arm_travel_at_most_8_degrees(
     assert 200.0 <= v["HEARTBEAT_TIMEOUT_MS"] <= 300.0
 
 
-# -- report on hand-made records ------------------------------------------------------------------------
+# -- report on hand-made records -----------------------------------------------------------------
 
 
 def record(
@@ -146,7 +149,9 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return write_tool_config(tmp_path)
 
 
-def report(zip_path: Path, env: Path, monkeypatch: pytest.MonkeyPatch, robot: str = "r0") -> tuple[int, str]:
+def report(
+    zip_path: Path, env: Path, monkeypatch: pytest.MonkeyPatch, robot: str = "r0"
+) -> tuple[int, str]:
     return run_tool(["report", str(zip_path), "--robot", robot, "--config", str(env)], monkeypatch)
 
 
@@ -160,7 +165,9 @@ def test_fields_may_sit_at_the_top_or_under_request_and_the_largest_values_are_u
     env: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     rows = full_set()
-    rows.append(record(2, 1, 0.5, lag=0.17, settle=0.9))  # a second record in a cell: the larger wins
+    rows.append(
+        record(2, 1, 0.5, lag=0.17, settle=0.9)
+    )  # a second record in a cell: the larger wins
     rows.append(record(4, -1, 1.0, stop_dist=5.5))
     rows.append(record(5, 1, 0.25, stop_dist=9.0))  # not at fraction 1.0: not part of d_cap
     zip_path = write_zip(tmp_path / "a.zip", rows)
@@ -180,10 +187,8 @@ def test_fields_may_sit_at_the_top_or_under_request_and_the_largest_values_are_u
 
 
 def test_the_measured_cap_is_the_configured_joint_speed_cap(
-    env: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from tests.coreutil import config_document, robot_entry, write_config
-
     config = write_config(
         tmp_path / "config36.yaml",
         config_document(
@@ -193,7 +198,9 @@ def test_the_measured_cap_is_the_configured_joint_speed_cap(
         ),
     )
     zip_path = write_zip(tmp_path / "b.zip", full_set(stop_dist=2.0))
-    code, text = run_tool(["report", str(zip_path), "--robot", "r0", "--config", str(config)], monkeypatch)
+    code, text = run_tool(
+        ["report", str(zip_path), "--robot", "r0", "--config", str(config)], monkeypatch
+    )
     assert code == EXIT_OK, text
     document = document_of(zip_path)
     assert document["measured"]["v_cap_deg_s"] == 30.0
@@ -220,7 +227,7 @@ def test_report_lists_every_missing_cell_by_name(
 def test_a_record_needs_at_least_one_second_at_cruise(
     env: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cruise: float
 ) -> None:
-    rows = [r for r in full_set()]
+    rows = list(full_set())
     for r in rows:
         if (r.get("request") or r)["joint"] == 3 and (r.get("request") or r)["direction"] == 1:
             r["cruise_s"] = cruise
@@ -244,11 +251,15 @@ def test_report_with_an_unusable_or_wrong_configuration_exits_with_the_right_cod
     zip_path = write_zip(tmp_path / "f.zip", full_set())
     broken = tmp_path / "broken.yaml"
     broken.write_text("config_version: 1\nrobots: []\n", encoding="utf-8")
-    code, text = run_tool(["report", str(zip_path), "--robot", "r0", "--config", str(broken)], monkeypatch)
+    code, text = run_tool(
+        ["report", str(zip_path), "--robot", "r0", "--config", str(broken)], monkeypatch
+    )
     assert code == EXIT_CONFIG
     assert not list(tmp_path.glob("*.motion-calibration.json"))
     other = write_tool_config(tmp_path / "other", "cr3", "127.0.0.1")
-    code, text = run_tool(["report", str(zip_path), "--robot", "r0", "--config", str(other)], monkeypatch)
+    code, text = run_tool(
+        ["report", str(zip_path), "--robot", "r0", "--config", str(other)], monkeypatch
+    )
     assert code == EXIT_FAILED
     assert 'There is no robot "r0" in the configuration' in text
     assert not list(tmp_path.glob("*.motion-calibration.json"))

@@ -7,6 +7,8 @@ axes and along them (`motion.md` 14.3).
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from backend.sim.kinematics import Pose
@@ -34,8 +36,6 @@ def test_a_tool_frame_step_with_a_defined_active_tool_moves_along_that_tools_axe
     rig = verified_rig(core_factory)
     rig.fake.define_frame("tool", 1, Pose(10.0, -20.0, 80.0, 0.0, 0.0, 30.0))
     rig.fake.select_frames(user_index=0, tool_index=1)
-    import time
-
     time.sleep(0.5)
     set_speed(rig, 1.0)
     for axis, direction, size in (("z", 1, 5.0), ("rz", -1, 5.0)):

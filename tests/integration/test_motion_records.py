@@ -7,6 +7,7 @@ length; 30 s would add 20 s to the serial pass).
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import time
@@ -16,9 +17,9 @@ from typing import Any
 import pytest
 
 from backend.core.motion_records import MAX_BYTES, MotionRecordStore, record_key, storable
+from backend.core.state_machine import CommandKind, RobotState
 from backend.sim.faults import ServoJReply
 from tests.conftest import CoreFactory
-from backend.core.state_machine import CommandKind, RobotState
 from tests.motionutil import (
     START,
     enable_and_link,
@@ -70,7 +71,8 @@ def test_a_released_jog_record_has_the_fields_of_the_contract(core_factory: Core
     assert record["end_reason"] == "released"
     assert record["fault"] is None
     for name in ("lag_s", "stop_time_s", "stop_distance_deg", "settle_time_s", "speed_deg_s"):
-        assert isinstance(record[name], float) and math.isfinite(record[name]), name
+        assert isinstance(record[name], float), name
+        assert math.isfinite(record[name]), name
         assert record[name] >= 0.0, name
     assert record["speed_deg_s"] == pytest.approx(9.0)  # v_lim[lead] = fraction x cap
     # ruling 57c, 64 and 67: cruise_s is the loop's count of ticks at cruise times the period
@@ -102,7 +104,7 @@ def test_a_motion_that_arrived_says_arrived_and_a_released_one_says_released(
     assert record_of(rig, released.motion_id)["end_reason"] == "released"
 
 
-# -- F13: records on disk ---------------------------------------------------------------------------
+# -- F13: records on disk ------------------------------------------------------------------------
 
 
 def test_records_are_written_to_the_robots_folder_as_they_are_made(
@@ -218,7 +220,7 @@ def test_servoj_cadence_in_a_long_jog_has_no_gap_over_45_ms_and_none_under_15_ms
     run = run_jog(rig, 1, 1, hold_s=10.0)
     assert run.end_reason == "released"
     times = run.servoj_times_ns
-    gaps = [(b - a) / 1e6 for a, b in zip(times, times[1:], strict=False)]
+    gaps = [(b - a) / 1e6 for a, b in itertools.pairwise(times)]
     assert len(gaps) > 250
     assert max(gaps) <= 45.0, max(gaps)
     assert min(gaps) >= 15.0, min(gaps)

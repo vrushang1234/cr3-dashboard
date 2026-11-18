@@ -15,11 +15,14 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from backend.core.capabilities import ALL_CAPABILITIES
 from backend.core.drivers import CommandResult
 from backend.core.events import Event
+from backend.core.registry import DeviceRegistry
 from backend.core.state_machine import CommandKind, RobotState
 from backend.sim import FakeRobotConfig
 from tests.conftest import CoreFactory, CoreRig
+from tests.coreutil import config_document, make_config, robot_entry
 from tests.phase2 import command, snap, submit, to_enabled, wait_for_state
 from tests.support import wait_until
 
@@ -80,7 +83,9 @@ def motion_rig(
         extra["joint_limits_deg"] = [list(pair) for pair in limits]
     rig = core_factory(
         robot_id=robot_id,
-        fake_config=fake_config(limits if limits is not None else WIDE_LIMITS, **(fake_overrides or {})),
+        fake_config=fake_config(
+            limits if limits is not None else WIDE_LIMITS, **(fake_overrides or {})
+        ),
         robot_extra=extra,
         document_extra=document_extra,
         **factory,
@@ -158,7 +163,9 @@ def jog_command(
     )
 
 
-def heartbeat(rig: CoreRig, motion_id: str, *, robot_id: str = "r0", at_ns: int | None = None) -> Any:
+def heartbeat(
+    rig: CoreRig, motion_id: str, *, robot_id: str = "r0", at_ns: int | None = None
+) -> Any:
     return rig.core.submit(
         command(
             CommandKind.MOTION_HEARTBEAT,
@@ -219,7 +226,7 @@ class Sample:
 
 
 class Sampler:
-    """Polls the fake robot's true state every few milliseconds (its own view, not the product's)."""
+    """Polls the fake robot's true state every few milliseconds (its view, not the product's)."""
 
     def __init__(self, rig_or_fake: Any) -> None:
         self._fake = rig_or_fake.fake if hasattr(rig_or_fake, "fake") else rig_or_fake
@@ -369,7 +376,8 @@ def run_jog(
 
 def parse_servoj(text: str) -> tuple[Joints, str]:
     """The six angles of a `ServoJ(...)` text, and the rest of its arguments."""
-    assert text.startswith("ServoJ(") and text.endswith(")"), text
+    assert text.startswith("ServoJ("), text
+    assert text.endswith(")"), text
     parts = text[len("ServoJ(") : -1].split(",")
     return tuple(float(p) for p in parts[:6]), ",".join(parts[6:])  # type: ignore[return-value]
 
@@ -404,11 +412,7 @@ def motion_registry(
     document_extra: dict[str, Any] | None = None,
     data_dir: Any = None,
 ) -> Any:
-    """A `DeviceRegistry` over fake robots r0, r1, ... with joint limits configured (not started)."""
-    from backend.core.capabilities import ALL_CAPABILITIES
-    from backend.core.registry import DeviceRegistry
-    from tests.coreutil import config_document, make_config, robot_entry
-
+    """A `DeviceRegistry` over fake robots r0, r1, ... with joint limits set (not started)."""
     extra: dict[str, Any] = dict(robot_extra or {})
     if limits is not None:
         extra["joint_limits_deg"] = [list(pair) for pair in limits]

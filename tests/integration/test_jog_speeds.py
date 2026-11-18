@@ -11,19 +11,24 @@ cap, which is this tester's own number: the specification gives none for it.
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from tests.conftest import CoreFactory
 from tests.motionutil import (
     JOG_CAP_DEG_S,
     TOOL_CAP_MM_S,
+    Heartbeats,
     commanded_speeds,
     jog_command,
     motion_rig,
     new_id,
+    release,
     run_jog,
     set_speed,
     tool_speeds,
+    wait_motion_over,
     windowed_speeds,
 )
 from tests.phase2 import snap
@@ -68,9 +73,7 @@ def test_the_per_joint_caps_with_the_end_effector_reach_of_200_mm(
     core_factory: CoreFactory,
 ) -> None:
     # motion.md 9.2 with the defaults (18 deg/s, 250 mm/s, reach 200 mm): 14.9, 14.9, 18, 18, 18, 18
-    rig = motion_rig(
-        core_factory, robot_extra={"end_effector": {"driver": "dh_ag145"}}
-    )
+    rig = motion_rig(core_factory, robot_extra={"end_effector": {"driver": "dh_ag145"}})
     caps = snap(rig).control.jog_caps_deg_s
     assert caps is not None
     assert [round(c, 1) for c in caps] == [14.9, 14.9, 18.0, 18.0, 18.0, 18.0]
@@ -99,16 +102,12 @@ def test_each_joint_at_the_lowest_speed_moves_slowly(
 def test_the_speed_fraction_is_read_once_when_the_motion_starts(
     core_factory: CoreFactory,
 ) -> None:
-    from tests.motionutil import Heartbeats, release, wait_motion_over
-
     rig = motion_rig(core_factory)
     set_speed(rig, 0.25)
     motion_id = new_id()
     assert jog_command(rig, 1, 1, motion_id).accepted
     beats = Heartbeats(rig, motion_id).start()
     try:
-        import time
-
         time.sleep(0.6)
         set_speed(rig, 1.0)  # takes effect at the next motion (motion.md 5.3)
         time.sleep(1.0)

@@ -57,9 +57,11 @@ def robot(tmp_path: Path) -> RobotConfig:
 
 
 def test_the_file_is_per_robot_under_the_state_folder(tmp_path: Path) -> None:
-    assert calibration_path(tmp_path, "cr3") == tmp_path / "state" / "motion-calibration" / "cr3.json"
+    assert (
+        calibration_path(tmp_path, "cr3") == tmp_path / "state" / "motion-calibration" / "cr3.json"
+    )
     for bad in ("", "../x", "CR3", "a b", "x" * 33, "1abc"):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match=r"\w"):
             calibration_path(tmp_path, bad)
 
 
@@ -105,14 +107,16 @@ def test_write_calibration_names_the_file_by_the_documents_robot_and_keeps_a_bac
     assert path == calibration_path(tmp_path, "alpha")
     assert backup is None
     assert json.loads(path.read_text(encoding="utf-8"))["robot_id"] == "alpha"
-    path2, backup2 = write_calibration(tmp_path, document("alpha", values={**GOOD, "TRACK_LAG_S": 0.3}))
+    path2, backup2 = write_calibration(
+        tmp_path, document("alpha", values={**GOOD, "TRACK_LAG_S": 0.3})
+    )
     assert path2 == path
     assert backup2 is not None
     assert backup2.exists()
     assert json.loads(backup2.read_text(encoding="utf-8"))["values"]["TRACK_LAG_S"] == 0.25
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"\w"):
         write_calibration(tmp_path, {**document(), "robot_id": "../evil"})
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"\w"):
         write_calibration(tmp_path, {k: v for k, v in document().items() if k != "robot_id"})
 
 
@@ -228,7 +232,9 @@ def test_every_value_is_clamped_to_its_bounds(
 def test_the_guard_lag_is_clamped_from_the_clamped_tracking_lag_plus_0_05_up_to_0_5(
     tmp_path: Path, robot: RobotConfig, track: float, guard: float, expected_guard: float
 ) -> None:
-    write_calibration(tmp_path, document(values={**GOOD, "TRACK_LAG_S": track, "GUARD_LAG_S": guard}))
+    write_calibration(
+        tmp_path, document(values={**GOOD, "TRACK_LAG_S": track, "GUARD_LAG_S": guard})
+    )
     result = load_calibration(tmp_path, robot, joint_speed_cap_deg_s=18.0)
     assert result.thresholds is not None
     assert result.thresholds.track_lag_s == pytest.approx(track)
@@ -258,7 +264,7 @@ def test_the_cap_itself_must_be_a_speed_the_thresholds_accept(
     tmp_path: Path, robot: RobotConfig
 ) -> None:
     for cap in (0.0, -1.0, 36.5):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match=r"\w"):
             load_calibration(tmp_path, robot, joint_speed_cap_deg_s=cap)
 
 

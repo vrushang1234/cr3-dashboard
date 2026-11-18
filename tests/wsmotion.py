@@ -48,7 +48,13 @@ class Tab:
         self.last_t_ms = 1.0  # the hello's
         self.origin = time.perf_counter() * 1000.0 - 5.0  # t_ms 5.0 now: above the hello's 1.0
         self.ws.send(
-            {"type": "hello", "token": rig.token, "build_id": None, "client_id": client_id, "t_ms": 1.0}
+            {
+                "type": "hello",
+                "token": rig.token,
+                "build_id": None,
+                "client_id": client_id,
+                "t_ms": 1.0,
+            }
         )
         self.messages: list[dict[str, Any]] = []
         self.closed_code: int | None = None
@@ -78,7 +84,9 @@ class Tab:
         """
         with self.lock:
             if age_ms > 0.0:
-                wait_ms = self.last_t_ms + age_ms + 0.5 - (time.perf_counter() * 1000.0 - self.origin)
+                wait_ms = (
+                    self.last_t_ms + age_ms + 0.5 - (time.perf_counter() * 1000.0 - self.origin)
+                )
                 if wait_ms > 0.0:
                     time.sleep(wait_ms / 1000.0)
             message = {**message, "t_ms": self.t_ms(age_ms)}
@@ -134,9 +142,11 @@ class Tab:
 
     def wait_motion(self, motion_id: str, status: str, timeout_s: float = 4.0) -> dict[str, Any]:
         return self.wait_for(
-            lambda m: m["type"] == "motion_state"
-            and m["motion_id"] == motion_id
-            and m["status"] == status,
+            lambda m: (
+                m["type"] == "motion_state"
+                and m["motion_id"] == motion_id
+                and m["status"] == status
+            ),
             timeout_s,
             f"motion_state {status} of {motion_id}",
         )
@@ -202,7 +212,12 @@ class Tab:
     def heartbeat_once(self, motion_id: str, robot_id: str = "r0", age_ms: float = 0.0) -> None:
         self._n += 1
         self.send(
-            {"type": "motion_heartbeat", "robot_id": robot_id, "motion_id": motion_id, "n": self._n},
+            {
+                "type": "motion_heartbeat",
+                "robot_id": robot_id,
+                "motion_id": motion_id,
+                "n": self._n,
+            },
             age_ms=age_ms,
         )
 
@@ -265,7 +280,7 @@ class Tab:
                 assert ended == 0, (motion_id, states)
 
 
-# -- REST helpers (as tests/integration/test_api_control.py does them) --------------------------------
+# -- REST helpers (as tests/integration/test_api_control.py does them) ---------------------------
 
 
 def post(rig: ServerRig, path: str, client_id: str, **kwargs: Any) -> Any:
@@ -273,7 +288,7 @@ def post(rig: ServerRig, path: str, client_id: str, **kwargs: Any) -> Any:
 
 
 def enable_robot(rig: ServerRig, client_id: str, robot_id: str = "r0") -> None:
-    """Enable the arm through the routes: confirmation, enable, wait for ENABLED_IDLE and the link."""
+    """Enable the arm through the routes, then wait for ENABLED_IDLE and the motion link."""
     wait_until(
         lambda: request(rig, "GET", f"/robots/{robot_id}/state").json()["control"]["at_rest"],
         6.0,

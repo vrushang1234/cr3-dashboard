@@ -1,4 +1,4 @@
-"""T5.11 (M5 section 7.2): the plan routes, plan tokens at `motion_start`, and the joint-limits route.
+"""T5.11 (M5 section 7.2): plan routes, plan tokens at `motion_start`, the joint-limits route.
 
 `POST/GET/DELETE /robots/{id}/plans`, `PUT /robots/{id}/config/joint-limits` with every validation
 error, and the reasons for which a plan is void when a `motion_start` redeems it (`session.md` 7).
@@ -56,7 +56,7 @@ def error_of(response: Any) -> dict[str, Any]:
     return body
 
 
-# -- POST /plans ---------------------------------------------------------------------------------------
+# -- POST /plans ---------------------------------------------------------------------------------
 
 
 def test_a_step_is_planned_with_202_and_polled_until_ready(one: ServerRig, tabs: list[Tab]) -> None:
@@ -123,7 +123,9 @@ def test_every_malformed_plan_request_is_invalid_request_with_the_field(
     assert error["robot_id"] == "r0"
     assert any(f["path"] == path for f in error["details"]["fields"]), error["details"]
     # nothing was planned and nothing was sent to the robot
-    assert [r for r in one.fakes[0].received() if r.name in ("positivesolution", "inversesolution")] == []
+    assert [
+        r for r in one.fakes[0].received() if r.name in ("positivesolution", "inversesolution")
+    ] == []
 
 
 def test_a_body_that_is_not_json_or_is_missing_is_invalid_request(
@@ -141,7 +143,10 @@ def test_a_goto_plan_is_not_implemented_until_phase_4(one: ServerRig, tabs: list
     two_tabs(one, tabs)
     enable_robot(one, "tab-a")
     response = post(
-        one, "/robots/r0/plans", "tab-a", json={"kind": "goto_point", "point_id": "p", "path": "joint"}
+        one,
+        "/robots/r0/plans",
+        "tab-a",
+        json={"kind": "goto_point", "point_id": "p", "path": "joint"},
     )
     assert response.status_code == 501
     assert error_of(response)["code"] == "not_implemented"
@@ -175,7 +180,9 @@ def test_planning_without_joint_limits_is_refused_limits_not_configured(
     a = Tab(rig, "tab-a")
     tabs.append(a)
     wait_until(lambda: rig.runtime.registry.snapshot("r0").control.at_rest, 6.0, "at rest")
-    token = post(rig, "/robots/r0/confirmations", "tab-a", json={"action": "enable"}).json()["token"]
+    token = post(rig, "/robots/r0/confirmations", "tab-a", json={"action": "enable"}).json()[
+        "token"
+    ]
     post(rig, "/robots/r0/enable", "tab-a", json={"confirm_token": token})
     wait_until(
         lambda: request(rig, "GET", "/robots/r0/state").json()["state"] == "enabled_idle", 8.0
@@ -185,7 +192,7 @@ def test_planning_without_joint_limits_is_refused_limits_not_configured(
     assert error_of(response)["code"] == "limits_not_configured"
 
 
-# -- GET and DELETE ----------------------------------------------------------------------------------------
+# -- GET and DELETE ------------------------------------------------------------------------------
 
 
 def test_an_unknown_plan_is_not_found_and_a_deleted_one_is_void_other_action(
@@ -202,7 +209,10 @@ def test_an_unknown_plan_is_not_found_and_a_deleted_one_is_void_other_action(
     # deleting needs the lock
     refused = request(one, "DELETE", f"/robots/r0/plans/{pid}", client_id="tab-b")
     assert (refused.status_code, error_of(refused)["code"]) == (403, "not_lock_holder")
-    assert request(one, "GET", f"/robots/r0/plans/{pid}", client_id="tab-a").json()["status"] == "ready"
+    assert (
+        request(one, "GET", f"/robots/r0/plans/{pid}", client_id="tab-a").json()["status"]
+        == "ready"
+    )
     deleted = request(one, "DELETE", f"/robots/r0/plans/{pid}", client_id="tab-a")
     assert deleted.status_code == 204
     assert deleted.content == b""
@@ -226,7 +236,7 @@ def test_a_plan_of_one_robot_is_not_found_under_another(
     assert other.status_code == 404
 
 
-# -- plan tokens at motion_start (session.md 7) --------------------------------------------------------------
+# -- plan tokens at motion_start (session.md 7) --------------------------------------------------
 
 
 def run_message(a: Tab, plan_id: str) -> tuple[str, dict[str, Any]]:
@@ -250,7 +260,7 @@ def test_a_ready_plan_runs_once_and_arrives_and_then_it_is_void_used(
     assert one.fakes[0].snapshot().tool_pose[0] - before[0] == pytest.approx(5.0, abs=0.05)
     done = request(one, "GET", f"/robots/r0/plans/{plan['plan_id']}", client_id="tab-a").json()
     assert done["status"] == "done"
-    second_id, second = run_message(a, plan["plan_id"])
+    _second_id, second = run_message(a, plan["plan_id"])
     assert (second["status"], second["code"]) == ("refused", "plan_void")
     assert "used" in second["message"]
     a.check_one_answer_and_one_end()
@@ -259,12 +269,12 @@ def test_a_ready_plan_runs_once_and_arrives_and_then_it_is_void_used(
 def test_a_plan_asked_for_by_another_client_is_void_other_client(
     one: ServerRig, tabs: list[Tab]
 ) -> None:
-    a, b = two_tabs(one, tabs)
+    _a, b = two_tabs(one, tabs)
     enable_robot(one, "tab-a")
     plan = plan_through_the_route(one, "tab-a")
     b.lock_message("take_over")
-    wait_until(lambda: b.holds(), 6.0, "tab-b to hold the lock")
-    motion_id, answer = run_message(b, plan["plan_id"])
+    wait_until(b.holds, 6.0, "tab-b to hold the lock")
+    _motion_id, answer = run_message(b, plan["plan_id"])
     assert (answer["status"], answer["code"]) == ("refused", "plan_void")
     assert "other_client" in answer["message"]
     b.check_one_answer_and_one_end()
@@ -274,7 +284,9 @@ def test_a_plan_is_void_arm_moved_when_the_arm_moved_more_than_a_tenth_of_a_degr
     server_factory: ServerFactory, tabs: list[Tab]
 ) -> None:
     limits = limits_for(5, 1, 0.3)
-    rig = server_factory(robots=1, fake_config=server_fake(limits), robot_extra=server_extra(limits))
+    rig = server_factory(
+        robots=1, fake_config=server_fake(limits), robot_extra=server_extra(limits)
+    )
     a = Tab(rig, "tab-a")
     tabs.append(a)
     enable_robot(rig, "tab-a")
@@ -287,7 +299,7 @@ def test_a_plan_is_void_arm_moved_when_the_arm_moved_more_than_a_tenth_of_a_degr
     assert rig.fakes[0].snapshot().joints_deg[4] - START[4] > 0.25
     wait_until(lambda: rig.runtime.registry.snapshot("r0").control.at_rest, 4.0, "at rest")
     time.sleep(0.2)
-    motion_id, answer = run_message(a, plan["plan_id"])
+    _motion_id, answer = run_message(a, plan["plan_id"])
     assert (answer["status"], answer["code"]) == ("refused", "plan_void")
     assert "arm_moved" in answer["message"]
     a.check_one_answer_and_one_end()
@@ -298,14 +310,12 @@ def test_a_session_reset_makes_a_plan_void(one: ServerRig, tabs: list[Tab]) -> N
     enable_robot(one, "tab-a")
     plan = plan_through_the_route(one, "tab-a")
     assert post(one, "/robots/r0/disable", "tab-a").status_code == 202
-    wait_until(
-        lambda: request(one, "GET", "/robots/r0/state").json()["state"] == "disabled", 6.0
-    )
+    wait_until(lambda: request(one, "GET", "/robots/r0/state").json()["state"] == "disabled", 6.0)
     wait_until(
         lambda: request(one, "GET", "/robots/r0/state").json()["control"]["operation"] is None, 6.0
     )
     enable_robot(one, "tab-a")
-    motion_id, answer = run_message(a, plan["plan_id"])
+    _motion_id, answer = run_message(a, plan["plan_id"])
     assert (answer["status"], answer["code"]) == ("refused", "plan_void")
     assert "session_reset" in answer["message"] or "unknown" in answer["message"]
     a.check_one_answer_and_one_end()
@@ -315,7 +325,10 @@ def test_a_deleted_or_unknown_plan_is_void(one: ServerRig, tabs: list[Tab]) -> N
     a, _ = two_tabs(one, tabs)
     enable_robot(one, "tab-a")
     plan = plan_through_the_route(one, "tab-a")
-    assert request(one, "DELETE", f"/robots/r0/plans/{plan['plan_id']}", client_id="tab-a").status_code == 204
+    assert (
+        request(one, "DELETE", f"/robots/r0/plans/{plan['plan_id']}", client_id="tab-a").status_code
+        == 204
+    )
     _, answer = run_message(a, plan["plan_id"])
     assert (answer["status"], answer["code"]) == ("refused", "plan_void")
     assert "other_action" in answer["message"]
@@ -339,9 +352,16 @@ def test_a_refused_plan_has_no_token_and_cannot_be_run(one: ServerRig, tabs: lis
     assert one.fakes[0].snapshot().servoj_total == 0
 
 
-# -- PUT /config/joint-limits ---------------------------------------------------------------------------------
+# -- PUT /config/joint-limits --------------------------------------------------------------------
 
-LIMITS = [[-120.0, 120.0], [-70.0, 70.0], [-130.0, 130.0], [-140.0, 140.0], [-100.0, 100.0], [-90.0, 90.0]]
+LIMITS = [
+    [-120.0, 120.0],
+    [-70.0, 70.0],
+    [-130.0, 130.0],
+    [-140.0, 140.0],
+    [-100.0, 100.0],
+    [-90.0, 90.0],
+]
 
 
 def put(rig: ServerRig, client_id: str, body: Any = None, **kwargs: Any) -> Any:
@@ -372,7 +392,7 @@ def test_valid_limits_are_validated_saved_with_a_backup_and_take_effect_at_the_n
     assert saved_limits(one) == tuple(tuple(pair) for pair in LIMITS)
     assert config_path.exists()
     # a second save backs up the first one
-    second = put(one, "tab-a", {"joint_limits_deg": [[-110.0, 110.0]] + LIMITS[1:]})
+    second = put(one, "tab-a", {"joint_limits_deg": [[-110.0, 110.0], *LIMITS[1:]]})
     assert second.status_code == 200
     assert second.json()["backup_path"] != body["backup_path"]
     # the page learns of it: a `config` event, and the config view says a restart is pending
@@ -392,15 +412,15 @@ def test_valid_limits_are_validated_saved_with_a_backup_and_take_effect_at_the_n
     ("bad", "problem"),
     [
         (LIMITS[:5], "needs 6"),
-        (LIMITS + [[-1.0, 1.0]], "needs 6"),
-        ([[-150.0, 150.0, 3.0]] + LIMITS[1:], "at most 2"),
-        ([[-150.0]] + LIMITS[1:], "at least 2"),
-        ([[10.0, 10.0]] + LIMITS[1:], "must be below"),
-        ([[50.0, -50.0]] + LIMITS[1:], "must be below"),
-        (LIMITS[:2] + [[-170.0, 170.0]] + LIMITS[3:], "outside the model's ceiling"),
-        ([[-400.0, 400.0]] + LIMITS[1:], "outside the model's ceiling"),
-        ([["a", "b"]] + LIMITS[1:], "valid number"),
-        ([[None, 5.0]] + LIMITS[1:], "valid number"),
+        ([*LIMITS, [-1.0, 1.0]], "needs 6"),
+        ([[-150.0, 150.0, 3.0], *LIMITS[1:]], "at most 2"),
+        ([[-150.0], *LIMITS[1:]], "at least 2"),
+        ([[10.0, 10.0], *LIMITS[1:]], "must be below"),
+        ([[50.0, -50.0], *LIMITS[1:]], "must be below"),
+        ([*LIMITS[:2], [-170.0, 170.0], *LIMITS[3:]], "outside the model's ceiling"),
+        ([[-400.0, 400.0], *LIMITS[1:]], "outside the model's ceiling"),
+        ([["a", "b"], *LIMITS[1:]], "valid number"),
+        ([[None, 5.0], *LIMITS[1:]], "valid number"),
         ("limits", "valid array"),
         (None, "valid array"),
         ([], "needs 6"),
@@ -415,28 +435,40 @@ def test_every_invalid_limit_list_is_invalid_request_and_changes_nothing(
 ) -> None:
     two_tabs(one, tabs)
     before = one.runtime.options.config_path.read_text(encoding="utf-8")
-    backups_before = sorted((one.data_dir / "backups").rglob("*")) if (one.data_dir / "backups").exists() else []
+    backups_before = (
+        sorted((one.data_dir / "backups").rglob("*")) if (one.data_dir / "backups").exists() else []
+    )
     response = put(one, "tab-a", {"joint_limits_deg": bad})
     assert response.status_code == 422, response.text
     error = error_of(response)
     assert error["code"] == CODE
     assert problem in str(error["details"]["fields"]), error["details"]
     assert one.runtime.options.config_path.read_text(encoding="utf-8") == before
-    backups_after = sorted((one.data_dir / "backups").rglob("*")) if (one.data_dir / "backups").exists() else []
+    backups_after = (
+        sorted((one.data_dir / "backups").rglob("*")) if (one.data_dir / "backups").exists() else []
+    )
     assert backups_after == backups_before
 
 
-def test_the_limits_route_needs_the_lock_a_body_and_a_robot(one: ServerRig, tabs: list[Tab]) -> None:
+def test_the_limits_route_needs_the_lock_a_body_and_a_robot(
+    one: ServerRig, tabs: list[Tab]
+) -> None:
     two_tabs(one, tabs)
     before = one.runtime.options.config_path.read_text(encoding="utf-8")
     refused = put(one, "tab-b", {"joint_limits_deg": LIMITS})
     assert (refused.status_code, error_of(refused)["code"]) == (403, "not_lock_holder")
     for kwargs in ({"json": {}}, {"content": b"{{"}, {"content": b""}):
-        response = request(one, "PUT", "/robots/r0/config/joint-limits", client_id="tab-a", **kwargs)
+        response = request(
+            one, "PUT", "/robots/r0/config/joint-limits", client_id="tab-a", **kwargs
+        )
         assert response.status_code == 422, kwargs
         assert error_of(response)["code"] == CODE
     unknown = request(
-        one, "PUT", "/robots/nobody/config/joint-limits", client_id="tab-a", json={"joint_limits_deg": LIMITS}
+        one,
+        "PUT",
+        "/robots/nobody/config/joint-limits",
+        client_id="tab-a",
+        json={"joint_limits_deg": LIMITS},
     )
     assert (unknown.status_code, error_of(unknown)["code"]) == (404, "unknown_robot")
     assert one.runtime.options.config_path.read_text(encoding="utf-8") == before

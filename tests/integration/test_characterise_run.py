@@ -58,7 +58,7 @@ def reported(bundle: Bundle, env: Path, monkeypatch: pytest.MonkeyPatch) -> tupl
     return code, text, document
 
 
-# -- the bundles themselves ---------------------------------------------------------------------------
+# -- the bundles themselves ----------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("factor", FACTORS)
@@ -79,7 +79,7 @@ def test_the_run_has_one_released_record_per_cell_with_enough_cruise(
         assert "robots/r0/motion_health.json" in archive.namelist()
 
 
-# -- report -------------------------------------------------------------------------------------------
+# -- report --------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("factor", FACTORS)
@@ -176,7 +176,7 @@ def test_the_reported_tau_is_within_10_percent_of_the_fakes_time_constant(
     assert document["measured"]["tau_s"] == pytest.approx(time_constant_s, rel=0.10)
 
 
-# -- coverage ------------------------------------------------------------------------------------------
+# -- coverage ------------------------------------------------------------------------------------
 
 
 def zip_without(source: Bundle, target: Path, drop: Any) -> Path:
@@ -204,7 +204,9 @@ def test_incomplete_coverage_names_each_missing_cell_and_cannot_be_applied(
         return cell(r) in {(3, -1, 0.5), (6, 1, 1.0)}
 
     zip_path = zip_without(source, tmp_path / "gaps.zip", drop)
-    code, text = run_tool(["report", str(zip_path), "--robot", "r0", "--config", str(env)], monkeypatch)
+    code, text = run_tool(
+        ["report", str(zip_path), "--robot", "r0", "--config", str(env)], monkeypatch
+    )
     assert code == EXIT_FAILED
     assert "Coverage: INCOMPLETE, 2 cell(s) have no usable record" in text
     assert "J3 - at 0.5: needs a released joint jog" in text
@@ -216,7 +218,9 @@ def test_incomplete_coverage_names_each_missing_cell_and_cannot_be_applied(
     assert document["coverage"] == {"complete": False, "missing": [[3, -1, 0.5], [6, 1, 1.0]]}
     # apply refuses it, whatever is typed
     code, text = run_tool(
-        ["apply", str(document_path), "--robot", "r0", "--config", str(env)], monkeypatch, "r0 calibration"
+        ["apply", str(document_path), "--robot", "r0", "--config", str(env)],
+        monkeypatch,
+        "r0 calibration",
     )
     assert code == EXIT_FAILED
     assert "coverage is incomplete" in text
@@ -245,18 +249,22 @@ def test_a_cell_whose_only_record_is_unusable_counts_as_missing(
     source = bundles[1.0]
     spoiled = []
     for r in source.records:
-        r = json.loads(json.dumps(r))
-        if cell(r) == (2, 1, 0.25):
-            unusable(r)
-        spoiled.append(r)
+        copy = json.loads(json.dumps(r))
+        if cell(copy) == (2, 1, 0.25):
+            unusable(copy)
+        spoiled.append(copy)
     with zipfile.ZipFile(source.zip_path) as archive:
         members = {name: archive.read(name) for name in archive.namelist()}
-    members["robots/r0/motion_records.jsonl"] = "".join(json.dumps(r) + "\n" for r in spoiled).encode()
+    members["robots/r0/motion_records.jsonl"] = "".join(
+        json.dumps(r) + "\n" for r in spoiled
+    ).encode()
     zip_path = tmp_path / "spoiled.zip"
     with zipfile.ZipFile(zip_path, "w") as archive:
         for name, data in members.items():
             archive.writestr(name, data)
-    code, text = run_tool(["report", str(zip_path), "--robot", "r0", "--config", str(env)], monkeypatch)
+    code, text = run_tool(
+        ["report", str(zip_path), "--robot", "r0", "--config", str(env)], monkeypatch
+    )
     assert code == EXIT_FAILED, what
     assert "J2 + at 0.25: needs a released joint jog" in text, what
     assert text.count("needs a released joint jog") == 1
@@ -268,7 +276,9 @@ def test_report_refuses_a_zip_without_the_robots_records_and_one_that_is_not_a_z
     empty = tmp_path / "empty.zip"
     with zipfile.ZipFile(empty, "w") as archive:
         archive.writestr("manifest.json", "{}")
-    code, text = run_tool(["report", str(empty), "--robot", "r0", "--config", str(env)], monkeypatch)
+    code, text = run_tool(
+        ["report", str(empty), "--robot", "r0", "--config", str(env)], monkeypatch
+    )
     assert code == EXIT_FAILED
     assert "robots/r0/motion_records.jsonl" in text
     junk = tmp_path / "junk.zip"
@@ -279,7 +289,7 @@ def test_report_refuses_a_zip_without_the_robots_records_and_one_that_is_not_a_z
     assert not list(tmp_path.glob("*.motion-calibration.json"))
 
 
-# -- apply: the refusals, the confirmation, the backup ---------------------------------------------------
+# -- apply: the refusals, the confirmation, the backup -------------------------------------------
 
 
 def make_document(
@@ -287,7 +297,9 @@ def make_document(
 ) -> Path:
     code, text, _ = reported(bundles[factor], env, monkeypatch)
     assert code == EXIT_OK, text
-    return bundles[factor].zip_path.with_name(f"{bundles[factor].zip_path.stem}.motion-calibration.json")
+    return bundles[factor].zip_path.with_name(
+        f"{bundles[factor].zip_path.stem}.motion-calibration.json"
+    )
 
 
 def stored(env: Path) -> Path:
@@ -296,13 +308,23 @@ def stored(env: Path) -> Path:
 
 @pytest.mark.parametrize(
     "typed",
-    ["", "r0 calibration ", "R0 calibration", "r0  calibration", "yes", "r0 phase 0 passed", "r1 calibration"],
+    [
+        "",
+        "r0 calibration ",
+        "R0 calibration",
+        "r0  calibration",
+        "yes",
+        "r0 phase 0 passed",
+        "r1 calibration",
+    ],
 )
 def test_anything_but_the_exact_confirmation_changes_nothing(
     bundles: dict[float, Bundle], env: Path, monkeypatch: pytest.MonkeyPatch, typed: str
 ) -> None:
     document = make_document(bundles, env, monkeypatch)
-    code, text = run_tool(["apply", str(document), "--robot", "r0", "--config", str(env)], monkeypatch, typed)
+    code, text = run_tool(
+        ["apply", str(document), "--robot", "r0", "--config", str(env)], monkeypatch, typed
+    )
     assert code == EXIT_FAILED
     assert 'Type "r0 calibration" to confirm' in text
     assert "Not confirmed. Nothing was changed." in text
@@ -315,7 +337,10 @@ def test_apply_needs_a_terminal(
 ) -> None:
     document = make_document(bundles, env, monkeypatch)
     code, text = run_tool(
-        ["apply", str(document), "--robot", "r0", "--config", str(env)], monkeypatch, "r0 calibration", tty=False
+        ["apply", str(document), "--robot", "r0", "--config", str(env)],
+        monkeypatch,
+        "r0 calibration",
+        tty=False,
     )
     assert code == EXIT_FAILED
     assert "This command must be typed at the PC." in text
@@ -330,7 +355,9 @@ def test_apply_is_refused_while_a_server_holds_the_lock(
     try:
         assert child.status == "held"
         code, text = run_tool(
-            ["apply", str(document), "--robot", "r0", "--config", str(env)], monkeypatch, "r0 calibration"
+            ["apply", str(document), "--robot", "r0", "--config", str(env)],
+            monkeypatch,
+            "r0 calibration",
         )
     finally:
         child.finish()
@@ -366,7 +393,9 @@ def test_apply_refuses_documents_that_do_not_fit_the_robot_or_the_measurements(
         path = tmp_path / "bad.json"
         path.write_text(json.dumps(document), encoding="utf-8")
         code, text = run_tool(
-            ["apply", str(path), "--robot", "r0", "--config", str(env)], monkeypatch, "r0 calibration"
+            ["apply", str(path), "--robot", "r0", "--config", str(env)],
+            monkeypatch,
+            "r0 calibration",
         )
         assert code == EXIT_FAILED, name
         assert "Nothing was changed." in text, name
@@ -374,12 +403,16 @@ def test_apply_refuses_documents_that_do_not_fit_the_robot_or_the_measurements(
     unreadable = tmp_path / "unreadable.json"
     unreadable.write_text("{ not json", encoding="utf-8")
     code, text = run_tool(
-        ["apply", str(unreadable), "--robot", "r0", "--config", str(env)], monkeypatch, "r0 calibration"
+        ["apply", str(unreadable), "--robot", "r0", "--config", str(env)],
+        monkeypatch,
+        "r0 calibration",
     )
     assert code == EXIT_FAILED
     assert "cannot be read as a calibration document" in text
     code, text = run_tool(
-        ["apply", str(tmp_path / "missing.json"), "--robot", "r0", "--config", str(env)], monkeypatch, "x"
+        ["apply", str(tmp_path / "missing.json"), "--robot", "r0", "--config", str(env)],
+        monkeypatch,
+        "x",
     )
     assert code == EXIT_FAILED
     code, text = run_tool(
@@ -394,7 +427,9 @@ def test_the_right_confirmation_stores_the_document_atomically_and_keeps_a_backu
     bundles: dict[float, Bundle], env: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     first = make_document(bundles, env, monkeypatch, 1.0)
-    code, text = run_tool(["apply", str(first), "--robot", "r0", "--config", str(env)], monkeypatch, "r0 calibration")
+    code, text = run_tool(
+        ["apply", str(first), "--robot", "r0", "--config", str(env)], monkeypatch, "r0 calibration"
+    )
     assert code == EXIT_OK, text
     assert "Robot r0 at 127.0.0.1" in text
     assert "TRACK_LAG_S = " in text
@@ -407,7 +442,9 @@ def test_the_right_confirmation_stores_the_document_atomically_and_keeps_a_backu
     assert [p.name for p in stored(env).parent.iterdir()] == ["r0.json"]  # no temporary file
     # a second application keeps the first as a backup
     second = make_document(bundles, env, monkeypatch, 2.0)
-    code, text = run_tool(["apply", str(second), "--robot", "r0", "--config", str(env)], monkeypatch, "r0 calibration")
+    code, text = run_tool(
+        ["apply", str(second), "--robot", "r0", "--config", str(env)], monkeypatch, "r0 calibration"
+    )
     assert code == EXIT_OK, text
     assert "The previous calibration is kept at " in text
     two = json.loads(stored(env).read_text(encoding="utf-8"))
@@ -417,7 +454,7 @@ def test_the_right_confirmation_stores_the_document_atomically_and_keeps_a_backu
     assert json.loads(backups[0].read_text(encoding="utf-8"))["values"] == one["values"]
 
 
-# -- the round trip: a server started afterwards uses the applied file --------------------------------------
+# -- the round trip: a server started afterwards uses the applied file ---------------------------
 
 
 @pytest.mark.parametrize("factor", FACTORS)
@@ -430,10 +467,14 @@ def test_a_core_started_after_apply_reports_and_uses_the_applied_calibration(
     factor: float,
 ) -> None:
     document = make_document(bundles, env, monkeypatch, factor)
-    code, text = run_tool(["apply", str(document), "--robot", "r0", "--config", str(env)], monkeypatch, "r0 calibration")
+    code, text = run_tool(
+        ["apply", str(document), "--robot", "r0", "--config", str(env)],
+        monkeypatch,
+        "r0 calibration",
+    )
     assert code == EXIT_OK, text
     applied = json.loads(stored(env).read_text(encoding="utf-8"))
-    # the tool wrote it where a core of robot r0 reads it: tmp_path / "data" is the core rig's folder
+    # the tool wrote it where a core of robot r0 reads it: tmp_path / "data", the rig's folder
     assert env.parent == tmp_path
     rig = core_factory(
         robot_id="r0",

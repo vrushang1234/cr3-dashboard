@@ -1,4 +1,4 @@
-"""T5.11 criteria 3 and 5 (M5 section 7.2) and the effective send time (`session.md` 6), in real time.
+"""T5.11 criteria 3 and 5 (M5 section 7.2) and the effective send time (session.md 6).
 
 Criterion 3: "a heartbeat is passed to the core within 5 ms of receipt with the event loop under a
 30 Hz telemetry load". The test measures from just before the client sends the heartbeat (a
@@ -75,7 +75,7 @@ class SubmitTap:
         self.registry.submit = self.original  # type: ignore[method-assign]
 
 
-# -- the effective send time ---------------------------------------------------------------------------
+# -- the effective send time ---------------------------------------------------------------------
 
 
 def test_the_effective_time_is_the_time_the_tab_sent_not_the_time_the_server_read(
@@ -101,7 +101,7 @@ def test_the_effective_time_is_the_time_the_tab_sent_not_the_time_the_server_rea
     record = motion_record(one, motion_id)
     assert record["end_reason"] == "heartbeat_lost"
     effective_ns = record["request"]["effective_ns"]
-    # receipt was within [before, after + a few ms]; the effective time is 100 ms (rounded up) earlier
+    # receipt was within [before, after + a few ms]; the effective time is 100 ms earlier
     assert before_ns - 100_000_000 - 3_000_000 <= effective_ns <= after_ns + 8_000_000 - 100_000_000
     stop_after_s = (record["stop_begin_ns"] - effective_ns) / 1e9
     assert 0.300 <= stop_after_s <= 0.360, stop_after_s
@@ -109,7 +109,7 @@ def test_the_effective_time_is_the_time_the_tab_sent_not_the_time_the_server_rea
     assert 0.18 <= (record["stop_begin_ns"] - before_ns) / 1e9 <= 0.30
 
 
-# -- criterion 3: heartbeats under a telemetry load ----------------------------------------------------------
+# -- criterion 3: heartbeats under a telemetry load ----------------------------------------------
 
 
 def test_a_heartbeat_reaches_the_core_within_5_ms_under_a_30_hz_telemetry_load(
@@ -147,9 +147,7 @@ def test_a_heartbeat_reaches_the_core_within_5_ms_under_a_30_hz_telemetry_load(
         a.wait_motion(motion_id, "started")
         for n in range(1, 71):  # seven seconds of heartbeats at 10 Hz
             sent_ns[n] = time.perf_counter_ns()
-            a.send(
-                {"type": "motion_heartbeat", "robot_id": "r0", "motion_id": motion_id, "n": n}
-            )
+            a.send({"type": "motion_heartbeat", "robot_id": "r0", "motion_id": motion_id, "n": n})
             time.sleep(0.1)
         a.stop_motion(motion_id)
         a.wait_motion(motion_id, "ended")
@@ -172,7 +170,7 @@ def test_a_heartbeat_reaches_the_core_within_5_ms_under_a_30_hz_telemetry_load(
     assert p99 <= 5.0, (p99, delays_ms[-5:])
 
 
-# -- criterion 5: the event loop blocked for 1 s ---------------------------------------------------------------
+# -- criterion 5: the event loop blocked for 1 s -------------------------------------------------
 
 
 def test_with_the_event_loop_blocked_for_a_second_the_arm_stops_and_does_not_move_again(

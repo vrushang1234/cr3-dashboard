@@ -28,7 +28,6 @@ from tests.motionutil import (
     motion_rig,
     new_id,
     record_of,
-    release,
     run_jog,
     servoj_texts,
     set_speed,
@@ -264,9 +263,7 @@ def test_two_robots_jog_at_once_independently_and_stop_stops_both(
         for i in range(2):
             rid = f"r{i}"
             wait_until(lambda rid=rid: registry.snapshot(rid).state is RobotState.ENABLED_IDLE, 5.0)
-            wait_until(
-                lambda rid=rid: registry.snapshot(rid).motion_link.state.value == "up", 5.0
-            )
+            wait_until(lambda rid=rid: registry.snapshot(rid).motion_link.state.value == "up", 5.0)
         ids = [new_id(), new_id()]
         # r0 jogs J1 up, r1 jogs J4 down
         for rid, mid, joint, direction in (("r0", ids[0], 1, 1), ("r1", ids[1], 4, -1)):
@@ -302,8 +299,10 @@ def test_two_robots_jog_at_once_independently_and_stop_stops_both(
         thread.start()
         try:
             wait_until(
-                lambda: fakes[0].snapshot().joint_speeds_deg_s[0] > 2.0
-                and fakes[1].snapshot().joint_speeds_deg_s[3] < -2.0,
+                lambda: (
+                    fakes[0].snapshot().joint_speeds_deg_s[0] > 2.0
+                    and fakes[1].snapshot().joint_speeds_deg_s[3] < -2.0
+                ),
                 4.0,
                 "both arms moving",
             )
@@ -313,12 +312,13 @@ def test_two_robots_jog_at_once_independently_and_stop_stops_both(
             # independently: nothing but the commanded joint moved on either robot
             time.sleep(0.3)
             a2, b2 = fakes[0].snapshot().joints_deg, fakes[1].snapshot().joints_deg
-            assert a2[0] > a[0] and b2[3] < b[3]
+            assert a2[0] > a[0]
+            assert b2[3] < b[3]
             assert all(abs(a2[j] - a[j]) < 0.01 for j in range(1, 6))
             assert all(abs(b2[j] - b[j]) < 0.01 for j in (0, 1, 2, 4, 5))
             results = registry.stop_all(client_id="client-1", reason="test")
             assert [r.robot_id for r in results] == ["r0", "r1"]
-            for mid, i in zip(ids, range(2), strict=True):
+            for i in range(2):
                 wait_until(
                     lambda i=i: registry.snapshot(f"r{i}").control.motion is None, 4.0, "ended"
                 )

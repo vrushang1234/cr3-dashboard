@@ -17,8 +17,8 @@ from backend.core.state_machine import CommandKind, RobotState
 from backend.sim.faults import IkFailureMode
 from tests.conftest import CoreFactory, CoreRig
 from tests.motionutil import (
-    Heartbeats,
     START,
+    Heartbeats,
     enable_and_link,
     limits_for,
     motion_events,
@@ -40,14 +40,16 @@ STEP: dict[str, Any] = {"frame": "base", "axis": "x", "direction": 1, "step": 5.
 
 def plan_events(rig: CoreRig, plan_id: str) -> list[dict[str, Any]]:
     events, _ = rig.events.since(0, limit=5000)
-    return [e.data["plan"] for e in events if e.kind == "plan" and e.data["plan"]["plan_id"] == plan_id]
+    return [
+        e.data["plan"] for e in events if e.kind == "plan" and e.data["plan"]["plan_id"] == plan_id
+    ]
 
 
 def kinematics_calls(rig: CoreRig) -> list[str]:
     return [r.name for r in rig.fake.received() if r.name in KINEMATICS]
 
 
-# -- the plan's life --------------------------------------------------------------------------------
+# -- the plan's life -----------------------------------------------------------------------------
 
 
 def test_a_plan_goes_planning_ready_running_done_with_one_event_per_change(
@@ -280,7 +282,7 @@ def test_a_step_beyond_reach_is_refused_no_solution(
         assert snap(rig).state is RobotState.ENABLED_IDLE
 
 
-# -- straight_line_motion: false ---------------------------------------------------------------------
+# -- straight_line_motion: false -----------------------------------------------------------------
 
 
 def test_with_straight_line_motion_off_no_kinematics_command_is_sent_and_jog_works(

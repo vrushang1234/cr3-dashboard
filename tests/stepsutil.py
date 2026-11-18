@@ -30,7 +30,7 @@ from tests.motionutil import (
     wait_idle,
     wait_motion_over,
 )
-from tests.phase2 import snap, submit
+from tests.phase2 import command, snap, submit
 from tests.planutil import axis_matrix, rotation_angle_deg
 from tests.support import wait_until
 
@@ -106,7 +106,11 @@ def make_plan(
         # a session reset (an alarm after a rejected solution) forgets the plan at once: its
         # last `plan` event still says how it ended
         events, _ = rig.events.since(0, limit=5000)
-        last = [e.data["plan"] for e in events if e.kind == "plan" and e.data["plan"]["plan_id"] == plan_id]
+        last = [
+            e.data["plan"]
+            for e in events
+            if e.kind == "plan" and e.data["plan"]["plan_id"] == plan_id
+        ]
         if last and last[-1]["status"] in ("ready", "refused", "void"):
             return dict(last[-1])
         time.sleep(0.02)
@@ -117,8 +121,6 @@ def start_plan(
     rig: CoreRig, plan_id: str, *, motion_id: str | None = None, client_id: str = "client-1"
 ) -> tuple[Any, str]:
     """`run_plan` as the session layer submits it for a plan whose token it has redeemed."""
-    from tests.phase2 import command
-
     motion_id = motion_id or new_id()
     result = rig.core.submit(
         command(
@@ -139,9 +141,9 @@ def pose_matrix(pose: Sequence[float]) -> np.ndarray:
     return euler_to_matrix(pose[3], pose[4], pose[5], CONV)  # type: ignore[no-any-return]
 
 
-def expected_pose(start: Pose6, frame: str, axis: str, direction: int, step: float) -> tuple[
-    np.ndarray, np.ndarray
-]:
+def expected_pose(
+    start: Pose6, frame: str, axis: str, direction: int, step: float
+) -> tuple[np.ndarray, np.ndarray]:
     """(position, rotation matrix) after the step of motion.md 14.3, from the start pose."""
     p0 = np.array(start[:3], dtype=float)
     r0 = pose_matrix(start)

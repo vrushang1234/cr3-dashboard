@@ -13,6 +13,8 @@ the cap (instead of the 2 % of criterion 1, which holds over 1 s windows: see
 
 from __future__ import annotations
 
+import itertools
+
 import pytest
 
 from backend.core.state_machine import RobotState
@@ -21,16 +23,20 @@ from tests.motionutil import (
     JOG_CAP_DEG_S,
     MARGIN_DEG,
     START,
+    Heartbeats,
     jog_command,
     limits_for,
+    motion_events,
     motion_rig,
     new_id,
     parse_servoj,
     record_of,
+    release,
     run_jog,
     servoj_texts,
     set_speed,
     tool_speeds,
+    wait_motion_over,
     windowed_speeds,
 )
 from tests.phase2 import snap
@@ -84,14 +90,12 @@ def test_each_joint_moves_alone_both_ways_at_a_quarter_speed(
         assert abs(first[joint - 1] - start[joint - 1]) <= 0.1  # I5: starts where the arm is
         # the arm goes the way asked, and the commanded angle never reverses
         series = [parse_servoj(t)[0][joint - 1] for t in run.servoj_texts]
-        assert all(b * direction >= a * direction - 1e-6 for a, b in zip(series, series[1:], strict=False))
+        assert all(b * direction >= a * direction - 1e-6 for a, b in itertools.pairwise(series))
 
 
 def test_the_motion_view_and_events_while_a_jog_runs(core_factory: CoreFactory) -> None:
     rig = motion_rig(core_factory)
     set_speed(rig, FRACTION)
-    from tests.motionutil import Heartbeats, motion_events, release, wait_motion_over
-
     motion_id = new_id()
     result = jog_command(rig, 3, -1, motion_id, client_id="client-9")
     assert result.accepted
@@ -159,9 +163,7 @@ def test_a_release_ends_with_released_and_the_arm_stops_without_rebound(
     # settled within 0.6 s plus the profile's stop time of the release (criterion 2)
     stop_time_s = v / 180.0 + 180.0 / 1800.0
     rest = next(
-        s.t_s
-        for i, s in enumerate(after)
-        if all(abs(x.speeds[0]) < 0.1 for x in after[i:])
+        s.t_s for i, s in enumerate(after) if all(abs(x.speeds[0]) < 0.1 for x in after[i:])
     )
     assert rest - run.t_release_s <= 0.6 + stop_time_s
     # no rebound: speed never changes sign after release; the angle never passes its final value

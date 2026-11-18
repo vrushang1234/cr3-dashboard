@@ -32,7 +32,6 @@ from tests.motionutil import (
     wait_motion_over,
 )
 from tests.phase2 import snap, submit, to_enabled
-from tests.support import wait_until
 
 HOST = "127.0.0.1"  # the fake robot's address, which is the configured host
 VALUES = {
@@ -113,7 +112,8 @@ def test_an_applied_calibration_reaches_the_robots_view_and_the_health_record(
     assert values["values"] == VALUES
     assert [n for n in notices(rig) if str(n.data.get("code", "")).startswith("calibration")] == []
     statuses = {s.capability: s for s in rig.core.capability_statuses()}
-    assert statuses[Capability.JOG].available and statuses[Capability.STEP].available
+    assert statuses[Capability.JOG].available
+    assert statuses[Capability.STEP].available
 
 
 @pytest.mark.serial
@@ -197,7 +197,7 @@ def test_a_simulated_robot_always_uses_the_provisional_values(
     assert [n for n in notices(rig) if str(n.data.get("code", "")).startswith("calibration")] == []
 
 
-# -- ruling 61 and 69: refused at the configured cap ------------------------------------------------
+# -- ruling 61 and 69: refused at the configured cap ---------------------------------------------
 
 
 def inconsistent_core(core_factory: CoreFactory, tmp_path: Path) -> CoreRig:

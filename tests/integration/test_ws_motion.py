@@ -3,7 +3,7 @@
 The order of checks of a `motion_start` (BOARD.md ruling 35), every refusal code, ownership, the
 connection closing or being replaced, the lock lost, a client that falls silent, and the shutdown
 `halt`. In every test each `motion_start` is answered by exactly one `started` or `refused` and
-each started motion by at most one `ended` (api.md 6.3), checked by `Tab.check_one_answer_and_one_end`.
+each started motion by at most one `ended` (api.md 6.3): `Tab.check_one_answer_and_one_end`.
 The plan routes and the joint-limits route are in `test_api_plans.py`; the timing criteria (3 and 5)
 are in `test_ws_motion_timing.py`.
 """
@@ -29,6 +29,7 @@ from tests.wsmotion import (
     server_extra,
     server_fake,
 )
+from tests.wsutil import telemetry
 
 
 @pytest.fixture
@@ -91,7 +92,7 @@ def fake_speed(rig: ServerRig, joint: int = 1, robot: int = 0) -> float:
     return abs(rig.fakes[robot].snapshot().joint_speeds_deg_s[joint - 1])
 
 
-# -- the happy path, once per robot -----------------------------------------------------------------
+# -- the happy path, once per robot --------------------------------------------------------------
 
 
 def test_a_jog_is_started_heartbeated_released_and_ended_on_each_robot(
@@ -154,7 +155,7 @@ def test_a_motion_that_arrives_says_arrived_and_a_step_needs_no_heartbeats(
     a.check_one_answer_and_one_end()
 
 
-# -- the order of checks (ruling 35) ----------------------------------------------------------------
+# -- the order of checks (ruling 35) -------------------------------------------------------------
 
 
 def test_a_malformed_start_is_bad_message_even_when_a_later_check_would_also_fail(
@@ -171,9 +172,7 @@ def test_a_malformed_start_is_bad_message_even_when_a_later_check_would_also_fai
     ):
         motion_id = uuid.uuid4().hex
         b.sent_ids.append(motion_id)
-        b.send(
-            {"type": "motion_start", "robot_id": "r0", "motion_id": motion_id, "motion": motion}
-        )
+        b.send({"type": "motion_start", "robot_id": "r0", "motion_id": motion_id, "motion": motion})
         refused = b.wait_motion(motion_id, "refused")
         assert refused["code"] == "bad_message", kind
     b.send(
@@ -222,9 +221,9 @@ def test_late_comes_before_motion_active_and_the_limit_is_150_ms(
         a.wait_motion(first, "started")
         time.sleep(0.12)
         on_time = a.start_jog(2, 1, age_ms=100)
-        wait_until(lambda: a.motion_states(on_time) != [], 2.0, "an answer")
+        wait_until(lambda m=on_time: a.motion_states(m) != [], 2.0, "an answer")
         late = a.start_jog(2, 1, age_ms=160)
-        wait_until(lambda: a.motion_states(late) != [], 2.0, "an answer")
+        wait_until(lambda m=late: a.motion_states(m) != [], 2.0, "an answer")
         still_active = ended_reason(one, first) is None
         wait_ended(one, first, 3.0)
         wait_until(lambda: one.runtime.registry.snapshot("r0").control.at_rest, 4.0, "at rest")
@@ -277,7 +276,9 @@ def test_a_reused_id_is_bad_message_then_motion_active_and_an_earlier_failure_wi
         3.0,
         "the second refusal of the reused id",
     )
-    assert [m for m in a.motion_states(first) if m["status"] == "refused"][-1]["code"] == "bad_message"
+    assert [m for m in a.motion_states(first) if m["status"] == "refused"][-1][
+        "code"
+    ] == "bad_message"
     assert len([m for m in a.motion_states(first) if m["status"] == "started"]) == 1
 
 
@@ -346,14 +347,16 @@ def test_without_joint_limits_a_start_is_refused_limits_not_configured(
 def enable_robot_no_motion_link(rig: ServerRig) -> None:
     """Enable without waiting for the motion link (there is none without limits)."""
     wait_until(lambda: rig.runtime.registry.snapshot("r0").control.at_rest, 6.0, "at rest")
-    token = post(rig, "/robots/r0/confirmations", "tab-a", json={"action": "enable"}).json()["token"]
+    token = post(rig, "/robots/r0/confirmations", "tab-a", json={"action": "enable"}).json()[
+        "token"
+    ]
     assert post(rig, "/robots/r0/enable", "tab-a", json={"confirm_token": token}).status_code == 202
     wait_until(
         lambda: request(rig, "GET", "/robots/r0/state").json()["state"] == "enabled_idle", 8.0
     )
 
 
-# -- ownership ---------------------------------------------------------------------------------------
+# -- ownership -----------------------------------------------------------------------------------
 
 
 def test_another_clients_heartbeat_and_stop_are_ignored_and_motion_state_goes_only_to_the_owner(
@@ -390,7 +393,8 @@ def test_another_clients_heartbeat_and_stop_are_ignored_and_motion_state_goes_on
     # nothing in what B received names A or A's motions
     raw = repr(b.snapshot())
     assert "tab-a" not in raw
-    assert motion_id not in raw and second not in raw
+    assert motion_id not in raw
+    assert second not in raw
     # and what A received names no other client
     assert "tab-b" not in repr(a.snapshot())
     a.check_one_answer_and_one_end()
@@ -399,8 +403,6 @@ def test_another_clients_heartbeat_and_stop_are_ignored_and_motion_state_goes_on
 def test_no_client_id_of_a_motion_reaches_another_client_by_state_or_event(
     one: ServerRig, tabs: list[Tab]
 ) -> None:
-    from tests.wsutil import telemetry
-
     a = open_tab(tabs, one, "tab-a")
     enable_robot(one, "tab-a")
     watcher, _welcome = telemetry(one, client_id="tel-watcher", plots=False)
@@ -428,7 +430,7 @@ def test_no_client_id_of_a_motion_reaches_another_client_by_state_or_event(
     assert "tab-a" not in repr(rest)
 
 
-# -- the owner's connection ends, is replaced, falls silent, loses the lock --------------------------
+# -- the owner's connection ends, is replaced, falls silent, loses the lock ----------------------
 
 
 def test_closing_the_owners_socket_stops_the_motion_at_once_with_connection_closed(
@@ -506,7 +508,7 @@ def test_releasing_the_lock_mid_jog_ends_the_motion_lock_lost(
     again = a.start_jog(1, 1)
     assert a.wait_motion(again, "refused")["code"] == "not_lock_holder"
     a.lock_message("lock_request")
-    wait_until(lambda: a.holds(), 3.0, "the lock back")
+    wait_until(a.holds, 3.0, "the lock back")
     ok = a.start_jog(1, -1)
     a.wait_motion(ok, "started")
     a.stop_motion(ok)
@@ -523,7 +525,7 @@ def test_a_take_over_halts_the_owners_motion(one: ServerRig, tabs: list[Tab]) ->
     beats = a.heartbeats(motion_id)
     wait_until(lambda: fake_speed(one) > 3.0, 3.0, "the arm moving")
     b.lock_message("take_over")
-    wait_until(lambda: b.holds(), 6.0, "tab-b to hold the lock")
+    wait_until(b.holds, 6.0, "tab-b to hold the lock")
     beats.set()
     reason = wait_ended(one, motion_id, 3.0)
     assert reason in ("halted", "lock_lost")  # session.md 5: halt first; ws: lock lost
@@ -540,7 +542,7 @@ def test_a_take_over_halts_the_owners_motion(one: ServerRig, tabs: list[Tab]) ->
     b.check_one_answer_and_one_end()
 
 
-# -- the shutdown halt -------------------------------------------------------------------------------
+# -- the shutdown halt ---------------------------------------------------------------------------
 
 
 def test_the_shutdown_halts_a_running_motion_on_every_robot(

@@ -80,8 +80,10 @@ def test_the_active_tool_frame_adds_to_the_lever_arms(core_factory: CoreFactory)
     rig.fake.select_frames(user_index=0, tool_index=1)
     extent = math.sqrt(60.0**2 + 40.0**2 + 100.0**2)
     wait_until(
-        lambda: snap(rig).control.jog_caps_deg_s is not None
-        and snap(rig).control.jog_caps_deg_s[0] < 17.5,
+        lambda: (
+            snap(rig).control.jog_caps_deg_s is not None
+            and snap(rig).control.jog_caps_deg_s[0] < 17.5
+        ),
         5.0,
         "caps follow the tool frame",
     )
@@ -92,7 +94,7 @@ def test_the_active_tool_frame_adds_to_the_lever_arms(core_factory: CoreFactory)
     # configured reach is not settled by ruling 71 ("the tool reach in use"); it is not asserted.
 
 
-# -- through the API --------------------------------------------------------------------------------
+# -- through the API -----------------------------------------------------------------------------
 
 
 def test_the_api_state_carries_the_three_fields(tmp_path: Path) -> None:
@@ -116,7 +118,8 @@ def test_the_api_state_carries_the_three_fields(tmp_path: Path) -> None:
         # the descriptor says the jog and step capabilities are available
         robot = request(rig, "GET", "/robots/r0").json()
         names = {c["name"]: c for c in robot["capabilities"]}
-        assert names["jog"]["available"] is True and names["step"]["available"] is True
+        assert names["jog"]["available"] is True
+        assert names["step"]["available"] is True
     finally:
         stop_server(rig)
 

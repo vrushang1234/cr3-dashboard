@@ -22,12 +22,14 @@ from typing import Any
 from backend.core.diagnostics import DiagnosticsContext, export_diagnostics
 from backend.core.state_machine import CommandKind, RobotState
 from backend.sim import FakeRobot
+from backend.tools import characterise
+from tests.coreutil import config_document, robot_entry, write_config
 from tests.motionutil import (
     JOG_CAP_DEG_S,
     WIDE_LIMITS,
     fake_config,
-    new_id,
     motion_registry,
+    new_id,
 )
 from tests.phase2 import command
 from tests.support import wait_until
@@ -47,9 +49,11 @@ class Bundle:
 
 def _wait_idle(registry: Any, robot_id: str) -> None:
     wait_until(
-        lambda: registry.snapshot(robot_id).control.motion is None
-        and registry.snapshot(robot_id).control.at_rest
-        and registry.snapshot(robot_id).state is RobotState.ENABLED_IDLE,
+        lambda: (
+            registry.snapshot(robot_id).control.motion is None
+            and registry.snapshot(robot_id).control.at_rest
+            and registry.snapshot(robot_id).state is RobotState.ENABLED_IDLE
+        ),
         10.0,
         f"{robot_id} idle",
     )
@@ -173,8 +177,6 @@ def run_tool(
     tty: bool = True,
 ) -> tuple[int, str]:
     """Run `backend.tools.characterise.main(argv)` with `typed` on its standard input."""
-    from backend.tools import characterise
-
     stdin = Tty((typed or "") + "\n") if tty else io.StringIO((typed or "") + "\n")
     monkeypatch.setattr(sys, "stdin", stdin)
     out = io.StringIO()
@@ -188,8 +190,6 @@ def run_tool(
 
 def write_tool_config(folder: Path, robot_id: str = "r0", host: str = "127.0.0.1") -> Path:
     """A configuration with one robot and an absolute data folder inside `folder`."""
-    from tests.coreutil import config_document, robot_entry, write_config
-
     document = config_document(
         robots=[robot_entry(robot_id, host)], server={"data_dir": str(folder / "data")}
     )
