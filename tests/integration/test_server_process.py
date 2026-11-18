@@ -26,6 +26,8 @@ from tests.wsutil import control
 REPO_ROOT = Path(__file__).resolve().parents[2]
 POSIX = os.name == "posix"
 
+pytestmark = pytest.mark.serial
+
 
 class ServerProcess:
     """`python -m backend.api` as a child process with a temporary data directory."""

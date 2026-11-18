@@ -7,6 +7,7 @@ import math
 import re
 import socket
 import threading
+import time
 import zipfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -409,9 +410,16 @@ def test_a_dropped_first_dashboard_connection_is_replaced_with_allowed_commands_
 
 def test_multi_dashboard_lost(fake_robot: FakeRobot, tmp_path: Path) -> None:
     fake_robot.faults.dashboard_multi_client = MultiClientPolicy.DROP_OLD
+    # Every RobotMode() answer is held for 0.5 s. C10 touches A and reopens only after B's
+    # answer, so the listener is closed well before the reopening; without the hold this was a
+    # race between this thread's polling and the preflight's reconnect.
+    fake_robot.faults.reply_delay_by_command = {"robotmode": 0.5}
 
     def stop_listening() -> None:
-        wait_until(lambda: fake_robot.snapshot().connections_total["dashboard"] >= 2, 5.0)
+        deadline_s = time.perf_counter() + 20.0
+        while fake_robot.snapshot().connections_total["dashboard"] < 2:
+            assert time.perf_counter() < deadline_s, "second dashboard connection never came"
+            time.sleep(0.001)
         fake_robot.set_listening("dashboard", False)
 
     with when_command_seen(fake_robot, "robotmode", lambda: None):

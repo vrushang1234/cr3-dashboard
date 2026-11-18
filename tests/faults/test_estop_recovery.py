@@ -93,22 +93,57 @@ def test_after_the_button_is_released_three_commands_recover_the_arm(
     assert rig.fake.snapshot().enabled is True
 
 
-def test_estop_while_enabling_fails_the_enable_and_the_same_recovery_works(
-    core_factory: CoreFactory,
-) -> None:
-    # enabling takes 0.5 s here, so the button is pressed while the enable is under way
-    rig = core_factory(robot_id="r0", fake_config=FakeRobotConfig(time_scale=2.0))
+def _enable_then_estop(rig: CoreRig, *, estop_after_command_reaches_robot: bool) -> None:
+    """Both orders of the race between EnableRobot and the E-stop, forced explicitly."""
     wait_for_state(rig, RobotState.DISABLED)
-    assert enable(rig).accepted
-    rig.fake.press_estop()
-    end = wait_operation_end(rig, "enable", 12.0)
-    assert end.data["what"] == "failed"
-    assert end.data["code"] in ("alarm", "timeout")
+    wait_at_rest(rig)
+    if not estop_after_command_reaches_robot:
+        # the button is pressed first, but the server has not heard of it: feedback is silent
+        # until the robot's error reply to EnableRobot has been handled
+        rig.fake.faults.feedback_silent = True
+        rig.fake.press_estop()
+    assert enable(rig, rest=False).accepted
+    if estop_after_command_reaches_robot:
+        wait_until(
+            lambda: any(r.name == "enablerobot" for r in rig.fake.received()), 3.0, "EnableRobot"
+        )
+        time.sleep(0.1)  # the 0.5 s enabling is under way
+        rig.fake.press_estop()
+
+
+def _finish_estop_enable(rig: CoreRig) -> None:
     wait_for_state(rig, RobotState.ERROR)
     assert snap(rig).control.session_enabled is False
     wait_no_operation(rig)
     rig.fake.release_estop()
     recover(rig)
+
+
+def test_estop_after_enable_reached_the_robot_fails_the_enable_and_the_same_recovery_works(
+    core_factory: CoreFactory,
+) -> None:
+    # core.md 7.4: an enable fails at its timeout, on link loss, or on a rejection; here the
+    # command was accepted by the robot and the alarm (116) keeps the confirmation from coming
+    rig = core_factory(robot_id="r0", fake_config=FakeRobotConfig(time_scale=2.0))
+    _enable_then_estop(rig, estop_after_command_reaches_robot=True)
+    end = wait_operation_end(rig, "enable", 12.0)
+    assert end.data["what"] == "failed"
+    assert end.data["code"] in ("alarm", "timeout")
+    _finish_estop_enable(rig)
+
+
+def test_estop_before_enable_reached_the_robot_fails_with_rejected_and_the_same_recovery_works(
+    core_factory: CoreFactory,
+) -> None:
+    # core.md 7.4: the robot answers EnableRobot with an error (it is E-stopped), which ends the
+    # operation as a rejection
+    rig = core_factory(robot_id="r0", fake_config=FakeRobotConfig(time_scale=2.0))
+    _enable_then_estop(rig, estop_after_command_reaches_robot=False)
+    end = wait_operation_end(rig, "enable", 12.0)
+    assert end.data["what"] == "failed"
+    assert end.data["code"] == "rejected"
+    rig.fake.faults.feedback_silent = False
+    _finish_estop_enable(rig)
 
 
 @pytest.mark.slow

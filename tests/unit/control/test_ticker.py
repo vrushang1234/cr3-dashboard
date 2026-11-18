@@ -160,6 +160,7 @@ def test_the_default_clock_and_sleep_are_the_perf_counter_and_sleep() -> None:
     assert 0.015 < time.perf_counter() - started < 0.5
 
 
+@pytest.mark.serial
 @pytest.mark.slow
 @pytest.mark.timeout(120)
 def test_500_real_ticks_of_30_ms_have_no_skip_and_little_lateness_and_no_busy_wait() -> None:
