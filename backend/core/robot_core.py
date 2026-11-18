@@ -244,6 +244,7 @@ _KINEMATICS_WAIT_S: Final[float] = 2.0 * KINEMATICS_REPLY_TIMEOUT_S + 0.5  # in 
 _MOTION_STOP_REASONS: Final[frozenset[str]] = frozenset(
     {"released", "connection_closed", "lock_lost"}
 )
+_RELEASE_REASON_MAX_CHARS: Final[int] = 32  # the API checks the page's names (ruling 103(c))
 _STEP_FRAMES: Final[frozenset[str]] = frozenset({"base", "tool"})
 _STEP_LINEAR_AXES: Final[frozenset[str]] = frozenset({"x", "y", "z"})
 _STEP_ROTATION_AXES: Final[frozenset[str]] = frozenset({"rx", "ry", "rz"})
@@ -1155,6 +1156,9 @@ class RobotCore:
         self._motion_admitted_ns: int | None = None  # state lock: when the motion was admitted
         self._no_stream_cycles = 0  # supervisor: cycles in a row with a motion but no stream
         self._core_ended_id: str | None = None  # state lock: a motion the core ended itself
+        # State lock: the page's reason for releasing the active motion, (motion_id, reason), the
+        # first one given (ruling 99); recorded as ``release_reason`` when it ends ``released``.
+        self._release_reason: tuple[str, str] | None = None
         # Ruling 59, attribution window (b): after a stream of ours ended, until the arm is at
         # rest by measurement and the mode no longer says running (ruling 68 a), or until
         # SETTLE_TIMEOUT_S has passed since its last ServoJ. All under the state lock.
@@ -2661,13 +2665,27 @@ class RobotCore:
             self._loop.heartbeat(motion.motion_id, effective)
 
     def _motion_stop_locked(self, params: Mapping[str, Any]) -> None:
-        """``motion_stop``: the planned stop of the active motion it names (motion.md 6)."""
+        """``motion_stop``: the planned stop of the active motion it names (motion.md 6).
+
+        A page's release (reason ``released``) may carry ``release_reason``, the page's reason
+        for letting go, validated by the API (rulings 99, 103(c)); the first one given for the
+        motion is kept and recorded when the motion ends ``released``.
+        """
         motion = self._control.motion
         if self._loop is None or motion is None or params.get("motion_id") != motion.motion_id:
             return
         reason = params.get("reason")
         if reason not in _MOTION_STOP_REASONS:
             reason = "released"
+        release_reason = params.get("release_reason")
+        if (
+            reason == "released"
+            and isinstance(release_reason, str)
+            and 0 < len(release_reason) <= _RELEASE_REASON_MAX_CHARS
+            and release_reason.isascii()
+            and (self._release_reason is None or self._release_reason[0] != motion.motion_id)
+        ):
+            self._release_reason = (motion.motion_id, release_reason)
         self._loop.end(motion.motion_id, str(reason))
 
     def _jog_start_locked(self, command: Command, now_ns: int) -> _Admission:
@@ -2742,6 +2760,7 @@ class RobotCore:
                 "motion_kind": request.kind,
                 "what": "started",
                 "end_reason": None,
+                "release_reason": None,
                 "client_id": request.owner_client_id,
                 "stale_feedback": None,
             },
@@ -3286,6 +3305,7 @@ class RobotCore:
         The record gets the robot, run and setup fields of ruling 94(a) here (a few small
         copies; nothing slow).
         """
+        row.setdefault("release_reason", None)  # a late record the core superseded (ruling 89)
         setup = self._record_setup
         row.update(setup)
         row["payload"] = {
@@ -3304,6 +3324,16 @@ class RobotCore:
         ``row`` (the motion record) is completed in place."""
         motion_id = row.get("motion_id")
         end_reason = row.get("end_reason")
+        # Ruling 99: the page's reason, only for a motion that ended by a page release.
+        released = self._release_reason
+        if released is not None and released[0] == motion_id:
+            self._release_reason = None
+        release_reason = (
+            released[1]
+            if released is not None and released[0] == motion_id and end_reason == "released"
+            else None
+        )
+        row["release_reason"] = release_reason
         aborted_for = self._abort_cause
         if aborted_for is not None and aborted_for[0] == motion_id:
             self._abort_cause = None
@@ -3346,6 +3376,7 @@ class RobotCore:
                 "motion_kind": row.get("kind"),
                 "what": "ended",
                 "end_reason": end_reason,
+                "release_reason": release_reason,
                 "client_id": row.get("owner_client_id"),
                 "stale_feedback": _stale_info(fault, row.get("fault_detail")),
             },

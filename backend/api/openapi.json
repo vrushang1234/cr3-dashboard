@@ -3225,6 +3225,32 @@
             "title": "Motion Kind",
             "type": "string"
           },
+          "release_reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "pointerup",
+                  "pointercancel",
+                  "lostpointercapture",
+                  "left-window",
+                  "blur",
+                  "hidden",
+                  "contextmenu",
+                  "pagehide",
+                  "disabled",
+                  "unmount",
+                  "aborted",
+                  "stalled",
+                  "callback-error"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Reason"
+          },
           "stale_feedback": {
             "anyOf": [
               {
@@ -3250,7 +3276,8 @@
           "what",
           "end_reason",
           "client_id",
-          "stale_feedback"
+          "stale_feedback",
+          "release_reason"
         ],
         "title": "MotionEventData",
         "type": "object"

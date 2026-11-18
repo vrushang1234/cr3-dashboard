@@ -972,6 +972,24 @@ class PlanEventData(BaseModel):
     plan: Plan  # sent at every change of its `status`
 
 
+# The names the page gives its releases (frontend/src/hold/holdToRun.ts, HOLD_STOP_REASONS).
+ReleaseReason = Literal[
+    "pointerup",
+    "pointercancel",
+    "lostpointercapture",
+    "left-window",
+    "blur",
+    "hidden",
+    "contextmenu",
+    "pagehide",
+    "disabled",
+    "unmount",
+    "aborted",
+    "stalled",
+    "callback-error",
+]
+
+
 class MotionEventData(BaseModel):
     motion_id: str
     motion_kind: Literal["joint_jog", "cartesian_step", "goto_joint", "goto_linear"]
@@ -992,6 +1010,9 @@ class MotionEventData(BaseModel):
     client_id: str | None  # always null in events
     # F14: on `ended`, when the motion's fault is `stale_feedback`; otherwise null.
     stale_feedback: StaleFeedbackInfo | None
+    # Ruling 99: on `ended` with `end_reason` `released` by the page, the page's reason for
+    # letting go; otherwise null.
+    release_reason: ReleaseReason | None
 
 
 class PointEventData(BaseModel):
@@ -1280,24 +1301,6 @@ class MotionHeartbeat(_Request):  # phase 3
     motion_id: str
     n: int
     t_ms: float
-
-
-# The names the page gives its releases (frontend/src/hold/holdToRun.ts, HOLD_STOP_REASONS).
-ReleaseReason = Literal[
-    "pointerup",
-    "pointercancel",
-    "lostpointercapture",
-    "left-window",
-    "blur",
-    "hidden",
-    "contextmenu",
-    "pagehide",
-    "disabled",
-    "unmount",
-    "aborted",
-    "stalled",
-    "callback-error",
-]
 
 
 class MotionStop(_Request):  # phase 3

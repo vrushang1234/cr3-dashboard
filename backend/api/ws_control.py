@@ -734,11 +734,15 @@ class ControlHub:
             return
         owned.stop_sent = True
         # ``parsed.reason`` is the page's release reason, already checked against the fixed list
-        # (ruling 99). Passing it to the core, which records it, is the core's part of the ruling.
+        # (rulings 99, 103(c)); the core records it as ``release_reason``.
         self._submit_motion(
             parsed.robot_id,
             CommandKind.MOTION_STOP,
-            {"motion_id": parsed.motion_id, "reason": "released"},
+            {
+                "motion_id": parsed.motion_id,
+                "reason": "released",
+                "release_reason": parsed.reason,
+            },
             owned.client_id,
         )
 
