@@ -127,3 +127,14 @@ The reviewer found Phase 1 ready and Phase 2 not ready. These rulings resolve it
 14. **Browser test E21, completed** (extends ruling 9). While Stop is latched the UI enables exactly what the command table allows: Clear Stop, Enable, Disable and the speed setting (`set_speed` is allowed in every state), and saving the payload, which sends nothing to the robot. Power On and Clear Errors are disabled.
 15. **Browser tests, accepted as written by the tester:** E05 expects the link-loss text of `core.md` 4.2 (closed or refused), not the silent-stream text; E18 measures the 250 ms ping bound during a self-test, since pings are 1 s apart otherwise; E16 allows the Stop button in the Stop region from Phase 2; E27 accepts "no longer valid" for an expired confirmation; E28 runs the fake robot as its own process so it outlives the server.
 16. **The page raises no console error on load**, which includes a missing icon: the UI ships its own icon file.
+
+## Orchestrator's rulings after the second Phase 2 review (2026-11-17)
+
+The second review found all eight original findings closed and Phase 2 still not ready, for two small reasons. These rulings are binding.
+
+17. **Only a command that was sent can count as answered.** "No reply is normal for a disable" applies only to a `DisableRobot` that was actually written to the connection. A command whose send failed is `unsent`, for every kind of operation. An unsent `DisableRobot` is put back at the front of the queue and sent after the reconnect while its operation is still pending; on the reserved Stop connection it is handed to the main worker like any other failed Stop command. The idle timer starts a new disable while its condition still holds, and the exit path retries an unsent disable within its time budget; neither gives up after one unsent attempt.
+18. **Failure code of an unsent command:** `link_lost` when the dashboard link is down, for every kind of operation including disable; `rejected` otherwise.
+19. **Ruling 8 applies to every route onto the main queue:** a Stop command handed over from the reserved connection is dropped, not sent, if the Stop sequence has already reached at rest or the latch is clear.
+20. **Stop latches before the request body is read,** not merely before it is validated. The reason is recorded afterwards if the body arrives.
+21. **Staleness under a busy page.** After a tick that ran late, the page skips that one verdict instead of moving arrival times forward, so a real loss of data shows within the specified time plus one tick, and steady load cannot stretch detection.
+22. **Clear Stop may send `Continue()`.** In the robot-day checklist a `Continue()` after Clear Stop is expected; only a `Continue()` between Stop and Clear Stop is a failure.
