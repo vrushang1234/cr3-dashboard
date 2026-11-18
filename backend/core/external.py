@@ -12,13 +12,21 @@ every supervisor cycle and carries out the latch it reports. It reads no clock.
 | ``speed_scaling`` differs from the value recorded at enable   | speed_ratio_changed     |
 | ``drag_status`` 0 to 1 that this server did not start         | drag_started_during_session |
 | mode 7 with no stream of ours, outside the settle time        | moved_during_session        |
+| mode 2, 8 or 11 (brake open, recording, jog)                  | mode_<name>_during_session  |
+
+The last row is ruling 7 of BOARD.md (rulings after the Phase 1 and 2 review): a mode this server
+cannot cause, seen during the session, latches like the others, so ``session_enabled`` cannot
+survive it. Its reasons are ``mode_brake_open_during_session``, ``mode_recording_during_session``
+and ``mode_jog_during_session``, after the mode seen when it latches.
 
 A pending ``disable`` operation explains the first row, a pending ``enable`` the second. Nothing is
 reported while ``session_enabled`` is false or an alarm is present (``error_status == 1`` or mode
 9), and an observation in progress is then forgotten.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Final
 
 from backend.core.operations import OperationKind
@@ -27,6 +35,7 @@ __all__ = [
     "DISABLED_ELSEWHERE",
     "DRAG_STARTED_ELSEWHERE",
     "EXTERNAL_CONFIRM_MS",
+    "EXTERNAL_MODE_REASONS",
     "MOVED_ELSEWHERE",
     "SPEED_RATIO_CHANGED",
     "ExternalDetector",
@@ -41,13 +50,23 @@ DISABLED_ELSEWHERE: Final = "disabled_elsewhere"
 SPEED_RATIO_CHANGED: Final = "speed_ratio_changed"
 DRAG_STARTED_ELSEWHERE: Final = "drag_started_during_session"
 MOVED_ELSEWHERE: Final = "moved_during_session"
+EXTERNAL_MODE_REASONS: Final[Mapping[int, str]] = MappingProxyType(
+    {
+        2: "mode_brake_open_during_session",
+        8: "mode_recording_during_session",
+        11: "mode_jog_during_session",
+    }
+)
+_EXTERNAL_MODE: Final = "external_mode"  # the row's key; reported as EXTERNAL_MODE_REASONS[mode]
 
-# Row order of core.md 6.2; when several observations mature on one call the first is reported.
+# Row order of core.md 6.2, then ruling 7's row; when several observations mature on one call the
+# first is reported.
 _ROW_ORDER: Final = (
     DISABLED_ELSEWHERE,
     SPEED_RATIO_CHANGED,
     DRAG_STARTED_ELSEWHERE,
     MOVED_ELSEWHERE,
+    _EXTERNAL_MODE,
 )
 
 _NS_PER_MS: Final[int] = 1_000_000
@@ -117,6 +136,8 @@ class ExternalDetector:
             if first_ns is not None and facts.now_ns - first_ns >= confirm_ns:
                 self._reported = True
                 self._first_seen_ns.clear()
+                if reason == _EXTERNAL_MODE:
+                    return EXTERNAL_MODE_REASONS[facts.robot_mode]
                 return reason
         return None
 
@@ -149,6 +170,9 @@ def _observe(
         holds = facts.drag_status == 1 and not facts.drag_ours
         seen = holds and previous is not None and previous.drag_status == 0
         return seen, holds, False
+    if reason == _EXTERNAL_MODE:
+        holds = facts.robot_mode in EXTERNAL_MODE_REASONS
+        return holds, holds, False
     # MOVED_ELSEWHERE
     holds = (
         facts.robot_mode == _MODE_RUNNING and not facts.stream_active and not facts.in_settle_time

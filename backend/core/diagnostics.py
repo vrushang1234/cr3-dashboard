@@ -5,6 +5,10 @@ member is collected on its own: one that fails is listed in ``manifest.json`` un
 its traceback goes to ``internal_error.txt``, and the other members are still written. The zip is
 built in memory and written with the atomic write of ``backend.core.storage``, so it appears only
 under its final name.
+
+Client ids are secrets (BOARD.md, rulings after the Phase 1 and 2 review, ruling 5): every key
+ending in ``client_id`` in the events, the operations, the state snapshot and the server log is
+written as null. Labels stay.
 """
 
 from __future__ import annotations
@@ -115,6 +119,32 @@ def _jsonl(rows: Any) -> str:
     return "".join(_dumps(row, indent=None) + "\n" for row in rows)
 
 
+def _redact(value: Any) -> Any:
+    """``value`` with every mapping key ending in ``client_id`` set to None, at any depth."""
+    if isinstance(value, Mapping):
+        return {
+            key: None if str(key).endswith("client_id") else _redact(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, tuple | list):
+        return [_redact(item) for item in value]
+    return value
+
+
+def _redact_log(data: bytes) -> bytes:
+    """A JSON-lines log with ``_redact`` applied to each line; a line that is not JSON is kept."""
+    lines: list[bytes] = []
+    for line in data.splitlines(keepends=True):
+        try:
+            record = json.loads(line)
+        except ValueError:
+            lines.append(line)
+            continue
+        text = json.dumps(_redact(record), ensure_ascii=True, separators=(",", ":"))
+        lines.append(text.encode("ascii") + (b"\n" if line.endswith(b"\n") else b""))
+    return b"".join(lines)
+
+
 def _relative_ns(row: Mapping[str, Any], start_ns: int) -> dict[str, Any]:
     result = dict(row)
     for key, value in row.items():
@@ -167,7 +197,7 @@ def _events(registry: DeviceRegistry, start_ns: int) -> str:
                     "level": event.level,
                     "kind": event.kind,
                     "message": event.message,
-                    "data": event.data,
+                    "data": _redact(event.data),
                 }
             )
         after = batch[-1].seq
@@ -202,7 +232,7 @@ def _robot_members(
     def snapshot_json() -> str:
         snapshot = snap()
         ring = diag().feedback_ring
-        state = dict(context.robot_state_json(snapshot))
+        state = _redact(context.robot_state_json(snapshot))
         packet = snapshot.feedback.packet if snapshot.feedback is not None else None
         state["packet"] = _plain_packet(packet)
         state["status_bytes_hex"] = ring[-1].data[_STATUS_BYTES].hex() if ring else None
@@ -241,7 +271,7 @@ def _robot_members(
         return _jsonl(_relative_ns(row, start_ns) for row in diag().status_bytes)
 
     def operations() -> str:
-        return _jsonl(_relative_ns(row, start_ns) for row in diag().operations)
+        return _jsonl(_redact(_relative_ns(row, start_ns)) for row in diag().operations)
 
     emit(prefix + "descriptor.json", descriptor)
     emit(prefix + "snapshot.json", snapshot_json)
@@ -287,7 +317,7 @@ def export_diagnostics(
     def optional_log(name: str) -> None:
         path = data_dir / "logs" / name
         if path.is_file():
-            emit(f"logs/{name}", path.read_bytes)
+            emit(f"logs/{name}", lambda: _redact_log(path.read_bytes()))
 
     robot_ids = tuple(registry.robot_ids)
     emit("config.json", lambda: _dumps(context.config))

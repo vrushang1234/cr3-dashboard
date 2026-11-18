@@ -122,6 +122,7 @@ from backend.robot.wire import (
     parse_reply,
     power_on_command,
     reset_robot_command,
+    robot_mode_command,
 )
 from backend.safety.stop import StopAction, StopInputs, StopSequencer
 
@@ -201,7 +202,7 @@ _WARNING_STATES: Final[frozenset[RobotState]] = frozenset(
 ExchangeOrigin = Literal["operator", "server", "poll"]
 Port = Literal["dashboard", "feedback", "motion"]
 DashboardChannel = Literal["main", "stop"]
-ReplyResult = Literal["ok", "rejected", "no_reply"]
+ReplyResult = Literal["ok", "rejected", "no_reply", "unsent"]
 
 # Command kinds that start an operation, and the operation each starts (core.md 7.4).
 _OPERATION_OF: Final[Mapping[CommandKind, OperationKind]] = MappingProxyType(
@@ -232,6 +233,7 @@ _FAILURE_WORDS: Final[Mapping[str, str]] = MappingProxyType(
         "link_lost": "the connection to the robot was lost or the session was reset",
         "alarm": "the robot has an alarm",
         "busy": "the dashboard's command queue is full",
+        "stopped": "Stop was pressed",
     }
 )
 # Latched external-control reasons that differ from the derived ones (BOARD.md rulings on M4).
@@ -327,6 +329,31 @@ class JobQueue:
                 self._condition.wait(max(timeout_s, 0.0))
                 job = self._take_locked()
             return job
+
+    def put_front(self, job: Job) -> None:
+        """Queue ``job`` first in its class (a Stop job re-queued after it failed elsewhere)."""
+        with self._condition:
+            self._classes[job.job_class].appendleft(job)
+            self._condition.notify()
+
+    def drop_operation(self, operation_id: str) -> tuple[Job, ...]:
+        """Remove and return the pending jobs queued for ``operation_id``."""
+        with self._condition:
+            removed: list[Job] = []
+            for pending in self._classes:
+                kept = [job for job in pending if job.operation_id != operation_id]
+                removed.extend(job for job in pending if job.operation_id == operation_id)
+                pending.clear()
+                pending.extend(kept)
+            return tuple(removed)
+
+    def drop_class(self, job_class: JobClass) -> tuple[Job, ...]:
+        """Remove and return the pending jobs of one class."""
+        with self._condition:
+            pending = self._classes[job_class]
+            removed = tuple(pending)
+            pending.clear()
+            return removed
 
     def _take_locked(self) -> Job | None:
         for pending in self._classes:
@@ -626,6 +653,7 @@ class RobotCore:
         self._jobs = JobQueue()
         self._stop_jobs = JobQueue()  # served by the reserved Stop connection only
         self._stop_channel_up = False  # written under the state lock
+        self._next_stop_poll_ns: int | None = None  # state lock; set while the channel is up
         self._outbox: deque[_PendingEvent] = deque()
         self._exchange_lock = threading.Lock()
         self._local = threading.local()  # the exchange captured by each worker thread
@@ -910,6 +938,17 @@ class RobotCore:
                 },
             )
         self._carry_out_stop_locked(actions, now_ns)
+        # Stop ends a pending operation at once: none of its queued commands, and no Continue()
+        # it would have sent, reaches the robot (BOARD.md, rulings after the Phase 1 and 2 review,
+        # ruling 1). Only an operation started after this Stop may send while latched. A pending
+        # disable (operator, idle timer or exit) is the exception: disabling is the safe direction
+        # and the Stop sequence's own last rung, so it continues and ends by its own rules
+        # (orchestrator's amendment to ruling 1).
+        pending = self._pending
+        if pending is not None and pending.operation.kind is not OperationKind.DISABLE:
+            self._finish_operation_locked(pending, "failed", "stopped", now_ns)
+            self._control = replace(self._control, operation=None)
+            self._jobs.drop_operation(pending.operation.operation_id)
         # api.md 5.4: false without ``power`` or when the robot is not connected. Connected is
         # both links up (core.md 7.2, D1); the dashboard link alone can still read up for a
         # while after the robot has gone, because a closed idle connection is noticed only on
@@ -1725,8 +1764,20 @@ class RobotCore:
             )
             if port == "dashboard":
                 self._next_poll_ns = None
+                self._drop_unsent_locked()
             self._publish_locked(now_ns)
         self._flush_events()
+
+    def _drop_unsent_locked(self) -> None:
+        """Drop the main queue's jobs except ``STOP``; an operation's job is reported ``unsent``.
+
+        Under the state lock, together with the link going down, so the operation sees both on
+        the same cycle (ruling 2: a job is never dropped silently).
+        """
+        for job in self._jobs.clear(keep_stop=True):
+            if job.operation_id is not None:
+                name = job.command.split("(", 1)[0]  # as _run_job reports it
+                self._replies.append((job.operation_id, name, "unsent"))
 
     # ------------------------------------------------------------------ feedback reader
 
@@ -1912,8 +1963,9 @@ class RobotCore:
                 reason = "protocol_error"
             finally:
                 channel.close()
-                self._jobs.clear(keep_stop=True)
             if reason is None or self._stopping.is_set():
+                with self._state_lock:
+                    self._drop_unsent_locked()
                 break
             self._link_failed("dashboard", reason)
 
@@ -1943,6 +1995,11 @@ class RobotCore:
             return None
         now_ns = _now_ns()
         with self._state_lock:
+            # Stop jobs kept through the reconnect are sent only if the Stop sequence has not
+            # reached at rest (BOARD.md, rulings after the Phase 1 and 2 review, ruling 8).
+            stop = self._control.stop
+            if not stop.latched or stop.phase is StopPhase.AT_REST:
+                self._jobs.drop_class(JobClass.STOP)
             self._set_link_locked("dashboard", LinkState.UP, None, now_ns, attempts=0, next_ns=None)
             self._jobs.put(Job(JobClass.QUERY, get_error_id_command(), "server"))
             self._next_poll_ns = now_ns + self._poll_period_ns
@@ -2198,6 +2255,12 @@ class RobotCore:
             ):
                 self._jobs.put(Job(JobClass.POLL, get_error_id_command(), "poll"))
                 self._next_poll_ns = now_ns + self._poll_period_ns
+            stop_poll_ns = self._next_stop_poll_ns
+            if self._stop_channel_up and stop_poll_ns is not None and now_ns >= stop_poll_ns:
+                # The reserved Stop connection is polled like the main link (ruling 3), so a dead
+                # connection is found before a Stop needs it.
+                self._stop_jobs.put(Job(JobClass.POLL, robot_mode_command(), "poll"))
+                self._next_stop_poll_ns = now_ns + self._poll_period_ns
             control_before = self._control
             self._advance_operation_locked(now_ns)
             self._advance_stop_locked(now_ns)
@@ -2220,8 +2283,11 @@ class RobotCore:
     def _stop_worker_main(self) -> None:
         """``reserve_stop_connection`` (M4 section 7.1): a second channel for ``STOP`` jobs only.
 
-        It connects only while the main dashboard link is up. While it is not connected, Stop
-        jobs go to the main worker. Its failures never change a ``LinkStatus``.
+        It connects only while the main dashboard link is up, and counts as up only after a
+        ``RobotMode()`` answer; while up it is polled like the main link, and a Stop job that fails
+        on it is re-queued at the front of the main worker (BOARD.md, rulings after the Phase 1
+        and 2 review, ruling 3). While it is not up, Stop jobs go to the main worker. Its failures
+        never change a ``LinkStatus``.
         """
         failures = 0
         while not self._stopping.is_set():
@@ -2247,13 +2313,18 @@ class RobotCore:
                 self._stopping.wait(_retry_delay_s(failures, exc.reason))
                 continue
             self._stop_connections += 1
-            with self._state_lock:
-                self._stop_channel_up = True
+            client = ControlDashboard(channel, extra_commands=POWER_COMMANDS)
+            failed: list[Job] = []
             reason: str | None = None
+            came_up = False
             try:
-                reason = self._serve_stop_channel(
-                    ControlDashboard(channel, extra_commands=POWER_COMMANDS)
-                )
+                reason = self._stop_channel_up_check(client)
+                if reason is None and not self._stopping.is_set():
+                    came_up = True
+                    with self._state_lock:
+                        self._stop_channel_up = True
+                        self._next_stop_poll_ns = _now_ns() + self._poll_period_ns
+                    reason = self._serve_stop_channel(client, failed)
             except Exception:  # noqa: BLE001 - logged; the channel is retried, the thread lives
                 _log.exception(
                     "the reserved Stop connection of robot %s failed",
@@ -2264,13 +2335,20 @@ class RobotCore:
             finally:
                 channel.close()
                 with self._state_lock:
-                    # Under the state lock, so no Stop job is queued here after this point.
+                    # Under the state lock, so no Stop job is queued here after this point. The
+                    # failed job goes first, then the ones that were waiting; polls are dropped.
                     self._stop_channel_up = False
-                    for job in self._stop_jobs.clear(keep_stop=False):
-                        self._jobs.put(job)
+                    self._next_stop_poll_ns = None
+                    waiting = self._stop_jobs.clear(keep_stop=False)
+                    for job in waiting:
+                        if job.job_class is JobClass.STOP:
+                            self._jobs.put(job)
+                    for job in reversed(failed):
+                        self._jobs.put_front(job)
             if reason is None or self._stopping.is_set():
                 break
-            failures = 1
+            # The back-off grows while the channel never comes up (no RobotMode() answer).
+            failures = 1 if came_up else failures + 1
             _log.info(
                 "robot %s: the reserved Stop connection closed (%s); reconnecting",
                 self.robot_id,
@@ -2279,8 +2357,23 @@ class RobotCore:
             )
             self._stopping.wait(_retry_delay_s(failures, reason))
 
-    def _serve_stop_channel(self, client: ControlDashboard) -> str | None:
-        """Serve ``STOP`` jobs until the channel fails (its reason) or the unit stops (None)."""
+    def _stop_channel_up_check(self, client: ControlDashboard) -> str | None:
+        """``RobotMode()`` on the fresh reserved channel; None when answered with ErrorID 0."""
+        try:
+            self._exchange(client.robot_mode, "server", "stop")
+        except NotInTcpMode as exc:
+            return "tcp_mode_closed" if exc.form == "closed" else "tcp_mode_reply"
+        except CommandRejected:
+            return "protocol_error"
+        except (TransportError, ProtocolError) as exc:
+            return _transport_reason(exc)
+        return None
+
+    def _serve_stop_channel(self, client: ControlDashboard, failed: list[Job]) -> str | None:
+        """Serve ``STOP`` jobs and polls until the channel fails (its reason) or the unit stops.
+
+        A ``STOP`` job whose request failed on this channel is appended to ``failed``.
+        """
         while not self._stopping.is_set():
             job = self._stop_jobs.get(_WAIT_SLICE_S)
             if job is None:
@@ -2288,13 +2381,16 @@ class RobotCore:
             try:
                 lost = self._run_job(client, job, "stop")
             except NotInTcpMode as exc:
-                # A clean close on the first request of a fresh channel reads as "not in TCP
-                # mode"; for a disable it is only "no reply" (BOARD.md rulings on M4) and the
-                # Stop sequence confirms from feedback. Either way this channel reconnects.
+                if job.job_class is JobClass.STOP:
+                    failed.append(job)
                 return "tcp_mode_closed" if exc.form == "closed" else "tcp_mode_reply"
             except (TransportError, ProtocolError) as exc:
+                if job.job_class is JobClass.STOP:
+                    failed.append(job)
                 return _transport_reason(exc)
             if lost is not None:
+                # A disable that got no reply: not a failure (protocol.md 4.2); the Stop sequence
+                # confirms it from feedback. This channel reconnects.
                 return lost
         return None
 

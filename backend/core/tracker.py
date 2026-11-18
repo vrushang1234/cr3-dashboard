@@ -10,8 +10,16 @@ For packet k of a connection, with ``rx_ms = t_rx_ns / 1e6``::
 Offsets are kept in integer nanoseconds, so no rounding enters the comparison. The 30 s minimum
 and the 10 s maximum are sliding-window extrema kept in monotonic deques: each holds at most the
 packets of its window, and nothing grows while the stream runs.
+
+**Rest.** The arm is at rest only when every reported joint speed is at most
+``REST_SPEED_DEG_S`` AND no joint angle has changed by more than ``REST_ANGLE_DEG`` over the last
+``REST_TIME_MS`` (BOARD.md, rulings after the Phase 1 and 2 review, ruling 4): a speed field that
+reads zero while the arm moves cannot make it count as still. ``rest_since_ns`` is the later of
+the start of the run of low speeds and the oldest packet back to which the angles have stayed
+within ``REST_ANGLE_DEG``; the caller compares it with ``REST_TIME_MS``.
 """
 
+import math
 from collections import deque
 from dataclasses import dataclass
 from typing import Final
@@ -23,6 +31,7 @@ __all__ = [
     "FRESH_MAX_AGE_MS",
     "FRESH_MAX_LAG_MS",
     "LAG_WINDOW_S",
+    "REST_ANGLE_DEG",
     "REST_SPEED_DEG_S",
     "REST_TIME_MS",
     "FeedbackTracker",
@@ -34,6 +43,7 @@ FRESH_MAX_AGE_MS: Final = 100.0
 FRESH_MAX_LAG_MS: Final = 50.0
 LAG_WINDOW_S: Final = 30.0
 REST_SPEED_DEG_S: Final = 0.5
+REST_ANGLE_DEG: Final = 0.05
 REST_TIME_MS: Final = 200.0
 
 _NS_PER_MS: Final[int] = 1_000_000
@@ -43,6 +53,7 @@ _CLOCK_STEP_NS: Final[int] = 1000 * _NS_PER_MS  # |controller dt - receive dt| >
 _LAG_MAX_WINDOW_NS: Final[int] = 10 * _NS_PER_S  # lag_ms_max_10s
 _RATE_WINDOW_NS: Final[int] = 1 * _NS_PER_S  # packet_rate_hz: valid packets in the last 1.0 s
 _FRESH_MAX_AGE_NS: Final[int] = round(FRESH_MAX_AGE_MS * _NS_PER_MS)
+_REST_TIME_NS: Final[int] = round(REST_TIME_MS * _NS_PER_MS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,7 +82,10 @@ class FeedbackTracker:
         # (t_rx_ns, lag_ms) with lag_ms strictly falling from the left: the left one is the max.
         self._lag_window: deque[tuple[int, float]] = deque()
         self._rate_window: deque[int] = deque()
-        self._rest_since_ns: int | None = None
+        self._rest_since_ns: int | None = None  # the run of low speeds
+        # (t_rx_ns, joint angles) back to one packet at or before REST_TIME_MS ago.
+        self._angle_window: deque[tuple[int, tuple[float, ...]]] = deque()
+        self._steady_since_ns: int | None = None  # the run of steady angles
         self._timestamp_regressions: int = 0
         self._clock_steps: int = 0
 
@@ -85,6 +99,8 @@ class FeedbackTracker:
         self._prev_rx_ns = None
         self._base_window.clear()
         self._rest_since_ns = None
+        self._angle_window.clear()
+        self._steady_since_ns = None
 
     def accept(self, packet: FeedbackPacket, t_rx_ns: int) -> FeedbackView:
         """Account for one valid packet received at ``t_rx_ns`` and return its view.
@@ -139,6 +155,7 @@ class FeedbackTracker:
                 self._rest_since_ns = t_rx_ns
         else:
             self._rest_since_ns = None
+        self._steady_since_ns = self._steady_angles_since(packet.q_actual_deg, t_rx_ns)
 
         return FeedbackView(
             packet=packet,
@@ -149,10 +166,46 @@ class FeedbackTracker:
             controller_dt_ms=controller_dt_ms,
         )
 
+    def _steady_angles_since(self, q_deg: tuple[float, ...], t_rx_ns: int) -> int | None:
+        """The receive time of the oldest kept packet back to which every joint angle has stayed
+        within ``REST_ANGLE_DEG`` (max minus min), or None if the newest angles are not finite.
+
+        The window keeps one packet at or before ``REST_TIME_MS`` ago, so a steady arm gives a
+        time at least ``REST_TIME_MS`` before the newest packet.
+        """
+        window = self._angle_window
+        window.append((t_rx_ns, q_deg))
+        cutoff_ns = t_rx_ns - _REST_TIME_NS
+        while len(window) >= 2 and window[1][0] <= cutoff_ns:
+            window.popleft()
+        if not all(math.isfinite(q) for q in q_deg):
+            return None
+        low = list(q_deg)
+        high = list(q_deg)
+        since_ns = t_rx_ns
+        for t_ns, angles in reversed(window):
+            for j, q in enumerate(angles):
+                if not math.isfinite(q):
+                    return since_ns
+                low[j] = min(low[j], q)
+                high[j] = max(high[j], q)
+                if high[j] - low[j] > REST_ANGLE_DEG:
+                    return since_ns
+            since_ns = t_ns
+        return since_ns
+
     @property
     def rest_since_ns(self) -> int | None:
-        """Receive time of the oldest packet since which every packet had all speeds <= 0.5."""
-        return self._rest_since_ns
+        """The time from which the arm counts as motionless, or None (see the module notes).
+
+        Every packet since it had all speeds <= ``REST_SPEED_DEG_S``, and no joint angle has
+        changed by more than ``REST_ANGLE_DEG`` between it and the newest packet.
+        """
+        speed_since = self._rest_since_ns
+        steady_since = self._steady_since_ns
+        if speed_since is None or steady_since is None:
+            return None
+        return max(speed_since, steady_since)
 
     @property
     def counters(self) -> TrackerCounters:
