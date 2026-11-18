@@ -159,21 +159,28 @@ def test_the_measured_lag_follows_the_followers_time_constant_factor(
     _, _, two = reported(bundles[2.0], env, monkeypatch)
     tau1, tau2 = one["measured"]["tau_s"], two["measured"]["tau_s"]
     # doubling the fake's time constant (0.1 s to 0.2 s) adds about 0.1 s to the measured lag
-    assert tau2 - tau1 == pytest.approx(0.1, abs=0.03)
+    assert tau2 - tau1 == pytest.approx(0.1, rel=0.10)
     assert tau2 > 1.5 * tau1
     assert one["measured"]["settle_s"] < two["measured"]["settle_s"]
     assert one["measured"]["d_cap_deg"] < two["measured"]["d_cap_deg"]
 
 
+# the most the command and the measurement can add to the trailing time: one tick (30 ms) from a
+# target being computed to the next one, and one feedback period (8 ms), rounded up
+TRANSPORT_DELAY_MAX_S = 0.040
+
+
 @pytest.mark.parametrize("factor", FACTORS)
-def test_the_reported_tau_is_within_10_percent_of_the_fakes_time_constant(
+def test_the_reported_tau_is_the_fakes_time_constant_plus_the_transport_delay(
     bundles: dict[float, Bundle], env: Path, monkeypatch: pytest.MonkeyPatch, factor: float
 ) -> None:
-    # M5 7.3 acceptance (1), literally: "the reported tau is within 10 % of the fake's time
-    # constant" (follower_tau_factor x t, t = 0.100 s)
+    # M5 7.3 acceptance (1) as amended by BOARD.md ruling 79: the reported tau is the time the arm
+    # trails its target (`motion.md` 16), which on the fake robot is the follower's time constant
+    # (follower_tau_factor x 0.100 s) plus the transport delay, never less than the time constant
     _, _, document = reported(bundles[factor], env, monkeypatch)
     time_constant_s = factor * 0.100
-    assert document["measured"]["tau_s"] == pytest.approx(time_constant_s, rel=0.10)
+    tau_s = document["measured"]["tau_s"]
+    assert 0.95 * time_constant_s <= tau_s <= time_constant_s + TRANSPORT_DELAY_MAX_S
 
 
 # -- coverage ------------------------------------------------------------------------------------

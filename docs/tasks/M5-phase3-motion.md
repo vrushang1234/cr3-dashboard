@@ -541,8 +541,10 @@ hook mid-jog, the arm stops by the watchdog and does not move again when the loo
 `motion.md` 16. `report` needs no server and no robot and may run on any machine; `apply` follows
 the refusals of the `phase` tool (`tools.md` 6) with the confirmation `{id} calibration`. Exit
 codes as `tools.md` 1. Acceptance: (1) from a diagnostics zip made by the test (48 scripted jogs
-on the fake robot with `follower_tau_factor` 1.0 and 2.0) the reported `tau` is within 10 % of the
-fake's time constant and the derived values follow the table, clamped; (2) incomplete coverage is
+on the fake robot with `follower_tau_factor` 1.0 and 2.0) the reported `tau` is the fake's time constant plus the
+transport delay (between the time constant and the time constant plus 40 ms), the difference
+between the two factors is within 10 % of the difference of the time constants (BOARD.md ruling
+79), and the derived values follow the table, clamped; (2) incomplete coverage is
 reported cell by cell and `apply` refuses it; (3) `apply` writes atomically with a backup, only
 after the typed confirmation, never while a server holds the lock; (4) a server started
 afterwards reports the calibration's source in `motion_health.json` and uses its values; a
