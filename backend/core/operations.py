@@ -6,16 +6,20 @@ returns, until the step reports ``succeeded`` or ``failed``. The module reads no
 arrives in ``OperationFacts.now_ns`` (the caller's ``time.perf_counter_ns()``).
 
 Failure codes: ``rejected`` (a rejected reply to a command this operation sent, or one of its
-commands dropped unsent), ``timeout`` (at its timeout; ``clear_error`` reports ``alarm`` instead),
-``alarm`` (an alarm during ``power_on`` or ``enable``) and ``link_lost`` (the dashboard link
-dropped, or a command this operation sent got no reply, which closes that link; ``disable`` keeps
-waiting through both). A dropped feedback link resets the session, and the core fails the pending
-operation then (core.md 7.5); the core also fails it with ``stopped`` when Stop is pressed.
+commands dropped unsent while the dashboard link is up), ``timeout`` (at its timeout;
+``clear_error`` reports ``alarm`` instead), ``alarm`` (an alarm during ``power_on`` or ``enable``)
+and ``link_lost`` (the dashboard link dropped, a command this operation sent got no reply, which
+closes that link, or one of its commands was dropped unsent while the link is down). ``disable``
+keeps waiting through the first two, but an unsent ``disable`` fails like any other (BOARD.md,
+rulings after the second Phase 2 review, ruling 18). A dropped feedback link resets the session,
+and the core fails the pending operation then (core.md 7.5); the core also fails it with
+``stopped`` when Stop is pressed.
 
 No operation succeeds on feedback alone: every command it queued must first have been sent and
-answered with ErrorID 0 (a ``disable``'s missing reply counts as answered, protocol.md 4.2), and
-only then is the feedback condition looked at (BOARD.md, rulings after the Phase 1 and 2 review,
-ruling 2). Decisions about the arm's state are taken on fresh feedback only.
+answered with ErrorID 0 (a ``disable``'s missing reply to a request that was written counts as
+answered, protocol.md 4.2; an unsent one never does, ruling 17), and only then is the feedback
+condition looked at (BOARD.md, rulings after the Phase 1 and 2 review, ruling 2). Decisions
+about the arm's state are taken on fresh feedback only.
 """
 
 from collections.abc import Mapping
@@ -288,9 +292,9 @@ class Operation:
             if result == "rejected":
                 return "rejected"
             if result == "unsent":
-                # Dropped from the queue unsent; when the dashboard link has gone, that is why.
-                lost = not facts.dashboard_up and self.kind is not OperationKind.DISABLE
-                return "link_lost" if lost else "rejected"
+                # Dropped from the queue unsent; when the dashboard link has gone, that is why
+                # (ruling 18: for every kind, disable included).
+                return "rejected" if facts.dashboard_up else "link_lost"
             if result == "no_reply":
                 if self.kind is not OperationKind.DISABLE:
                     return "link_lost"

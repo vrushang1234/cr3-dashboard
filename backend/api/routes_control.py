@@ -10,6 +10,7 @@ waited for), and the one file write (the payload) runs on a worker thread.
 
 import asyncio
 import json
+import logging
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -204,6 +205,8 @@ def _binding(ctx: WebContext, robot_id: str, client_id: str, action: str) -> Bin
 
 _STOP_REASON_MAX: Final = 200
 
+_log = logging.getLogger("cr3.api.control")
+
 
 async def _lenient_reason(request: Request) -> str | None:
     """The ``reason`` of a Stop body, or None. Never fails: Stop does not validate its body."""
@@ -216,10 +219,22 @@ async def _lenient_reason(request: Request) -> str | None:
 
 
 async def stop(request: Request) -> Response:
-    """``POST /stop``: latch Stop on every robot. No lock, no state or capability check."""
+    """``POST /stop``: latch Stop on every robot. No lock, no state or capability check.
+
+    The latch is set before the body is read, so a body that is slow to arrive cannot delay it;
+    the reason is recorded in the server log once the body has arrived (BOARD.md, rulings after
+    the second Phase 2 review, ruling 20).
+    """
     ctx = context_of(request)
-    reason = await _lenient_reason(request)  # the latch is set whatever the body holds
-    results = ctx.runtime.registry.stop_all(client_id=_client_id(request), reason=reason)
+    client_id = _client_id(request)
+    results = ctx.runtime.registry.stop_all(client_id=client_id, reason=None)
+    reason = await _lenient_reason(request)  # whatever the body holds, the latch is already set
+    if reason:
+        _log.info(
+            "Stop reason given by the client: %s",
+            ascii(reason),
+            extra={"data": {"robot_ids": [item.robot_id for item in results]}},
+        )
     return json_response(
         models.StopResponse(
             robots=[

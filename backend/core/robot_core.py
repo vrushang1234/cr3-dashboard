@@ -666,6 +666,7 @@ class RobotCore:
         self._recorded_speed_scaling: float | None = None
         self._replies: deque[tuple[str, str, ReplyResult]] = deque()  # (operation id, name, result)
         self._idle_fired_for_ns: int | None = None  # the attendance time the idle timer acted on
+        self._idle_notice_for_ns: int | None = None  # the attendance time its notice was given for
         self._disable_closed_link = False  # the main link ended on a disable's missing reply
 
         # State read by publication (written under the state lock).
@@ -1576,6 +1577,10 @@ class RobotCore:
         operation = pending.operation
         self._pending = None
         self._live_operation_id = None
+        if pending.origin == "idle_timer" and outcome == "failed" and code != "rejected":
+            # Not refused by the robot (unsent, or not confirmed in time): the idle timer starts
+            # a new disable while its condition still holds (ruling 17).
+            self._idle_fired_for_ns = None
         row = MappingProxyType(
             {
                 "id": operation.operation_id,
@@ -1710,7 +1715,12 @@ class RobotCore:
         return attended_ns
 
     def _idle_disable(self, attended_ns: int) -> None:
-        """Submit ``auto_disable`` (origin ``idle_timer``); on acceptance, the notice."""
+        """Submit ``auto_disable`` (origin ``idle_timer``); on acceptance, the notice (once per
+        attendance time). A failed idle disable clears ``_idle_fired_for_ns`` so the timer starts
+        a new one while its condition holds (BOARD.md, ruling 17)."""
+        previous = self._idle_fired_for_ns
+        # Set before submit: an operation that fails inside submit must be able to clear it.
+        self._idle_fired_for_ns = attended_ns
         result = self.submit(
             Command(
                 robot_id=self.robot_id,
@@ -1721,8 +1731,11 @@ class RobotCore:
             )
         )
         if not result.accepted:
+            self._idle_fired_for_ns = previous
             return  # refused in this state (or busy): checked again next cycle
-        self._idle_fired_for_ns = attended_ns
+        if self._idle_notice_for_ns == attended_ns:
+            return
+        self._idle_notice_for_ns = attended_ns
         minutes = self._idle_disable_ns / _NS_PER_S / 60.0
         self._events.publish(
             kind="notice",
@@ -1772,12 +1785,31 @@ class RobotCore:
         """Drop the main queue's jobs except ``STOP``; an operation's job is reported ``unsent``.
 
         Under the state lock, together with the link going down, so the operation sees both on
-        the same cycle (ruling 2: a job is never dropped silently).
+        the same cycle (ruling 2: a job is never dropped silently). The ``DisableRobot`` of a
+        pending ``disable`` is kept for the reconnect instead, unless the unit is stopping
+        (BOARD.md, rulings after the second Phase 2 review, ruling 17).
         """
+        pending = self._pending
+        keep_id: str | None = None
+        if (
+            pending is not None
+            and pending.operation.kind is OperationKind.DISABLE
+            and not self._stopping.is_set()
+        ):
+            keep_id = pending.operation.operation_id
         for job in self._jobs.clear(keep_stop=True):
-            if job.operation_id is not None:
-                name = job.command.split("(", 1)[0]  # as _run_job reports it
-                self._replies.append((job.operation_id, name, "unsent"))
+            if job.operation_id is None:
+                continue
+            if job.operation_id == keep_id:
+                self._jobs.put(job)  # the class was just emptied: it is first again
+                continue
+            name = job.command.split("(", 1)[0]  # as _run_job reports it
+            self._replies.append((job.operation_id, name, "unsent"))
+
+    def _stop_jobs_wanted_locked(self) -> bool:
+        """A Stop command may still be sent: latched and not yet at rest (rulings 8 and 19)."""
+        stop = self._control.stop
+        return stop.latched and stop.phase is not StopPhase.AT_REST
 
     # ------------------------------------------------------------------ feedback reader
 
@@ -1997,8 +2029,7 @@ class RobotCore:
         with self._state_lock:
             # Stop jobs kept through the reconnect are sent only if the Stop sequence has not
             # reached at rest (BOARD.md, rulings after the Phase 1 and 2 review, ruling 8).
-            stop = self._control.stop
-            if not stop.latched or stop.phase is StopPhase.AT_REST:
+            if not self._stop_jobs_wanted_locked():
                 self._jobs.drop_class(JobClass.STOP)
             self._set_link_locked("dashboard", LinkState.UP, None, now_ns, attempts=0, next_ns=None)
             self._jobs.put(Job(JobClass.QUERY, get_error_id_command(), "server"))
@@ -2026,12 +2057,17 @@ class RobotCore:
 
         Returns a link reason when the request ended the connection without raising (a disable
         that got no reply); raises ``NotInTcpMode``, ``TransportError`` or ``ProtocolError``
-        when the connection failed. A rejected or refused command fails only this job.
+        when the connection failed. A rejected or refused command fails only this job. A job
+        whose request was never written is unsent, not unanswered: on the main connection it
+        goes back to the front of the queue, where the link loss that follows decides its fate
+        under the state lock (``_drop_unsent_locked``); on the reserved connection the caller
+        hands it over (BOARD.md, rulings after the second Phase 2 review, ruling 17).
         """
         if job.operation_id is not None and job.operation_id != self._live_operation_id:
             return None  # its operation has ended: nothing more is sent for it
         name = command_name(job.command)
         reply_name = job.command.split("(", 1)[0]
+        self._local.last_outcome = None
         try:
             if name == self._error_id_name:
                 error_ids = self._exchange(client.get_error_ids, job.origin, channel)
@@ -2060,7 +2096,11 @@ class RobotCore:
             self._report_reply(job, reply_name, "rejected")
             return None
         except NotInTcpMode, TransportError, ProtocolError:
-            self._report_reply(job, reply_name, "no_reply")
+            if getattr(self._local, "last_outcome", None) in (None, "send_failed"):
+                if channel == "main":
+                    self._jobs.put_front(job)
+            else:
+                self._report_reply(job, reply_name, "no_reply")
             raise
         self._report_reply(job, reply_name, "ok")
         return None
@@ -2337,14 +2377,17 @@ class RobotCore:
                 with self._state_lock:
                     # Under the state lock, so no Stop job is queued here after this point. The
                     # failed job goes first, then the ones that were waiting; polls are dropped.
+                    # None is handed over once the sequence is at rest or the latch is clear
+                    # (BOARD.md, rulings after the second Phase 2 review, ruling 19).
                     self._stop_channel_up = False
                     self._next_stop_poll_ns = None
                     waiting = self._stop_jobs.clear(keep_stop=False)
-                    for job in waiting:
-                        if job.job_class is JobClass.STOP:
-                            self._jobs.put(job)
-                    for job in reversed(failed):
-                        self._jobs.put_front(job)
+                    if self._stop_jobs_wanted_locked():
+                        for job in waiting:
+                            if job.job_class is JobClass.STOP:
+                                self._jobs.put(job)
+                        for job in reversed(failed):
+                            self._jobs.put_front(job)
             if reason is None or self._stopping.is_set():
                 break
             # The back-off grows while the channel never comes up (no RobotMode() answer).
@@ -2389,8 +2432,9 @@ class RobotCore:
                     failed.append(job)
                 return _transport_reason(exc)
             if lost is not None:
-                # A disable that got no reply: not a failure (protocol.md 4.2); the Stop sequence
-                # confirms it from feedback. This channel reconnects.
+                # A disable that was written and got no reply: not a failure (protocol.md 4.2);
+                # the Stop sequence confirms it from feedback. This channel reconnects. One that
+                # was never written raised above and is handed over (ruling 17).
                 return lost
         return None
 

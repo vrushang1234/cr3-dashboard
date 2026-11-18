@@ -67,14 +67,19 @@ class ConnectionClosed(TransportError):
     """The peer closed or reset the connection.
 
     ``partial`` holds the bytes received since the last complete frame (``b""`` if none).
+    ``sent`` is False when the request was never written (exchange outcome ``send_failed``).
     """
 
     partial: bytes
+    sent: bool
 
-    def __init__(self, message: str, *, host: str, port: int, partial: bytes = b"") -> None:
-        """Record the message, the address and the bytes received before the close."""
+    def __init__(
+        self, message: str, *, host: str, port: int, partial: bytes = b"", sent: bool = True
+    ) -> None:
+        """Record the message, the address, the bytes received and whether the request went out."""
         super().__init__(message, host=host, port=port)
         self.partial = bytes(partial)
+        self.sent = sent
 
 
 class ReplyTimeout(TransportError):
