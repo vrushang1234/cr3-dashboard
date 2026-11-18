@@ -1,8 +1,22 @@
 name: CI
 
+# Nothing here runs by itself. Action minutes are limited on a private repository and Windows
+# minutes are billed double, so a run is started by hand (Actions tab, "Run workflow", or
+# `gh workflow run ci.yml -f os=linux`) and only when it is needed: before a phase is tagged,
+# and for a change that can only be verified on Windows. Day to day, the gate is the same suite
+# run on the development machine (`python scripts/run_tests.py`, the frontend checks and the
+# browser tests), and on the Windows PC itself.
 on:
-  push:
-  pull_request:
+  workflow_dispatch:
+    inputs:
+      os:
+        description: "Systems to test (Windows minutes are billed double)"
+        type: choice
+        default: linux
+        options:
+          - linux
+          - windows
+          - both
 
 permissions:
   contents: read
@@ -30,7 +44,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: ${{ fromJSON(inputs.os == 'both' && '["ubuntu-latest","windows-latest"]' || inputs.os == 'windows' && '["windows-latest"]' || '["ubuntu-latest"]') }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -94,7 +108,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: ${{ fromJSON(inputs.os == 'both' && '["ubuntu-latest","windows-latest"]' || inputs.os == 'windows' && '["windows-latest"]' || '["ubuntu-latest"]') }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -162,7 +176,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: ${{ fromJSON(inputs.os == 'both' && '["ubuntu-latest","windows-latest"]' || inputs.os == 'windows' && '["windows-latest"]' || '["ubuntu-latest"]') }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
