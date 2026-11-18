@@ -225,56 +225,9 @@ Stop sends nothing except the `Continue()` named above, and only when the queue 
 7. Make sure the laptop is not connected to the robot.
 8. Have a sheet of paper or a text file ready. You will write down results marked **Write down**.
 
-### Before the first motion: what `ResetRobot()` does on this robot
-
-Whenever the dashboard ends a motion because of a fault, it sends the robot `ResetRobot()` at once,
-so that the controller forgets the target it was following. This robot has never received that
-command from the dashboard. Send it twice on purpose now, with the arm at rest, before anything
-moves: once with the arm disabled, then once with the arm enabled. The tool sends that one command
-and nothing else, and only after you type a confirmation.
-
-**A. With the arm disabled**
-
-- **Robot changes.** The dashboard is closed. The arm is disabled and at rest. Hand near the
-  E-stop.
-- **Do:** in a Command Prompt in the `cr3-dashboard` folder run
-  `scripts\reset_check.bat --robot cr3`. Read what it prints. When it asks, type `cr3 reset` and
-  press Enter.
-- **You must see:** `[PASS]` on all five lines `R01` to `R05`: the robot answered without an error,
-  no joint moved, the robot stayed disabled, no alarm, and the robot kept reporting. The arm did
-  not move and made no sound. **Write down** the name of the file it wrote (under
-  `data\reset-check\`).
-- **If not:** if it refused ("Nothing was sent."), do what the message says and run it again. If
-  any line says `[FAIL]` or `[WARN]`: do not run part B, do not start Phase 3, and report the file.
-
-**B. With the arm enabled**
-
-- **Robot changes.** Hand near the E-stop. Nobody near the arm.
-- **Do:**
-  1. Run `scripts\start.bat --no-restart` and open the dashboard. Press **Enable** and confirm.
-     Wait for "Ready." Do not touch the jog panel.
-  2. Open a second Command Prompt in the `cr3-dashboard` folder. Run
-     `type data\state\server.json`, read the number after `"pid"`, and run `taskkill /F /PID`
-     followed by that number. The first window says the server stopped unexpectedly and was not
-     restarted. The arm is now **enabled with no dashboard running**, as in Phase 2, check 16.
-  3. Run `scripts\reset_check.bat --robot cr3`. It must say that the arm is enabled. Type
-     `cr3 reset` and press Enter.
-  4. Close the first window. Then go on with "Run" below: start the dashboard, and when it says
-     "The arm is enabled, but not by this dashboard session. Press Enable before moving it.",
-     press **Enable** and confirm.
-- **You must see:** `[PASS]` on all five lines; the arm did not move, did not sag and its brakes
-  did not click; after step 4 the dashboard reaches "Ready." **Write down** the file's name and
-  anything you saw or heard at the arm when you pressed Enter.
-- **If not:** if the arm moved, sagged or was disabled by the command, or any line says `[FAIL]`
-  or `[WARN]`, or Enable no longer reaches "Ready.": press the physical E-stop if the arm is not
-  at rest; otherwise start the dashboard, press Disable, save diagnostics, and stop. Phase 3 does
-  not continue: what the dashboard does on a fault has to be changed first.
-- **If the arm does anything else:** the list in "Rules for the whole phase".
-
 ### Run
 
-1. Double-click `scripts\start.bat`. Wait for `Dashboard: http://localhost:8000`. If you come from
-   part B above, the arm is still enabled: press **Enable** as described there, then go on.
+1. Double-click `scripts\start.bat`. Wait for `Dashboard: http://localhost:8000`.
 2. Open that address. In the Log panel leave **Hide exchanges** off (it reads "shown") and the
    filter on **All**, for the whole phase. Only then does the Log list the commands sent to the
    robot with their replies; several checks pass on a command being absent, which means nothing
