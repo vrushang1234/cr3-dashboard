@@ -180,6 +180,8 @@ class FakeRobot:
     def drop_connections(self, port: PortName) -> None: ...                # close every open connection on it
     def drop_connection(self, port: PortName, connection_id: int) -> None: ... # close one open connection on it (in-process only)
     # Faults.reply_trickle_interval_s (default 0.0): above 0, one byte per interval is sent in place of a reply, never a terminator
+    # Faults.feedback_first_packet_hold_s (default 0.0): each feedback connection's first write is held until that long after its accept
+    # Snapshot.feedback_silences: (connection, seconds, writes before it, "write" or "close") for every feedback silence of 0.1 s or more; newest last, at most 64
 
     # state
     def set_joints(self, joints_deg: Sequence[float]) -> None: ...
