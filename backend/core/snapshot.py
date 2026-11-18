@@ -222,6 +222,9 @@ class ControlView:
     motion: MotionView | None
     drag_ours: bool
     at_rest: bool
+    # The motion heartbeat timeout in force for this robot (session.md 6), calibrated or
+    # provisional (motion.md 16; BOARD.md ruling 65): the API reports it, never a fixed 300 ms.
+    heartbeat_timeout_ms: float = 300.0
 
 
 @dataclass(frozen=True, slots=True)

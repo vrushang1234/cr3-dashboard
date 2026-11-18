@@ -121,6 +121,11 @@ class RobotUnit(Protocol):
         """The plan ``plan_id`` as the api.md ``Plan`` in plain values, or None; never blocks."""
         ...
 
+    def delete_plan(self, plan_id: str) -> bool:
+        """Delete the plan ``plan_id``: it turns ``void`` with ``other_action`` (BOARD.md ruling
+        65). False, and nothing changes, for an unknown or already void plan; never blocks."""
+        ...
+
 
 class EndEffectorDriver(Protocol):
     """An end-effector driver (core.md 3.3)."""

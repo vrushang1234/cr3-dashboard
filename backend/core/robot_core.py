@@ -63,7 +63,12 @@ from backend.control.planner import (
 )
 from backend.control.profile import TICK_PERIOD_S, profile_duration_s
 from backend.control.ticker import PeriodicTicker, Tick
-from backend.core.calibration import PROVISIONAL, CalibratedTimes, load_calibration
+from backend.core.calibration import (
+    PROVISIONAL,
+    CalibratedTimes,
+    Calibration,
+    load_calibration,
+)
 from backend.core.capabilities import (
     CAPABILITY_PHASE,
     Capability,
@@ -136,6 +141,7 @@ from backend.robot.motion import MotionClient
 from backend.robot.transport import Exchange, PacketStream, TextChannel
 from backend.robot.wire import (
     ErrorIds,
+    Reply,
     classify_echo,
     clear_error_command,
     command_name,
@@ -154,6 +160,7 @@ from backend.robot.wire import (
 from backend.safety.gate import GateInputs, check_gate
 from backend.safety.guard import Thresholds
 from backend.safety.limits import JointLimits, jog_goal
+from backend.safety.monitors import SettleDetector
 from backend.safety.speed import jog_caps_deg_s, lever_arms_mm
 from backend.safety.stop import StopAction, StopInputs, StopSequencer
 
@@ -219,7 +226,8 @@ _STATUS_BYTES: Final = slice(1008, 1040)  # PLAN.md section 6, Phase 2
 MOTION_CONNECT_TIMEOUT_S: Final[float] = 1.0  # motion.md 3: the only blocking call
 KINEMATICS_REPLY_TIMEOUT_S: Final[float] = 2.0  # M5 7.1: each planner call, one QUERY job
 IK_ALARM_WATCH_S: Final[float] = 0.5  # motion.md 13.1: an alarm this soon after a rejected ik
-STREAM_SETTLE_TIME_S: Final[float] = 0.5  # core.md 7.2 D16 and 6.2: after a stream of ours
+# Ruling 59 (b): the arm's settling is judged on samples about one motion tick apart (motion.md 4).
+_SETTLE_SAMPLE_MS: Final[int] = round(TICK_PERIOD_S * 1000.0)
 VERIFIER_EVERY_CYCLES: Final[int] = 10  # motion.md 15: five times a second at 20 ms
 MOTION_RECORDS_KEPT: Final[int] = 200  # motion.md 18
 SLOW_KINEMATICS_MS: Final[float] = 10.0  # motion.md 17: a slower median call publishes a notice
@@ -645,6 +653,37 @@ class _LoopHost:
         self._core._on_loop_fault(cause, detail)
 
 
+class _StampedSink:
+    """The loop's ``ServoSink``: the motion client, with the time of the last ``ServoJ`` sent.
+
+    ``last_send_ns`` is ``time.perf_counter_ns()`` taken on the motion thread right after a send
+    returned, so it is the moment the last ``ServoJ`` went out (BOARD.md ruling 59: window (b)
+    runs from there). It is one attribute, written by the motion thread only; other threads read
+    it without a lock and never wait for the motion thread. A send that raised (a partial command
+    is never executed, ruling 33) does not count.
+    """
+
+    __slots__ = ("_client", "last_send_ns")
+
+    def __init__(self, client: MotionClient) -> None:
+        self._client = client
+        self.last_send_ns: int | None = None
+
+    @property
+    def is_connected(self) -> bool:
+        """``MotionClient.is_connected``."""
+        return self._client.is_connected
+
+    def send(self, command: str) -> None:
+        """``MotionClient.send``, then the time stamp."""
+        self._client.send(command)
+        self.last_send_ns = time.perf_counter_ns()
+
+    def drain(self) -> tuple[Reply, ...]:
+        """``MotionClient.drain``."""
+        return self._client.drain()
+
+
 class _MotionTicker:
     """The loop's ticker, with the motion link served between ticks while no stream is active.
 
@@ -791,6 +830,7 @@ class RobotCore:
         thresholds: Thresholds | None = None,
         calibrated: CalibratedTimes | None = None,
         calibration_source: str = PROVISIONAL,
+        motion_refused: bool = False,
     ) -> None:
         """Build the unit; nothing is started and no socket is opened.
 
@@ -798,7 +838,9 @@ class RobotCore:
         registry's clock, session.md 9); without it the unit counts from its construction.
         ``joint_speed_cap_deg_s`` and ``tool_speed_cap_mm_s`` are the configured caps (core.md
         2.1); ``thresholds``, ``calibrated`` and ``calibration_source`` the calibration in use
-        (motion.md 16), provisional when not given.
+        (motion.md 16), provisional (checked at the joint speed cap) when not given.
+        ``motion_refused``: the calibration was refused at start (BOARD.md ruling 61), so motion
+        stays unavailable: no motion thread is started and the motion port is never opened.
         """
         self.robot_id: str = robot.id
         self._robot = robot
@@ -871,7 +913,11 @@ class RobotCore:
         self._local = threading.local()  # the exchange captured by each worker thread
 
         # Phase 2 decision objects; every call to them is made under the state lock.
-        self._thresholds = thresholds if thresholds is not None else Thresholds()
+        self._thresholds = (
+            thresholds
+            if thresholds is not None
+            else Thresholds(joint_speed_cap_deg_s=float(joint_speed_cap_deg_s))
+        )
         self._times = calibrated if calibrated is not None else CalibratedTimes()
         self._calibration_source = calibration_source
         self._stop_sequencer = StopSequencer(planned_timeout_s=self._times.stop_planned_timeout_s)
@@ -971,26 +1017,37 @@ class RobotCore:
             and self._power
             and bool(_MOTION_CAPABILITIES & granted & implemented)
             and self._joint_limits is not None
+            and not motion_refused
         )
         self._motion_client: MotionClient | None = None
+        self._servo_sink: _StampedSink | None = None
         self._loop: MotionLoop | None = None
         if self._motion_enabled and self._joint_limits is not None:
             self._motion_client = MotionClient(
                 self._host, self._ports["motion"], connect_timeout_s=MOTION_CONNECT_TIMEOUT_S
             )
+            self._servo_sink = _StampedSink(self._motion_client)
             self._loop = MotionLoop(
-                self._motion_client,
+                self._servo_sink,
                 _LoopHost(self),
                 limits=self._joint_limits,
                 thresholds=self._thresholds,
                 heartbeat_timeout_ms=self._times.heartbeat_timeout_ms,
                 settle_timeout_s=self._times.settle_timeout_s,
+                # Ruling 63: the same calibrated value as the Stop sequencer's planned rung.
+                stop_timeout_s=self._times.stop_planned_timeout_s,
             )
         self._motion_go = False  # state lock: the supervisor scheduled a motion link attempt
         self._motion_epoch = -1  # the session epoch the active motion was admitted in
         self._motion_plan: tuple[str, str] | None = None  # state lock: (motion id, plan id)
         self._streaming_id: str | None = None  # state lock: the motion the loop reports
-        self._stream_ended_ns: int | None = None  # state lock: when a stream of ours last ended
+        # Ruling 59, attribution window (b): after a stream of ours ended, until the arm has
+        # settled or SETTLE_TIMEOUT_S has passed since its last ServoJ. All under the state lock.
+        self._settle_timeout_ns = round(self._times.settle_timeout_s * _NS_PER_S)
+        self._settle_from_ns: int | None = None  # the open window's last ServoJ; None: closed
+        self._settle_opened_for_ns: int | None = None  # the last-send time already windowed
+        self._settle_detector = SettleDetector()
+        self._settle_fed_ms: int | None = None  # controller time of the last sample fed to it
         self._straight_lines = robot.straight_line_motion  # may be switched off (rulings on M4-M6)
         self._verifier = ConventionVerifier()
         self._verifier_status = self._verifier.status
@@ -1350,6 +1407,28 @@ class RobotCore:
             return None
         return MappingProxyType(record.to_api(_now_ns()))
 
+    def delete_plan(self, plan_id: str) -> bool:
+        """``DELETE /robots/{id}/plans/{plan_id}`` (api.md; BOARD.md ruling 65).
+
+        The plan turns ``void`` with ``other_action`` and its ``plan`` event is published; one
+        still being made is cancelled (its planner's next query is refused). Returns False, and
+        changes nothing, for an unknown or already void plan. Never blocks. A motion already
+        started from the plan is not stopped by this; only the record changes.
+        """
+        now_ns = _now_ns()
+        with self._state_lock:
+            record = self._plans.get(plan_id)
+            if record is None or record.status == "void":
+                return False
+            if record.status == "planning":
+                request = self._plan_request
+                if request is not None and request.plan_id == plan_id:
+                    self._plan_request = None
+                self._plan_generation += 1  # the planning thread's next query is cancelled
+            self._void_plan_locked(record, "other_action", now_ns)
+        self._flush_events()
+        return True
+
     # ------------------------------------------------------------------ helpers for the API
 
     @property
@@ -1450,12 +1529,86 @@ class RobotCore:
             and now_ns - rest_since >= _REST_TIME_NS
         )
 
-    def _in_settle_time_locked(self, now_ns: int) -> bool:
-        """Within ``STREAM_SETTLE_TIME_S`` after a stream of ours ended (core.md 7.2 D16, 6.2)."""
-        ended = self._stream_ended_ns
-        return ended is not None and now_ns - ended < STREAM_SETTLE_TIME_S * _NS_PER_S
+    def _in_settle_time_locked(self) -> bool:
+        """Attribution window (b) of BOARD.md ruling 59 is open (core.md 7.2 D16, 6.2).
 
-    def _inputs_locked(self, control: _ControlRecord, now_ns: int) -> StateInputs:
+        From the last ``ServoJ`` of a stream of ours that has ended, until the arm has settled or
+        the calibrated ``SETTLE_TIMEOUT_S`` has passed since that ``ServoJ``. Only the supervisor
+        closes it (``_supervise_settle_locked``), so a settle time that runs out is judged, and
+        ``not_settled`` latched, before anything else may read the window as closed.
+        """
+        return self._settle_from_ns is not None
+
+    def _open_settle_window_locked(self) -> None:
+        """Open window (b) for the stream that last sent a ``ServoJ``, once per stream.
+
+        The time is the one ``_StampedSink`` took on the motion thread when that ``ServoJ`` was
+        sent; reading it is one attribute read and never waits for the motion thread.
+        """
+        sink = self._servo_sink
+        sent_ns = None if sink is None else sink.last_send_ns
+        if sent_ns is None or sent_ns == self._settle_opened_for_ns:
+            return
+        self._settle_opened_for_ns = sent_ns
+        self._settle_from_ns = sent_ns
+        self._settle_detector = SettleDetector()
+        self._settle_fed_ms = None
+
+    def _supervise_settle_locked(self, now_ns: int) -> None:
+        """One supervisor cycle of window (b) (BOARD.md ruling 59).
+
+        While no stream of ours is active, the arm's settling after the last one is judged by the
+        rule of motion.md 4 ("Ending": ``REST_TICKS`` fresh samples about one tick apart, each
+        changing no joint by more than ``REST_STEP_DEG``). Settled closes the window. If the
+        settle time runs out first, the arm is still moving by our doing: the fault
+        ``not_settled`` latches Stop and the Stop sequence takes over, unless Stop is already
+        latched (its sequence is then in charge). Stale feedback is never settled.
+        """
+        if self._control.motion is not None:
+            return  # window (a): a stream of ours is active
+        self._open_settle_window_locked()
+        start = self._settle_from_ns
+        if start is None:
+            return
+        view = self._view
+        if view is not None:
+            packet = view.packet
+            if not self._fresh_locked(view, now_ns):
+                self._settle_detector.update(packet.q_actual_deg, False)
+                self._settle_fed_ms = None
+            else:
+                fed_ms = self._settle_fed_ms
+                t_ms = packet.timestamp_ms
+                if fed_ms is not None and t_ms < fed_ms:
+                    # The controller's clock went back: start the count again from this sample.
+                    self._settle_detector.update(packet.q_actual_deg, False)
+                    fed_ms = None
+                if fed_ms is None or t_ms - fed_ms >= _SETTLE_SAMPLE_MS:
+                    self._settle_fed_ms = t_ms
+                    if self._settle_detector.update(packet.q_actual_deg, True):
+                        self._settle_from_ns = None  # settled: the window closes
+                        return
+        if now_ns - start < self._settle_timeout_ns:
+            return
+        self._settle_from_ns = None
+        timeout_s = self._times.settle_timeout_s
+        self._pending_logs.append(
+            (
+                logging.WARNING,
+                "the arm did not settle after the motion ended (not_settled)",
+                {"timeout_s": timeout_s, "stop_latched": self._control.stop.latched},
+            )
+        )
+        if not self._control.stop.latched:
+            self._latch_locked(
+                "not_settled",
+                f"Stop latched: the arm was still moving {timeout_s:g} s after the motion "
+                "ended (not_settled).",
+                now_ns,
+                client_id=None,
+            )
+
+    def _inputs_locked(self, control: _ControlRecord) -> StateInputs:
         view = self._view
         packet = view.packet if view is not None else None
         return StateInputs(
@@ -1473,7 +1626,7 @@ class RobotCore:
             drag_ours=control.drag_ours,
             stream_active=control.motion is not None,
             queue_move_active=False,
-            in_settle_time=self._in_settle_time_locked(now_ns),
+            in_settle_time=self._in_settle_time_locked(),
         )
 
     def _session_reset_locked(
@@ -1505,7 +1658,7 @@ class RobotCore:
         """Derive, apply the automatic transitions, build and swap the snapshot (core.md 4.6)."""
         previous = self._snapshot
         control = self._control
-        state, reason = derive_state(self._inputs_locked(control, now_ns))
+        state, reason = derive_state(self._inputs_locked(control))
 
         # Automatic transitions (core.md 7.5).
         lost: list[Port] = []
@@ -1532,7 +1685,7 @@ class RobotCore:
         at_rest = self._at_rest_locked(view, control, now_ns)
         if control is not self._control:
             self._control = control
-            state, reason = derive_state(self._inputs_locked(control, now_ns))
+            state, reason = derive_state(self._inputs_locked(control))
 
         control_view = self._control_view
         if (
@@ -1559,6 +1712,7 @@ class RobotCore:
                 motion=control.motion,
                 drag_ours=control.drag_ours,
                 at_rest=at_rest,
+                heartbeat_timeout_ms=self._times.heartbeat_timeout_ms,
             )
             self._control_view = control_view
 
@@ -2073,8 +2227,10 @@ class RobotCore:
                 recorded_speed_scaling=self._recorded_speed_scaling,
                 drag_ours=control.drag_ours,
                 stream_active=control.motion is not None,
-                in_settle_time=self._in_settle_time_locked(now_ns),
+                in_settle_time=self._in_settle_time_locked(),
                 explaining_operation=None if pending is None else pending.operation.kind,
+                stop_in_progress=control.stop.latched
+                and control.stop.phase is not StopPhase.AT_REST,
             )
         )
         if reason is None:
@@ -2737,7 +2893,7 @@ class RobotCore:
             if status is None:
                 streaming = self._streaming_id
                 self._streaming_id = None
-                self._stream_ended_ns = now_ns
+                self._open_settle_window_locked()  # ruling 59 (b), from the last ServoJ
                 if motion is None or motion.motion_id != streaming:
                     return
                 self._control = replace(control, motion=None)
@@ -2754,8 +2910,7 @@ class RobotCore:
         now_ns = _now_ns()
         row = dict(record)
         motion_id = row.get("motion_id")
-        row["robot_id"] = self.robot_id
-        row["cruise_s"] = self._cruise_s(row)
+        row["robot_id"] = self.robot_id  # cruise_s is the loop's own (ruling 64)
         end_reason = row.get("end_reason")
         with self._state_lock:
             plan = self._motion_plan
@@ -2774,6 +2929,7 @@ class RobotCore:
                 self._control = replace(control, motion=None)
             if self._streaming_id == motion_id:
                 self._streaming_id = None
+            self._open_settle_window_locked()  # ruling 59 (b), from the last ServoJ
             fault = row.get("fault")
             words = str(end_reason).replace("_", " ")
             if fault:
@@ -2812,24 +2968,6 @@ class RobotCore:
             )
             self._publish_locked(now_ns)
         self._flush_events()
-
-    def _cruise_s(self, row: Mapping[str, Any]) -> float:
-        """The time the motion spent at cruise (``v >= 0.9 v_s`` while running; motion.md 16),
-        from the tick ring: the record's ``cruise_s`` (BOARD.md ruling 49)."""
-        loop = self._loop
-        v_s = row.get("v_s")
-        if loop is None or not isinstance(v_s, int | float) or not v_s > 0.0:
-            return 0.0
-        motion_id = row.get("motion_id")
-        threshold = 0.9 * v_s
-        ticks = sum(
-            1
-            for tick in loop.tick_ring()
-            if tick["motion_id"] == motion_id
-            and tick["state"] == "running"
-            and tick["v"] >= threshold
-        )
-        return ticks * TICK_PERIOD_S
 
     # ------------------------------------------------------------------ Phase 3: planning thread
 
@@ -3769,6 +3907,9 @@ class RobotCore:
             control_before = self._control
             self._advance_operation_locked(now_ns)
             self._advance_stop_locked(now_ns)
+            if self._motion_enabled:
+                # Before external control: a settle time that ran out is our fault (ruling 59).
+                self._supervise_settle_locked(now_ns)
             self._detect_external_locked(now_ns)
             if self._motion_enabled:
                 self._supervise_motion_locked(now_ns)
@@ -3994,11 +4135,15 @@ class DobotCrV3Driver:
             if not end_effector.implemented():
                 implemented = implemented - {Capability.GRIPPER}
         recorder = _CoreRecorder(robot, config.recording, data_dir=data_dir, events=events)
-        thresholds, times, source = Thresholds(), CalibratedTimes(), PROVISIONAL
+        cap_deg_s = config.limits.joint_speed_cap_deg_s
+        calibration = Calibration(
+            Thresholds(joint_speed_cap_deg_s=cap_deg_s), CalibratedTimes(), PROVISIONAL
+        )
         if not simulated and _MOTION_CAPABILITIES & granted & implemented:
-            problems: list[str] = []
-            thresholds, times, source = load_calibration(data_dir, robot, problems=problems)
-            for problem in problems:
+            # Only this robot's own file is read (BOARD.md ruling 62), and its thresholds are
+            # checked at the configured joint speed cap (ruling 61).
+            calibration = load_calibration(data_dir, robot, joint_speed_cap_deg_s=cap_deg_s)
+            for problem in calibration.problems:
                 events.publish(
                     kind="notice",
                     level="error",
@@ -4008,6 +4153,19 @@ class DobotCrV3Driver:
                         "values are in use."
                     ),
                     data={"code": "calibration_unusable"},
+                )
+            if calibration.refusal is not None:
+                events.publish(
+                    kind="notice",
+                    level="error",
+                    robot_id=robot.id,
+                    message=_ascii(
+                        f"The motion calibration of robot {robot.id} does not fit the configured "
+                        f"joint speed cap of {cap_deg_s:g} deg/s ({calibration.refusal}). Motion "
+                        "is unavailable for this robot until the calibration or the cap in "
+                        "config.yaml is changed and the dashboard is started again."
+                    ),
+                    data={"code": "calibration_inconsistent"},
                 )
         return RobotCore(
             robot,
@@ -4022,11 +4180,12 @@ class DobotCrV3Driver:
             poll_period_s=robot.alarm_refresh_s,
             idle_disable_s=config.server.idle_disable_s,
             attendance=attendance,
-            joint_speed_cap_deg_s=config.limits.joint_speed_cap_deg_s,
+            joint_speed_cap_deg_s=cap_deg_s,
             tool_speed_cap_mm_s=config.limits.tool_speed_cap_mm_s,
-            thresholds=thresholds,
-            calibrated=times,
-            calibration_source=source,
+            thresholds=calibration.thresholds,
+            calibrated=calibration.times,
+            calibration_source=calibration.source,
+            motion_refused=calibration.refusal is not None,
         )
 
 
