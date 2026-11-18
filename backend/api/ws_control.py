@@ -326,11 +326,13 @@ class ControlHub:
                 await self._changed(result.change)
                 continue
             if result.code == "halt_failed":
-                # The arm did not come to rest in time: Stop for that robot (latched).
+                # The arm did not come to rest in time: Stop for that robot, latched as a fault
+                # with cause ``halt_failed`` (rulings 100 N3 and 105: the stream is aborted and
+                # ``ResetRobot()`` sent at once).
                 self._submit_for(
                     robot_id,
                     CommandKind.STOP,
-                    {"reason": "take over: the arm did not stop"},
+                    {"reason": "take over", "cause": "halt_failed"},
                     requester,
                 )
             await self._send_to(
@@ -734,11 +736,15 @@ class ControlHub:
             return
         owned.stop_sent = True
         # ``parsed.reason`` is the page's release reason, already checked against the fixed list
-        # (ruling 99). Passing it to the core, which records it, is the core's part of the ruling.
+        # (rulings 99, 103(c)); the core records it as ``release_reason``.
         self._submit_motion(
             parsed.robot_id,
             CommandKind.MOTION_STOP,
-            {"motion_id": parsed.motion_id, "reason": "released"},
+            {
+                "motion_id": parsed.motion_id,
+                "reason": "released",
+                "release_reason": parsed.reason,
+            },
             owned.client_id,
         )
 

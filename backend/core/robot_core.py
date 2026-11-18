@@ -88,7 +88,7 @@ from backend.core.drivers import (
 from backend.core.events import EventBus, EventLevel
 from backend.core.external import ExternalDetector, ExternalFacts
 from backend.core.models import ROBOT_MODELS, RobotModelSpec
-from backend.core.motion_records import MotionRecordStore, record_key
+from backend.core.motion_records import MotionRecordStore, motion_records_path, record_key
 from backend.core.operations import Operation, OperationFacts, OperationKind
 from backend.core.plans import PROGRESS_EVENT_S, PlanBook, PlanRecord
 from backend.core.recording import Recorder, RecordingInfo
@@ -244,6 +244,7 @@ _KINEMATICS_WAIT_S: Final[float] = 2.0 * KINEMATICS_REPLY_TIMEOUT_S + 0.5  # in 
 _MOTION_STOP_REASONS: Final[frozenset[str]] = frozenset(
     {"released", "connection_closed", "lock_lost"}
 )
+_RELEASE_REASON_MAX_CHARS: Final[int] = 32  # the API checks the page's names (ruling 103(c))
 _STEP_FRAMES: Final[frozenset[str]] = frozenset({"base", "tool"})
 _STEP_LINEAR_AXES: Final[frozenset[str]] = frozenset({"x", "y", "z"})
 _STEP_ROTATION_AXES: Final[frozenset[str]] = frozenset({"rx", "ry", "rz"})
@@ -329,6 +330,12 @@ _STREAM_END_WORDS: Final[Mapping[str, str]] = MappingProxyType(
         "alarm": "the robot raised an alarm, or the emergency stop was pressed, during a motion",
         "gate_failed": "the arm was disabled or changed during a motion",
     }
+)
+# Rulings 100 (N3), 101 (N7) and 105: a ``stop`` the server asks for because the arm did not stop
+# when asked (a take-over's halt, the halt at shutdown) latches as a FAULT with this cause; the
+# words of its ``stop`` event. Only the server sets ``cause`` on a ``stop`` command.
+_STOP_FAULT_WORDS: Final[Mapping[str, str]] = MappingProxyType(
+    {"halt_failed": "the arm did not stop when it was asked to"}
 )
 _IDLE_STATES: Final[frozenset[RobotState]] = frozenset(
     {RobotState.ENABLED_IDLE, RobotState.ENABLED_UNCLAIMED, RobotState.STOP_LATCHED}
@@ -910,6 +917,7 @@ class RobotCore:
         calibration_source: str = PROVISIONAL,
         motion_refused: bool = False,
         motion_records_path: Path | None = None,
+        server_instance_id: str | None = None,
     ) -> None:
         """Build the unit; nothing is started and no socket is opened.
 
@@ -922,6 +930,9 @@ class RobotCore:
         stays unavailable: no motion thread is started and the motion port is never opened.
         Its motion capabilities report, and its motion commands answer, ``calibration_inconsistent``
         (BOARD.md ruling 69, F8).
+        ``server_instance_id`` is the server run's instance id; every motion record carries it
+        with the robot's host, the simulated flag, the joint speed cap, the tool reach and the
+        payload in force (BOARD.md ruling 94(a)). ``None`` outside a server.
         """
         self.robot_id: str = robot.id
         self._robot = robot
@@ -941,6 +952,23 @@ class RobotCore:
         self._power = Capability.POWER in granted and Capability.POWER in implemented
         self._reserve_stop = self._power and robot.reserve_stop_connection
         payload = robot.payload
+        # Ruling 94(a): what every motion record says about the robot, the run and the setup. The
+        # payload in force is the configured one, which is sent with every Enable (gripper.md 10).
+        self._record_setup: Mapping[str, Any] = MappingProxyType(
+            {
+                "host": robot.address.host,
+                "simulated": simulated,
+                "server_instance_id": server_instance_id,
+                "joint_speed_cap_deg_s": float(joint_speed_cap_deg_s),
+                "tool_reach_mm": (
+                    float(robot.end_effector.reach_mm) if robot.end_effector is not None else 0.0
+                ),
+                "payload": {
+                    "mass_kg": float(payload.mass_kg),
+                    "center_mm": [float(value) for value in payload.center_mm],
+                },
+            }
+        )
         enable_text = enable_robot_command(
             payload.mass_kg, payload.center_mm[0], payload.center_mm[1], payload.center_mm[2]
         )
@@ -1134,6 +1162,9 @@ class RobotCore:
         self._motion_admitted_ns: int | None = None  # state lock: when the motion was admitted
         self._no_stream_cycles = 0  # supervisor: cycles in a row with a motion but no stream
         self._core_ended_id: str | None = None  # state lock: a motion the core ended itself
+        # State lock: the page's reason for releasing the active motion, (motion_id, reason), the
+        # first one given (ruling 99); recorded as ``release_reason`` when it ends ``released``.
+        self._release_reason: tuple[str, str] | None = None
         # Ruling 59, attribution window (b): after a stream of ours ended, until the arm is at
         # rest by measurement and the mode no longer says running (ruling 68 a), or until
         # SETTLE_TIMEOUT_S has passed since its last ServoJ. All under the state lock.
@@ -1400,17 +1431,30 @@ class RobotCore:
         return self._start_operation_locked(operation_kind, command, now_ns)
 
     def _stop_locked(self, command: Command, now_ns: int) -> _Admission:
-        """``stop``: latch now, before ``submit`` returns (core.md 7.4, motion.md 12)."""
+        """``stop``: latch now, before ``submit`` returns (core.md 7.4, motion.md 12).
+
+        With ``cause`` ``halt_failed`` in its parameters (set only by the server: a take-over or
+        the shutdown's halt that did not stop the arm, rulings 100 N3, 101 N7 and 105) the latch
+        is a FAULT with that cause: the stream is aborted and ``ResetRobot()`` sent at once
+        (ruling 74). Otherwise it is the operator's Stop, cause ``operator``, planned stop first.
+        """
         reason = command.params.get("reason")
-        words = "Stop latched"
-        if isinstance(reason, str) and reason:
-            words += f" ({_ascii(reason[:200])})"
-        self._latch_locked(
-            "operator", f"{words}.", now_ns, client_id=command.client_id, fault=False
-        )
-        # A planned stop of any stream (core.md 7.4), whose end reason is ``stop``.
-        if self._loop is not None and self._control.motion is not None:
-            self._loop.end(None, "stop")
+        cause = command.params.get("cause")
+        if isinstance(cause, str) and cause in _STOP_FAULT_WORDS:
+            words = f"Stop latched: {_STOP_FAULT_WORDS[cause]} ({cause})"
+            if isinstance(reason, str) and reason:
+                words += f": {_ascii(reason[:200])}"
+            self._latch_locked(cause, f"{words}.", now_ns, client_id=command.client_id, fault=True)
+        else:
+            words = "Stop latched"
+            if isinstance(reason, str) and reason:
+                words += f" ({_ascii(reason[:200])})"
+            self._latch_locked(
+                "operator", f"{words}.", now_ns, client_id=command.client_id, fault=False
+            )
+            # A planned stop of any stream (core.md 7.4), whose end reason is ``stop``.
+            if self._loop is not None and self._control.motion is not None:
+                self._loop.end(None, "stop")
         # api.md 5.4: false without ``power`` or when the robot is not connected. Connected is
         # both links up (core.md 7.2, D1); the dashboard link alone can still read up for a
         # while after the robot has gone, because a closed idle connection is noticed only on
@@ -2640,13 +2684,27 @@ class RobotCore:
             self._loop.heartbeat(motion.motion_id, effective)
 
     def _motion_stop_locked(self, params: Mapping[str, Any]) -> None:
-        """``motion_stop``: the planned stop of the active motion it names (motion.md 6)."""
+        """``motion_stop``: the planned stop of the active motion it names (motion.md 6).
+
+        A page's release (reason ``released``) may carry ``release_reason``, the page's reason
+        for letting go, validated by the API (rulings 99, 103(c)); the first one given for the
+        motion is kept and recorded when the motion ends ``released``.
+        """
         motion = self._control.motion
         if self._loop is None or motion is None or params.get("motion_id") != motion.motion_id:
             return
         reason = params.get("reason")
         if reason not in _MOTION_STOP_REASONS:
             reason = "released"
+        release_reason = params.get("release_reason")
+        if (
+            reason == "released"
+            and isinstance(release_reason, str)
+            and 0 < len(release_reason) <= _RELEASE_REASON_MAX_CHARS
+            and release_reason.isascii()
+            and (self._release_reason is None or self._release_reason[0] != motion.motion_id)
+        ):
+            self._release_reason = (motion.motion_id, release_reason)
         self._loop.end(motion.motion_id, str(reason))
 
     def _jog_start_locked(self, command: Command, now_ns: int) -> _Admission:
@@ -2721,6 +2779,7 @@ class RobotCore:
                 "motion_kind": request.kind,
                 "what": "started",
                 "end_reason": None,
+                "release_reason": None,
                 "client_id": request.owner_client_id,
                 "stale_feedback": None,
             },
@@ -3260,7 +3319,18 @@ class RobotCore:
         self._flush_events()
 
     def _keep_motion_record(self, row: dict[str, Any]) -> None:
-        """Append a finished motion's record to the ring and hand it to the record writer."""
+        """Append a finished motion's record to the ring and hand it to the record writer.
+
+        The record gets the robot, run and setup fields of ruling 94(a) here (a few small
+        copies; nothing slow).
+        """
+        row.setdefault("release_reason", None)  # a late record the core superseded (ruling 89)
+        setup = self._record_setup
+        row.update(setup)
+        row["payload"] = {
+            "mass_kg": setup["payload"]["mass_kg"],
+            "center_mm": list(setup["payload"]["center_mm"]),
+        }
         with self._rings_lock:
             self._motion_records.append(MappingProxyType(row))
         if self._record_store is not None:
@@ -3273,6 +3343,16 @@ class RobotCore:
         ``row`` (the motion record) is completed in place."""
         motion_id = row.get("motion_id")
         end_reason = row.get("end_reason")
+        # Ruling 99: the page's reason, only for a motion that ended by a page release.
+        released = self._release_reason
+        if released is not None and released[0] == motion_id:
+            self._release_reason = None
+        release_reason = (
+            released[1]
+            if released is not None and released[0] == motion_id and end_reason == "released"
+            else None
+        )
+        row["release_reason"] = release_reason
         aborted_for = self._abort_cause
         if aborted_for is not None and aborted_for[0] == motion_id:
             self._abort_cause = None
@@ -3315,6 +3395,7 @@ class RobotCore:
                 "motion_kind": row.get("kind"),
                 "what": "ended",
                 "end_reason": end_reason,
+                "release_reason": release_reason,
                 "client_id": row.get("owner_client_id"),
                 "stale_feedback": _stale_info(fault, row.get("fault_detail")),
             },
@@ -4647,9 +4728,14 @@ class DobotCrV3Driver:
         data_dir: Path,
         end_effector: EndEffectorDriver | None,
         attendance: Callable[[], int] | None = None,
+        server_instance_id: str | None = None,
     ) -> RobotCore:
         """Build the robot's core. Reads the alarm tables and the motion calibration (motion.md
-        16; a simulated robot always uses the provisional values); opens no socket."""
+        16; a simulated robot always uses the provisional values); opens no socket.
+
+        ``server_instance_id`` is the server run's id, carried by every motion record (ruling
+        94(a)). A simulated robot's records file is kept apart from a real robot's (ruling
+        94(b), ``motion_records_path``)."""
         try:
             spec = self.models()[robot.model]
         except KeyError:
@@ -4723,7 +4809,8 @@ class DobotCrV3Driver:
             calibrated=calibration.times,
             calibration_source=calibration.source,
             motion_refused=calibration.refusal is not None,
-            motion_records_path=Path(data_dir) / "state" / "motion-records" / f"{robot.id}.jsonl",
+            motion_records_path=motion_records_path(data_dir, robot.id, simulated=simulated),
+            server_instance_id=server_instance_id,
         )
 
 

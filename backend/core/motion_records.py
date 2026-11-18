@@ -1,9 +1,11 @@
 """The motion records on disk (BOARD.md ruling 71, F13): one JSON-lines file per robot.
 
 ``<data dir>/state/motion-records/<robot_id>.jsonl``, one record per line, appended and flushed
-as each record is made, so a server restart during a characterisation run loses nothing. The file
-is bounded: when it passes ``MAX_BYTES`` (4 MiB, about 2000 records) the oldest half of its lines
-is dropped by an atomic rewrite. Field names are those of the in-memory record (ruling 49) plus
+as each record is made, so a server restart during a characterisation run loses nothing. A
+simulated robot's file is ``<data dir>/state/motion-records/sim/<robot_id>.jsonl`` (BOARD.md
+ruling 94(b)): a real robot never reads or writes it, and the other way round. The file is
+bounded: when it passes ``MAX_BYTES`` (4 MiB, about 2000 records) the oldest half of its lines is
+dropped by an atomic rewrite. Field names are those of the in-memory record (ruling 49) plus
 ``recorded_utc``, which with ``motion_id`` identifies a record when the file and memory are
 merged. Two things never go to disk: a client id (ruling 5: every ``*client_id`` is blanked) and a
 raw ``perf_counter_ns`` value (it means nothing in another process: every ``*_ns`` is blanked).
@@ -23,11 +25,20 @@ from typing import Any, Final
 
 from backend.core.storage import write_atomic
 
-__all__ = ["MAX_BYTES", "MotionRecordStore", "record_key", "storable"]
+__all__ = ["MAX_BYTES", "MotionRecordStore", "motion_records_path", "record_key", "storable"]
 
 MAX_BYTES: Final[int] = 4 * 1024 * 1024
+_SIM_DIR: Final = "sim"
 
 _log = logging.getLogger("cr3.core.motion_records")
+
+
+def motion_records_path(data_dir: Path, robot_id: str, *, simulated: bool) -> Path:
+    """The records file of ``robot_id``: a simulated robot's sits apart (ruling 94(b))."""
+    folder = Path(data_dir) / "state" / "motion-records"
+    if simulated:
+        folder = folder / _SIM_DIR
+    return folder / f"{robot_id}.jsonl"
 
 
 def record_key(row: Mapping[str, Any]) -> tuple[Any, Any]:

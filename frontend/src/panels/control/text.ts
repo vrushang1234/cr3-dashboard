@@ -25,8 +25,10 @@ export const STOP_PHASE_WORDS: Record<string, string> = {
  * Every fault the server can name for a motion (the `fault` of a motion record, and the cause of
  * the Stop it sets): `backend/control/loop.py` `_fault` and `_refuse` calls, the names in
  * `_GATE_LATCH_CAUSE`, and `backend/core/robot_core.py` (`not_settled`, `orientation_check`,
- * `internal` from the supervisor's check of the motion loop (BOARD.md ruling 89), and the causes
- * of a stream the core ended, `_STREAM_END_WORDS`: `alarm`, `dashboard_down`).
+ * `internal` from the supervisor's check of the motion loop (BOARD.md ruling 89), the causes
+ * of a stream the core ended, `_STREAM_END_WORDS`: `alarm`, `dashboard_down`, and
+ * `halt_failed`, a take-over's or the shutdown's halt that did not stop the arm, rulings 100 N3,
+ * 101 N7 and 105, `_STOP_FAULT_WORDS`).
  * Short fragments saying what happened. `tests/unit/control/faultWords.test.ts` keeps its own
  * copy of the list of codes: change both together.
  */
@@ -52,6 +54,7 @@ export const MOTION_FAULT_WORDS = {
   dashboard_down: 'the dashboard link to the robot was lost',
   latched: 'Stop was already set',
   internal: 'an internal error in the server ended the motion',
+  halt_failed: 'the arm did not stop for the take-over',
 } satisfies Record<string, string>;
 
 /**
@@ -76,7 +79,7 @@ export const STOP_CAUSE_WORDS: Record<string, string> = {
   orientation_check: MOTION_FAULT_WORDS.orientation_check,
   alarm: MOTION_FAULT_WORDS.alarm,
   dashboard_down: MOTION_FAULT_WORDS.dashboard_down,
-  halt_failed: 'the arm did not stop for the take-over',
+  halt_failed: MOTION_FAULT_WORDS.halt_failed,
   internal: MOTION_FAULT_WORDS.internal,
 };
 

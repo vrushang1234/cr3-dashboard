@@ -1685,6 +1685,8 @@ export interface components {
              * @enum {string}
              */
             motion_kind: "joint_jog" | "cartesian_step" | "goto_joint" | "goto_linear";
+            /** Release Reason */
+            release_reason: ("pointerup" | "pointercancel" | "lostpointercapture" | "left-window" | "blur" | "hidden" | "contextmenu" | "pagehide" | "disabled" | "unmount" | "aborted" | "stalled" | "callback-error") | null;
             stale_feedback: components["schemas"]["StaleFeedbackInfo"] | null;
             /**
              * What

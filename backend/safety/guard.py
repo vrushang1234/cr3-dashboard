@@ -30,7 +30,9 @@ clamped and limited like any other. When no target may be sent at all, ``apply_g
 - ``step``: the target it would send moves some joint farther from the previous target sent
   than the step bound (BOARD.md ruling 91): ``joint_speed_cap * tick_period * 1.05``
   (``step_bound_deg``), whatever the generator asked for. The first target of a stream is
-  compared with the anchor, which the caller passes as the previous target.
+  compared with the anchor, which the caller passes as the previous target; for that target the
+  caller passes the larger of the step bound and the admission's start tolerance (ruling 104(a)),
+  since a planned path may start that far from the measured position.
 
 The caller then stops the motion with the guard fault and sends nothing. ``ValueError`` is kept
 for programming and configuration errors only: a wrong joint count, a window that is not finite
@@ -265,7 +267,8 @@ def apply_guard(
     would move any joint farther than this from ``previous_sent_deg`` is never returned; the
     result is then the abort ``step`` for the first such joint, with ``excess_deg`` the amount
     by which the step exceeds the bound. ``None`` applies no step bound (the motion loop always
-    passes one).
+    passes one: for the first target of a stream the larger of the step bound and the
+    admission's start tolerance, ruling 104(a); for every later target the step bound).
 
     Never raises for any value of the three positions; ``ValueError`` only for a wrong joint
     count, an invalid window or an invalid step bound.
