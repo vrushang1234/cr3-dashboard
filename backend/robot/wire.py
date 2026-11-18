@@ -46,6 +46,7 @@ __all__ = [
     "power_on_command",
     "reset_robot_command",
     "robot_mode_command",
+    "servoj_command",
     "split_values",
 ]
 
@@ -254,6 +255,38 @@ def positive_solution_command(joints_deg: Sequence[float], user: int, tool: int)
     joints = _six_numbers(joints_deg, "joints_deg")
     return build_command(
         "PositiveSolution", *joints, _frame_index(user, "user"), _frame_index(tool, "tool")
+    )
+
+
+def servoj_command(
+    joints_deg: Sequence[float],
+    *,
+    t_s: float = 0.1,
+    lookahead: float = 50.0,
+    gain: float = 500.0,
+) -> str:
+    """Build ``ServoJ(j1,...,j6,t=...,lookahead_time=...,gain=...)`` (protocol.md section 5).
+
+    ``joints_deg`` are six finite target angles in deg (six decimals); ``t_s`` is the running
+    time of the point in s (0.02 to 3600.0, three decimals); ``lookahead`` is 20.0 to 100.0 and
+    ``gain`` is 200.0 to 1000.0 (one decimal each). Raises ``ValueError`` outside those ranges.
+    """
+    joints = _six_numbers(joints_deg, "joints_deg")
+    for name, value, low, high in (
+        ("t_s", t_s, 0.02, 3600.0),
+        ("lookahead", lookahead, 20.0, 100.0),
+        ("gain", gain, 200.0, 1000.0),
+    ):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{name} must be a number")
+        if not (low <= float(value) <= high):  # also false for nan
+            raise ValueError(f"{name} must be from {low:g} to {high:g}, got {value!r}")
+    return build_command(
+        "ServoJ",
+        *joints,
+        f"t={format(float(t_s), '.3f')}",
+        f"lookahead_time={format(float(lookahead), '.1f')}",
+        f"gain={format(float(gain), '.1f')}",
     )
 
 
