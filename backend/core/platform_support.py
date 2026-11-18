@@ -33,7 +33,9 @@ __all__ = [
     "console_handler",
     "install_exit_handlers",
     "process_priority",
+    "resume_process",
     "set_process_priority",
+    "suspend_process",
     "user_state_dir",
 ]
 
@@ -332,6 +334,91 @@ def set_process_priority(setting: str, *, pid: int | None = None, library: Any =
     if in_force == setting:
         _log.info("Process %s runs at %s priority.", pid or "own", setting)
     return in_force
+
+
+# ---------------------------------------------------------------------- suspend and resume
+
+_PROCESS_SUSPEND_RESUME: Final = 0x0800
+
+
+class _SuspendApi:
+    """The four functions of the freeze code, with exact prototypes (Windows only).
+
+    Any object with these attributes and ``get_last_error()`` can stand in for it in tests.
+    """
+
+    def __init__(self) -> None:
+        kernel32: Any = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        # HANDLE WINAPI OpenProcess(DWORD access, BOOL inherit, DWORD pid); NULL on failure.
+        kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        # BOOL WINAPI CloseHandle(HANDLE)
+        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        ntdll: Any = ctypes.WinDLL("ntdll")  # type: ignore[attr-defined]
+        # NTSTATUS NTAPI NtSuspendProcess(HANDLE) and NtResumeProcess(HANDLE); 0 is success.
+        ntdll.NtSuspendProcess.argtypes = (wintypes.HANDLE,)
+        ntdll.NtSuspendProcess.restype = wintypes.LONG
+        ntdll.NtResumeProcess.argtypes = (wintypes.HANDLE,)
+        ntdll.NtResumeProcess.restype = wintypes.LONG
+        self.OpenProcess = kernel32.OpenProcess
+        self.CloseHandle = kernel32.CloseHandle
+        self.NtSuspendProcess = ntdll.NtSuspendProcess
+        self.NtResumeProcess = ntdll.NtResumeProcess
+
+    @staticmethod
+    def get_last_error() -> int:
+        return int(ctypes.get_last_error())
+
+
+def _windows_stop_or_continue(pid: int, *, suspend: bool, library: Any) -> None:
+    api = library if library is not None else _SuspendApi()
+    verb = "suspend" if suspend else "resume"
+    handle = api.OpenProcess(_PROCESS_SUSPEND_RESUME, False, pid)
+    if not handle:
+        error = api.get_last_error()
+        raise OSError(error, f"the process cannot be opened to {verb} it (Windows error {error})")
+    try:
+        function = api.NtSuspendProcess if suspend else api.NtResumeProcess
+        status = int(function(handle))
+        if status != 0:
+            raise OSError(
+                0, f"Windows refused to {verb} the process (status 0x{status & 0xFFFFFFFF:08X})"
+            )
+    finally:
+        api.CloseHandle(handle)
+
+
+def _posix_stop_or_continue(pid: int, *, suspend: bool) -> None:
+    verb = "suspend" if suspend else "resume"
+    sig = signal.SIGSTOP if suspend else signal.SIGCONT  # type: ignore[attr-defined]
+    try:
+        os.kill(pid, sig)
+    except ProcessLookupError as exc:
+        raise OSError(exc.errno, "there is no such process") from exc
+    except PermissionError as exc:
+        raise OSError(exc.errno, f"permission to {verb} the process was refused") from exc
+
+
+def suspend_process(pid: int, *, library: Any = None) -> None:
+    """Freeze every thread of a process, as a whole; ``resume_process`` lets it run again.
+
+    Windows: ``NtSuspendProcess`` on a handle opened with ``PROCESS_SUSPEND_RESUME``. Elsewhere:
+    ``SIGSTOP``. Raises ``OSError`` with a plain reason. ``library`` is for tests, as for
+    ``process_priority``: giving one selects the Windows code path on any system.
+    """
+    if library is None and not _WINDOWS:
+        _posix_stop_or_continue(pid, suspend=True)
+    else:
+        _windows_stop_or_continue(pid, suspend=True, library=library)
+
+
+def resume_process(pid: int, *, library: Any = None) -> None:
+    """Let a process frozen by ``suspend_process`` run again (``NtResumeProcess``, ``SIGCONT``)."""
+    if library is None and not _WINDOWS:
+        _posix_stop_or_continue(pid, suspend=False)
+    else:
+        _windows_stop_or_continue(pid, suspend=False, library=library)
 
 
 # The console control events of SetConsoleCtrlHandler (wincon.h) and the exit reason of each.
