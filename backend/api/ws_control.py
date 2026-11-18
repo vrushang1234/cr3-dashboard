@@ -4,8 +4,15 @@ and the control lock (``session.md`` 5, ``api.md`` 6.3).
 ``hello`` takes the lock of every robot whose lock is free; ``lock_request``, ``take_over`` and
 ``lock_release`` change it; every change is sent as ``control_state`` to every control
 connection and published as a ``control_lock`` event. A connection that has sent nothing for
-``CONTROL_SILENCE_S`` is closed (4408) so that a frozen tab cannot keep the lock. The motion
-messages are answered ``not_implemented`` with phase 3.
+``CONTROL_SILENCE_S`` is closed (4408) so that a frozen tab cannot keep the lock.
+
+Phase 3: ``motion_start``, ``motion_heartbeat`` and ``motion_stop`` (``session.md`` 6). A motion
+is owned by one control connection. A start is checked in the order of the M5 task file 5.1 and of
+the orchestrator's ruling 35 (the lock, sync and lateness first, then ``MotionRegistry.begin``,
+then the plan's token) and then handed to the core, which decides whether the robot may move; the
+API never decides that. Heartbeats and Stop count only from the owner. When the owning
+connection closes, is replaced or loses the lock, every motion it owns is stopped through the core
+at once. ``motion_state`` goes to the owner only.
 """
 
 import asyncio
@@ -13,14 +20,22 @@ import contextlib
 import json
 import logging
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, Final, get_args
 
 from pydantic import TypeAdapter, ValidationError
 from starlette.websockets import WebSocket
 
 from backend.api import models
 from backend.api.routes_control import publish_lock_change
+from backend.api.routes_motion import (
+    PLAN_ARM_TOLERANCE_DEG,
+    issue_plan_token,
+    motion_refusal_text,
+    plan_binding,
+)
 from backend.api.routes_server import CONTROL_SETTINGS
 from backend.api.routes_views import lock_info
 from backend.api.ws_telemetry import ConnectionClosing, WsConn, handshake
@@ -29,6 +44,7 @@ from backend.core.selftest import WebProbeResults
 from backend.core.state_machine import CommandKind, RobotState
 from backend.session.clients import ClientRegistry, ClockOffset
 from backend.session.control_lock import CONTROL_SILENCE_S, LockChange, LockResult
+from backend.session.motions import MOTION_START_MAX_AGE_MS, MotionRegistry, effective_ns
 
 if TYPE_CHECKING:
     from backend.api.app import WebContext
@@ -51,15 +67,39 @@ _LOCK_TICK_S: Final = 0.05
 _REFUSAL_TEXT: Final[dict[str, str]] = {
     "lock_held": "Another tab holds control of this robot.",
     "not_lock_holder": "You do not hold control of this robot.",
+    "shutting_down": "The dashboard server is stopping.",
     "halt_failed": "The arm did not come to rest in time.",
     "phase_locked": "This function is locked until the earlier phase has passed on this robot.",
     "not_implemented": "This function arrives with a later phase.",
 }
-_LATER_PHASE: Final[dict[str, int]] = {
-    "motion_start": 3,
-    "motion_heartbeat": 3,
-    "motion_stop": 3,
-}
+_WATCH_S: Final = 0.02  # motion watcher period: events, lock ownership, stopping notices
+_ORPHAN_S: Final = 0.5  # a motion the core no longer shows, whose end event never came
+_END_REASONS: Final = frozenset(
+    {
+        "released",
+        "arrived",
+        "heartbeat_lost",
+        "connection_closed",
+        "lock_lost",
+        "stop",
+        "fault",
+        "halted",
+    }
+)
+_ERROR_CODES: Final[frozenset[str]] = frozenset(get_args(models.ErrorCode))
+
+
+@dataclass(slots=True)
+class _Owned:
+    """A started motion and the connection that owns it."""
+
+    motion_id: str
+    client_id: str
+    holder: _ControlClient
+    started_ns: int
+    stop_sent: bool = False
+    stopping_sent: bool = False
+    orphan_since_ns: int | None = None
 
 
 @dataclass(slots=True)
@@ -199,6 +239,10 @@ class _ControlClient:
         self.last_rx_ns = time.perf_counter_ns()
 
 
+# holder, robot id, motion id, status, end reason, message: one motion_state for the owner
+_Notice = tuple[_ControlClient, str, str, str, str | None, str]
+
+
 class ControlHub:
     """Serves every control connection and keeps the control locks current."""
 
@@ -207,7 +251,11 @@ class ControlHub:
         self._live: dict[str, _ControlClient] = {}  # client id -> its current connection
         self._take_overs: dict[str, str] = {}  # robot id -> requester client id
         self._task: asyncio.Task[None] | None = None
+        self._watch_task: asyncio.Task[None] | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
+        self.motions = MotionRegistry()
+        self._owned: dict[str, _Owned] = {}  # robot id -> its started motion
+        self._event_cursor = ctx.runtime.registry.events.last_seq
 
     # ------------------------------------------------------------------ life cycle
 
@@ -217,14 +265,19 @@ class ControlHub:
         if self._task is None or self._task.done() or self._loop is not loop:
             self._loop = loop
             self._task = loop.create_task(self._run(), name="cr3-control-lock-tick")
+            self._watch_task = loop.create_task(self._watch(), name="cr3-motion-watch")
 
     async def stop(self) -> None:
-        """Stop the lock tick."""
-        task, self._task = self._task, None
-        if task is not None:
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+        """Stop the lock tick and the motion watcher."""
+        tasks = [self._task, self._watch_task]
+        self._task = self._watch_task = None
+        for task in tasks:
+            if task is not None:
+                task.cancel()
+        for task in tasks:
+            if task is not None:
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
 
     def holds(self, robot_id: str, client_id: str) -> bool:
         """``session.md`` 5: the client holds the lock and has an open, time-synced connection."""
@@ -366,6 +419,7 @@ class ControlHub:
         await asyncio.gather(*(self._send_to(cid, robot_id) for cid in targets))
 
     async def _changed(self, change: LockChange, *, skip: str | None = None) -> None:
+        self._enforce_ownership()  # a client that lost the lock stops its motions first
         publish_lock_change(self._ctx, change)
         await self._broadcast(change.robot_id, skip=skip)
 
@@ -388,6 +442,8 @@ class ControlHub:
         holder = _ControlClient(conn, clock)
         previous = ctx.clients.connect(hello.client_id, "control", holder)
         if isinstance(previous, _ControlClient):
+            # The replaced connection's motions stop at once, whatever it does next.
+            self._stop_motions(holder=previous, reason="connection_closed")
             previous.conn.request_close(
                 4410, "replaced", "A newer connection with the same client id replaced this one."
             )
@@ -432,14 +488,17 @@ class ControlHub:
                 ):
                     _log.error("control connection failed", exc_info=receiver.exception())
                     conn.request_close(1011, "internal", "The server met an unexpected error.")
+                self._stop_motions(holder=holder, reason="connection_closed")
                 conn.request_close(1000, None)
             finally:
+                self._stop_motions(holder=holder, reason="connection_closed")
                 for task in (receiver, closer, silence):
                     task.cancel()
                 await asyncio.gather(receiver, closer, silence, return_exceptions=True)
         except ConnectionClosing:
             pass
         finally:
+            self._stop_motions(holder=holder, reason="connection_closed")
             ctx.connections.discard(conn)
             ctx.probes.connection_closed(key)
             was_current = ctx.clients.disconnect(hello.client_id, "control", holder)
@@ -490,7 +549,8 @@ class ControlHub:
                     was_synced = clock.synced
                     age_ms = clock.age_ms(parsed.t_ms, rx_ns)
                 except ValidationError, ValueError:
-                    await self._error(conn, "bad_message", "The message is malformed.")
+                    if not await self._refuse_malformed_start(conn, obj):
+                        await self._error(conn, "bad_message", "The message is malformed.")
                     continue
                 if clock.synced and not was_synced:
                     # The connection just became time-synced: a holder's lock now works, so
@@ -515,8 +575,12 @@ class ControlHub:
                     await self._error(conn, "bad_message", "The hello message was already sent.")
                 elif isinstance(parsed, models.LockRequest | models.TakeOver | models.LockRelease):
                     await self._lock_message(conn, client_id, parsed)
-                else:
-                    await self._later_phase(conn, parsed)
+                elif isinstance(parsed, models.MotionHeartbeat):
+                    self._motion_heartbeat(client, parsed, rx_ns, age_ms)
+                elif isinstance(parsed, models.MotionStop):
+                    self._motion_stop(client, parsed)
+                elif isinstance(parsed, models.MotionStart):
+                    await self._motion_start(conn, client, clock, parsed, rx_ns, age_ms)
         except ConnectionClosing:
             return
 
@@ -533,6 +597,9 @@ class ControlHub:
             return
         now_ns = time.perf_counter_ns()
         locks = ctx.locks
+        if isinstance(parsed, models.LockRelease):
+            # Giving up the lock ends the client's motion on that robot before anything else.
+            self._stop_motions(client_id=client_id, robot_id=robot_id, reason="lock_lost")
         if isinstance(parsed, models.LockRequest):
             result = locks.request(robot_id, client_id, now_ns)
         elif isinstance(parsed, models.LockRelease):
@@ -566,21 +633,392 @@ class ControlHub:
                 client_id, robot_id, code=result.code, message=_REFUSAL_TEXT.get(result.code or "")
             )
 
-    async def _later_phase(self, conn: WsConn, parsed: Any) -> None:
-        robot_id: str = parsed.robot_id
-        if robot_id not in self._ctx.runtime.registry.robot_ids:
-            await self._error(
-                conn, "unknown_robot", f"There is no robot called {robot_id}.", robot_id
+    # ------------------------------------------------------------------ motion (session.md 6)
+
+    async def _send_motion_state(
+        self,
+        conn: WsConn,
+        robot_id: str,
+        motion_id: str,
+        status: str,
+        *,
+        code: str | None = None,
+        end_reason: str | None = None,
+        message: str,
+    ) -> None:
+        """One ``motion_state``, to ``conn`` only: it never names a client."""
+        with contextlib.suppress(ConnectionClosing):
+            await conn.send_model(
+                models.MotionState.model_validate(
+                    {
+                        "type": "motion_state",
+                        "robot_id": robot_id,
+                        "motion_id": motion_id,
+                        "status": status,
+                        "code": code,
+                        "end_reason": end_reason,
+                        "message": message,
+                    }
+                )
             )
-            return
-        phase = _LATER_PHASE[parsed.type]
-        await self._error(
+
+    async def _refuse_malformed_start(self, conn: WsConn, obj: dict[str, Any]) -> bool:
+        """A ``motion_start`` that does not parse is still answered by one ``refused`` when it
+        names a robot and a motion. Returns whether it was one."""
+        robot_id = obj.get("robot_id")
+        motion_id = obj.get("motion_id")
+        if (
+            obj.get("type") != "motion_start"
+            or not isinstance(robot_id, str)
+            or not isinstance(motion_id, str)
+            or not robot_id
+            or not motion_id
+            or len(robot_id) > 200
+            or len(motion_id) > 200
+        ):
+            return False
+        await self._send_motion_state(
             conn,
-            "not_implemented",
-            f"This function arrives with Phase {phase}.",
             robot_id,
-            {"phase": phase},
+            motion_id,
+            "refused",
+            code="bad_message",
+            message="The motion message is malformed.",
         )
+        return True
+
+    def _submit_motion(
+        self, robot_id: str, kind: CommandKind, params: dict[str, Any], client_id: str | None
+    ) -> Any:
+        """Submit a motion command to the core. Never raises; returns the result or None."""
+        try:
+            return self._ctx.runtime.registry.submit(
+                Command(
+                    robot_id=robot_id,
+                    kind=kind,
+                    params=MappingProxyType(params),
+                    origin="operator",
+                    client_id=client_id,
+                )
+            )
+        except Exception:  # noqa: BLE001 - a failing submit must not end the connection
+            _log.exception("could not submit %s for %s", kind.value, robot_id)
+            return None
+
+    def _owner_of(self, robot_id: str, motion_id: str, holder: _ControlClient) -> _Owned | None:
+        """The motion, if ``holder`` (this connection) owns it and the registry agrees."""
+        owned = self._owned.get(robot_id)
+        if owned is None or owned.motion_id != motion_id or owned.holder is not holder:
+            return None
+        active = self.motions.active(robot_id)
+        if active is None or active[0] != motion_id or active[1] != owned.client_id:
+            return None
+        return owned
+
+    def _motion_heartbeat(
+        self, holder: _ControlClient, parsed: models.MotionHeartbeat, rx_ns: int, age_ms: float
+    ) -> None:
+        """Pass the heartbeat's effective time to the core: at once, no await. A heartbeat for a
+        motion this connection does not own is ignored."""
+        owned = self._owner_of(parsed.robot_id, parsed.motion_id, holder)
+        if owned is None:
+            return
+        self._submit_motion(
+            parsed.robot_id,
+            CommandKind.MOTION_HEARTBEAT,
+            {"motion_id": parsed.motion_id, "effective_ns": effective_ns(rx_ns, age_ms)},
+            owned.client_id,
+        )
+
+    def _motion_stop(self, holder: _ControlClient, parsed: models.MotionStop) -> None:
+        """``motion_stop`` from the owner: a planned stop (reason ``released``). Anyone else's is
+        ignored. The motion's ``ended`` follows from the core's event."""
+        owned = self._owner_of(parsed.robot_id, parsed.motion_id, holder)
+        if owned is None:
+            return
+        owned.stop_sent = True
+        self._submit_motion(
+            parsed.robot_id,
+            CommandKind.MOTION_STOP,
+            {"motion_id": parsed.motion_id, "reason": "released"},
+            owned.client_id,
+        )
+
+    def _stop_motions(
+        self,
+        *,
+        reason: str,
+        holder: _ControlClient | None = None,
+        client_id: str | None = None,
+        robot_id: str | None = None,
+    ) -> None:
+        """Stop, through the core and at once, every motion owned by ``holder`` or ``client_id``
+        (on ``robot_id`` if given). Synchronous: nothing is awaited before the stop is submitted."""
+        for rid, owned in tuple(self._owned.items()):
+            if robot_id is not None and rid != robot_id:
+                continue
+            if holder is not None and owned.holder is not holder:
+                continue
+            if client_id is not None and owned.client_id != client_id:
+                continue
+            owned.stop_sent = True
+            self._submit_motion(
+                rid,
+                CommandKind.MOTION_STOP,
+                {"motion_id": owned.motion_id, "reason": reason},
+                owned.client_id,
+            )
+
+    def _enforce_ownership(self) -> None:
+        """A motion whose connection is closing, replaced or no longer holds the lock is stopped
+        now, not at the next heartbeat timeout."""
+        for robot_id, owned in tuple(self._owned.items()):
+            if owned.stop_sent:
+                continue
+            live = self._live.get(owned.client_id)
+            if live is not owned.holder or owned.holder.conn.closing.is_set():
+                self._stop_motions(
+                    holder=owned.holder, robot_id=robot_id, reason="connection_closed"
+                )
+            elif not self.holds(robot_id, owned.client_id):
+                self._stop_motions(holder=owned.holder, robot_id=robot_id, reason="lock_lost")
+
+    async def _motion_start(
+        self,
+        conn: WsConn,
+        holder: _ControlClient,
+        clock: ClockOffset,
+        parsed: models.MotionStart,
+        rx_ns: int,
+        age_ms: float,
+    ) -> None:
+        """Answer one ``motion_start`` with exactly one ``started`` or ``refused``.
+
+        Order (M5 task file 5.1, ruling 35): malformed, robot, lock, sync, lateness, the
+        registry, the plan's token, the core.
+        """
+        ctx = self._ctx
+        runtime = ctx.runtime
+        robot_id = parsed.robot_id
+        motion_id = parsed.motion_id
+        client_id = holder.conn.client_id
+
+        async def refuse(code: str, message: str) -> None:
+            await self._send_motion_state(
+                conn, robot_id, motion_id, "refused", code=code, message=message
+            )
+
+        if not parsed.robot_id or not parsed.motion_id:
+            await refuse("bad_message", "The motion message is malformed.")
+            return
+        if robot_id not in runtime.registry.robot_ids:
+            await refuse("unknown_robot", f"There is no robot called {robot_id}.")
+            return
+        if runtime.stopping:
+            await refuse("shutting_down", "The dashboard server is stopping.")
+            return
+        spec = parsed.motion
+        if (
+            isinstance(spec, models.JointJog)
+            and spec.joint > runtime.descriptors[robot_id].joint_count
+        ):
+            await refuse("bad_message", "That robot has no such joint.")
+            return
+        view = ctx.locks.view(robot_id)
+        if not view.available:
+            reason = next(
+                (
+                    item.reason
+                    for item in runtime.descriptors[robot_id].capabilities
+                    if item.name == "power" and item.reason is not None
+                ),
+                "phase_locked",
+            )
+            await refuse(reason, _REFUSAL_TEXT.get(reason, "The control lock is not available."))
+            return
+        if (
+            view.holder_client_id != client_id
+            or view.in_grace
+            or conn.closing.is_set()
+            or self._live.get(client_id) is not holder
+        ):
+            await refuse("not_lock_holder", _REFUSAL_TEXT["not_lock_holder"])
+            return
+        if not clock.synced:
+            await refuse("not_synced", "This tab's clock is not synchronised yet.")
+            return
+        if age_ms > MOTION_START_MAX_AGE_MS:
+            await refuse("late", "The request was too old to start a motion.")
+            return
+        # A motion whose end the core has published is finished before the registry is asked.
+        await self._send_notices(self._process_events())
+        hold = True
+        plan_id: str | None = None
+        if isinstance(spec, models.RunPlan):
+            plan_id = spec.plan_id
+            data = runtime.registry.unit(robot_id).plan(plan_id)
+            hold = isinstance(data, Mapping) and data.get("run_mode") == "hold"
+        code = self.motions.begin(robot_id, motion_id, client_id, hold=hold)
+        if code is not None:
+            text = (
+                "The motion id was used before."
+                if code == "bad_message"
+                else "The robot already has a motion."
+            )
+            await refuse(code, text)
+            return
+        started = False
+        try:
+            effective = effective_ns(rx_ns, age_ms)
+            if plan_id is None:
+                assert isinstance(spec, models.JointJog)
+                result = self._submit_motion(
+                    robot_id,
+                    CommandKind.JOG_START,
+                    {
+                        "motion_id": motion_id,
+                        "joint": spec.joint,
+                        "direction": spec.direction,
+                        "effective_ns": effective,
+                        "late": False,
+                    },
+                    client_id,
+                )
+            else:
+                void = ctx.tokens.redeem(
+                    plan_id,
+                    plan_binding(ctx, robot_id, client_id, plan_id),
+                    arm_tolerance_deg=PLAN_ARM_TOLERANCE_DEG,
+                    now_ns=time.perf_counter_ns(),
+                )
+                if void is not None:
+                    await refuse(
+                        "plan_void", f"The plan is no longer valid ({void}). Ask for a new one."
+                    )
+                    return
+                result = self._submit_motion(
+                    robot_id,
+                    CommandKind.RUN_PLAN,
+                    {
+                        "motion_id": motion_id,
+                        "plan_id": plan_id,
+                        "effective_ns": effective,
+                        "late": False,
+                        "plan_ok": True,
+                    },
+                    client_id,
+                )
+            if result is None:
+                await refuse("internal", "The server met an unexpected error.")
+                return
+            if not result.accepted:
+                code = result.code if result.code in _ERROR_CODES else "internal"
+                details = dict(result.data or {})
+                await refuse(code, motion_refusal_text(code, details))
+                return
+            self._owned[robot_id] = _Owned(motion_id, client_id, holder, time.perf_counter_ns())
+            started = True
+            await self._send_motion_state(
+                conn, robot_id, motion_id, "started", message="The motion started."
+            )
+        finally:
+            if not started:
+                self.motions.finish(robot_id, motion_id)
+
+    # ------------------------------------------------------------------ motion watcher
+
+    async def _watch(self) -> None:
+        while True:
+            await asyncio.sleep(_WATCH_S)
+            try:
+                self._enforce_ownership()
+                notices = self._process_events()
+                notices += self._reconcile()
+                await self._send_notices(notices)
+            except Exception:  # noqa: BLE001 - the watcher must keep running whatever fails
+                _log.exception("motion watcher failed")
+
+    def _process_events(self) -> list[_Notice]:
+        """Read the core's new events: a ready plan gets its token; an ended motion is finished
+        in the registry. Returns the ``motion_state`` messages to send. Synchronous."""
+        bus = self._ctx.runtime.registry.events
+        notices: list[_Notice] = []
+        while True:
+            events, _ = bus.since(self._event_cursor, limit=500)
+            if not events:
+                return notices
+            self._event_cursor = events[-1].seq
+            for event in events:
+                if event.kind == "plan":
+                    plan = event.data.get("plan")
+                    if isinstance(plan, Mapping):
+                        issue_plan_token(self._ctx, plan)
+                elif event.kind == "motion" and event.data.get("what") == "ended":
+                    robot_id = event.robot_id
+                    owned = None if robot_id is None else self._owned.get(robot_id)
+                    if (
+                        robot_id is not None
+                        and owned is not None
+                        and owned.motion_id == event.data.get("motion_id")
+                    ):
+                        notices.append(self._end(robot_id, owned, event.data.get("end_reason")))
+
+    def _end(self, robot_id: str, owned: _Owned, reason: Any) -> _Notice:
+        end_reason = reason if reason in _END_REASONS else "fault"
+        del self._owned[robot_id]
+        self.motions.finish(robot_id, owned.motion_id)
+        return (
+            owned.holder,
+            robot_id,
+            owned.motion_id,
+            "ended",
+            end_reason,
+            f"The motion ended ({end_reason}).",
+        )
+
+    def _reconcile(self) -> list[_Notice]:
+        """Compare the owned motions with the core's snapshot: announce ``stopping`` once, and
+        finish a motion the core no longer shows whose end event never came (a bug elsewhere;
+        the registry must not hold a finished motion)."""
+        notices: list[_Notice] = []
+        now_ns = time.perf_counter_ns()
+        registry = self._ctx.runtime.registry
+        for robot_id, owned in tuple(self._owned.items()):
+            motion = registry.snapshot(robot_id).control.motion
+            if motion is None or motion.motion_id != owned.motion_id:
+                if owned.orphan_since_ns is None:
+                    owned.orphan_since_ns = now_ns
+                elif (now_ns - owned.orphan_since_ns) / 1e9 > _ORPHAN_S:
+                    _log.error("motion %s ended without an event; finishing it", owned.motion_id)
+                    notices.append(self._end(robot_id, owned, "fault"))
+                continue
+            owned.orphan_since_ns = None
+            if motion.status == "stopping" and not owned.stopping_sent:
+                owned.stopping_sent = True
+                notices.append(
+                    (
+                        owned.holder,
+                        robot_id,
+                        owned.motion_id,
+                        "stopping",
+                        None,
+                        "The motion is stopping.",
+                    )
+                )
+        return notices
+
+    async def _send_notices(self, notices: list[_Notice]) -> None:
+        for holder, robot_id, motion_id, status, end_reason, message in notices:
+            if holder.conn.closing.is_set():
+                continue
+            await self._send_motion_state(
+                holder.conn,
+                robot_id,
+                motion_id,
+                status,
+                end_reason=end_reason,
+                message=message,
+            )
 
     @staticmethod
     async def _error(

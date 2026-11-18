@@ -47,6 +47,7 @@ UiState = Literal["ok", "missing", "mismatch"]
 
 SHUTDOWN_BUDGET_S: Final = 4.0
 EXIT_WAIT_S: Final = 4.5  # the longest the process waits for the sequence (session.md 10.2)
+HALT_BUDGET_S: Final = 1.5  # step 2 of session.md 10.1
 DISABLE_BUDGET_S: Final = 1.5  # step 4 of session.md 10.1
 _DISABLE_POLL_S: Final = 0.02
 _RETRY_DISABLE_CODES: Final = frozenset({"busy", "stop_in_progress"})
@@ -343,8 +344,8 @@ class ServerRuntime:
                 listener()
             except Exception:  # noqa: BLE001 - one listener must not block the others
                 _log.exception("a shutdown listener failed")
-        # 2. Halt any motion (M5); 3. leave drag mode this server started (M6). Nothing in this
-        # build can start motion or drag mode, so both return at once.
+        # 2. Halt any motion (M5); 3. leave drag mode this server started (M6; this build
+        # never starts it, so that step returns at once).
         self._halt_all()
         self._leave_drag_all()
         # 4. Disable every arm whose state allows auto_disable.
@@ -374,7 +375,37 @@ class ServerRuntime:
     # ------------------------------------------------------------------ shutdown steps 2 to 5
 
     def _halt_all(self) -> None:
-        """Step 2 (M5): planned stop of any motion. No motion exists before M5."""
+        """Step 2 (M5): ``halt`` for every robot (a planned stop of any motion, no latch), then
+        wait up to ``HALT_BUDGET_S`` for every motion to be over. A step that overruns is
+        abandoned and logged; the sequence goes on."""
+        deadline = time.perf_counter() + HALT_BUDGET_S
+        for robot_id in self.registry.robot_ids:
+            try:
+                self.registry.unit(robot_id).submit(
+                    Command(
+                        robot_id=robot_id,
+                        kind=CommandKind.HALT,
+                        params=MappingProxyType({}),
+                        origin="shutdown",
+                        client_id=None,
+                    )
+                )
+            except Exception:  # noqa: BLE001 - one robot must not keep the others from the halt
+                _log.exception(
+                    "robot %s: halt on exit failed", robot_id, extra={"robot_id": robot_id}
+                )
+        while True:
+            moving = [
+                robot_id
+                for robot_id in self.registry.robot_ids
+                if self.registry.snapshot(robot_id).control.motion is not None
+            ]
+            if not moving:
+                return
+            if time.perf_counter() >= deadline:
+                _log.warning("shutdown step 2 overran its budget: %s", ", ".join(moving))
+                return
+            time.sleep(_DISABLE_POLL_S)
 
     def _leave_drag_all(self) -> None:
         """Step 3 (M6): ``StopDrag()`` if this server started drag mode. None before M6."""

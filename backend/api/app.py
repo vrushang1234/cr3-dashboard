@@ -6,13 +6,14 @@ and the WebSocket machinery starts itself on the first connection.
 
 import asyncio
 import contextlib
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Final
 
 from fastapi import FastAPI, Request
 from starlette.responses import Response
 
-from backend.api import routes_control, routes_ops, routes_server
+from backend.api import routes_control, routes_motion, routes_ops, routes_server
 from backend.api.middleware import ApiError, GuardMiddleware, install_exception_handlers
 from backend.api.routes_later import not_implemented_handler
 from backend.api.runtime import ServerRuntime
@@ -54,6 +55,10 @@ _IMPLEMENTED: Final[dict[tuple[str, str], Handler]] = {
     ("PUT", "/robots/{id}/speed"): routes_control.set_speed,
     ("POST", "/robots/{id}/external-control/acknowledge"): routes_control.acknowledge_external,
     ("PUT", "/robots/{id}/config/payload"): routes_control.put_payload,
+    ("POST", "/robots/{id}/plans"): routes_motion.create_plan,
+    ("GET", "/robots/{id}/plans/{plan_id}"): routes_motion.get_plan,
+    ("DELETE", "/robots/{id}/plans/{plan_id}"): routes_motion.delete_plan,
+    ("PUT", "/robots/{id}/config/joint-limits"): routes_motion.put_joint_limits,
     ("POST", "/sim/{id}/control"): routes_ops.sim_control,
 }
 
@@ -78,6 +83,8 @@ class WebContext:
             {robot_id: _power_reason(runtime, robot_id) for robot_id in runtime.registry.robot_ids}
         )
         self.tokens = TokenStore()
+        # plan id -> (robot id, client id) of the plans asked for through the API; bounded.
+        self.plan_owners: OrderedDict[str, tuple[str, str]] = OrderedDict()
         self.config_lock = asyncio.Lock()
         # The state builder shows the lock and the operation's start as server time.
         runtime.state_builder.attach_locks(self.locks)
