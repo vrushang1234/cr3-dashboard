@@ -535,7 +535,7 @@ tests still pass; the motion port still answers nothing and records every comman
 | Id | Scenario | Expected |
 |---|---|---|
 | E20 | Enable | dialog text names 1.3 kg and (0, 0, 60); confirm: `topbar-state` `enabled_idle`; Disable: `disabled` |
-| E21 | Stop | `stop-status` `data-phase="at_rest"`, `topbar-state` `stop_latched`; every lock control but Clear Stop is disabled; Clear Stop returns to `enabled_idle` |
+| E21 | Stop | `stop-status` `data-phase="at_rest"`, `topbar-state` `stop_latched`; Clear Stop, Enable and Disable follow the command table of `core.md` 7.3 and every other lock control is disabled; Clear Stop returns to `enabled_idle` |
 | E22 | Stop with drift and both ignore faults | `estop-overlay` appears within 5 s; `stop-button` is still the element at its own centre |
 | E23 | two tabs | the second shows "Controlled by tab-xxxx" and its controls disabled; its `stop-button` works; Take Over moves control; the first tab's controls disable |
 | E24 | close the holding tab | within 6 s the other tab shows "Nobody has control" and `lock-request` |
