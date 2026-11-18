@@ -129,6 +129,13 @@ class FakeRobot:
         """Close every open connection on `port`."""
         self._server.drop_connections(port)
 
+    def drop_connection(self, port: PortName, connection_id: int) -> None:
+        """Close only the connection of `port` numbered `connection_id` (as in `received()`).
+
+        A test aid beyond fake-robot.md section 2 (in-process only, no control-API operation).
+        """
+        self._server.drop_connections(port, connection_id)
+
     # -- state ---------------------------------------------------------------------------------
 
     def set_joints(self, joints_deg: Sequence[float]) -> None:

@@ -108,7 +108,9 @@ def test_power_on_succeeds_on_fresh_feedback_in_mode_4() -> None:
     op.begin()
     assert op.advance(facts(100, robot_mode=1)).done is None
     assert op.advance(facts(200, robot_mode=4, fresh=False)).done is None  # not fresh
-    step = op.advance(facts(300, robot_mode=4))
+    # ruling 2: not before PowerOn was answered with ErrorID 0
+    assert op.advance(facts(250, robot_mode=4)).done is None
+    step = op.advance(facts(300, robot_mode=4, replies=(("PowerOn", "ok"),)))
     assert (step.done, step.code, step.send) == ("succeeded", None, ())
 
 
@@ -126,7 +128,7 @@ def test_power_on_times_out_at_30_s() -> None:
 def test_enable_needs_the_condition_for_0_2_s_without_a_break() -> None:
     op = make(K.ENABLE)
     op.begin()
-    assert op.advance(enabled(100)).done is None
+    assert op.advance(enabled(100, replies=(("EnableRobot", "ok"),))).done is None
     assert op.advance(enabled(299)).done is None
     step = op.advance(enabled(300))
     assert (step.done, step.code) == ("succeeded", None)
@@ -135,7 +137,7 @@ def test_enable_needs_the_condition_for_0_2_s_without_a_break() -> None:
 def test_one_bad_packet_restarts_the_0_2_s_hold() -> None:
     op = make(K.ENABLE)
     op.begin()
-    assert op.advance(enabled(100)).done is None
+    assert op.advance(enabled(100, replies=(("EnableRobot", "ok"),))).done is None
     assert op.advance(enabled(250)).done is None
     assert (
         op.advance(facts(260, robot_mode=5, enable_status=1, run_queued_cmd=1, fresh=False)).done
@@ -212,7 +214,8 @@ def test_disable_succeeds_when_fresh_feedback_shows_disabled() -> None:
     op.begin()
     assert op.advance(enabled(100)).done is None
     assert op.advance(facts(200, fresh=False)).done is None
-    assert op.advance(facts(300)).done == "succeeded"
+    assert op.advance(facts(250)).done is None  # ruling 2: DisableRobot not yet answered
+    assert op.advance(facts(300, replies=(("DisableRobot", "ok"),))).done == "succeeded"
 
 
 def test_disable_survives_no_reply_and_a_dashboard_bounce() -> None:
@@ -248,7 +251,8 @@ def test_clear_error_succeeds_when_the_flag_is_clear_after_the_reply() -> None:
     op.begin()
     alarm = {"error_status": 1, "robot_mode": 9}
     assert op.advance(facts(100, **alarm)).done is None
-    after = op.advance(facts(200, replies=(("ClearError", "ok"),), **alarm))
+    replies = (("ClearError", "ok"), ("GetErrorID", "ok"))
+    after = op.advance(facts(200, replies=replies, **alarm))
     assert after.done is None
     assert op.advance(facts(300, error_status=0, robot_mode=9)).done is None  # mode 9 remains
     assert op.advance(facts(400, error_status=0, robot_mode=4)).done == "succeeded"
@@ -335,7 +339,8 @@ def test_a_lost_dashboard_link_fails_with_link_lost(kind: OperationKind) -> None
 def test_an_operation_that_has_ended_stays_ended() -> None:
     op = make(K.POWER_ON)
     op.begin()
-    assert op.advance(facts(100, robot_mode=4)).done == "succeeded"
+    ok = (("PowerOn", "ok"),)
+    assert op.advance(facts(100, robot_mode=4, replies=ok)).done == "succeeded"
     again = op.advance(facts(200, robot_mode=1))
     assert again.send == ()
 

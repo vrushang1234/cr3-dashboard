@@ -66,7 +66,10 @@ def test_the_first_hello_gets_the_lock_automatically_and_the_second_does_not(
         assert a_states[robot_id]["lock"]["holder_client_id"] == "tab-a"
         assert a_states[robot_id]["code"] is None
         assert b_states[robot_id]["you_hold"] is False
-        assert b_states[robot_id]["lock"]["holder_client_id"] == "tab-a"
+        # ruling 5: another tab gets null for the holder's id, but the label and you_hold
+        assert b_states[robot_id]["lock"]["holder_client_id"] is None
+        assert isinstance(b_states[robot_id]["lock"]["holder_label"], str)
+        assert b_states[robot_id]["lock"]["holder_label"]
 
 
 def test_release_frees_the_lock_and_tells_every_tab_without_handing_it_over(
@@ -81,10 +84,12 @@ def test_release_frees_the_lock_and_tells_every_tab_without_handing_it_over(
     time.sleep(0.5)  # it is not handed to the other tab by itself
     assert not [m for m in b.collect(0.2) if m["type"] == "control_state" and m["you_hold"]]
     b.send(request_message("lock_request"))
-    message = state_for(b, "r0", **{"lock.holder_client_id": "tab-b"})
-    assert message["you_hold"] is True
+    message = state_for(b, "r0", you_hold=True)
+    assert message["lock"]["holder_client_id"] == "tab-b"  # the holder sees its own id
     assert message["code"] is None
-    assert state_for(a, "r0", **{"lock.holder_client_id": "tab-b"})["you_hold"] is False
+    other = state_for(a, "r0", you_hold=False, **{"lock.available": True})
+    assert other["lock"]["holder_client_id"] is None  # ruling 5
+    assert other["lock"]["holder_label"]
 
 
 def test_a_refused_request_carries_the_code_for_the_requester_only(
@@ -95,7 +100,8 @@ def test_a_refused_request_carries_the_code_for_the_requester_only(
     b.send(request_message("lock_request"))
     refused = state_for(b, "r0", code="lock_held")
     assert refused["you_hold"] is False
-    assert refused["lock"]["holder_client_id"] == "tab-a"
+    assert refused["lock"]["holder_client_id"] is None  # ruling 5: not the holder's id
+    assert refused["lock"]["holder_label"]
     others = [m for m in a.collect(0.4) if m["type"] == "control_state" and m.get("code")]
     assert others == []
 
@@ -109,9 +115,10 @@ def test_take_over_moves_the_lock_when_the_arm_is_at_rest(
         lambda: request(one, "GET", "/robots/r0/state").json()["control"]["at_rest"], 5.0, "rest"
     )
     b.send(request_message("take_over"))
-    message = state_for(b, "r0", timeout_s=5.0, **{"lock.holder_client_id": "tab-b"})
-    assert message["you_hold"] is True
-    assert state_for(a, "r0", **{"lock.holder_client_id": "tab-b"})["you_hold"] is False
+    message = state_for(b, "r0", timeout_s=5.0, you_hold=True)
+    assert message["lock"]["holder_client_id"] == "tab-b"
+    old = state_for(a, "r0", you_hold=False, **{"lock.available": True})
+    assert old["lock"]["holder_client_id"] is None  # ruling 5
     # the old holder is now refused on lock routes, the new one is not
     refused = request(one, "POST", "/robots/r0/disable", client_id="tab-a")
     assert refused.json()["error"]["code"] == "not_lock_holder"
@@ -131,7 +138,9 @@ def test_take_over_when_the_arm_keeps_moving_fails_and_stops_the_robot(
     b.send(request_message("take_over"))
     failed = state_for(b, "r0", timeout_s=6.0, code="halt_failed")
     assert failed["you_hold"] is False
-    assert failed["lock"]["holder_client_id"] == "tab-a"  # the lock stays where it was
+    # the lock stays where it was; another tab gets the label, not the id (ruling 5)
+    assert failed["lock"]["holder_client_id"] is None
+    assert failed["lock"]["holder_label"]
     assert request(one, "GET", "/robots/r0/state").json()["control"]["stop"]["latched"] is True
     one.fakes[0].set_joint_speeds([0.0] * 6)
     del a
