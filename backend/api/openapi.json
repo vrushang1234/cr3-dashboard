@@ -3498,6 +3498,21 @@
             "type": "string"
           },
           "reason": {
+            "enum": [
+              "pointerup",
+              "pointercancel",
+              "lostpointercapture",
+              "left-window",
+              "blur",
+              "hidden",
+              "contextmenu",
+              "pagehide",
+              "disabled",
+              "unmount",
+              "aborted",
+              "stalled",
+              "callback-error"
+            ],
             "title": "Reason",
             "type": "string"
           },

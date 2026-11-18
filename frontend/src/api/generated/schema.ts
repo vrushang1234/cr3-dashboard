@@ -1767,8 +1767,11 @@ export interface components {
         MotionStop: {
             /** Motion Id */
             motion_id: string;
-            /** Reason */
-            reason: string;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "pointerup" | "pointercancel" | "lostpointercapture" | "left-window" | "blur" | "hidden" | "contextmenu" | "pagehide" | "disabled" | "unmount" | "aborted" | "stalled" | "callback-error";
             /** Robot Id */
             robot_id: string;
             /** T Ms */

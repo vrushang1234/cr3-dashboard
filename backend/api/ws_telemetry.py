@@ -49,6 +49,21 @@ _NS_PER_MS: Final = 1_000_000.0
 _CLIENT_MESSAGE: Final[TypeAdapter[Any]] = TypeAdapter(models.TelemetryClientMessage)
 
 
+def _refuse_constant(name: str) -> Any:
+    raise ValueError(f"{name} is not a JSON number")
+
+
+def parse_frame(text: str | None) -> Any:
+    """The JSON of a text frame, or ``None`` if there is none or it is not JSON. ``NaN``,
+    ``Infinity`` and ``-Infinity`` are not JSON numbers and are refused (ruling 97)."""
+    if text is None:
+        return None
+    try:
+        return json.loads(text, parse_constant=_refuse_constant)
+    except ValueError:
+        return None
+
+
 class ConnectionClosing(Exception):
     """The connection is closing; stop what the task was doing."""
 
@@ -129,10 +144,7 @@ async def handshake[T: BaseModel](ctx: WebContext, ws: WebSocket, hello_model: t
     if message["type"] == "websocket.disconnect":
         return None
     text = message.get("text")
-    try:
-        obj = json.loads(text) if text is not None else None
-    except ValueError:
-        obj = None
+    obj = parse_frame(text)
     if not isinstance(obj, dict):
         await _refuse(ws, 4400, "bad_message", "A frame was not a JSON object.")
         return None
@@ -438,10 +450,7 @@ class TelemetryHub:
                     conn.gone = True
                     return
                 text = message.get("text")
-                try:
-                    obj = json.loads(text) if text is not None else None
-                except ValueError:
-                    obj = None
+                obj = parse_frame(text)
                 if not isinstance(obj, dict):
                     conn.request_close(4400, "bad_message", "A frame was not a JSON object.")
                     return
