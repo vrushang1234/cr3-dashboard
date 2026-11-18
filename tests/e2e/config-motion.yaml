@@ -1,0 +1,25 @@
+# Configuration of the browser tests' server (one simulated robot). Run with --sim.
+config_version: 1
+
+server:
+  host: 127.0.0.1
+  port: 8200
+  idle_disable_s: 600
+
+limits:
+  joint_speed_cap_deg_s: 18.0
+  tool_speed_cap_mm_s: 250.0
+
+robots:
+  - id: cr3
+    name: CR3
+    driver: dobot_cr_v3
+    model: CR3
+    address:
+      host: 127.0.0.1
+    joint_limits_deg: [[-120.0, 120.0], [-100.0, 100.0], [-120.0, 120.0], [-150.0, 150.0], [-150.0, 150.0], [-150.0, 150.0]]
+    payload:
+      mass_kg: 1.3
+      center_mm: [0.0, 0.0, 60.0]
+    end_effector:
+      driver: dh_ag145
