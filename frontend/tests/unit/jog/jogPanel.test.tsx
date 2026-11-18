@@ -1,0 +1,916 @@
+/**
+ * The jog panel against a fake live store and a recording API: every rule of `M5` 8 that can be
+ * checked without a server. Timers are fake; heartbeats are counted, never timed by guesswork.
+ */
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError, type ApiClient } from '../../../src/api/client.ts';
+import type { MotionState, Plan, RobotDescriptor, RobotState } from '../../../src/api/types.ts';
+import { App } from '../../../src/app/App.tsx';
+import { ApiProvider, LiveStoreProvider } from '../../../src/live/hooks.ts';
+import type { ControlView } from '../../../src/live/store.ts';
+import { JogPanel } from '../../../src/panels/jog/JogPanel.tsx';
+import { FakeLiveStore } from '../live/fakeStore.ts';
+import { bootstrap, robotDescriptor, robotState } from '../live/fixtures.ts';
+
+type Cap = RobotDescriptor['capabilities'][number];
+const ok = (name: Cap['name'], phase: number, extra: Partial<Cap> = {}): Cap => ({
+  name,
+  phase,
+  implemented: true,
+  unlocked: true,
+  available: true,
+  reason: null,
+  message: '',
+  ...extra,
+});
+
+function robotWith(
+  caps: Partial<Record<'jog' | 'step', Partial<Cap>>> = {},
+  configured = true,
+): RobotDescriptor {
+  const base = robotDescriptor('cr3', 6);
+  return {
+    ...base,
+    joints: base.joints.map((j) => ({ ...j, limits_configured: configured })),
+    capabilities: [
+      ...base.capabilities.filter((c) => c.name === 'monitor' || c.name === 'record'),
+      ok('power', 2),
+      ok('jog', 3, caps.jog),
+      ok('step', 3, caps.step),
+    ],
+  };
+}
+
+const LOCK_MINE = { available: true, holder_client_id: 'c1', holder_label: 'This', since_ms: 1 };
+const HOLD: ControlView = { lock: LOCK_MINE, youHold: true, code: null, message: '' };
+const FREE: ControlView = {
+  lock: { available: true, holder_client_id: null, holder_label: null, since_ms: null },
+  youHold: false,
+  code: null,
+  message: '',
+};
+const OTHER: ControlView = {
+  lock: { available: true, holder_client_id: null, holder_label: 'Bench PC', since_ms: 1 },
+  youHold: false,
+  code: null,
+  message: '',
+};
+const SETTING_UP: ControlView = { lock: LOCK_MINE, youHold: false, code: null, message: '' };
+
+function stateOf(
+  state: RobotState['state'] = 'enabled_idle',
+  control: Partial<RobotState['control']> = {},
+): RobotState {
+  const base = robotState('cr3', 6);
+  return {
+    ...base,
+    state,
+    control: { ...base.control, lock: LOCK_MINE, session_enabled: true, ...control },
+  };
+}
+
+const MOTION_INFO = {
+  kind: 'joint_jog' as const,
+  motion_id: 'm1',
+  owner_client_id: 'c1',
+  status: 'running' as const,
+};
+
+interface Recorded {
+  method: string;
+  path: string;
+  body: unknown;
+}
+
+type Handler = (body: unknown) => unknown;
+
+function recordingApi(handlers: Record<string, Handler> = {}): ApiClient & { sent: Recorded[] } {
+  const sent: Recorded[] = [];
+  const call = <T,>(method: string, path: string, body?: unknown): Promise<T> => {
+    const handler = handlers[`${method} ${path}`];
+    if (handler === undefined) return Promise.reject(new Error(`no handler for ${method} ${path}`));
+    try {
+      return Promise.resolve(handler(body) as T);
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+  };
+  return {
+    clientId: 'c1',
+    buildId: 'b',
+    token: 't',
+    sent,
+    get: <T,>(path: string) => call<T>('GET', path),
+    send: <T,>(method: string, path: string, body?: unknown) => {
+      sent.push({ method, path, body });
+      return call<T>(method, path, body);
+    },
+  };
+}
+
+function mount(
+  options: {
+    robot?: RobotDescriptor;
+    state?: RobotState;
+    view?: ControlView | null;
+    handlers?: Record<string, Handler>;
+  } = {},
+): {
+  store: FakeLiveStore;
+  api: ReturnType<typeof recordingApi>;
+  robot: RobotDescriptor;
+  unmount: () => void;
+} {
+  const robot = options.robot ?? robotWith();
+  const store = new FakeLiveStore(bootstrap([robot]));
+  store.pushState(options.state ?? stateOf());
+  const view = options.view === undefined ? HOLD : options.view;
+  if (view !== null) store.setControl('cr3', view);
+  const api = recordingApi(options.handlers);
+  const rendered = render(
+    <ApiProvider api={api}>
+      <LiveStoreProvider store={store}>
+        <JogPanel robot={robot} />
+      </LiveStoreProvider>
+    </ApiProvider>,
+  );
+  settle();
+  return { store, api, robot, unmount: rendered.unmount };
+}
+
+function settle(ms = 50): void {
+  act(() => {
+    vi.advanceTimersByTime(ms);
+  });
+}
+
+const pointer = (type: string, init: PointerEventInit = {}): PointerEvent =>
+  new PointerEvent(type, {
+    pointerId: 1,
+    isPrimary: true,
+    pointerType: 'mouse',
+    bubbles: true,
+    clientX: 10,
+    clientY: 10,
+    ...init,
+  });
+
+const btn = (id: string): HTMLButtonElement => screen.getByTestId<HTMLButtonElement>(id);
+
+/** A real mouse click: pointer press, then the click it produces. */
+function clickStep(testId: string): void {
+  const button = screen.getByTestId(testId);
+  fireEvent.pointerDown(button, { pointerId: 1, isPrimary: true, button: 0, buttons: 1 });
+  fireEvent.pointerUp(button, { pointerId: 1, isPrimary: true, button: 0, buttons: 0 });
+  fireEvent.click(button);
+}
+
+function press(testId: string): HTMLButtonElement {
+  const button = btn(testId);
+  fireEvent.pointerDown(button, {
+    pointerId: 1,
+    isPrimary: true,
+    button: 0,
+    buttons: 1,
+    pointerType: 'mouse',
+    clientX: 10,
+    clientY: 10,
+  });
+  return button;
+}
+
+function setVisibility(state: DocumentVisibilityState): void {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => state === 'hidden' });
+}
+
+const kinds = (store: FakeLiveStore): string[] =>
+  store.motionCalls.map((c) => c.split(' ').slice(0, 1).join(''));
+const stops = (store: FakeLiveStore): string[] =>
+  store.motionCalls.filter((c) => c.startsWith('motion_stop'));
+
+beforeEach(() => {
+  vi.useFakeTimers({
+    toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'],
+  });
+  setVisibility('visible');
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('elements', () => {
+  it('has every test id the task lists', () => {
+    mount({ robot: robotWith({}, false) });
+    const ids = ['panel-jog', 'step-frame', 'step-size-linear', 'step-size-angular'];
+    for (let j = 1; j <= 6; j += 1) {
+      ids.push(`jog-j${String(j)}-minus`, `jog-j${String(j)}-plus`);
+      ids.push(`limits-j${String(j)}-lower`, `limits-j${String(j)}-upper`);
+    }
+    for (const axis of ['x', 'y', 'z', 'rx', 'ry', 'rz']) {
+      ids.push(`step-${axis}-minus`, `step-${axis}-plus`);
+    }
+    ids.push('plan-status', 'motion-status', 'limits-save', 'limits-note');
+    for (const id of ids) expect(screen.queryByTestId(id), id).not.toBeNull();
+    expect(screen.getByTestId('limits-note').textContent).toBe(
+      'Takes effect when the dashboard is restarted.',
+    );
+  });
+
+  it('is not shown by the page when neither jog nor step is implemented', () => {
+    const none = robotWith({
+      jog: { implemented: false, available: false },
+      step: { implemented: false, available: false },
+    });
+    const store = new FakeLiveStore(bootstrap([none]));
+    store.pushState(stateOf());
+    store.setControl('cr3', HOLD);
+    render(
+      <ApiProvider api={recordingApi()}>
+        <LiveStoreProvider store={store}>
+          <App />
+        </LiveStoreProvider>
+      </ApiProvider>,
+    );
+    expect(screen.queryByTestId('panel-jog')).toBeNull();
+  });
+
+  it('is shown by the page with jog implemented', () => {
+    const store = new FakeLiveStore(bootstrap([robotWith()]));
+    store.pushState(stateOf());
+    store.setControl('cr3', HOLD);
+    render(
+      <ApiProvider api={recordingApi()}>
+        <LiveStoreProvider store={store}>
+          <App />
+        </LiveStoreProvider>
+      </ApiProvider>,
+    );
+    expect(screen.queryByTestId('panel-jog')).not.toBeNull();
+  });
+
+  it('never calls the dashboard Stop a safety function', () => {
+    mount();
+    expect(screen.getByTestId('panel-jog').textContent).not.toMatch(/safety/i);
+  });
+});
+
+describe('joint jog', () => {
+  it('sends one motion_start at the press, heartbeats while held, one motion_stop at release', () => {
+    const { store } = mount();
+    press('jog-j3-plus');
+    expect(store.motionStarts).toHaveLength(1);
+    expect(store.motionStarts[0]).toMatchObject({
+      robotId: 'cr3',
+      motion: { kind: 'joint_jog', joint: 3, direction: 1 },
+    });
+    settle(1000);
+    expect(store.motionCalls.filter((c) => c.startsWith('motion_heartbeat'))).toHaveLength(10);
+    act(() => {
+      window.dispatchEvent(pointer('pointerup', { buttons: 0 }));
+    });
+    expect(stops(store)).toEqual(['motion_stop m1 pointerup']);
+    const total = store.motionCalls.length;
+    settle(2000);
+    expect(store.motionCalls).toHaveLength(total); // heartbeats stopped within one interval
+    expect(kinds(store).filter((k) => k === 'motion_start')).toHaveLength(1);
+  });
+
+  it('uses the negative direction for a minus button', () => {
+    const { store } = mount();
+    press('jog-j6-minus');
+    expect(store.motionStarts[0]?.motion).toEqual({ kind: 'joint_jog', joint: 6, direction: -1 });
+  });
+
+  const reasons: [string, () => void][] = [
+    ['pointerup', () => window.dispatchEvent(pointer('pointerup', { buttons: 0 }))],
+    ['pointercancel', () => window.dispatchEvent(pointer('pointercancel', { buttons: 0 }))],
+    [
+      'left-window',
+      () => window.dispatchEvent(pointer('pointermove', { buttons: 1, clientX: -3 })),
+    ],
+    ['blur', () => window.dispatchEvent(new FocusEvent('blur'))],
+    [
+      'hidden',
+      () => {
+        setVisibility('hidden');
+        document.dispatchEvent(new Event('visibilitychange'));
+      },
+    ],
+    ['pagehide', () => window.dispatchEvent(new Event('pagehide'))],
+    [
+      'contextmenu',
+      () =>
+        screen
+          .getByTestId('jog-j1-plus')
+          .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true })),
+    ],
+  ];
+  it.each(reasons)('release by %s sends exactly one motion_stop with that reason', (reason, go) => {
+    const { store } = mount();
+    press('jog-j1-plus');
+    settle(250);
+    act(go);
+    expect(stops(store)).toEqual([`motion_stop m1 ${reason}`]);
+    act(() => {
+      window.dispatchEvent(pointer('pointerup'));
+      window.dispatchEvent(new FocusEvent('blur'));
+    });
+    const total = store.motionCalls.length;
+    settle(1000);
+    expect(store.motionCalls).toHaveLength(total);
+    expect(stops(store)).toHaveLength(1);
+  });
+
+  it('stops with the reason "unmount" when the panel goes away', () => {
+    const { store, unmount } = mount();
+    press('jog-j1-plus');
+    act(() => {
+      unmount();
+    });
+    expect(stops(store)).toEqual(['motion_stop m1 unmount']);
+  });
+
+  it('stops when the control becomes disabled (Stop latched): reason "disabled"', () => {
+    const { store } = mount();
+    press('jog-j1-plus');
+    settle(150);
+    act(() => {
+      store.pushState(
+        stateOf('stop_latched', { stop: { latched: true, phase: null, cause: null } }),
+      );
+    });
+    settle(50);
+    expect(stops(store)).toEqual(['motion_stop m1 disabled']);
+  });
+
+  it('a heartbeat that cannot be sent ends the press', () => {
+    const { store } = mount();
+    press('jog-j1-plus');
+    settle(100);
+    store.motionSendable = false;
+    settle(100);
+    expect(stops(store)).toEqual(['motion_stop m1 aborted']);
+    expect(screen.getByTestId('jog-j1-plus').getAttribute('data-running')).toBe('false');
+  });
+
+  it('a press that cannot start a motion sends nothing and never starts later', () => {
+    const { store } = mount();
+    store.motionSendable = false;
+    press('jog-j1-plus');
+    settle(1000);
+    store.motionSendable = true;
+    settle(1000);
+    expect(store.motionCalls).toEqual([]);
+  });
+
+  it.each([
+    ['refused', 'late'],
+    ['ended', null],
+  ] as const)('a %s motion_state aborts the held button', (status, code) => {
+    const { store } = mount();
+    press('jog-j2-plus');
+    settle(150);
+    act(() => {
+      store.pushMotionState({
+        type: 'motion_state',
+        robot_id: 'cr3',
+        motion_id: 'm1',
+        status,
+        code,
+        end_reason: status === 'ended' ? 'fault' : null,
+        message: 'because',
+      } satisfies MotionState);
+    });
+    expect(screen.getByTestId('jog-j2-plus').getAttribute('data-running')).toBe('false');
+    expect(stops(store)).toHaveLength(1);
+    const total = store.motionCalls.length;
+    settle(1000);
+    expect(store.motionCalls).toHaveLength(total);
+    expect(screen.getByTestId('motion-status').getAttribute('data-status')).toBe(status);
+  });
+
+  it('a motion_state for another motion does not abort the press', () => {
+    const { store } = mount();
+    press('jog-j2-plus');
+    act(() => {
+      store.pushMotionState({
+        type: 'motion_state',
+        robot_id: 'cr3',
+        motion_id: 'other',
+        status: 'ended',
+        code: null,
+        end_reason: 'released',
+        message: '',
+      });
+    });
+    expect(screen.getByTestId('jog-j2-plus').getAttribute('data-running')).toBe('true');
+  });
+
+  it('keeps running through its own motion and the state it causes; other buttons are off', () => {
+    const { store } = mount();
+    press('jog-j1-plus');
+    settle(100);
+    act(() => {
+      store.pushState(stateOf('streaming', { motion: MOTION_INFO }));
+    });
+    settle(100);
+    expect(screen.getByTestId('jog-j1-plus').getAttribute('data-running')).toBe('true');
+    expect(btn('jog-j1-plus').disabled).toBe(false);
+    expect(btn('jog-j1-minus').disabled).toBe(true);
+    expect(btn('jog-j2-plus').disabled).toBe(true);
+    expect(stops(store)).toEqual([]);
+  });
+
+  it('no key starts or keeps a motion', () => {
+    const { store } = mount();
+    const button = screen.getByTestId('jog-j1-plus');
+    button.focus();
+    for (const key of ['Enter', ' ', 'ArrowRight', 'j']) {
+      fireEvent.keyDown(button, { key });
+      fireEvent.keyUp(button, { key });
+    }
+    fireEvent.click(button);
+    settle(500);
+    expect(store.motionCalls).toEqual([]);
+    // and a key during a mouse hold neither adds a start nor stops it
+    press('jog-j1-plus');
+    fireEvent.keyDown(button, { key: 'Enter' });
+    fireEvent.keyUp(button, { key: 'Enter' });
+    expect(store.motionStarts).toHaveLength(1);
+    expect(button.getAttribute('data-running')).toBe('true');
+  });
+});
+
+describe('controls are disabled, with the reason, whenever the server would refuse', () => {
+  const cases: [string, Parameters<typeof mount>[0], RegExp][] = [
+    ['nobody holds control', { view: FREE }, /take control/i],
+    ['another tab holds control', { view: OTHER }, /another tab/i],
+    ['control is still being set up', { view: SETTING_UP }, /being set up/i],
+    ['no control state yet', { view: null }, /control/i],
+    [
+      'Stop is latched',
+      { state: stateOf('stop_latched', { stop: { latched: true, phase: null, cause: null } }) },
+      /Stop is set/,
+    ],
+    [
+      'the arm was not enabled by this session',
+      { state: stateOf('enabled_unclaimed', { session_enabled: false }) },
+      /not enabled by this dashboard session/,
+    ],
+    [
+      'joint limits are not configured',
+      {
+        robot: robotWith(
+          {
+            jog: { available: false, reason: 'limits_not_configured', message: 'Limits missing.' },
+            step: { available: false, reason: 'limits_not_configured', message: 'Limits missing.' },
+          },
+          false,
+        ),
+      },
+      /Limits missing/,
+    ],
+    [
+      'the phase is locked',
+      {
+        robot: robotWith({
+          jog: {
+            available: false,
+            unlocked: false,
+            reason: 'phase_locked',
+            message: 'Phase 3 is locked.',
+          },
+          step: {
+            available: false,
+            unlocked: false,
+            reason: 'phase_locked',
+            message: 'Phase 3 is locked.',
+          },
+        }),
+      },
+      /Phase 3 is locked/,
+    ],
+    ['the arm is disabled', { state: stateOf('disabled') }, /disabled/],
+    ['the arm is paused', { state: stateOf('paused') }, /paused/],
+    [
+      'a motion is active',
+      { state: stateOf('enabled_idle', { motion: MOTION_INFO }) },
+      /motion is running/,
+    ],
+    [
+      'an operation is active',
+      {
+        state: stateOf('enabled_idle', {
+          operation: {
+            operation_id: 'o',
+            kind: 'disable',
+            started_ms: 1,
+            timeout_s: 5,
+          },
+        }),
+      },
+      /operation is in progress/,
+    ],
+  ];
+
+  it.each(cases)('%s', (_name, options, hint) => {
+    const { store } = mount(options);
+    for (let j = 1; j <= 6; j += 1) {
+      for (const d of ['minus', 'plus']) {
+        const button = btn(`jog-j${String(j)}-${d}`);
+        expect(button.disabled).toBe(true);
+        press(`jog-j${String(j)}-${d}`);
+      }
+    }
+    for (const axis of ['x', 'y', 'z', 'rx', 'ry', 'rz']) {
+      for (const d of ['minus', 'plus']) {
+        expect(btn(`step-${axis}-${d}`).disabled).toBe(true);
+      }
+    }
+    expect(screen.getByTestId('jog-hint').textContent).toMatch(hint);
+    expect(screen.getByTestId('step-hint').textContent).toMatch(hint);
+    settle(500);
+    expect(store.motionCalls).toEqual([]);
+  });
+
+  it('when the control socket is closed', () => {
+    const { store } = mount();
+    act(() => {
+      store.setConnection({ control: 'closed' });
+    });
+    settle(50);
+    expect(btn('jog-j1-plus').disabled).toBe(true);
+    expect(screen.getByTestId('jog-hint').textContent).toMatch(/Not connected/);
+  });
+
+  it('a lost control connection ends a held press', () => {
+    const { store } = mount();
+    press('jog-j1-plus');
+    settle(150);
+    act(() => {
+      store.setConnection({ control: 'closed' });
+    });
+    settle(50);
+    expect(stops(store)).toEqual(['motion_stop m1 disabled']);
+  });
+
+  it('stale feedback disables everything', () => {
+    const { store } = mount();
+    act(() => {
+      store.setStale('cr3', true);
+    });
+    settle(50);
+    expect(btn('jog-j1-plus').disabled).toBe(true);
+    expect(screen.getByTestId('jog-hint').textContent).toMatch(/fresh data/);
+  });
+
+  it('enables everything when all conditions hold', () => {
+    mount();
+    expect(btn('jog-j1-plus').disabled).toBe(false);
+    expect(btn('step-x-plus').disabled).toBe(false);
+    expect(screen.queryByTestId('jog-hint')).toBeNull();
+  });
+});
+
+describe('steps', () => {
+  const READY: Plan = {
+    plan_id: 'p1',
+    robot_id: 'cr3',
+    kind: 'cartesian_step',
+    request: { kind: 'cartesian_step', frame: 'base', axis: 'x', direction: 1, step: 1 },
+    status: 'ready',
+    run_mode: 'click',
+    progress: 1,
+    expires_in_s: 20,
+    summary: {
+      samples: 10,
+      duration_s: 1.5,
+      tool_travel_mm: 1,
+      tool_speed_mm_s: 4.2,
+      joint_travel_deg: [0, 0, 0, 0, 0, 0],
+      start_joints_deg: [0, 0, 0, 0, 0, 0],
+      end_joints_deg: [0, 0, 0, 0, 0, 0],
+      end_pose: [0, 0, 0, 0, 0, 0],
+    },
+    refusal: null,
+    void_reason: null,
+  };
+
+  it('defaults to Base and 1 mm / 1 deg, and sends the chosen frame, size and axis', async () => {
+    const { store, api } = mount({ handlers: { 'POST /robots/cr3/plans': () => READY } });
+    expect(screen.getByTestId('step-frame').getAttribute('data-value')).toBe('base');
+    expect(screen.getByTestId('step-size-linear').getAttribute('data-value')).toBe('1');
+    expect(screen.getByTestId('step-size-angular').getAttribute('data-value')).toBe('1');
+    fireEvent.click(screen.getByLabelText('Gripper'));
+    fireEvent.click(screen.getByLabelText('10 mm'));
+    fireEvent.click(screen.getByLabelText('5 deg'));
+    await act(async () => {
+      clickStep('step-rz-minus');
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await act(async () => {
+      clickStep('step-y-plus');
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(api.sent.map((r) => r.body)).toEqual([
+      { kind: 'cartesian_step', frame: 'tool', axis: 'rz', direction: -1, step: 5 },
+      { kind: 'cartesian_step', frame: 'tool', axis: 'y', direction: 1, step: 10 },
+    ]);
+    expect(store.motionStarts).toHaveLength(2);
+  });
+
+  it('starts a ready plan with exactly one motion_start and shows its result', async () => {
+    const { store, api } = mount({ handlers: { 'POST /robots/cr3/plans': () => READY } });
+    await act(async () => {
+      clickStep('step-x-plus');
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(api.sent).toHaveLength(1);
+    expect(api.sent[0]).toMatchObject({ method: 'POST', path: '/robots/cr3/plans' });
+    expect(store.motionCalls).toEqual(['motion_start m1 {"kind":"plan","plan_id":"p1"}']);
+    const status = screen.getByTestId('plan-status');
+    expect(status.getAttribute('data-status')).toBe('ready');
+    expect(status.textContent).toMatch(/1\.5 s/);
+    expect(status.textContent).toMatch(/4\.2 mm\/s/);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(store.motionCalls).toHaveLength(1); // never re-sent
+  });
+
+  it('waits for a plan that becomes ready within 2 s, then starts it once', async () => {
+    let polls = 0;
+    const { store, api } = mount({
+      handlers: {
+        'POST /robots/cr3/plans': () => ({ ...READY, status: 'planning', summary: null }),
+        'GET /robots/cr3/plans/p1': () => {
+          polls += 1;
+          return polls < 4 ? { ...READY, status: 'planning', summary: null } : READY;
+        },
+      },
+    });
+    await act(async () => {
+      clickStep('step-x-plus');
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByTestId('plan-status').getAttribute('data-status')).toBe('planning');
+    // while planning no second click can send another plan
+    expect(btn('step-x-plus').disabled).toBe(true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    expect(store.motionStarts).toHaveLength(1);
+    expect(api.sent.filter((r) => r.method === 'POST')).toHaveLength(1);
+    expect(api.sent.filter((r) => r.method === 'DELETE')).toHaveLength(0);
+  });
+
+  it('deletes a plan that is not ready within 2 s and says to click again', async () => {
+    const { store, api } = mount({
+      handlers: {
+        'POST /robots/cr3/plans': () => ({ ...READY, status: 'planning', summary: null }),
+        'GET /robots/cr3/plans/p1': () => ({ ...READY, status: 'planning', summary: null }),
+        'DELETE /robots/cr3/plans/p1': () => null,
+      },
+    });
+    await act(async () => {
+      clickStep('step-x-plus');
+      await vi.advanceTimersByTimeAsync(2500);
+    });
+    expect(store.motionStarts).toEqual([]);
+    expect(api.sent.map((r) => `${r.method} ${r.path}`)).toEqual([
+      'POST /robots/cr3/plans',
+      'DELETE /robots/cr3/plans/p1',
+    ]);
+    const status = screen.getByTestId('plan-status');
+    expect(status.getAttribute('data-status')).toBe('not_ready');
+    expect(status.textContent).toMatch(/click the step button again/i);
+    expect(btn('step-x-plus').disabled).toBe(false);
+  });
+
+  it('shows a refused plan with its code and message, and starts nothing', async () => {
+    const { store } = mount({
+      handlers: {
+        'POST /robots/cr3/plans': () => ({
+          ...READY,
+          status: 'refused',
+          summary: null,
+          refusal: {
+            code: 'joint_limit',
+            message: 'Joint 2 would pass its limit at sample 4.',
+            sample_index: 4,
+            joint: 2,
+            pose: null,
+          },
+        }),
+      },
+    });
+    await act(async () => {
+      clickStep('step-x-plus');
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const refusal = screen.getByTestId('plan-refusal');
+    expect(refusal.getAttribute('data-code')).toBe('joint_limit');
+    expect(refusal.textContent).toBe('Joint 2 would pass its limit at sample 4.');
+    expect(store.motionStarts).toEqual([]);
+  });
+
+  it('shows the server code when the plan request itself is refused', async () => {
+    const { store } = mount({
+      handlers: {
+        'POST /robots/cr3/plans': () => {
+          throw new ApiError(409, {
+            code: 'not_at_rest',
+            message: 'The arm is moving.',
+            robot_id: 'cr3',
+            details: {},
+          });
+        },
+      },
+    });
+    await act(async () => {
+      clickStep('step-x-plus');
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByTestId('plan-refusal').getAttribute('data-code')).toBe('not_at_rest');
+    expect(screen.getByTestId('plan-refusal').textContent).toBe('The arm is moving.');
+    expect(store.motionStarts).toEqual([]);
+  });
+
+  it('does not start a ready plan when this tab lost control while it was planned', async () => {
+    const { store, api } = mount({
+      handlers: {
+        'POST /robots/cr3/plans': () => ({ ...READY, status: 'planning', summary: null }),
+        'GET /robots/cr3/plans/p1': () => READY,
+        'DELETE /robots/cr3/plans/p1': () => null,
+      },
+    });
+    await act(async () => {
+      clickStep('step-x-plus');
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    act(() => {
+      store.setControl('cr3', OTHER);
+    });
+    settle(50);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(store.motionStarts).toEqual([]);
+    expect(api.sent.map((r) => r.method)).toContain('DELETE');
+  });
+
+  it('a step does not start while a joint button is held', () => {
+    const { store } = mount({ handlers: { 'POST /robots/cr3/plans': () => READY } });
+    press('jog-j1-plus');
+    settle(100);
+    expect(btn('step-x-plus').disabled).toBe(true);
+    expect(store.motionStarts).toHaveLength(1);
+  });
+});
+
+describe('steps need a pointer press', () => {
+  it('Enter, Space and a click with no pointer press send nothing', async () => {
+    const { store, api } = mount();
+    const button = screen.getByTestId('step-x-plus');
+    button.focus();
+    for (const key of ['Enter', ' ']) {
+      fireEvent.keyDown(button, { key });
+      fireEvent.keyUp(button, { key });
+    }
+    fireEvent.click(button);
+    act(() => {
+      button.click();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(api.sent).toEqual([]);
+    expect(store.motionCalls).toEqual([]);
+    expect(screen.getByTestId('mouse-only-note').textContent).toMatch(/mouse or touch/);
+  });
+
+  it('a pointer press sends exactly one plan request, and a later bare click none', async () => {
+    const { api } = mount({
+      handlers: {
+        'POST /robots/cr3/plans': () => ({
+          plan_id: 'p',
+          status: 'refused',
+          refusal: null,
+          summary: null,
+        }),
+      },
+    });
+    await act(async () => {
+      clickStep('step-x-plus');
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(api.sent).toHaveLength(1);
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('step-x-plus'));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(api.sent).toHaveLength(1);
+  });
+});
+
+describe('motion status', () => {
+  it('shows the last end reason in words', () => {
+    const { store } = mount();
+    expect(screen.getByTestId('motion-status').getAttribute('data-status')).toBe('none');
+    act(() => {
+      store.pushMotionState({
+        type: 'motion_state',
+        robot_id: 'cr3',
+        motion_id: 'x',
+        status: 'ended',
+        code: null,
+        end_reason: 'heartbeat_lost',
+        message: '',
+      });
+    });
+    const status = screen.getByTestId('motion-status');
+    expect(status.getAttribute('data-status')).toBe('ended');
+    expect(status.getAttribute('data-end-reason')).toBe('heartbeat_lost');
+    expect(status.textContent).toMatch(/stopped hearing/);
+  });
+});
+
+describe('joint limits', () => {
+  it('is hidden when configured until asked for, and shown when not configured', () => {
+    mount();
+    expect(screen.queryByTestId('limits-save')).toBeNull();
+    fireEvent.click(screen.getByTestId('limits-toggle'));
+    expect(screen.queryByTestId('limits-save')).not.toBeNull();
+  });
+
+  it('saves six pairs with one PUT and shows that a restart is needed', async () => {
+    const { api } = mount({
+      robot: robotWith({}, false),
+      handlers: {
+        'PUT /robots/cr3/config/joint-limits': () => ({
+          saved: true,
+          restart_required: true,
+          backup_path: null,
+        }),
+      },
+    });
+    fireEvent.change(screen.getByTestId('limits-j2-lower'), { target: { value: '-90' } });
+    fireEvent.change(screen.getByTestId('limits-j2-upper'), { target: { value: '95.5' } });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('limits-save'));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(api.sent).toHaveLength(1);
+    expect(api.sent[0]?.method).toBe('PUT');
+    expect(api.sent[0]?.path).toBe('/robots/cr3/config/joint-limits');
+    const pairs = (api.sent[0]?.body as { joint_limits_deg: number[][] }).joint_limits_deg;
+    expect(pairs).toHaveLength(6);
+    expect(pairs[1]).toEqual([-90, 95.5]);
+    expect(screen.getByTestId('limits-saved').textContent).toMatch(/restarted/);
+  });
+
+  it('refuses a bad pair without sending anything', async () => {
+    const { api } = mount({ robot: robotWith({}, false) });
+    fireEvent.change(screen.getByTestId('limits-j1-lower'), { target: { value: '50' } });
+    fireEvent.change(screen.getByTestId('limits-j1-upper'), { target: { value: '10' } });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('limits-save'));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(api.sent).toEqual([]);
+    expect(screen.getByTestId('limits-problem').textContent).toMatch(/lower limit must be below/);
+  });
+
+  it('is disabled without control', () => {
+    mount({ robot: robotWith({}, false), view: OTHER });
+    expect(btn('limits-save').disabled).toBe(true);
+    expect(screen.getByTestId('limits-hint').textContent).toMatch(/another tab/i);
+  });
+
+  it('shows a server refusal and sends nothing again', async () => {
+    const { api } = mount({
+      robot: robotWith({}, false),
+      handlers: {
+        'PUT /robots/cr3/config/joint-limits': () => {
+          throw new ApiError(422, {
+            code: 'invalid_request',
+            message: 'Joint 1 is outside its ceiling.',
+            robot_id: 'cr3',
+            details: {},
+          });
+        },
+      },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('limits-save'));
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(api.sent).toHaveLength(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByTestId('limits-problem').textContent).toMatch(/outside its ceiling/);
+  });
+});

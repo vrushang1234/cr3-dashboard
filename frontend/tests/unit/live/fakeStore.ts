@@ -1,4 +1,12 @@
-import type { Bootstrap, Event, PlotMessage, RobotState } from '../../../src/api/types.ts';
+import type {
+  Bootstrap,
+  Event,
+  JointJog,
+  MotionState,
+  PlotMessage,
+  RobotState,
+  RunPlan,
+} from '../../../src/api/types.ts';
 import type { ConnectionStatus, ControlView, LiveStore, Topic } from '../../../src/live/store.ts';
 import { bootstrap as makeBootstrap } from './fixtures.ts';
 
@@ -21,6 +29,13 @@ export class FakeLiveStore implements LiveStore {
   lockCalls: string[] = [];
   plotsWanted = new Map<string, boolean>();
   visibility: { plotsVisible: boolean; viewerVisible: boolean } | null = null;
+  /** Every motion message the panel sent, in order, as the store would put it on the wire. */
+  motionCalls: string[] = [];
+  motionStarts: { robotId: string; motion: JointJog | RunPlan; motionId: string }[] = [];
+  /** When false, `startMotion` and `motionHeartbeat` behave as with a closed control socket. */
+  motionSendable = true;
+  private nextMotion = 1;
+  private readonly motionListeners = new Map<string, Set<(m: MotionState) => void>>();
   private readonly topics = new Map<string, Set<() => void>>();
   private readonly stateListeners = new Map<string, Set<(s: RobotState) => void>>();
   private readonly plotListeners = new Map<string, Set<(p: PlotMessage) => void>>();
@@ -51,6 +66,26 @@ export class FakeLiveStore implements LiveStore {
   releaseLock = (robotId: string): void => {
     this.lockCalls.push(`lock_release ${robotId}`);
   };
+  startMotion = (robotId: string, motion: JointJog | RunPlan): string | null => {
+    if (!this.motionSendable) return null;
+    const motionId = `m${String(this.nextMotion++)}`;
+    this.motionStarts.push({ robotId, motion, motionId });
+    this.motionCalls.push(`motion_start ${motionId} ${JSON.stringify(motion)}`);
+    return motionId;
+  };
+  motionHeartbeat = (_robotId: string, motionId: string): boolean => {
+    if (!this.motionSendable) return false;
+    this.motionCalls.push(`motion_heartbeat ${motionId}`);
+    return true;
+  };
+  stopMotion = (_robotId: string, motionId: string, reason: string): void => {
+    this.motionCalls.push(`motion_stop ${motionId} ${reason}`);
+  };
+  onMotionState = (robotId: string, listener: (m: MotionState) => void): (() => void) =>
+    add(this.motionListeners, robotId, listener);
+  pushMotionState(message: MotionState): void {
+    for (const l of [...(this.motionListeners.get(message.robot_id) ?? [])]) l(message);
+  }
   setControl(robotId: string, view: ControlView): void {
     this.controls.set(robotId, view);
     this.emit(`control:${robotId}`);

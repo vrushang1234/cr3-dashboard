@@ -1,0 +1,58 @@
+/* The jog panel. Rows wrap, so nothing overlaps or is clipped from 1280 px wide upwards. */
+.jog-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.jog-joints,
+.jog-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+}
+
+.jog-joint {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.jog-joint__name {
+  font-weight: var(--weight-medium);
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+}
+
+.jog-joint__buttons {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.jog-step-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-4);
+}
+
+.jog-limits {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3) var(--space-4);
+}
+
+.jog-limits__joint {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.jog-limits .text-field {
+  width: 8em;
+}
+
+.jog-refusal {
+  color: var(--color-text);
+  font-weight: var(--weight-medium);
+}
