@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Final
@@ -81,8 +82,16 @@ class MotionRecordStore:
         try:
             line = json.dumps(storable(row), ensure_ascii=True, separators=(",", ":"), default=str)
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            with self._path.open("ab") as handle:
-                handle.write(line.encode("ascii") + b"\n")
+            with self._path.open("a+b") as handle:
+                # A file cut short by a kill does not end with a newline: start on a new line, so
+                # the torn last line costs one record and not two (ruling 101, N5).
+                end = handle.seek(0, os.SEEK_END)
+                prefix = b""
+                if end > 0:
+                    handle.seek(end - 1)
+                    if handle.read(1) != b"\n":
+                        prefix = b"\n"
+                handle.write(prefix + line.encode("ascii") + b"\n")
                 handle.flush()
             if self._path.stat().st_size > self._max_bytes:
                 self._trim()
