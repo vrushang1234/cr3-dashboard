@@ -307,7 +307,7 @@ def test_when_the_fake_closes_the_reserved_connection_stop_still_reaches_the_rob
     rig = reserved_rig(core_factory)
     wait_until(lambda: len(commands_on(rig, 2)) >= 1, 5.0, "reserved connection answered")
     rig.fake.faults.dashboard_multi_client = MultiClientPolicy.CLOSE_NEW  # no way back
-    rig.fake.drop_connections("dashboard", 2)
+    rig.fake.drop_connection("dashboard", 2)
     start_drifting(rig)
     rig.fake.clear_received()
     stop(rig)

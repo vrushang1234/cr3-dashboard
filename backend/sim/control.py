@@ -212,8 +212,7 @@ def handle_request(robot: FakeRobot, op: str, args: Mapping[str, Any]) -> Any:
         if op == "set_listening":
             robot.set_listening(port, _flag(args.get("listening"), "listening"))
         else:
-            only = args.get("connection_id")
-            robot.drop_connections(port, None if only is None else _integer(only, "connection_id"))
+            robot.drop_connections(port)
     elif op == "set_fault":
         _set_fault(robot, args)
     elif op == "reset_faults":
