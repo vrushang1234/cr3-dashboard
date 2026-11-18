@@ -206,8 +206,10 @@ def test_event_is_discriminated_on_kind(document: dict[str, Any]) -> None:
 
 def test_error_code_is_exactly_the_codes_of_api_md_2(document: dict[str, Any]) -> None:
     codes = set(document["components"]["schemas"]["ErrorCode"]["enum"])
-    # `at_limit` is added by the Phase 3 milestone (ruling), not before.
-    assert codes - {"at_limit"} == ERROR_CODES, codes ^ ERROR_CODES
+    # `at_limit` and `calibration_inconsistent` were added with Phase 3 (BOARD.md rulings 61 and
+    # 69); api.md 2 lists them in the same row as the other guards.
+    assert codes - {"at_limit", "calibration_inconsistent"} == ERROR_CODES, codes ^ ERROR_CODES
+    assert {"at_limit", "calibration_inconsistent"} <= codes
 
 
 def test_request_models_reject_unknown_fields(document: dict[str, Any]) -> None:

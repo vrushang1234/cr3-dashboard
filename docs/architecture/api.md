@@ -74,7 +74,7 @@ same codes.
 | `phase_locked` | 403 | the capability is not unlocked on this robot | `capability`, `passed`, `needs_passed` |
 | `state_refused` | 409 | the state machine does not allow this command in this state | `state`, `command` |
 | `busy` | 409 | an operation is pending, or a job queue is full | `operation` |
-| `dashboard_down`, `feedback_not_fresh`, `not_at_rest`, `not_ready`, `not_latched`, `stop_in_progress`, `not_external`, `limits_not_configured`, `no_end_effector`, `end_effector_down`, `not_homed` | 409 | a guard of `core.md` 7.3 | `state`, `command` |
+| `dashboard_down`, `feedback_not_fresh`, `not_at_rest`, `not_ready`, `not_latched`, `stop_in_progress`, `not_external`, `limits_not_configured`, `calibration_inconsistent`, `at_limit`, `no_end_effector`, `end_effector_down`, `not_homed` | 409 | a guard of `core.md` 7.3; `at_limit` (a jog outward from a soft limit) and `calibration_inconsistent` (the applied motion calibration does not fit the configured speed cap) were added with Phase 3 (BOARD.md rulings 61 and 69) | `state`, `command` |
 | `confirmation_void`, `plan_void` | 409 | `session.md` 7 | `reason` |
 | `late`, `not_synced`, `motion_active`, `bad_message` | 409 | `session.md` 4 and 6 | |
 | `already_recording`, `not_recording`, `disk_low`, `selftest_running` | 409 | | |
@@ -209,7 +209,7 @@ class CapabilityStatus(BaseModel):
     implemented: bool
     unlocked: bool
     available: bool
-    reason: Literal["not_implemented", "phase_locked", "no_end_effector", "limits_not_configured"] | None
+    reason: Literal["not_implemented", "phase_locked", "no_end_effector", "limits_not_configured", "calibration_inconsistent"] | None
     message: str                      # "" when available
 
 class JointDescriptor(BaseModel):
