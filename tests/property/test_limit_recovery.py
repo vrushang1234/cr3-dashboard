@@ -4,7 +4,9 @@ guard (M5 section 10.2, ``test_limit_recovery``).
 From any start, inside or outside the soft range, a jog toward the inside is accepted, and the
 targets it generates, passed through the guard with the arm following, never increase the
 violation and are never changed by the guard's limit rule; a jog toward the outside from outside
-is refused. Driving the same through ``MotionLoop.tick`` needs T5.7 and is added with it.
+is refused. The same is then driven through ``MotionLoop.tick`` (``tests/looputil.py``): every
+target the sink receives keeps the violation of every joint from growing, and an outward jog from
+outside sends nothing.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from backend.control.path import jog_path, path_limits, path_metrics
 from backend.control.profile import PathProfile
 from backend.safety.guard import Thresholds, apply_guard, guard_window_deg
 from backend.safety.limits import JOG_MIN_TRAVEL_DEG, JointLimits, jog_goal
+from tests.looputil import WIRE_TOL, Event, StartSpec, check_outcome, run_script
 
 TOL = 1e-9
 
@@ -126,3 +129,47 @@ def test_an_inward_jog_never_increases_the_violation_and_the_guard_never_refuses
         arm = tuple(p + lag * (a - p) for a, p in zip(arm, previous, strict=True))
         if state.finished:
             break
+
+
+# -- the loop-driven half: jogs through MotionLoop.tick --------------------------------------------
+
+
+@settings(max_examples=60)
+@given(start=starts(), fraction=st.sampled_from([0.05, 0.25, 1.0]), ticks=st.integers(1, 120))
+def test_through_the_loop_an_inward_jog_runs_and_never_increases_a_violation(
+    start, fraction, ticks
+) -> None:
+    lim, measured, joint = start
+    x = measured[joint]
+    lo, hi = lim.soft_lower(joint), lim.soft_upper(joint)
+    inside_down = lo <= x <= hi and x - lo >= hi - x
+    direction = -1 if (x > hi or inside_down) else +1
+    script = [
+        Event(start=StartSpec(kind="jog", joint=joint, direction=direction, fraction=fraction))
+    ]
+    script += [Event(heartbeat_age_ms=0.0) for _ in range(ticks)]
+    outcome = run_script(script, q0=measured, limits=lim, tail=60)
+    assert check_outcome(outcome) == []
+    rig = outcome.rig
+    assert rig.sends, "an inward jog was refused"
+    assert not any(cause == "guard_violation" for _, cause, _ in rig.host.faults)
+    previous = measured
+    for _, q in rig.sends:
+        for j in range(6):
+            assert lim.violation(j, q[j]) <= lim.violation(j, previous[j]) + WIRE_TOL
+        previous = q
+
+
+@settings(max_examples=60)
+@given(start=starts())
+def test_through_the_loop_an_outward_jog_from_outside_sends_nothing(start) -> None:
+    lim, measured, joint = start
+    x = measured[joint]
+    if lim.soft_lower(joint) <= x <= lim.soft_upper(joint):
+        return
+    direction = +1 if x > lim.soft_upper(joint) else -1
+    script = [Event(start=StartSpec(kind="jog", joint=joint, direction=direction))]
+    script += [Event(heartbeat_age_ms=0.0) for _ in range(10)]
+    outcome = run_script(script, q0=measured, limits=lim, tail=10)
+    assert outcome.rig.sink.sent == []
+    assert len(outcome.rig.host.records) == 1
