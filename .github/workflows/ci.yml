@@ -149,3 +149,57 @@ jobs:
         if: ${{ hashFiles('frontend/package.json') != '' }}
         working-directory: frontend
         run: npm run e2e
+
+  # The whole product in a real browser: a real server with the simulator, the UI built the way
+  # the product builds it, driven through the page (tests/e2e).
+  browser:
+    name: Browser (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.14
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Set up Node.js 26
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+          package-manager-cache: false
+
+      - name: Create the virtual environment
+        run: |
+          python -m venv .venv
+          # venv puts its scripts in "Scripts" on Windows and in "bin" elsewhere.
+          if [ -f .venv/Scripts/activate ]; then
+            echo "VENV_ACTIVATE=.venv/Scripts/activate" >> "$GITHUB_ENV"
+          else
+            echo "VENV_ACTIVATE=.venv/bin/activate" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install from the hashed lock
+        run: |
+          source "$VENV_ACTIVATE"
+          python -m pip install --require-hashes -r requirements-dev.lock
+
+      - name: Install the browser tests from their lockfile
+        working-directory: tests/e2e
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Browser tests
+        working-directory: tests/e2e
+        run: |
+          source "../../$VENV_ACTIVATE"
+          npx playwright test
