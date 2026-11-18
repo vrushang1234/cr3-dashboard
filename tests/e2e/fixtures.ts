@@ -1,0 +1,342 @@
+import { type ChildProcess, spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join, resolve } from 'node:path';
+import { expect, test as base, type Page, type Request, type WebSocket } from '@playwright/test';
+
+/**
+ * Shared harness: a real `python -m backend.api --sim` server per test on a port in 8200-8299,
+ * its data directory in a temporary folder, the fake robot steered through the simulator route.
+ * Every process started here is stopped when the test ends, whatever its result.
+ */
+
+const ROOT = resolve(import.meta.dirname, '..', '..');
+const PYTHON = process.env['CR3_PYTHON'] ?? 'python';
+const FIRST_PORT = 8200;
+const PORT_COUNT = 100;
+
+const running = new Set<ChildProcess>();
+process.on('exit', () => {
+  for (const child of running) child.kill('SIGKILL');
+});
+
+let portCounter = 0;
+
+async function portIsFree(port: number): Promise<boolean> {
+  return new Promise((resolvePort) => {
+    const probe = createServer();
+    probe.once('error', () => {
+      resolvePort(false);
+    });
+    probe.listen(port, '127.0.0.1', () => {
+      probe.close(() => {
+        resolvePort(true);
+      });
+    });
+  });
+}
+
+export async function pickPort(): Promise<number> {
+  for (let i = 0; i < PORT_COUNT; i += 1) {
+    const port = FIRST_PORT + (portCounter % PORT_COUNT);
+    portCounter += 1;
+    if (await portIsFree(port)) return port;
+  }
+  throw new Error('no free port in 8200-8299');
+}
+
+export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
+
+export interface ApiResponse {
+  status: number;
+  body: Json;
+}
+
+export interface FakeSnapshot {
+  joints_deg: number[];
+  joint_speeds_deg_s: number[];
+  tool_pose: number[];
+  robot_mode: number;
+  powered: boolean;
+  enabled: boolean;
+  dragging: boolean;
+  queue_running: boolean;
+  paused: boolean;
+  controller_alarms: number[];
+  speed_ratio: number;
+  payload: number[];
+  connections_open: Record<string, number>;
+  connections_total: Record<string, number>;
+  unmodelled_commands: string[];
+}
+
+export interface ReceivedCommand {
+  port: string;
+  connection_id: number;
+  text: string;
+  name: string;
+}
+
+export class SimServer {
+  readonly port: number;
+  readonly dataDir: string;
+  private child: ChildProcess | null = null;
+  private log = '';
+  private tokenValue: string | null = null;
+
+  constructor(
+    port: number,
+    dataDir: string,
+    private readonly config: string,
+    /** false: no --sim; the server talks to an external fake robot (config is an absolute path). */
+    private readonly useSim = true,
+  ) {
+    this.port = port;
+    this.dataDir = dataDir;
+  }
+
+  get url(): string {
+    return `http://127.0.0.1:${String(this.port)}`;
+  }
+
+  get output(): string {
+    return this.log;
+  }
+
+  get pid(): number | undefined {
+    return this.child?.pid;
+  }
+
+  async start(): Promise<void> {
+    const uiDir = process.env['CR3_E2E_UI_DIR'];
+    if (uiDir === undefined || uiDir === '') throw new Error('CR3_E2E_UI_DIR is not set');
+    this.tokenValue = null;
+    const child = spawn(
+      PYTHON,
+      [
+        '-m',
+        'backend.api',
+        ...(this.useSim ? ['--sim'] : []),
+        '--port',
+        String(this.port),
+        '--config',
+        isAbsolute(this.config) ? this.config : join('tests', 'e2e', this.config),
+        '--data-dir',
+        this.dataDir,
+        '--ui-dir',
+        uiDir,
+      ],
+      { cwd: ROOT, env: { ...process.env, PYTHONUNBUFFERED: '1' }, stdio: ['pipe', 'pipe', 'pipe'] },
+    );
+    this.child = child;
+    running.add(child);
+    child.stdout.on('data', (chunk: Buffer) => {
+      this.log += chunk.toString('utf-8');
+    });
+    child.stderr.on('data', (chunk: Buffer) => {
+      this.log += chunk.toString('utf-8');
+    });
+    child.once('exit', () => {
+      running.delete(child);
+    });
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      if (child.exitCode !== null) {
+        throw new Error(`server exited with ${String(child.exitCode)}:\n${this.log}`);
+      }
+      try {
+        const reply = await fetch(`${this.url}/api/v1/health`);
+        if (reply.ok) break;
+      } catch {
+        // not listening yet
+      }
+      if (Date.now() > deadline) throw new Error(`server did not start:\n${this.log}`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    // The robot links come up a moment after the port opens: wait for the first live state.
+    await expect
+      .poll(async () => (await this.api('GET', '/robots/cr3/state')).status, { timeout: 15_000 })
+      .toBe(200);
+  }
+
+  /** Graceful stop (Ctrl+C equivalent), then force. Safe to call twice. */
+  async stop(): Promise<void> {
+    const child = this.child;
+    if (child === null) return;
+    this.child = null;
+    if (child.exitCode === null) {
+      const exited = new Promise<void>((r) => child.once('exit', () => r()));
+      child.kill(process.platform === 'win32' ? 'SIGTERM' : 'SIGINT');
+      const timer = setTimeout(() => child.kill('SIGKILL'), 10_000);
+      await exited;
+      clearTimeout(timer);
+    }
+    running.delete(child);
+  }
+
+  /** Kill without any shutdown sequence (a crash). */
+  async kill(): Promise<void> {
+    const child = this.child;
+    if (child === null) return;
+    this.child = null;
+    if (child.exitCode === null) {
+      const exited = new Promise<void>((r) => child.once('exit', () => r()));
+      child.kill('SIGKILL');
+      await exited;
+    }
+    running.delete(child);
+  }
+
+  async token(): Promise<string> {
+    if (this.tokenValue !== null) return this.tokenValue;
+    const html = await (await fetch(`${this.url}/`)).text();
+    const match = /<meta name="cr3-token" content="([^"]+)"/.exec(html);
+    if (match?.[1] === undefined) throw new Error('no token in the page');
+    this.tokenValue = match[1];
+    return this.tokenValue;
+  }
+
+  /** A request to `/api/v1` + path with the server's token (as a tab would send it). */
+  async api(method: string, path: string, body?: Json, client = 'e2e-harness'): Promise<ApiResponse> {
+    const reply = await fetch(`${this.url}/api/v1${path}`, {
+      method,
+      headers: {
+        'X-CR3-Token': await this.token(),
+        'X-CR3-Client': client,
+        'Content-Type': 'application/json',
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    const text = await reply.text();
+    return { status: reply.status, body: text === '' ? null : (JSON.parse(text) as Json) };
+  }
+
+  /** One operation of the fake robot's control protocol, through the simulator route. */
+  async sim(op: string, args: Record<string, Json> = {}, robot = 'cr3'): Promise<Json> {
+    const reply = await this.api('POST', `/sim/${robot}/control`, { op, args });
+    expect(reply.status, `sim ${op}`).toBe(200);
+    const body = reply.body as { ok: boolean; result: Json; error: string | null };
+    expect(body.ok, `sim ${op}: ${String(body.error)}`).toBe(true);
+    return body.result;
+  }
+
+  async snapshot(robot = 'cr3'): Promise<FakeSnapshot> {
+    return (await this.sim('snapshot', {}, robot)) as unknown as FakeSnapshot;
+  }
+
+  async received(robot = 'cr3'): Promise<ReceivedCommand[]> {
+    return (await this.sim('received', {}, robot)) as unknown as ReceivedCommand[];
+  }
+
+  async fault(name: string, value: Json, robot = 'cr3'): Promise<void> {
+    await this.sim('set_fault', { name, value }, robot);
+  }
+
+  async clearReceived(robot = 'cr3'): Promise<void> {
+    await this.sim('clear_received', {}, robot);
+  }
+}
+
+/** What a page did on the network and in its console, collected from the moment of `watch`. */
+export interface Watch {
+  consoleErrors: string[];
+  requests: Request[];
+  sockets: WebSocket[];
+  /** Frames received on the websocket whose URL ends with `path`, parsed. */
+  frames(path: string): { t: number; data: Record<string, unknown> }[];
+  /** Frames sent by the page on the websocket whose URL ends with `path`, parsed. */
+  sent(path: string): { t: number; data: Record<string, unknown> }[];
+  /** Methods and URLs of every non-GET request to /api. */
+  writes(): string[];
+}
+
+export function watch(page: Page): Watch {
+  const consoleErrors: string[] = [];
+  const requests: Request[] = [];
+  const sockets: WebSocket[] = [];
+  const received = new Map<string, { t: number; data: Record<string, unknown> }[]>();
+  const sentFrames = new Map<string, { t: number; data: Record<string, unknown> }[]>();
+  page.on('console', (message) => {
+    if (message.type() === 'error') {
+      consoleErrors.push(`${message.text()} (${message.location().url})`);
+    }
+  });
+  page.on('pageerror', (error) => {
+    consoleErrors.push(`pageerror: ${error.message}`);
+  });
+  page.on('request', (request) => requests.push(request));
+  page.on('websocket', (socket) => {
+    sockets.push(socket);
+    const path = new URL(socket.url()).pathname;
+    const list = received.get(path) ?? [];
+    received.set(path, list);
+    const out = sentFrames.get(path) ?? [];
+    sentFrames.set(path, out);
+    socket.on('framesent', (frame) => {
+      try {
+        const text = typeof frame.payload === 'string' ? frame.payload : frame.payload.toString();
+        out.push({ t: performance.now(), data: JSON.parse(text) as Record<string, unknown> });
+      } catch {
+        // not JSON
+      }
+    });
+    socket.on('framereceived', (frame) => {
+      try {
+        const text = typeof frame.payload === 'string' ? frame.payload : frame.payload.toString();
+        list.push({ t: performance.now(), data: JSON.parse(text) as Record<string, unknown> });
+      } catch {
+        // not JSON
+      }
+    });
+  });
+  return {
+    consoleErrors,
+    requests,
+    sockets,
+    frames: (path) => received.get(path) ?? [],
+    sent: (path) => sentFrames.get(path) ?? [],
+    writes: () =>
+      requests
+        .filter((r) => r.url().includes('/api/') && r.method() !== 'GET')
+        .map((r) => `${r.method()} ${r.url()}`),
+  };
+}
+
+export interface Options {
+  /** Server configuration file inside tests/e2e. */
+  serverConfig: string;
+}
+
+export interface Fixtures {
+  server: SimServer;
+}
+
+export const test = base.extend<Fixtures & Options>({
+  serverConfig: ['config.yaml', { option: true }],
+  server: async ({ serverConfig }, use) => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'cr3-e2e-data-'));
+    const server = new SimServer(await pickPort(), dataDir, serverConfig);
+    try {
+      await server.start();
+      await use(server);
+    } finally {
+      await server.stop();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  },
+});
+
+export { expect };
+
+/** Open the dashboard and wait for it to be live. */
+export async function openLive(page: Page, server: SimServer): Promise<void> {
+  await page.goto(server.url);
+  await expect(page.getByTestId('app')).toHaveAttribute('data-phase', 'live', { timeout: 5_000 });
+}
+
+/** A number from a `data-value` attribute. */
+export async function dataValue(page: Page, testId: string): Promise<number> {
+  const raw = await page.getByTestId(testId).getAttribute('data-value');
+  return Number(raw);
+}
