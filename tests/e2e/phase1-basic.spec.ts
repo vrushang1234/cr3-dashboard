@@ -93,11 +93,9 @@ test('E03 demo motion on @gpu', async ({ page, server }) => {
       seconds;
     expect(rate, `${id} samples per second`).toBeGreaterThanOrEqual(110);
     expect(rate, `${id} samples per second`).toBeLessThanOrEqual(140);
-    // No gap during the window. (One gap can be drawn while the page is still loading the 3D
-    // model on a CPU-rendered WebGL, before the window starts; see the report.)
-    expect((end[i] as { gaps: number }).gaps, `${id} gaps`).toBe(
-      (start[i] as { gaps: number }).gaps,
-    );
+    // No gap during the window. A gap can still be drawn once before it while the 3D model loads
+    // on CPU-rendered WebGL (the main thread stalls past stale_after_ms); see the report.
+    expect((end[i] as { gaps: number }).gaps, `${id} gaps`).toBe((start[i] as { gaps: number }).gaps);
   }
   expect(shotA.equals(shotB), 'the 3D canvas changed between two screenshots').toBe(false);
   await expect(page.getByTestId('viewer-model-check')).toHaveAttribute('data-status', 'ok');

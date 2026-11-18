@@ -6,15 +6,16 @@ test.use({ viewport: { width: 1280, height: 1500 } });
 test('E05 feedback connection dropped and the port closed', async ({ page, server }) => {
   await openLive(page, server);
   await expect(page.getByTestId('joint-1-angle')).toHaveAttribute('data-stale', 'false');
-  // Two seconds of samples first: a gap can be drawn once while the page settles after load.
   await expect
     .poll(async () => Number(await page.getByTestId('plot-angle').getAttribute('data-samples')), {
       timeout: 10_000,
     })
-    .toBeGreaterThan(250);
+    .toBeGreaterThan(0);
   const gaps = async (): Promise<number> =>
     Number(await page.getByTestId('plot-angle').getAttribute('data-gaps'));
-  const gapsBefore = await gaps();
+  // No gap is drawn while the page loads.
+  expect(await gaps()).toBe(0);
+  const gapsBefore = 0;
 
   await server.sim('set_listening', { port: 'feedback', listening: false });
   await server.sim('drop_connections', { port: 'feedback' });

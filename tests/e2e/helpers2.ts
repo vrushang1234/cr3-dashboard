@@ -5,16 +5,10 @@ export function stateOf(page: Page): ReturnType<Page['getByTestId']> {
   return page.getByTestId('topbar-state');
 }
 
-/**
- * Known defect, reported: for about 1.5 s after the page loads the top bar already says "You have
- * control" and the buttons are enabled, but the server still refuses a lock-requiring request
- * ("Another browser tab holds control of this robot", seen in about half of the runs). A fixed
- * pause is the only way to avoid it here, because the page shows no sign that the lock has
- * settled. Remove it when the UI or server is fixed.
- */
+/** Waits until the page says this tab holds control (the server says so only once it accepts actions). */
 export async function settleControl(page: Page): Promise<void> {
   await expect(page.getByTestId('topbar-control')).toHaveAttribute('data-you-hold', 'true');
-  await page.waitForTimeout(2_000);
+  await expect(page.getByText('Control is being set up for this tab.')).toHaveCount(0);
 }
 
 /** Press Enable and confirm in the dialog; waits for the arm to be enabled. */

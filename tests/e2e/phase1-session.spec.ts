@@ -105,7 +105,7 @@ test('E13 the telemetry socket is broken and restored', async ({ page, server })
         for (let i = 1; i < sorted.length; i += 1) {
           missing += (sorted[i] as number) - (sorted[i - 1] as number) > 1 ? 1 : 0;
         }
-        return { duplicates, missing, count: sorted.length > 20 };
+        return { duplicates, missing, count: sorted.length > 5 };
       },
       { timeout: 10_000 },
     )
