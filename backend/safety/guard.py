@@ -244,7 +244,7 @@ def apply_guard(
         )
         if y is None:
             return _abort(joint, "no_allowed_target")
-        if math.isnan(g) or y != g:
+        if not math.isfinite(g) or y != g:
             if first_changed is None:
                 first_changed = joint
             excess = max(excess, math.inf if not math.isfinite(g) else abs(g - y))
@@ -265,9 +265,10 @@ def _guard_joint(
 
     ``measured`` and ``previous`` are finite here.
     """
-    # Step 1: into the window. A generated value that is not a number is replaced by the previous
-    # target: the arm is asked to keep going where it was already sent.
-    source = previous if math.isnan(generated) else generated
+    # Step 1: into the window. A generated value that is not finite (NaN or an infinity) is
+    # replaced by the previous target: the arm is asked to keep going where it was already sent.
+    # An infinity must not be clamped to the window's edge, which would be the largest step.
+    source = generated if math.isfinite(generated) else previous
     y = _clamp_to_window(source, measured, w)
     if step_allowed(limits, joint, previous, y):
         return y

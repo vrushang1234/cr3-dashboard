@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Final
 
 __all__ = [
@@ -65,7 +66,9 @@ def effective_ns(t_rx_ns: int, age_ms: float) -> int:
         or age_ms < 0.0
     ):
         raise ValueError("age_ms must be a finite number of milliseconds, at least zero")
-    return t_rx_ns - math.ceil(age_ms * _NS_PER_MS)
+    # Exact arithmetic: the float product can round down by a fraction of a nanosecond, which
+    # would make the result one nanosecond later than the true value.
+    return t_rx_ns - math.ceil(Fraction(age_ms) * _NS_PER_MS)
 
 
 @dataclass(frozen=True, slots=True)

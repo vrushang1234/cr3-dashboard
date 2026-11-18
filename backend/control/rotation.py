@@ -199,7 +199,7 @@ def matrix_to_euler(m: Matrix, convention: Convention) -> tuple[float, float, fl
     """The angles ``(rx, ry, rz)`` in deg of a rotation matrix, by the table of motion.md 14.1.
 
     ``ry`` is in [-90, 90] and ``rx``, ``rz`` in [-180, 180]. At gimbal lock
-    (``abs(sin ry) > 1 - 1e-9``) the table's rule applies: ``rx = 0`` for ``xyz_fixed`` and
+    (``abs(sin ry) > 1 - 1e-12``) the table's rule applies: ``rx = 0`` for ``xyz_fixed`` and
     ``rz = 0`` for ``zyx_fixed``, the other angle carrying the remaining rotation.
     """
     name = _convention(convention)

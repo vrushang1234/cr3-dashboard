@@ -82,11 +82,20 @@ def jog_caps_deg_s(joint_cap_deg_s: float, tool_cap_mm_s: float, lever_mm: Joint
     joint_cap = min(_positive("joint_cap_deg_s", joint_cap_deg_s), JOINT_SPEED_CEILING_DEG_S)
     tool_cap = min(_positive("tool_cap_mm_s", tool_cap_mm_s), TOOL_SPEED_CEILING_MM_S)
     lever = _finite_joints("lever_mm", lever_mm, non_negative=True)
-    out = tuple(
-        joint_cap if arm == 0.0 else min(joint_cap, tool_cap / (arm * _RAD_PER_DEG))
-        for arm in lever
-    )
+    out = tuple(_jog_cap(joint_cap, tool_cap, arm) for arm in lever)
     return (out[0], out[1], out[2], out[3], out[4], out[5])
+
+
+def _jog_cap(joint_cap: float, tool_cap: float, arm_mm: float) -> float:
+    """``min(joint_cap, tool_cap / (arm * pi / 180))`` without dividing by a vanishing arm.
+
+    The tool cap binds only when ``joint_cap * arm * pi / 180 > tool_cap``; otherwise (a zero or
+    a vanishingly small lever arm included) the joint cap applies.
+    """
+    mm_per_deg = arm_mm * _RAD_PER_DEG
+    if joint_cap * mm_per_deg <= tool_cap:
+        return joint_cap
+    return tool_cap / mm_per_deg
 
 
 def tool_travel_bound_mm(delta_deg: Sequence[float], lever_mm: Joints) -> float:
