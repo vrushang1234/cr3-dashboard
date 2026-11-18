@@ -5,6 +5,7 @@ from __future__ import annotations
 import gc
 import os
 import threading
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,7 +19,7 @@ from backend.core.config import Config
 from backend.core.events import EventBus
 from backend.core.robot_core import DOBOT_CR_V3_DRIVER, RobotCore
 from backend.sim import FakeRobot, FakeRobotConfig
-from tests import netguard
+from tests import netguard, stallwatch
 from tests.coreutil import config_document, make_config, robot_entry
 from tests.serverutil import ServerRig, build_server, stop_server
 
@@ -37,6 +38,25 @@ if _SITE not in _PATHS:
 # Property tests are deterministic: the same examples on every run, on every machine.
 settings.register_profile("cr3", derandomize=True, deadline=None, print_blob=True)
 settings.load_profile("cr3")
+
+# Every failing test's report says whether this process stood still during it
+# (`tests/stallwatch.py`).
+stallwatch.start()
+_TEST_START_NS = pytest.StashKey[int]()
+
+
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    item.stash[_TEST_START_NS] = time.perf_counter_ns()
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item: pytest.Item) -> Iterator[None]:
+    outcome: Any = yield
+    report = outcome.get_result()
+    if report.failed and _TEST_START_NS in item.stash:
+        report.sections.append(
+            ("process stalls during this test", stallwatch.report_since(item.stash[_TEST_START_NS]))
+        )
 
 
 @pytest.fixture
