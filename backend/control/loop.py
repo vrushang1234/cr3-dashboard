@@ -20,9 +20,13 @@ Stream states: ``IDLE`` -> ``RUNNING`` -> ``STOPPING`` -> ``HOLDING`` -> ``IDLE`
 
 Every way a tick can go wrong ends in "send nothing further and stop": a hard gate failure, an
 abort result from the guard, the motion link closing, a sample that is missing, a target the
-command builder refuses, a planned stop still running ``STOP_PLANNED_TIMEOUT_S`` after it began
-(the fault ``stop_overrun``, ruling 50), or an unexpected exception (``tick`` never raises).
-Nothing is sent that did not pass the gate and the guard on the same tick.
+command builder refuses, a planned stop still running ``stop_timeout_s`` after it began
+(the fault ``stop_overrun``, ruling 50), an exception from any host or sink call (ruling 57(a)),
+or any other unexpected exception (``tick`` never raises). Nothing is sent that did not pass
+the gate and the guard on the same tick.
+
+Memory is flat however long a motion lasts (ruling 57(b)): the tick ring and the lag window are
+allocated once, and every other figure of the motion record is a running value.
 
 ``tick`` reads the clock once (``clock_ns``, at step 1) and takes everything else from the
 mailbox, the host and the tick it is given. It does no file, logging, JSON or DNS work and never
@@ -34,7 +38,7 @@ motion; the motion record of motion.md 18 is handed over when the motion ends.
 import math
 import threading
 import time
-from collections import deque
+from array import array
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
@@ -49,7 +53,7 @@ from backend.control.path import (
     path_limits,
     path_metrics,
 )
-from backend.control.profile import PathProfile, ProfileState
+from backend.control.profile import TICK_PERIOD_S, PathProfile, ProfileState
 from backend.control.ticker import PeriodicTicker, Tick
 from backend.robot.errors import ConnectionClosed
 from backend.robot.wire import Reply, mentions_not_tcp_mode, servoj_command
@@ -102,10 +106,19 @@ TICK_RING_SIZE: Final = 2000  # the last 60 s of ticks with a stream active (mot
 _LATE_TICK_NS: Final = 5_000_000  # a tick that woke more than 5 ms after its due time is late
 _IDLE_DRAIN_NS: Final = 1_000_000_000  # drain once per second while idle (motion.md 3)
 _MAX_SEND_GAP_NS: Final = round(MAX_SEND_GAP_S * 1e9)
-# Ruling 50: a stopping phase longer than this ends the stream with the fault stop_overrun.
-_STOP_OVERRUN_NS: Final = round(STOP_PLANNED_TIMEOUT_S * 1e9)
 _CRUISE_SHARE: Final = 0.9  # ticks with v >= 0.9 v_s are "at cruise" (motion.md 16)
-_LAG_SAMPLES_KEPT: Final = 4096
+# lag_s is the 95th percentile of the lag of the last _LAG_WINDOW ticks at cruise (123 s at 30 ms).
+# A percentile cannot be computed from running sums, so this one fixed window is kept; it is
+# allocated once when a stream starts and never grows (ruling 57(b)).
+_LAG_WINDOW: Final = 4096
+# The tick ring is preallocated: per row, references to values the loop did not create, and its
+# own numbers (s, v, tool speed, generated, sent and tracking error per joint) as doubles.
+_RING_REFS: Final = 11
+_RING_FLOATS: Final = 21
+_RING_HAS_GENERATED: Final = 1
+_RING_HAS_SENT: Final = 2
+_RING_HAS_TRACKING: Final = 4
+_RING_HAS_TOOL_SPEED: Final = 8
 _MAILBOX_EVENTS_MAX: Final = 256
 _MAILBOX_HEARTBEAT_IDS_MAX: Final = 64
 _TEXT_MAX: Final = 120
@@ -262,7 +275,11 @@ class _Stream:
         self.skipped_ticks = 0
         self.peak_track_deg = [0.0] * 6
         self.peak_tool_mm_s = 0.0
-        self.lag_samples: deque[float] = deque(maxlen=_LAG_SAMPLES_KEPT)
+        # The lag window (allocated with the path), the number of lags ever put in it, and the
+        # number of ticks at cruise (cruise_s is that many profile periods).
+        self.lag_window: array[float] | None = None
+        self.lag_count = 0
+        self.cruise_ticks = 0
 
 
 # ------------------------------------------------------------------------------------------------
@@ -281,10 +298,28 @@ def _joints(values: Any) -> Joints:
     return (a, b, c, d, e, f)
 
 
-def _percentile_95(values: deque[float]) -> float | None:
-    """The 95th percentile (nearest rank) of ``values``, or ``None`` when there are none."""
-    if not values:
+def _lag_put(stream: _Stream, lag: float) -> None:
+    """Put one lag in the stream's window, overwriting the oldest once the window is full."""
+    window = stream.lag_window
+    assert window is not None
+    window[stream.lag_count % _LAG_WINDOW] = lag
+    stream.lag_count += 1
+
+
+def _lag_95(stream: _Stream) -> float | None:
+    """The 95th percentile (nearest rank) of the lags in the window, or ``None`` when none.
+
+    The window is read oldest first, the order in which the lags arrived, and sorted.
+    """
+    window = stream.lag_window
+    count = stream.lag_count
+    if window is None or count == 0:
         return None
+    if count <= _LAG_WINDOW:
+        values = window[:count]
+    else:
+        oldest = count % _LAG_WINDOW
+        values = window[oldest:] + window[:oldest]
     ordered = sorted(values)
     rank = max(1, math.ceil(0.95 * len(ordered)))
     return ordered[rank - 1]
@@ -317,6 +352,7 @@ class MotionLoop:
         thresholds: Thresholds,
         heartbeat_timeout_ms: float = HEARTBEAT_TIMEOUT_MS,
         settle_timeout_s: float = SETTLE_TIMEOUT_S,
+        stop_timeout_s: float = STOP_PLANNED_TIMEOUT_S,
         clock_ns: Callable[[], int] = time.perf_counter_ns,
         profile_factory: Callable[[float, PathLimits], PathProfile] = PathProfile,
     ) -> None:
@@ -328,6 +364,7 @@ class MotionLoop:
         for name, value in (
             ("heartbeat_timeout_ms", heartbeat_timeout_ms),
             ("settle_timeout_s", settle_timeout_s),
+            ("stop_timeout_s", stop_timeout_s),
         ):
             if (
                 isinstance(value, bool)
@@ -342,6 +379,8 @@ class MotionLoop:
         self._thresholds = thresholds
         self._heartbeat_timeout_ns = round(float(heartbeat_timeout_ms) * 1e6)
         self._settle_timeout_ns = round(float(settle_timeout_s) * 1e9)
+        # Rulings 50 and 63: a stopping phase longer than this ends the stream (stop_overrun).
+        self._stop_timeout_ns = round(float(stop_timeout_s) * 1e9)
         self._clock_ns = clock_ns
         self._profile_factory = profile_factory
         # Mailbox, shared with other threads; the lock is held only to append or swap.
@@ -353,9 +392,11 @@ class MotionLoop:
         self._stream: _Stream | None = None
         self._last_idle_drain_ns: int | None = None
         self._previous_woke_ns: int | None = None
+        self._last_now_ns = 0  # the clock read of the latest tick
+        # The stream that was active when a host or sink call raised during this tick.
+        self._failed_stream: _Stream | None = None
         # Tick ring, read by other threads under its own lock.
-        self._ring_lock = threading.Lock()
-        self._ring: deque[tuple[Any, ...]] = deque(maxlen=TICK_RING_SIZE)
+        self._ring = _TickRing(TICK_RING_SIZE)
         # Statistics since start (plain numbers; read by other threads).
         self._ticks_total = 0
         self._late_ticks = 0
@@ -434,21 +475,37 @@ class MotionLoop:
             stream = self._stream
             if stream is not None:
                 stream.aborted = True
-                self._finish(stream, self._clock_ns())
+                self._finish(stream, self._now_or_last())
         except Exception:  # noqa: BLE001 - leaving the thread must never raise; nothing is sent
             self._stream = None
             self._internal_errors += 1
 
     def tick(self, tick: Tick) -> None:
-        """Exactly one tick of motion.md 4. Never raises."""
+        """Exactly one tick of motion.md 4. Never raises.
+
+        Ruling 57(a): when a host or sink call raises while a stream is active, nothing more is
+        sent on this tick (the check before step 7) and the stream ends at the end of the tick,
+        like any other unexpected error.
+        """
+        self._failed_stream = None
         try:
             self._tick(tick)
-        except Exception:  # noqa: BLE001 - tick never raises; the stream ends, nothing more is sent
-            self._internal_errors += 1
+        except Exception as exc:  # noqa: BLE001 - tick never raises; the stream ends, nothing more is sent
+            if not isinstance(exc, _CallOutFailed):
+                self._internal_errors += 1
+            self._failed_stream = None
+            self._fail_safe()
+            return
+        failed = self._failed_stream
+        self._failed_stream = None
+        if failed is not None and failed is self._stream:
             self._fail_safe()
 
     def _fail_safe(self) -> None:
-        """After an unexpected error: end the stream without sending anything more."""
+        """After an unexpected error: end the stream without sending anything more.
+
+        The stream is detached first, so a host call that raises again from here only counts.
+        """
         stream = self._stream
         self._stream = None
         if stream is None:
@@ -456,38 +513,29 @@ class MotionLoop:
         try:
             stream.aborted = True
             self._fault(stream, "generator_error", {"error": "internal error in the motion loop"})
-            self._finish(stream, self._clock_ns())
+            self._finish(stream, self._now_or_last())
         except Exception:  # noqa: BLE001 - the stream is already gone; nothing can be sent
             self._internal_errors += 1
+
+    def _now_or_last(self) -> int:
+        """The clock now, or the latest tick's reading if the clock itself fails."""
+        try:
+            return int(self._clock_ns())
+        except Exception:  # noqa: BLE001 - a broken clock must not keep the record from the host
+            self._internal_errors += 1
+            return self._last_now_ns
+
+    def _call_out_failed(self) -> None:
+        """A host or sink call raised: count it; the stream active now ends on this tick."""
+        self._internal_errors += 1
+        if self._stream is not None:
+            self._failed_stream = self._stream
 
     # -- statistics and diagnostics ----------------------------------------------------------------
 
     def tick_ring(self) -> tuple[Mapping[str, Any], ...]:
         """A copy of the last ``TICK_RING_SIZE`` ticks with a stream active (motion.md 18)."""
-        with self._ring_lock:
-            rows = tuple(self._ring)
-        return tuple(
-            {
-                "tick": row[0],
-                "due_ns": row[1],
-                "woke_ns": row[2],
-                "send_ns": row[3],
-                "motion_id": row[4],
-                "state": row[5],
-                "s": row[6],
-                "v": row[7],
-                "generated_deg": row[8],
-                "sent_deg": row[9],
-                "measured_deg": row[10],
-                "packet_seq": row[11],
-                "fresh": row[12],
-                "tracking_error_deg": row[13],
-                "tool_speed_mm_s": row[14],
-                "clamped": row[15],
-                "skipped": row[16],
-            }
-            for row in rows
-        )
+        return self._ring.rows()
 
     def statistics(self) -> Mapping[str, Any]:
         """Loop interval statistics since start, and the ``ServoJ`` counters (motion.md 18)."""
@@ -515,6 +563,7 @@ class MotionLoop:
 
     def _tick(self, tick: Tick) -> None:
         now_ns = self._clock_ns()  # step 1: the one clock read of this tick
+        self._last_now_ns = now_ns
         self._count_tick(tick)
         events, heartbeats = self._take_mailbox()
 
@@ -582,7 +631,7 @@ class MotionLoop:
         try:
             sample = self._host.sample()
         except Exception:  # noqa: BLE001 - a host that cannot give a sample gives none
-            self._internal_errors += 1
+            self._call_out_failed()
             return None
         return sample if isinstance(sample, LoopSample) else None
 
@@ -747,6 +796,7 @@ class MotionLoop:
         stream.stall = StallMonitor()
         stream.tool = ToolSpeedMonitor(request.tool_cap_mm_s)
         stream.lead = max(range(6), key=lambda j: metrics.dj_deg[j])
+        stream.lag_window = array("d", bytes(8 * _LAG_WINDOW))
         return None
 
     def _gate_inputs(self, sample: LoopSample) -> GateInputs:
@@ -755,6 +805,7 @@ class MotionLoop:
         try:
             connected = self._sink.is_connected is True
         except Exception:  # noqa: BLE001 - a sink that cannot say counts as not connected
+            self._call_out_failed()
             connected = False
         if gate.motion_link_up is True and not connected:
             return replace(gate, motion_link_up=False)
@@ -800,7 +851,7 @@ class MotionLoop:
         if (
             stream.state == _STOPPING
             and stream.stop_begin_ns is not None
-            and now_ns - stream.stop_begin_ns > _STOP_OVERRUN_NS
+            and now_ns - stream.stop_begin_ns > self._stop_timeout_ns
         ):
             latched = sample is not None and sample.gate.stop_latched is True
             self._fault(
@@ -808,7 +859,7 @@ class MotionLoop:
                 "stop_overrun",
                 {
                     "stopping_s": (now_ns - stream.stop_begin_ns) / 1e9,
-                    "limit_s": STOP_PLANNED_TIMEOUT_S,
+                    "limit_s": self._stop_timeout_ns / 1e9,
                 },
                 latch=not latched,
                 override=True,
@@ -933,6 +984,8 @@ class MotionLoop:
             self._ring_append(row.done(stream, sample, fresh=fresh))
             self._finish(stream, now_ns)
             return
+        if self._failed_stream is stream:
+            raise _CallOutFailed  # ruling 57(a): a host or sink call raised; nothing is sent
         try:
             self._sink.send(command)
         except Exception as exc:  # noqa: BLE001 - any failure to send is the loss of the link
@@ -1006,7 +1059,14 @@ class MotionLoop:
         return previous, None
 
     def _monitor(self, stream: _Stream, sample: LoopSample, generated: Joints, row: _Row) -> None:
-        """Step 8: tracking, stall and tool speed against the measured position (fresh only)."""
+        """Step 8: tracking, stall and tool speed against the measured position (fresh only).
+
+        Also the cruise figures of motion.md 16. A tick is at cruise when, after step 5, the
+        stream is running at ``v >= 0.9 v_s`` (every running tick is fresh: a failed freshness
+        check begins the stop first). Each tick at cruise advanced the profile one period at
+        cruise speed and counts towards ``cruise_s``; it puts ``e[lead] / v_lim[lead]`` in the
+        lag window.
+        """
         measured = stream.last_fresh
         assert measured is not None
         assert stream.track is not None
@@ -1047,12 +1107,10 @@ class MotionLoop:
             )
         limits = stream.limits
         lead = stream.lead
-        if (
-            stream.state == _RUNNING
-            and stream.v >= _CRUISE_SHARE * limits.v_s
-            and limits.v_lim_deg_s[lead] > 0.0
-        ):
-            stream.lag_samples.append(errors[lead] / limits.v_lim_deg_s[lead])
+        if stream.state == _RUNNING and stream.v >= _CRUISE_SHARE * limits.v_s:
+            stream.cruise_ticks += 1
+            if limits.v_lim_deg_s[lead] > 0.0:
+                _lag_put(stream, errors[lead] / limits.v_lim_deg_s[lead])
 
     # -- state changes ---------------------------------------------------------------------------
 
@@ -1115,8 +1173,8 @@ class MotionLoop:
         self._faults_total += 1
         try:
             self._host.fault(name, {"motion_id": stream.motion_id, **detail})
-        except Exception:  # noqa: BLE001 - the stream stops whatever the host does
-            self._internal_errors += 1
+        except Exception:  # noqa: BLE001 - the stream ends on this tick (ruling 57(a))
+            self._call_out_failed()
 
     def _link_lost(self, stream: _Stream, exc: Exception, *, sent: bool) -> None:
         stream.aborted = True
@@ -1132,8 +1190,8 @@ class MotionLoop:
             stream.reported = status
             try:
                 self._host.stream_status(stream.motion_id, status)
-            except Exception:  # noqa: BLE001 - reporting never stops the loop
-                self._internal_errors += 1
+            except Exception:  # noqa: BLE001 - the stream ends on this tick (ruling 57(a))
+                self._call_out_failed()
 
     def _finish(self, stream: _Stream, now_ns: int) -> None:
         """The stream ends (``IDLE``): nothing more is sent; the record goes to the host."""
@@ -1150,11 +1208,11 @@ class MotionLoop:
             try:
                 self._host.stream_status(None, None)
             except Exception:  # noqa: BLE001 - reporting never stops the loop
-                self._internal_errors += 1
+                self._call_out_failed()
         try:
             self._host.motion_ended(_safe_record(stream))
         except Exception:  # noqa: BLE001 - reporting never stops the loop
-            self._internal_errors += 1
+            self._call_out_failed()
 
     def _refuse(
         self,
@@ -1182,7 +1240,7 @@ class MotionLoop:
                 try:
                     self._host.fault(fault, {"motion_id": stream.motion_id, **(detail or {})})
                 except Exception:  # noqa: BLE001 - the motion ends whatever the host does
-                    self._internal_errors += 1
+                    self._call_out_failed()
         elif detail is not None:
             stream.fault_detail = dict(detail)
         stream.aborted = fault == "aborted"
@@ -1193,11 +1251,14 @@ class MotionLoop:
         try:
             self._host.motion_ended(_safe_record(stream))
         except Exception:  # noqa: BLE001 - reporting never stops the loop
-            self._internal_errors += 1
+            self._call_out_failed()
 
-    def _ring_append(self, row: tuple[Any, ...]) -> None:
-        with self._ring_lock:
-            self._ring.append(row)
+    def _ring_append(self, row: _Row) -> None:
+        self._ring.append(row)
+
+
+class _CallOutFailed(Exception):
+    """Raised inside a tick before step 7 when a host or sink call raised on the same tick."""
 
 
 def _freeze(stream: _Stream) -> None:
@@ -1217,13 +1278,19 @@ class _Row:
 
     __slots__ = (
         "clamped",
+        "fresh",
         "generated",
+        "measured",
         "motion_id",
         "now_ns",
+        "packet_seq",
+        "s",
         "sent",
+        "state",
         "tick",
         "tool_speed",
         "tracking",
+        "v",
     )
 
     def __init__(self, tick: Tick, now_ns: int, motion_id: str) -> None:
@@ -1235,27 +1302,112 @@ class _Row:
         self.tracking: tuple[float, ...] | None = None
         self.tool_speed: float | None = None
         self.clamped = False
+        self.state = _IDLE
+        self.s = 0.0
+        self.v = 0.0
+        self.measured: Any = None
+        self.packet_seq: Any = None
+        self.fresh = False
 
-    def done(self, stream: _Stream, sample: LoopSample | None, *, fresh: bool) -> tuple[Any, ...]:
-        tick = self.tick
-        return (
-            tick.index,
-            tick.due_ns,
-            tick.woke_ns,
-            self.now_ns if self.sent is not None else None,
-            self.motion_id,
-            stream.state,
-            stream.s,
-            stream.v,
-            self.generated,
-            self.sent,
-            None if sample is None else sample.q_actual_deg,
-            None if sample is None else sample.packet_seq,
-            fresh,
-            self.tracking,
-            self.tool_speed,
-            self.clamped,
-            tick.skipped,
+    def done(self, stream: _Stream, sample: LoopSample | None, *, fresh: bool) -> _Row:
+        """Take the end-of-tick facts of ``stream`` and ``sample``; the row is then complete."""
+        self.state = stream.state
+        self.s = stream.s
+        self.v = stream.v
+        self.measured = None if sample is None else sample.q_actual_deg
+        self.packet_seq = None if sample is None else sample.packet_seq
+        self.fresh = fresh
+        return self
+
+
+class _TickRing:
+    """The last ``size`` ticks with a stream active, in storage allocated once (ruling 57(b)).
+
+    Each row keeps references to the values the loop did not make (tick fields, the motion id,
+    the measured joints and packet sequence of the sample) and copies the numbers it made into
+    one array of doubles, so a tick adds no object that outlives it. ``append`` is called by the
+    motion thread, ``rows`` by any thread; both hold the lock only while copying.
+    """
+
+    __slots__ = ("_count", "_flags", "_floats", "_lock", "_next", "_refs", "_size")
+
+    def __init__(self, size: int) -> None:
+        self._size = size
+        self._lock = threading.Lock()
+        self._refs: list[Any] = [None] * (size * _RING_REFS)
+        self._floats: array[float] = array("d", bytes(8 * size * _RING_FLOATS))
+        self._flags = bytearray(size)
+        self._next = 0
+        self._count = 0
+
+    def append(self, row: _Row) -> None:
+        tick = row.tick
+        flags = 0
+        with self._lock:
+            slot = self._next
+            r = slot * _RING_REFS
+            refs = self._refs
+            refs[r] = tick.index
+            refs[r + 1] = tick.due_ns
+            refs[r + 2] = tick.woke_ns
+            refs[r + 3] = row.now_ns if row.sent is not None else None
+            refs[r + 4] = row.motion_id
+            refs[r + 5] = row.state
+            refs[r + 6] = row.measured
+            refs[r + 7] = row.packet_seq
+            refs[r + 8] = row.fresh
+            refs[r + 9] = row.clamped
+            refs[r + 10] = tick.skipped
+            f = slot * _RING_FLOATS
+            floats = self._floats
+            floats[f] = row.s
+            floats[f + 1] = row.v
+            if row.tool_speed is not None:
+                floats[f + 2] = row.tool_speed
+                flags |= _RING_HAS_TOOL_SPEED
+            for offset, values, flag in (
+                (3, row.generated, _RING_HAS_GENERATED),
+                (9, row.sent, _RING_HAS_SENT),
+                (15, row.tracking, _RING_HAS_TRACKING),
+            ):
+                if values is not None:
+                    for j in range(6):
+                        floats[f + offset + j] = values[j]
+                    flags |= flag
+            self._flags[slot] = flags
+            self._next = (slot + 1) % self._size
+            if self._count < self._size:
+                self._count += 1
+
+    def rows(self) -> tuple[Mapping[str, Any], ...]:
+        with self._lock:
+            count = self._count
+            first = (self._next - count) % self._size
+            slots = [(first + k) % self._size for k in range(count)]
+            refs = [tuple(self._refs[s * _RING_REFS : (s + 1) * _RING_REFS]) for s in slots]
+            floats = [tuple(self._floats[s * _RING_FLOATS : (s + 1) * _RING_FLOATS]) for s in slots]
+            flags = [self._flags[s] for s in slots]
+        return tuple(
+            {
+                "tick": ref[0],
+                "due_ns": ref[1],
+                "woke_ns": ref[2],
+                "send_ns": ref[3],
+                "motion_id": ref[4],
+                "state": ref[5],
+                "s": num[0],
+                "v": num[1],
+                "generated_deg": num[3:9] if flag & _RING_HAS_GENERATED else None,
+                "sent_deg": num[9:15] if flag & _RING_HAS_SENT else None,
+                "measured_deg": ref[6],
+                "packet_seq": ref[7],
+                "fresh": ref[8],
+                "tracking_error_deg": num[15:21] if flag & _RING_HAS_TRACKING else None,
+                "tool_speed_mm_s": num[2] if flag & _RING_HAS_TOOL_SPEED else None,
+                "clamped": ref[9],
+                "skipped": ref[10],
+            }
+            for ref, num, flag in zip(refs, floats, flags, strict=True)
         )
 
 
@@ -1270,6 +1422,7 @@ def _safe_record(stream: _Stream) -> dict[str, Any]:
             "fault": stream.fault,
             "aborted": stream.aborted,
             "ended_ns": stream.ended_ns,
+            "cruise_s": stream.cruise_ticks * TICK_PERIOD_S,
         }
 
 
@@ -1329,7 +1482,8 @@ def _record(stream: _Stream) -> dict[str, Any]:
         "fault_detail": stream.fault_detail,
         "aborted": stream.aborted,
         "final_s": stream.s,
-        "lag_s": _percentile_95(stream.lag_samples),
+        "lag_s": _lag_95(stream),
+        "cruise_s": stream.cruise_ticks * TICK_PERIOD_S,
         "stop_time_s": stop_time_s,
         "stop_distance_deg": stop_distance_deg,
         "settle_time_s": settle_time_s,
