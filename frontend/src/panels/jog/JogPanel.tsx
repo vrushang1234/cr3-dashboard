@@ -149,8 +149,11 @@ function JointSection({
   // heartbeat timeout: the server would stop the motion at the timeout, so the page must not be
   // the later one. A timeout that is not above the interval leaves no such limit: no jog then.
   const heartbeatTimeoutMs = bootstrap?.control.heartbeat_timeout_ms ?? 300;
-  const stallLimitMs = (heartbeatMs + heartbeatTimeoutMs) / 2;
   const timingProblem = heartbeatTimeoutMs > heartbeatMs ? null : HINT_HEARTBEAT_TIMING;
+  // With a timing problem every jog button is disabled and no press can start, so the limit is
+  // never used; it only has to be one the hold controller accepts when it is built.
+  const stallLimitMs =
+    timingProblem === null ? (heartbeatMs + heartbeatTimeoutMs) / 2 : heartbeatMs * 2;
   const inForceKey = useRobot(robot.id, inForceKeyOf, 4);
   const inForce = JSON.parse(inForceKey) as InForce;
   const reason = access.blocked ?? timingProblem ?? (planning ? HINT_PLANNING : access.busy);
