@@ -1,4 +1,5 @@
 import { expect, openLive, test, watch } from './fixtures.ts';
+import { slow } from './slow.ts';
 import { checkStopRegion, domState, everyKey, focusBody } from './helpers.ts';
 import { enableArm, simSwitch, stopButtonOnTop } from './helpers2.ts';
 
@@ -25,7 +26,7 @@ test('E29 keys and overlays with the Phase 2 controls present', async ({ page, s
   // With the Enable dialog open, Stop stays on top and no key confirms it.
   await page.getByTestId('disable').click();
   await expect(page.getByTestId('topbar-state')).toHaveAttribute('data-state', 'disabled', {
-    timeout: 10_000,
+    timeout: slow(10_000),
   });
   await page.getByTestId('enable').click();
   await expect(page.getByTestId('confirm-enable')).toBeVisible();
@@ -46,7 +47,7 @@ test('E29 keys and overlays with the Phase 2 controls present', async ({ page, s
   await simSwitch(page, 'sim-drift');
   await simSwitch(page, 'sim-stop-ignored');
   await page.getByTestId('stop-button').click();
-  await expect(page.getByTestId('estop-overlay')).toBeVisible({ timeout: 5_000 });
+  await expect(page.getByTestId('estop-overlay')).toBeVisible({ timeout: slow(5_000) });
   await checkStopRegion(page, SIZES);
   for (const size of SIZES) {
     await page.setViewportSize({ width: size[0], height: size[1] });

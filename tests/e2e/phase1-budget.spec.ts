@@ -1,10 +1,11 @@
 import { dataValue, expect, openLive, test, watch } from './fixtures.ts';
+import { slow } from './slow.ts';
 
 // The plots and the 3D view must both be on screen while the budget is measured.
 test.use({ viewport: { width: 1280, height: 1500 } });
 
 test('E18 rendering budget under 4x CPU throttling @gpu', async ({ page, server, context }) => {
-  test.setTimeout(90_000);
+  test.setTimeout(slow(90_000));
   const seen = watch(page);
   await openLive(page, server);
   await expect(page.getByTestId('viewer-model-check')).not.toHaveAttribute('data-error-mm', '');
@@ -23,7 +24,7 @@ test('E18 rendering budget under 4x CPU throttling @gpu', async ({ page, server,
   const mark = performance.now();
   try {
     await expect
-      .poll(() => performance.now() - mark, { timeout: 30_000, intervals: [250] })
+      .poll(() => performance.now() - mark, { timeout: slow(30_000), intervals: [250] })
       .toBeGreaterThan(20_000);
   } finally {
     await session.send('Emulation.setCPUThrottlingRate', { rate: 1 });

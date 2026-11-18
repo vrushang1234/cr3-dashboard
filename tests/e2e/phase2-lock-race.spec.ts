@@ -2,6 +2,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, pickPort, SimServer, test } from './fixtures.ts';
+import { slow } from './slow.ts';
 import { removeFolder } from './processes.ts';
 
 /**
@@ -13,7 +14,7 @@ import { removeFolder } from './processes.ts';
 test('the first lock-requiring action, the moment it is offered, is accepted', async ({
   context,
 }, testInfo) => {
-  test.setTimeout(120_000);
+  test.setTimeout(slow(120_000));
   const rounds = 24;
   for (let round = 0; round < rounds; round += 1) {
     const dir = mkdtempSync(join(tmpdir(), 'cr3-e2e-race-'));
@@ -22,7 +23,7 @@ test('the first lock-requiring action, the moment it is offered, is accepted', a
     try {
       await server.start();
       await page.goto(server.url);
-      await expect(page.getByTestId('enable')).toBeEnabled({ timeout: 10_000 });
+      await expect(page.getByTestId('enable')).toBeEnabled({ timeout: slow(10_000) });
       await page.getByTestId('enable').click();
       const dialog = page.getByTestId('confirm-enable');
       const refused = page.getByTestId('control-error');

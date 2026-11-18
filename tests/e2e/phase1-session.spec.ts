@@ -1,4 +1,5 @@
 import { expect, openLive, test, watch } from './fixtures.ts';
+import { slow } from './slow.ts';
 
 test('E11 the server is killed and restarted', async ({ page, server }) => {
   const seen = watch(page);
@@ -10,7 +11,7 @@ test('E11 the server is killed and restarted', async ({ page, server }) => {
   expect(writesBefore).toHaveLength(1);
 
   await server.kill();
-  await expect(page.getByTestId('banner-connection')).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByTestId('banner-connection')).toBeVisible({ timeout: slow(10_000) });
 
   await server.start();
   // Either the page shows the "server restarted" refusal (then Reload is pressed) or it reloaded
@@ -26,7 +27,7 @@ test('E11 the server is killed and restarted', async ({ page, server }) => {
         }
         return (await page.getByTestId('app').getAttribute('data-phase')) ?? 'none';
       },
-      { timeout: 30_000, intervals: [250] },
+      { timeout: slow(30_000), intervals: [250] },
     )
     .toBe('live');
   await expect(page.getByTestId('topbar-state')).toHaveAttribute('data-state', 'disabled');
@@ -81,7 +82,7 @@ test('E13 the telemetry socket is broken and restored', async ({ page, server })
 
   broken = true;
   for (const socket of live.splice(0)) socket.close();
-  await expect(page.getByTestId('banner-connection')).toBeVisible({ timeout: 5_000 });
+  await expect(page.getByTestId('banner-connection')).toBeVisible({ timeout: slow(5_000) });
   // Events happen while the page cannot hear them.
   await server.sim('set_alarms', { controller: [17], servo: {} });
   await server.sim('set_alarms', { controller: [], servo: {} });
@@ -89,7 +90,7 @@ test('E13 the telemetry socket is broken and restored', async ({ page, server })
   await expect.poll(async () => (await server.api('GET', '/robots/cr3/state')).status).toBe(200);
 
   broken = false;
-  await expect(page.getByTestId('banner-connection')).toHaveCount(0, { timeout: 10_000 });
+  await expect(page.getByTestId('banner-connection')).toHaveCount(0, { timeout: slow(10_000) });
   await expect(page.getByTestId('app')).toHaveAttribute('data-phase', 'live');
   // The log covers the outage: sequence numbers are contiguous, none twice.
   await expect
@@ -107,7 +108,7 @@ test('E13 the telemetry socket is broken and restored', async ({ page, server })
         }
         return { duplicates, missing, count: sorted.length > 5 };
       },
-      { timeout: 10_000 },
+      { timeout: slow(10_000) },
     )
     .toEqual({ duplicates: 0, missing: 0, count: true });
 });

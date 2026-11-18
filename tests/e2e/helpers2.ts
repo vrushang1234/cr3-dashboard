@@ -1,3 +1,4 @@
+import { slow } from './slow.ts';
 import { expect, type Page } from '@playwright/test';
 
 /** The state name shown in the top bar. */
@@ -26,7 +27,7 @@ export async function enableArm(page: Page): Promise<void> {
   }
   await expect(dialog).toBeVisible();
   await page.getByTestId('confirm-dialog').getByRole('button', { name: 'Enable' }).click();
-  await expect(stateOf(page)).toHaveAttribute('data-state', 'enabled_idle', { timeout: 10_000 });
+  await expect(stateOf(page)).toHaveAttribute('data-state', 'enabled_idle', { timeout: slow(10_000) });
 }
 
 /** Flip one of the Simulator panel's switches. */

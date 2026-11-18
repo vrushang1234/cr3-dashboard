@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import { expect, openLive, test, watch } from './fixtures.ts';
+import { slow } from './slow.ts';
 import { readZip } from './zip.ts';
 
 // Plots and the 3D view must be on screen for the self-test to count them (E10).
@@ -20,13 +21,13 @@ test('E08 record 6 s with a label', async ({ page, server }) => {
   // machine may send fewer than 125 a second, and the test must not depend on that rate.
   const rows = async (): Promise<number> =>
     Number((await page.getByTestId('record-rows').textContent()) ?? '0');
-  await expect.poll(rows, { timeout: 15_000 }).toBeGreaterThan(20);
+  await expect.poll(rows, { timeout: slow(15_000) }).toBeGreaterThan(20);
   const sentAtStart = (await server.snapshot()).packets_sent_total;
   await expect(page.getByTestId('record-dropped')).toHaveAttribute('data-count', '0');
 
   // Stop 6 s after the click on Start.
   await expect
-    .poll(() => performance.now() - tClick, { timeout: 10_000, intervals: [50] })
+    .poll(() => performance.now() - tClick, { timeout: slow(10_000), intervals: [50] })
     .toBeGreaterThan(6_000);
   const sentBeforeStop = (await server.snapshot()).packets_sent_total;
   await page.getByTestId('record-stop').click();
@@ -93,11 +94,11 @@ test('E10 self-test of 10 s', async ({ page, server }) => {
   const started = await server.api('POST', '/selftest', { duration_s: 10 });
   expect(started.status).toBe(202);
   await expect(page.getByTestId('selftest-progress')).toHaveAttribute('data-running', 'true', {
-    timeout: 5_000,
+    timeout: slow(5_000),
   });
   const t0 = performance.now();
   const result = page.getByTestId('selftest-result');
-  await expect(result).toBeVisible({ timeout: 30_000 });
+  await expect(result).toBeVisible({ timeout: slow(30_000) });
   const verdict = await result.getAttribute('data-verdict');
   // The check values on the page, for the log and for the consistency rule (core.md 13.3).
   const checks = page.getByTestId('selftest-check');

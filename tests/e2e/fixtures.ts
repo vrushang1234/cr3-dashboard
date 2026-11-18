@@ -4,6 +4,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { removeFolder, spawnTree, stopTree } from './processes.ts';
+import { slow } from './slow.ts';
 import {
   expect,
   test as base,
@@ -155,7 +156,7 @@ export class SimServer {
     child.stderr.on('data', (chunk: Buffer) => {
       this.log += chunk.toString('utf-8');
     });
-    const deadline = Date.now() + 30_000;
+    const deadline = Date.now() + slow(30_000);
     for (;;) {
       if (child.exitCode !== null) {
         throw new Error(`server exited with ${String(child.exitCode)}:\n${this.log}`);
@@ -171,7 +172,7 @@ export class SimServer {
     }
     // The robot links come up a moment after the port opens: wait for the first live state.
     await expect
-      .poll(async () => (await this.api('GET', '/robots/cr3/state')).status, { timeout: 15_000 })
+      .poll(async () => (await this.api('GET', '/robots/cr3/state')).status, { timeout: slow(15_000) })
       .toBe(200);
   }
 
@@ -191,7 +192,7 @@ export class SimServer {
     this.child = null;
     await stopTree(child, graceful);
     // The port must be free again: a surviving real server would still hold it.
-    const deadline = Date.now() + 10_000;
+    const deadline = Date.now() + slow(10_000);
     while (!(await portIsFree(this.port))) {
       if (Date.now() > deadline) {
         throw new Error(`port ${String(this.port)} is still bound after the server was stopped`);
@@ -375,7 +376,7 @@ export { expect };
 /** Open the dashboard and wait for it to be live. */
 export async function openLive(page: Page, server: SimServer): Promise<void> {
   await page.goto(server.url);
-  await expect(page.getByTestId('app')).toHaveAttribute('data-phase', 'live', { timeout: 5_000 });
+  await expect(page.getByTestId('app')).toHaveAttribute('data-phase', 'live', { timeout: slow(5_000) });
 }
 
 /** A number from a `data-value` attribute. */

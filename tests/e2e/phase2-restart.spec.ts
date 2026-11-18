@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, openLive, pickPort, SimServer, test } from './fixtures.ts';
+import { slow } from './slow.ts';
 import { stateOf } from './helpers2.ts';
 import { removeFolder, spawnTree, stopTree } from './processes.ts';
 
@@ -97,15 +98,15 @@ test('E28 server killed and restarted while enabled', async ({ page }, testInfo)
     await openLive(page, server);
     // The robot is enabled but this server did not enable it.
     await expect(stateOf(page)).toHaveAttribute('data-state', 'enabled_unclaimed', {
-      timeout: 10_000,
+      timeout: slow(10_000),
     });
 
     await server.kill();
     await server.start();
     await page.reload();
-    await expect(page.getByTestId('app')).toHaveAttribute('data-phase', 'live', { timeout: 15_000 });
+    await expect(page.getByTestId('app')).toHaveAttribute('data-phase', 'live', { timeout: slow(15_000) });
     await expect(stateOf(page)).toHaveAttribute('data-state', 'enabled_unclaimed', {
-      timeout: 10_000,
+      timeout: slow(10_000),
     });
     // The page asks for Enable: the button is offered and nothing was enabled or disabled for us.
     await expect(page.getByTestId('enable')).toBeEnabled();

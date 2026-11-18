@@ -1,6 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import { request as httpRequest } from 'node:http';
 import { expect, openLive, pickPort, test, watch } from './fixtures.ts';
+import { slow } from './slow.ts';
 import { checkStopRegion, domState, everyKey, focusBody } from './helpers.ts';
 
 test('E15 keys do nothing', async ({ page, server }) => {
@@ -53,7 +54,7 @@ test('E19 a page from another origin gets nothing', async ({ page, server }) => 
     });
     await page.goto(`http://127.0.0.1:${String(otherPort)}/`);
     const target = `127.0.0.1:${String(server.port)}`;
-    const outcome = await page.evaluate(async (host) => {
+    const outcome = await page.evaluate(async ({ host, limitMs }) => {
       const fetched = await fetch(`http://${host}/api/v1/bootstrap`).then(
         (r) => `answered ${String(r.status)}`,
         () => 'blocked',
@@ -72,10 +73,10 @@ test('E19 a page from another origin gets nothing', async ({ page, server }) => 
         };
         setTimeout(() => {
           resolve('timeout');
-        }, 5_000);
+        }, limitMs);
       });
       return { fetched, socket };
-    }, target);
+    }, { host: target, limitMs: slow(5_000) });
     expect(outcome.fetched, 'the cross-origin fetch of /api/v1/bootstrap').toBe('blocked');
     expect(outcome.socket, 'the cross-origin /ws/telemetry').toBe('refused');
     const apiAnswer = statuses.find((s) => s.url.endsWith('/api/v1/bootstrap'));

@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test';
 import { dataValue, expect, openLive, test, watch } from './fixtures.ts';
+import { bound, slow } from './slow.ts';
 
 // Plots are fed only while their panel is on screen (M3 section 4.3), so the tests that need
 // them use a tall window that shows the whole page at once. E01 and E02 do not depend on it.
@@ -8,7 +9,7 @@ test.use({ viewport: { width: 1280, height: 1500 } });
 test('E01 open the page', async ({ page, server }) => {
   const seen = watch(page);
   await page.goto(server.url);
-  await expect(page.getByTestId('app')).toHaveAttribute('data-phase', 'live', { timeout: 5_000 });
+  await expect(page.getByTestId('app')).toHaveAttribute('data-phase', 'live', { timeout: bound(5_000) });
   await expect(page.getByTestId('topbar-state')).toHaveAttribute('data-state', 'disabled');
   await expect(page.getByTestId('topbar-sim')).toBeVisible();
   // Let the sockets settle, then look at what the page did.
@@ -73,7 +74,7 @@ test('E03 demo motion on @gpu', async ({ page, server }) => {
   // Within 3 s the joint values change.
   await expect
     .poll(async () => (await allJoints(page)).some((v, i) => Math.abs(v - (before[i] as number)) > 0.001), {
-      timeout: 3_000,
+      timeout: bound(3_000),
     })
     .toBe(true);
   // Each plot takes every packet the robot sent over the 4 s window (about 125 a second on an
@@ -84,7 +85,7 @@ test('E03 demo motion on @gpu', async ({ page, server }) => {
   const sentStart = (await server.snapshot()).packets_sent_total;
   const t0 = performance.now();
   await expect
-    .poll(() => performance.now() - t0, { timeout: 8_000, intervals: [100] })
+    .poll(() => performance.now() - t0, { timeout: slow(8_000), intervals: [100] })
     .toBeGreaterThan(4_000);
   const end = await plotCounts(page);
   const sent = (await server.snapshot()).packets_sent_total - sentStart;
@@ -113,7 +114,7 @@ test('E04 a feedback pause leaves nothing stale', async ({ page, server }) => {
   // pause's burst counts one; on a starved machine the reader also falls behind by itself and
   // counts more, so the page must show at least one. That the burst counts exactly one is proven
   // against the fake robot in tests/integration/test_core_feedback.py.
-  await expect.poll(backlog, { timeout: 5_000 }).toBeGreaterThanOrEqual(before + 1);
+  await expect.poll(backlog, { timeout: slow(5_000) }).toBeGreaterThanOrEqual(before + 1);
   // Nothing stays stale: every readout and the top bar carry data-stale="false".
   await expect
     .poll(
@@ -124,7 +125,7 @@ test('E04 a feedback pause leaves nothing stale', async ({ page, server }) => {
               (e) => e.getAttribute('data-stale') !== 'false',
             ).length,
         ),
-      { timeout: 3_000 },
+      { timeout: slow(3_000) },
     )
     .toBe(0);
   await expect(page.getByTestId('viewer-stale')).toHaveCount(0);

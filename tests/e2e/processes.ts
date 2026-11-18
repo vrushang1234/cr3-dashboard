@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn, spawnSync, type SpawnOptions } from 'node:child_process';
 import { rmSync } from 'node:fs';
+import { slow } from './slow.ts';
 
 /**
  * Every child process the browser tests start goes through here, so that on every platform the
@@ -52,7 +53,7 @@ function exitedAlready(child: ChildProcess): boolean {
 export async function stopTree(
   child: ChildProcess,
   graceful = false,
-  gracefulMs = 10_000,
+  gracefulMs = slow(10_000),
 ): Promise<void> {
   if (!exitedAlready(child)) {
     const exited = new Promise<void>((r) => child.once('exit', () => r()));

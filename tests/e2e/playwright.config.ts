@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { GLOBAL_CAP_MS, slow } from './slow.ts';
 import { chromium, defineConfig, devices, type PlaywrightTestProject } from '@playwright/test';
 
 /**
@@ -65,12 +66,12 @@ export default defineConfig({
   fullyParallel: false,
   forbidOnly: process.env.CI !== undefined,
   retries: 0,
-  timeout: 60_000,
-  globalTimeout: process.env.CI === undefined ? 0 : 12 * 60_000,
-  expect: { timeout: 10_000 },
+  timeout: slow(60_000),
+  globalTimeout: process.env.CI === undefined ? 0 : GLOBAL_CAP_MS,
+  expect: { timeout: slow(10_000) },
   reporter: [['list']],
   globalSetup: './global-setup.ts',
   globalTeardown: './global-teardown.ts',
-  use: { trace: 'retain-on-failure', actionTimeout: 10_000 },
+  use: { trace: process.env.CI === undefined ? 'retain-on-failure' : 'off', actionTimeout: slow(10_000), navigationTimeout: slow(30_000) },
   projects,
 });
