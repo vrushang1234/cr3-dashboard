@@ -11,8 +11,8 @@ never read a clock; time enters only as the controller's timestamps. Standard li
 - **Tool speed** (``ToolSpeedMonitor``): ``|xyz_now - xyz_prev| / dt`` from the controller's
   timestamps; a fault when above ``TOOL_SPEED_FAULT_FACTOR * cap_mm_s`` on ``ticks``
   consecutive updates. An update whose timestamp difference is not positive is skipped.
-- **Settling** (``SettleDetector``): settled after ``ticks`` consecutive fresh updates whose
-  largest joint change from the previous fresh update is at most ``step_deg``.
+- **Settling** (``SettleDetector``): settled after ``ticks`` consecutive fresh updates, each from
+  a new packet, whose largest joint change from the previous one is at most ``step_deg``.
 
 The tracking and stall monitors are fed on fresh ticks only (the caller's rule). A value that is
 not finite is never acceptable: it faults the tracking and stall monitors at once, counts as over
@@ -219,21 +219,31 @@ class SettleDetector:
     Settled once ``ticks`` consecutive fresh updates each changed no joint by more than
     ``step_deg`` from the previous fresh update. An update that is not fresh, or holds a value that
     is not finite, starts the count again from nothing.
+
+    BOARD.md ruling 90: only a new feedback packet counts. An update that carries the same
+    ``packet_seq`` as the previous one (the loop ticks faster than packets may arrive) neither
+    counts as another still tick nor starts the count again. Without ``packet_seq`` every update
+    counts as a new packet.
     """
 
     def __init__(self, *, step_deg: float = REST_STEP_DEG, ticks: int = REST_TICKS) -> None:
         self._step_deg: Final[float] = _positive("step_deg", step_deg)
         self._ticks: Final[int] = _count("ticks", ticks)
         self._previous: Joints | None = None
+        self._previous_seq: int | None = None
         self._run = 0
 
-    def update(self, measured_deg: Joints, fresh: bool) -> bool:
-        """One tick; true when settled."""
+    def update(self, measured_deg: Joints, fresh: bool, *, packet_seq: int | None = None) -> bool:
+        """One tick; true when settled. ``packet_seq``: the sequence number of the packet."""
         measured = joints_tuple("measured_deg", measured_deg)
         if fresh is not True or _first_non_finite(measured) is not None:
             self._previous = None
+            self._previous_seq = None
             self._run = 0
             return False
+        if packet_seq is not None and packet_seq == self._previous_seq:
+            return False  # the same packet again: no new evidence either way
+        self._previous_seq = packet_seq
         previous = self._previous
         self._previous = measured
         if previous is None:

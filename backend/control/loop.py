@@ -1031,7 +1031,10 @@ class MotionLoop:
             self._monitor(stream, sample, generated, row)
         settled = False
         if stream.state == _HOLDING:
-            settled = stream.settle.update(_joints(sample.q_actual_deg), fresh)
+            # Ruling 90: only a new feedback packet counts as another still tick.
+            settled = stream.settle.update(
+                _joints(sample.q_actual_deg), fresh, packet_seq=sample.packet_seq
+            )
 
         # Step 9: tick ring, state, status.
         self._ring_append(row.done(stream, sample, fresh=fresh))
