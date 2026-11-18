@@ -74,9 +74,10 @@ _CONFIRM_REMINDER: Final = (
 
 @dataclass(frozen=True, slots=True)
 class _Sample:
-    """One feedback packet: receive time, mode and joint angles (deg)."""
+    """One feedback packet: receive time, controller clock (ms), mode and joint angles (deg)."""
 
     t_ns: int
+    controller_ms: int
     mode: int
     angles_deg: tuple[float, ...]
 
@@ -115,7 +116,9 @@ class _Feed:
             except ProtocolError:
                 continue
             self.last_view = self.tracker.accept(packet, t_ns)
-            self.samples.append(_Sample(t_ns, packet.robot_mode, tuple(packet.q_actual_deg)))
+            self.samples.append(
+                _Sample(t_ns, packet.timestamp_ms, packet.robot_mode, tuple(packet.q_actual_deg))
+            )
 
     def run_until(self, deadline_ns: int) -> None:
         """Pump until the absolute ``perf_counter_ns`` deadline, sleeping to it."""
@@ -327,8 +330,17 @@ def _command_checks(
     else:
         checks.append(_Check("R04", "FAIL", f"Alarms after the command: {_alarm_text(errors)}."))
 
-    times = [before.t_ns, *(s.t_ns for s in after), end_ns]
-    longest_ms = max((b - a) / _NS_PER_MS for a, b in itertools.pairwise(times))
+    # The gaps are measured on the controller's own timestamps, from the sample taken right before
+    # the write to the last packet, so the tool's waiting is never counted as silence. The tail
+    # from the last packet to the end of the observation is the one stretch this tool was reading
+    # the port the whole time, so it is measured on the receive clock.
+    clock_ms = [before.controller_ms, *(s.controller_ms for s in after)]
+    longest_ms = max(
+        (float(b - a) for a, b in itertools.pairwise(clock_ms)),
+        default=0.0,
+    )
+    last_ns = after[-1].t_ns if after else before.t_ns
+    longest_ms = max(longest_ms, (end_ns - last_ns) / _NS_PER_MS)
     if longest_ms > _GAP_LIMIT_MS:
         checks.append(
             _Check("R05", "FAIL", f"Feedback stopped for {longest_ms:.0f} ms (limit 100 ms).")
@@ -461,6 +473,23 @@ def _after_connect(
     if problems:
         say(_refusal_found(problems))
         return EXIT_FAILED
+    return _write_and_record(robot, data_dir, channel, reader, feed, exchanges)
+
+
+def _write_and_record(
+    robot: RobotConfig,
+    data_dir: Path,
+    channel: TextChannel,
+    reader: ReadOnlyDashboard,
+    feed: _Feed,
+    exchanges: list[Exchange],
+) -> int:
+    """Write ``ResetRobot()`` and record what follows.
+
+    From the start of the write to the writing of the result file this is one block: Ctrl+C is
+    noted (``interrupted``) and never skips a step, so once the command is written the file is.
+    """
+    feed.pump()  # the "before" sample is the last packet read right before the write
     before = feed.samples[-1]
     started_utc = _utc_iso()
     outcome = _Reply()
@@ -476,17 +505,27 @@ def _after_connect(
     except KeyboardInterrupt:
         interrupted = True
         end_ns = time.perf_counter_ns()
-    _joined(thread, _REPLY_JOIN_S)
+    deadline_ns = time.perf_counter_ns() + round(_REPLY_JOIN_S * _NS_PER_S)
+    while True:  # an interrupt during the wait is noted and the wait goes on to its deadline
+        try:
+            _joined(thread, max(0.0, (deadline_ns - time.perf_counter_ns()) / _NS_PER_S))
+            break
+        except KeyboardInterrupt:
+            interrupted = True
     if not exchanges or exchanges[0].outcome == "send_failed":
         say("The command ResetRobot() could not be written. Nothing was sent.")
         return EXIT_FAILED
     outcome.exchanges = exchanges
     t_write_ns = exchanges[0].t_send_ns
     after = [s for s in feed.samples if s.t_ns >= t_write_ns]
+    errors: ErrorIds | None = None
+    why = "GetErrorID() was not read: the reply to ResetRobot() was still pending"
     if outcome.finished:
-        errors, why = _read_errors(reader)
-    else:
-        errors, why = None, "GetErrorID() was not read: the reply to ResetRobot() was still pending"
+        try:
+            errors, why = _read_errors(reader)
+        except KeyboardInterrupt:
+            interrupted = True
+            why = "GetErrorID() was not read: interrupted"
     checks, facts = _command_checks(
         outcome=outcome,
         before=before,
@@ -499,23 +538,29 @@ def _after_connect(
     say(f"The command ResetRobot() was sent once to {robot.id}.")
     for check in checks:
         say(f"[{check.status}] {check.id} {check.text}")
-    document: dict[str, Any] = {
-        "format_version": FORMAT_VERSION,
-        "robot_id": robot.id,
-        "host": robot.address.host,
-        "server_version": __version__,
-        "started_utc": started_utc,
-        "mode_before": before.mode,
-        "enabled_before": before.mode == _MODE_ENABLED_IDLE,
-        "angles_before_deg": list(before.angles_deg),
-        "command": COMMAND,
-        **facts,
-        "errors_after": _errors_json(errors),
-        "observation_s": round((end_ns - start_ns) / _NS_PER_S, 3),
-        "interrupted": interrupted,
-        "checks": [{"id": c.id, "status": c.status, "text": c.text} for c in checks],
-    }
-    path = _write_result(data_dir, robot.id, document)
+    path: Path | None = None
+    for _attempt in range(3):
+        document: dict[str, Any] = {
+            "format_version": FORMAT_VERSION,
+            "robot_id": robot.id,
+            "host": robot.address.host,
+            "server_version": __version__,
+            "started_utc": started_utc,
+            "mode_before": before.mode,
+            "enabled_before": before.mode == _MODE_ENABLED_IDLE,
+            "angles_before_deg": list(before.angles_deg),
+            "command": COMMAND,
+            **facts,
+            "errors_after": _errors_json(errors),
+            "observation_s": round((end_ns - start_ns) / _NS_PER_S, 3),
+            "interrupted": interrupted,
+            "checks": [{"id": c.id, "status": c.status, "text": c.text} for c in checks],
+        }
+        try:
+            path = _write_result(data_dir, robot.id, document)
+            break
+        except KeyboardInterrupt:
+            interrupted = True
     if path is not None:
         say(f"Result file: {path}")
     failed = sum(1 for check in checks if check.status == "FAIL")
