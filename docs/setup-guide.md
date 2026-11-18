@@ -153,6 +153,27 @@ Double-click `scripts\start.bat`, or run it from a Command Prompt. See `docs/ope
 To go back to an earlier version: `scripts\update.bat --to phase-1` (or the commit it printed).
 Marks of passed phases are kept in `data\state` and are not changed by an update or a rollback.
 
+## Checking a new version on this PC
+
+Run the tests on this PC after every `update`, and before a robot session on a new version. They
+take about 10 to 20 minutes; the PC stays usable but will be busy.
+
+1. Press Disable in the dashboard if the arm is enabled and wait for "disabled". Close the
+   dashboard. The test tool refuses to start while the dashboard is open.
+2. Double-click `scripts\test.bat`, or run it from a Command Prompt in the `cr3-dashboard` folder.
+   Add `--browser` to include the browser tests (they open a browser window and use the PC's
+   graphics card; leave the mouse and keyboard alone while they run). `--quick` runs a shorter
+   subset. The first run downloads the test tools and needs the internet; later runs only
+   check them.
+3. Leave the PC alone until it prints `RESULT: PASSED` or `RESULT: FAILED` and a line
+   `Results file: ...`. Timing tests are sensitive to other programs: close everything else first.
+4. Upload that file by hand, as you were told. Nothing is sent automatically. If the result is
+   `FAILED`, do not start a robot session on this version until you have heard back.
+
+The tests use only this PC: they never contact the robot, and they stop with an error if any
+test tries to. They change nothing in `config.yaml`, the phase marks or your saved data; the only
+thing they write there is the folder `data\test-results`.
+
 ## If setup stops
 
 | Message | What to do |

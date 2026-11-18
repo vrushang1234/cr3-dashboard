@@ -57,8 +57,49 @@ arguments on to both pytest invocations and behaves the same on Windows and Linu
   `-n 0 -m "serial and not soak"` afterwards, in a second process. CI does the same in two steps.
 - Markers: `slow` (takes more than a few seconds), `serial` (timing, runs alone), `soak` (long-running), `e2e` (needs a browser).
   Soak tests are deselected by default; run them with `python -m pytest -m soak`.
-- CI (`.github/workflows/ci.yml`) runs the same checks (tests in the two parts above) on Linux and on Windows for every
-  push and pull request, in an environment installed from `requirements-dev.lock`.
+- CI (`.github/workflows/ci.yml`) runs the same checks on Linux and on Windows, only when started by hand (ruling 70).
+
+## Testing on the bench PC
+
+```sh
+scripts\test.bat [--quick] [--browser] [--workers N]     # Windows
+scripts/test.sh  [--quick] [--browser] [--workers N]     # elsewhere
+```
+
+A one-command run for the PC the dashboard really runs on (BOARD.md ruling 70: Windows is verified
+there, not on CI). The entry point is `scripts/pc_tests.py`, in `scripts/` next to `run_tests.py`
+because it is a developer tool, not part of the running product; `backend/tools/` is for the
+operator tools of `docs/architecture/tools.md`, and nothing under `backend/` imports it. It runs
+on the system's Python 3.14 with the standard library only.
+
+- **Own environment.** It creates `.venv-test` (git-ignored) and installs `requirements-dev.lock`
+  into it with `--require-hashes` and `pip check`, again only when the lock file changed. `.venv`,
+  the dashboard's environment, is never touched.
+- **Default** is the Python suite as `scripts/run_tests.py` runs it: the parallel part, then the
+  `serial` part alone in a second process. `--quick` is the parallel part only. Workers: half the
+  logical cores, at least 1, at most 8 (the project's own setting); `--workers N` overrides it.
+- **`--browser`** adds `npm ci` in `frontend/` and `tests/e2e` (skipped when `node_modules` matches
+  the lock files), `npx playwright install chromium` (a no-op when present), the frontend
+  typecheck, lint, format check and Vitest, and both Playwright suites. With a display (always on
+  Windows) the `@gpu` tests run on the real GPU (`PW_HW_GPU=1`) and every other test with
+  `PW_SKIP_GPU=1`. On Linux without `DISPLAY` or `WAYLAND_DISPLAY` they run on SwiftShader instead
+  and the report says so.
+- **Safety.** It refuses to start (exit 5) while the dashboard server is running here (the
+  checkout lock, as `setup` and `update` check it) and checks again before the first test. The
+  tests never reach the robot: `tests/conftest.py` installs `tests/netguard.py` in the pytest
+  process and every xdist worker, and sets `CR3_NET_GUARD=1` and `PYTHONPATH` so that every Python
+  process the tests start (servers, fake robots, the e2e servers) installs it through
+  `tests/netguard_site/sitecustomize.py`. It refuses `connect`, `connect_ex`, `sendto` and name
+  lookups for anything but loopback, with a `NetworkGuardError` (a `RuntimeError`) before any
+  packet is sent, and appends the refusal to `CR3_NET_GUARD_LOG`; the tool fails the run if that
+  file is not empty, even when the code under test swallowed the error. Not covered: programs that
+  are not Python (Node, Chrome, npm, git) and Python started with `-S`, `-I` or a cleared
+  environment. The npm and pip downloads are the only other network traffic, before the tests.
+- **Results.** A plain summary, and `data/test-results/test-results-<time>.txt` with the summary,
+  each failure's full output, the machine (system, CPU, cores, Python, Node, process priority, git
+  commit and whether the checkout is clean), the commands, notes and the skipped tests. Exit code
+  0 only if everything that ran passed; 5 if the server is running; 130 after Ctrl+C.
+- It runs no git command that changes anything and writes nothing in `data/` but `test-results/`.
 
 ## Changing dependencies
 
