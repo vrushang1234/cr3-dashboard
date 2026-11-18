@@ -306,6 +306,7 @@ def test_a_backlog_burst_ends_fresh_but_a_stream_delayed_throughout_does_not() -
 # -- criterion 6 ----------------------------------------------------------------------------------
 
 
+@pytest.mark.serial
 def test_accept_takes_under_50_microseconds_median() -> None:
     tracker = FeedbackTracker()
     tracker.new_connection()

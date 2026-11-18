@@ -1,9 +1,10 @@
-import { type ChildProcess, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import type { ChildProcess } from 'node:child_process';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, openLive, pickPort, SimServer, test } from './fixtures.ts';
 import { stateOf } from './helpers2.ts';
+import { removeFolder, spawnTree, stopTree } from './processes.ts';
 
 const ROOT = resolve(import.meta.dirname, '..', '..');
 const PYTHON = process.env['CR3_PYTHON'] ?? 'python';
@@ -19,7 +20,7 @@ test('E28 server killed and restarted while enabled', async ({ page }) => {
   let fake: ChildProcess | null = null;
   let server: SimServer | null = null;
   try {
-    fake = spawn(
+    fake = spawnTree(
       PYTHON,
       ['-m', 'backend.sim', '--control-stdin', '--initial-enabled', '--dashboard-port', '0',
         '--motion-port', '0', '--feedback-port', '0'],
@@ -111,18 +112,7 @@ test('E28 server killed and restarted while enabled', async ({ page }) => {
     await expect(page.getByTestId('topbar-message')).not.toHaveText('');
   } finally {
     await server?.stop();
-    if (fake !== null) {
-      fake.stdin?.end();
-      const child = fake;
-      await new Promise<void>((r) => {
-        if (child.exitCode !== null) r();
-        else child.once('exit', () => r());
-        setTimeout(() => {
-          child.kill('SIGKILL');
-          r();
-        }, 3_000);
-      });
-    }
-    rmSync(dir, { recursive: true, force: true });
+    if (fake !== null) await stopTree(fake);
+    removeFolder(dir);
   }
 });

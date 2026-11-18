@@ -253,6 +253,8 @@ def test_alarms_are_fetched_within_half_a_second_of_the_error_flag(
         0.5,
     )
     assert time.perf_counter() - started < 0.5
+    # The state follows the feedback packets, not the alarm fetch: wait for it, do not sample it.
+    wait_for_state(rig, RobotState.ERROR, 3.0)
     snap = rig.core.snapshot()
     assert snap.state is RobotState.ERROR
     assert snap.message == "The robot has 2 alarm(s). See the alarm list."

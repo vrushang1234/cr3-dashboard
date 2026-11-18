@@ -1,8 +1,9 @@
-import { type ChildProcess, spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import type { ChildProcess } from 'node:child_process';
+import { mkdtempSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
+import { removeFolder, spawnTree, stopTree } from './processes.ts';
 import { expect, test as base, type Page, type Request, type WebSocket } from '@playwright/test';
 
 /**
@@ -15,11 +16,6 @@ const ROOT = resolve(import.meta.dirname, '..', '..');
 const PYTHON = process.env['CR3_PYTHON'] ?? 'python';
 const FIRST_PORT = 8200;
 const PORT_COUNT = 100;
-
-const running = new Set<ChildProcess>();
-process.on('exit', () => {
-  for (const child of running) child.kill('SIGKILL');
-});
 
 let portCounter = 0;
 
@@ -68,6 +64,7 @@ export interface FakeSnapshot {
   payload: number[];
   connections_open: Record<string, number>;
   connections_total: Record<string, number>;
+  packets_sent_total: number;
   unmodelled_commands: string[];
 }
 
@@ -112,7 +109,7 @@ export class SimServer {
     const uiDir = process.env['CR3_E2E_UI_DIR'];
     if (uiDir === undefined || uiDir === '') throw new Error('CR3_E2E_UI_DIR is not set');
     this.tokenValue = null;
-    const child = spawn(
+    const child = spawnTree(
       PYTHON,
       [
         '-m',
@@ -130,15 +127,11 @@ export class SimServer {
       { cwd: ROOT, env: { ...process.env, PYTHONUNBUFFERED: '1' }, stdio: ['pipe', 'pipe', 'pipe'] },
     );
     this.child = child;
-    running.add(child);
     child.stdout.on('data', (chunk: Buffer) => {
       this.log += chunk.toString('utf-8');
     });
     child.stderr.on('data', (chunk: Buffer) => {
       this.log += chunk.toString('utf-8');
-    });
-    child.once('exit', () => {
-      running.delete(child);
     });
     const deadline = Date.now() + 30_000;
     for (;;) {
@@ -160,32 +153,29 @@ export class SimServer {
       .toBe(200);
   }
 
-  /** Graceful stop (Ctrl+C equivalent), then force. Safe to call twice. */
+  /** Stop (Ctrl+C equivalent where possible), then force; confirmed gone. Safe to call twice. */
   async stop(): Promise<void> {
-    const child = this.child;
-    if (child === null) return;
-    this.child = null;
-    if (child.exitCode === null) {
-      const exited = new Promise<void>((r) => child.once('exit', () => r()));
-      child.kill(process.platform === 'win32' ? 'SIGTERM' : 'SIGINT');
-      const timer = setTimeout(() => child.kill('SIGKILL'), 10_000);
-      await exited;
-      clearTimeout(timer);
-    }
-    running.delete(child);
+    await this.end(true);
   }
 
   /** Kill without any shutdown sequence (a crash). */
   async kill(): Promise<void> {
+    await this.end(false);
+  }
+
+  private async end(graceful: boolean): Promise<void> {
     const child = this.child;
     if (child === null) return;
     this.child = null;
-    if (child.exitCode === null) {
-      const exited = new Promise<void>((r) => child.once('exit', () => r()));
-      child.kill('SIGKILL');
-      await exited;
+    await stopTree(child, graceful);
+    // The port must be free again: a surviving real server would still hold it.
+    const deadline = Date.now() + 10_000;
+    while (!(await portIsFree(this.port))) {
+      if (Date.now() > deadline) {
+        throw new Error(`port ${String(this.port)} is still bound after the server was stopped`);
+      }
+      await new Promise((r) => setTimeout(r, 100));
     }
-    running.delete(child);
   }
 
   async token(): Promise<string> {
@@ -322,7 +312,7 @@ export const test = base.extend<Fixtures & Options>({
       await use(server);
     } finally {
       await server.stop();
-      rmSync(dataDir, { recursive: true, force: true });
+      removeFolder(dataDir);
     }
   },
 });
