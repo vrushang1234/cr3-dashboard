@@ -63,6 +63,9 @@ def test_doctor_d15_reports_the_setting_and_that_it_is_not_applicable_here(
     assert check["message"].isascii()
 
 
+_WINDOWS_CLASSES = ("idle", "below_normal", "normal", "above_normal", "high")
+
+
 def test_doctor_d15_is_skipped_when_the_configuration_is_invalid(tmp_path: Path) -> None:
     _code, checks, _doc = report(["--config", str(tmp_path / "absent.yaml"), "--no-robot"])
     assert checks["D06"]["status"] == "FAIL"
@@ -101,7 +104,9 @@ def test_the_selftest_result_and_the_diagnostics_bundle_carry_the_priority(
     test, result = run_selftest(registry, tmp_path, 10.0, web)
     assert result.process_priority == (NOT_APPLICABLE if not WINDOWS else result.process_priority)
     if WINDOWS:
-        assert result.process_priority in ("normal", "above_normal", "high")
+        # This server runs inside the test process, which never set a class: the value is whatever
+        # the process was started with (a GitHub Windows runner starts its steps at below normal).
+        assert result.process_priority in _WINDOWS_CLASSES
     stored = json.loads(Path(result.path).read_text(encoding="utf-8"))
     assert stored["process_priority"] == result.process_priority
     assert result.to_json()["process_priority"] == result.process_priority
@@ -117,7 +122,7 @@ def test_the_selftest_result_and_the_diagnostics_bundle_carry_the_priority(
         NOT_APPLICABLE if not WINDOWS else manifest["environment"]["process_priority"]
     )
     if WINDOWS:
-        assert manifest["environment"]["process_priority"] in ("normal", "above_normal", "high")
+        assert manifest["environment"]["process_priority"] in _WINDOWS_CLASSES
 
 
 # -- Windows only: the real processes -------------------------------------------------------------
