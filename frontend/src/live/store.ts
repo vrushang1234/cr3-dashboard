@@ -6,7 +6,10 @@ import type {
   ControlState,
   Event,
   Health,
+  JointJog,
+  MotionState,
   PlotMessage,
+  RunPlan,
   RobotState,
   TelemetryServerMessage,
 } from '../api/types.ts';
@@ -70,6 +73,17 @@ export interface LiveStore {
   /** Plots are subscribed while any owner wants them. */
   setPlotsWanted(owner: string, wanted: boolean): void;
   setSelfTestVisibility(report: { plotsVisible: boolean; viewerVisible: boolean }): void;
+  /**
+   * Sends one `motion_start` with a new UUID and returns that id, or null when the control socket
+   * is not open (nothing was sent). Never repeated, never queued (`PLAN.md` item 22).
+   */
+  startMotion(robotId: string, motion: JointJog | RunPlan): string | null;
+  /** Sends one `motion_heartbeat`. Returns false when it could not be sent. */
+  motionHeartbeat(robotId: string, motionId: string): boolean;
+  /** Sends one `motion_stop` with the release reason; a no-op when the socket is not open. */
+  stopMotion(robotId: string, motionId: string, reason: string): void;
+  /** Every `motion_state` for the robot (they are sent to the motion's owner only). */
+  onMotionState(robotId: string, listener: (state: MotionState) => void): () => void;
 }
 
 /** The part of a WebSocket the store uses; tests supply a fake. */
@@ -177,6 +191,9 @@ export function createLiveStore(api: ApiClient, options: LiveStoreOptions = {}):
   const topics = new Map<string, Set<() => void>>();
   const stateListeners = new Map<string, Set<(state: RobotState) => void>>();
   const plotListeners = new Map<string, Set<(batch: PlotMessage) => void>>();
+  const motionListeners = new Map<string, Set<(state: MotionState) => void>>();
+  /** Heartbeat counter per live motion id; dropped when the motion is stopped or over. */
+  const heartbeatCounts = new Map<string, number>();
 
   const sockets: Record<Channel, SocketLike | null> = { telemetry: null, control: null };
   const retryIndex: Record<Channel, number> = { telemetry: 0, control: 0 };
@@ -572,10 +589,16 @@ export function createLiveStore(api: ApiClient, options: LiveStoreOptions = {}):
 
   // ---- control messages and pings ----------------------------------------------------------
 
-  function sendControl(message: Record<string, unknown>): void {
+  /** Sends one control message. Returns false (and sends nothing) when the socket is not open. */
+  function sendControl(message: Record<string, unknown>): boolean {
     const socket = sockets.control;
-    if (socket === null || status.control !== 'open') return;
-    socket.send(JSON.stringify({ ...message, t_ms: performance.now() }));
+    if (socket === null || status.control !== 'open') return false;
+    try {
+      socket.send(JSON.stringify({ ...message, t_ms: performance.now() }));
+    } catch {
+      return false;
+    }
+    return true;
   }
 
   function sendPing(): void {
@@ -664,6 +687,14 @@ export function createLiveStore(api: ApiClient, options: LiveStoreOptions = {}):
         });
         emit(`control:${message.robot_id}`);
         return;
+      case 'motion_state':
+        if (message.status === 'refused' || message.status === 'ended') {
+          heartbeatCounts.delete(message.motion_id);
+        }
+        for (const listener of [...(motionListeners.get(message.robot_id) ?? [])]) {
+          listener(message);
+        }
+        return;
       default:
         return;
     }
@@ -718,6 +749,28 @@ export function createLiveStore(api: ApiClient, options: LiveStoreOptions = {}):
     releaseLock: (robotId) => {
       sendControl({ type: 'lock_release', robot_id: robotId });
     },
+    startMotion: (robotId, motion) => {
+      const motionId = crypto.randomUUID();
+      const sent = sendControl({
+        type: 'motion_start',
+        robot_id: robotId,
+        motion_id: motionId,
+        motion,
+      });
+      if (!sent) return null;
+      heartbeatCounts.set(motionId, 0);
+      return motionId;
+    },
+    motionHeartbeat: (robotId, motionId) => {
+      const n = (heartbeatCounts.get(motionId) ?? 0) + 1;
+      heartbeatCounts.set(motionId, n);
+      return sendControl({ type: 'motion_heartbeat', robot_id: robotId, motion_id: motionId, n });
+    },
+    stopMotion: (robotId, motionId, reason) => {
+      heartbeatCounts.delete(motionId);
+      sendControl({ type: 'motion_stop', robot_id: robotId, motion_id: motionId, reason });
+    },
+    onMotionState: (robotId, listener) => addTo(motionListeners, robotId, listener),
     subscribe: (topic, listener) => addTo(topics, topic, listener),
     onState: (robotId, listener) => addTo(stateListeners, robotId, listener),
     onPlot: (robotId, listener) => addTo(plotListeners, robotId, listener),
