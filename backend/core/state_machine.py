@@ -101,7 +101,7 @@ class StateInputs:
     drag_ours: bool
     stream_active: bool
     queue_move_active: bool
-    in_settle_time: bool  # within 0.5 s after a stream of ours ended
+    in_settle_time: bool  # a stream of ours ended and the arm has not settled (BOARD.md ruling 59)
 
 
 _TCP_MODE_REASONS: Final[frozenset[str]] = frozenset({"tcp_mode_closed", "tcp_mode_reply"})

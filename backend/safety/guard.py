@@ -84,10 +84,16 @@ class Thresholds:
 
     Refuses (``ValueError``) non-finite values, margins and a ceiling that are not positive, a
     ceiling above ``GUARD_CEILING_DEG``, ``track_lag_s`` outside 0.05 to 0.40 s and ``guard_lag_s``
-    outside ``track_lag_s + 0.05`` to 0.50 s, and any combination whose tracking window is not
+    outside ``track_lag_s + 0.05`` to 0.50 s, a ``joint_speed_cap_deg_s`` that is not above 0 and
+    at most ``JOINT_SPEED_CEILING_DEG_S``, and any combination whose tracking window is not
     strictly smaller than its guard window at every joint speed from 0 to
-    ``JOINT_SPEED_CEILING_DEG_S`` (motion.md 10: a growing error must trip the tracking monitor
+    ``joint_speed_cap_deg_s`` (motion.md 10: a growing error must trip the tracking monitor
     before the guard clamps).
+
+    ``joint_speed_cap_deg_s`` is the robot's configured joint speed cap, the fastest any joint is
+    ever commanded (BOARD.md ruling 61, amending ruling 44). It takes part in validation only. Its
+    default is the 36 deg/s ceiling, the strictest check, so a plain ``Thresholds()`` is valid for
+    every cap; the server passes the configured cap.
     """
 
     guard_margin_deg: float = 2.0
@@ -95,6 +101,7 @@ class Thresholds:
     guard_ceiling_deg: float = 10.0
     track_margin_deg: float = 1.0
     track_lag_s: float = 0.20
+    joint_speed_cap_deg_s: float = JOINT_SPEED_CEILING_DEG_S
 
     def __post_init__(self) -> None:
         guard_margin = _finite("guard_margin_deg", self.guard_margin_deg)
@@ -102,6 +109,12 @@ class Thresholds:
         ceiling = _finite("guard_ceiling_deg", self.guard_ceiling_deg)
         track_margin = _finite("track_margin_deg", self.track_margin_deg)
         track_lag = _finite("track_lag_s", self.track_lag_s)
+        cap = _finite("joint_speed_cap_deg_s", self.joint_speed_cap_deg_s)
+        if not 0.0 < cap <= JOINT_SPEED_CEILING_DEG_S:
+            raise ValueError(
+                f"joint_speed_cap_deg_s must be above 0 and at most {JOINT_SPEED_CEILING_DEG_S:g} "
+                "deg/s."
+            )
         if guard_margin <= 0.0 or track_margin <= 0.0:
             raise ValueError("The guard and tracking margins must be positive angles.")
         if not 0.0 < ceiling <= GUARD_CEILING_DEG:
@@ -118,15 +131,15 @@ class Thresholds:
             )
         # track(v) is linear and window(v) = min(ceiling, linear) is concave, so their difference
         # is convex in v and largest at an end of the range: checking both ends covers every speed.
-        for speed in (0.0, JOINT_SPEED_CEILING_DEG_S):
+        for speed in (0.0, cap):
             track = track_margin + track_lag * speed
             window = min(ceiling, guard_margin + guard_lag * speed)
             if not track < window:
                 raise ValueError(
                     f"These thresholds give a tracking window of {track:g} deg against a guard "
                     f"window of {window:g} deg at {speed:g} deg/s. The tracking window must be "
-                    f"smaller than the guard window at every speed up to "
-                    f"{JOINT_SPEED_CEILING_DEG_S:g} deg/s."
+                    f"smaller than the guard window at every speed up to the joint speed cap of "
+                    f"{cap:g} deg/s."
                 )
 
 
