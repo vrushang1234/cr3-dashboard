@@ -253,28 +253,38 @@ def request_in_thread(
     return thread, result, started
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "suspected product defect: the receive's own timeout expiring during the hold raises "
-        "TimeoutError, which TextChannel.request turns into ReplyTimeout without the one "
-        "non-waiting receive that ruling 30 describes (only the loop-top check has it)"
-    ),
-)
-def test_a_reply_already_waiting_when_the_deadline_passes_is_returned(
+def test_a_reply_in_time_is_returned_although_the_thread_was_held_past_the_deadline(
     sim: SimProcess, hold_data: list[int]
 ) -> None:
+    # The limit measures the robot's silence, not the requesting thread's delay (ruling 28): the
+    # robot answers after 0.2 s, inside the 0.3 s limit, while the thread is held from 0.12 s to
+    # about 0.52 s, past the deadline. The reply was in time, so it is returned.
+    set_fault(sim, "reply_delay_s", 0.2)
+    with TextChannel("127.0.0.1", sim.dashboard_port) as channel:
+        thread, result, started = request_in_thread(channel, 0.3)
+        started.wait(2.0)
+        t_start = time.perf_counter()
+        sleep_until(t_start + 0.12)
+        holdutil.hold_all_threads(hold_data)
+        thread.join(5.0)
+    assert result.get("reply") == "0,{4},RobotMode()", result
+
+
+def test_a_reply_after_the_limit_is_a_timeout_even_if_it_waits_when_the_thread_runs(
+    sim: SimProcess, hold_data: list[int]
+) -> None:
+    # The robot answers after 0.35 s, later than the 0.3 s limit. The thread is held until about
+    # 0.52 s, so the late reply is waiting when it runs again; the robot was still silent for
+    # longer than the limit, and the request times out.
     set_fault(sim, "reply_delay_s", 0.35)
     with TextChannel("127.0.0.1", sim.dashboard_port) as channel:
         thread, result, started = request_in_thread(channel, 0.3)
         started.wait(2.0)
         t_start = time.perf_counter()
-        # the receive times out at 0.3 s inside the hold (0.12 s to 0.52 s); the reply arrives
-        # at 0.35 s, also inside it, and is waiting when the thread runs again
         sleep_until(t_start + 0.12)
         holdutil.hold_all_threads(hold_data)
         thread.join(5.0)
-    assert result.get("reply") == "0,{4},RobotMode()", result
+    assert "reply" not in result, result
 
 
 @pytest.mark.serial

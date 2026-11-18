@@ -179,6 +179,7 @@ class FakeRobot:
     def set_listening(self, port: PortName, listening: bool) -> None: ...  # False: connections are refused
     def drop_connections(self, port: PortName) -> None: ...                # close every open connection on it
     def drop_connection(self, port: PortName, connection_id: int) -> None: ... # close one open connection on it (in-process only)
+    # Faults.reply_trickle_interval_s (default 0.0): above 0, one byte per interval is sent in place of a reply, never a terminator
 
     # state
     def set_joints(self, joints_deg: Sequence[float]) -> None: ...
