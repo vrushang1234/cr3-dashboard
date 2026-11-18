@@ -174,7 +174,10 @@ def test_the_console_handler_waits_for_the_shutdown_to_finish() -> None:
 
     assert console_handler(request_shutdown, wait_done)(0) is True
     assert finished.is_set()
-    assert time.perf_counter() - started >= 0.4
+    # threading.Timer waits with a timed wait, which Windows rounds to its timer tick (about
+    # 15 ms) and may end slightly early: 0.3993 s was measured there for 0.4 s. The point is
+    # that the handler waited for the shutdown, which `finished.is_set()` above proves.
+    assert time.perf_counter() - started >= 0.4 - 0.02
 
 
 # -- no disable on exit from PAUSED as well as ERROR ----------------------------------------------
