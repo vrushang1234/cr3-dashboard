@@ -25,7 +25,6 @@ from backend.core.tracker import FeedbackTracker, is_fresh, rest_reached
 from backend.robot.dashboard import ControlDashboard, ReadOnlyDashboard
 from backend.robot.errors import (
     ConnectFailed,
-    ConnectionClosed,
     ProtocolError,
     ReplyTimeout,
     RobotError,
@@ -65,6 +64,7 @@ _GAP_LIMIT_MS: Final = 100.0
 _NS_PER_S: Final = 1_000_000_000
 _NS_PER_MS: Final = 1_000_000
 _REPLY_JOIN_S: Final = 3.0
+_READER_JOIN_S: Final = 2.0
 
 _CONFIRM_REMINDER: Final = (
     "This sends ResetRobot() to the robot once. Keep a hand at the emergency stop. "
@@ -82,48 +82,90 @@ class _Sample:
     angles_deg: tuple[float, ...]
 
 
-@dataclass(slots=True)
 class _Feed:
-    """The feedback port and everything read from it so far."""
+    """The feedback port, read by a thread of its own, and everything read from it so far.
 
-    stream: PacketStream
-    samples: list[_Sample] = field(default_factory=list)
-    tracker: FeedbackTracker = field(default_factory=FeedbackTracker)
-    last_view: Any = None
-    closed: bool = False
+    The thread only reads the port and stamps each packet with ``perf_counter_ns`` as it is
+    received; it never waits on the dashboard connection and does no file work. The main thread
+    never drains the port, so its own waiting (a slow ``GetErrorID()`` reply, the typed
+    confirmation) can never show up as silence on the port.
+    """
+
+    def __init__(self, stream: PacketStream) -> None:
+        self._stream = stream
+        self._lock = threading.Lock()
+        self._samples: list[_Sample] = []
+        self._tracker = FeedbackTracker()
+        self._last_view: Any = None
+        self._failure: str | None = None
+        self._stopping = False
+        self._thread = threading.Thread(target=self._read, name="reset-check-feedback", daemon=True)
+
+    @property
+    def failure(self) -> str | None:
+        """Why the reader stopped before it was told to (the connection closed, a socket error)."""
+        with self._lock:
+            return self._failure
+
+    def start(self) -> None:
+        """Start reading the port."""
+        self._thread.start()
+
+    def stop(self) -> None:
+        """Stop the reader and wait for it, sleeping in short steps."""
+        self._stopping = True
+        if self._thread.is_alive():
+            _joined(self._thread, _READER_JOIN_S)
 
     def reset(self) -> None:
         """Forget everything read: a new observation starts."""
-        self.samples = []
-        self.tracker = FeedbackTracker()
-        self.last_view = None
+        with self._lock:
+            self._samples = []
+            self._tracker = FeedbackTracker()
+            self._last_view = None
 
-    def pump(self) -> None:
-        """Read what is waiting, without blocking."""
-        if self.closed:
-            return
+    def samples(self) -> list[_Sample]:
+        """The packets received since the last ``reset``, oldest first."""
+        with self._lock:
+            return list(self._samples)
+
+    def rest_state(self) -> tuple[Any, int | None]:
+        """The newest tracker view and the time the arm came to rest (None: it has not)."""
+        with self._lock:
+            return self._last_view, self._tracker.rest_since_ns
+
+    def _read(self) -> None:
         try:
-            chunks, packets = self.stream.drain(max_s=0.05)
-        except ConnectionClosed:
-            self.closed = True
-            return
-        if not chunks:
-            return
-        t_ns = chunks[-1].t_ns
-        for raw in packets:
-            try:
-                packet: FeedbackPacket = decode(raw)
-            except ProtocolError:
-                continue
-            self.last_view = self.tracker.accept(packet, t_ns)
-            self.samples.append(
-                _Sample(t_ns, packet.timestamp_ms, packet.robot_mode, tuple(packet.q_actual_deg))
-            )
+            while not self._stopping:
+                # One chunk per call, so every packet carries the time of its own chunk.
+                chunks, packets = self._stream.drain(max_s=0.0)
+                if not chunks:
+                    time.sleep(_POLL_S)
+                    continue
+                t_ns = chunks[-1].t_ns
+                for raw in packets:
+                    try:
+                        packet: FeedbackPacket = decode(raw)
+                    except ProtocolError:
+                        continue
+                    with self._lock:
+                        self._last_view = self._tracker.accept(packet, t_ns)
+                        self._samples.append(
+                            _Sample(
+                                t_ns,
+                                packet.timestamp_ms,
+                                packet.robot_mode,
+                                tuple(packet.q_actual_deg),
+                            )
+                        )
+        except Exception as exc:  # noqa: BLE001 - reported as a failed R05 and a refusal
+            with self._lock:
+                self._failure = f"the feedback port failed: {exc}"
 
-    def run_until(self, deadline_ns: int) -> None:
-        """Pump until the absolute ``perf_counter_ns`` deadline, sleeping to it."""
+    @staticmethod
+    def run_until(deadline_ns: int) -> None:
+        """Sleep to the absolute ``perf_counter_ns`` deadline."""
         while True:
-            self.pump()
             remaining_s = (deadline_ns - time.perf_counter_ns()) / _NS_PER_S
             if remaining_s <= 0:
                 return
@@ -190,16 +232,17 @@ def _rest_problems(feed: _Feed, modes_seen: set[int]) -> list[str]:
     """Why the arm is not at rest and quiet after an observation (empty: it is)."""
     problems: list[str] = []
     now_ns = time.perf_counter_ns()
-    if not feed.samples:
-        return ["no feedback packets arrived" + (" (the connection closed)" if feed.closed else "")]
-    if not is_fresh(feed.last_view, now_ns):
+    if not feed.samples():
+        return ["no feedback packets arrived" + (f" ({feed.failure})" if feed.failure else "")]
+    last_view, rest_since_ns = feed.rest_state()
+    if not is_fresh(last_view, now_ns):
         problems.append("feedback is not fresh")
     problems.extend(
         f"robot mode {mode} ({robot_mode_name(mode)})"
         for mode in sorted(modes_seen)
         if mode not in (_MODE_DISABLED, _MODE_ENABLED_IDLE)
     )
-    if not rest_reached(feed.tracker.rest_since_ns, now_ns):
+    if not rest_reached(rest_since_ns, now_ns):
         problems.append("the arm is moving or has not been still for 200 ms")
     return problems
 
@@ -207,10 +250,8 @@ def _rest_problems(feed: _Feed, modes_seen: set[int]) -> list[str]:
 def _observe_at_rest(feed: _Feed, dashboard: ReadOnlyDashboard) -> list[str]:
     """Observe for 1.0 s and read the alarms; the problems found (empty: at rest, no alarm)."""
     feed.reset()
-    feed.pump()  # whatever was buffered while nobody read is not an observation
-    feed.reset()
     feed.run_until(time.perf_counter_ns() + round(_PRE_OBSERVE_S * _NS_PER_S))
-    problems = _rest_problems(feed, {sample.mode for sample in feed.samples})
+    problems = _rest_problems(feed, {sample.mode for sample in feed.samples()})
     errors, why = _read_errors(dashboard)
     if errors is None:
         problems.append(why)
@@ -250,6 +291,8 @@ def _command_checks(
     outcome: _Reply,
     before: _Sample,
     after: Sequence[_Sample],
+    series: Sequence[_Sample],
+    feed_failure: str | None,
     t_write_ns: int,
     end_ns: int,
     errors: ErrorIds | None,
@@ -330,24 +373,35 @@ def _command_checks(
     else:
         checks.append(_Check("R04", "FAIL", f"Alarms after the command: {_alarm_text(errors)}."))
 
-    # The gaps are measured on the controller's own timestamps, from the sample taken right before
-    # the write to the last packet, so the tool's waiting is never counted as silence. The tail
-    # from the last packet to the end of the observation is the one stretch this tool was reading
-    # the port the whole time, so it is measured on the receive clock.
-    clock_ms = [before.controller_ms, *(s.controller_ms for s in after)]
-    longest_ms = max(
-        (float(b - a) for a, b in itertools.pairwise(clock_ms)),
+    # Two clocks, both from the last packet before the write to the end of the observation. The
+    # receive clock (stamped by the reader thread) includes the silence up to the end; the
+    # controller clock catches packets that were held and then delivered late.
+    received = [before, *series]
+    stamps_ns = [*(s.t_ns for s in received), max(end_ns, received[-1].t_ns)]
+    receive_gap_ms = max((b - a) / _NS_PER_MS for a, b in itertools.pairwise(stamps_ns))
+    controller_gap_ms = max(
+        (float(b - a) for a, b in itertools.pairwise(s.controller_ms for s in received)),
         default=0.0,
     )
-    last_ns = after[-1].t_ns if after else before.t_ns
-    longest_ms = max(longest_ms, (end_ns - last_ns) / _NS_PER_MS)
-    if longest_ms > _GAP_LIMIT_MS:
+    if feed_failure is not None:
+        checks.append(_Check("R05", "FAIL", f"Feedback could not be watched: {feed_failure}."))
+    elif receive_gap_ms > _GAP_LIMIT_MS or controller_gap_ms > _GAP_LIMIT_MS:
+        said: list[str] = []
+        if receive_gap_ms > _GAP_LIMIT_MS:
+            said.append(f"{receive_gap_ms:.0f} ms between packets received")
+        if controller_gap_ms > _GAP_LIMIT_MS:
+            said.append(f"{controller_gap_ms:.0f} ms between the controller's timestamps")
         checks.append(
-            _Check("R05", "FAIL", f"Feedback stopped for {longest_ms:.0f} ms (limit 100 ms).")
+            _Check("R05", "FAIL", f"Feedback stopped: {' and '.join(said)} (limit 100 ms).")
         )
     else:
         checks.append(
-            _Check("R05", "PASS", f"Feedback kept arriving (longest gap {longest_ms:.0f} ms).")
+            _Check(
+                "R05",
+                "PASS",
+                f"Feedback kept arriving (longest gap {receive_gap_ms:.0f} ms received, "
+                f"{controller_gap_ms:.0f} ms on the controller's clock).",
+            )
         )
     facts = {
         "reply_raw": raw,
@@ -357,7 +411,8 @@ def _command_checks(
         "mode_after": mode_after,
         "largest_move_deg": round(largest, 6),
         "largest_move_joint": largest_joint,
-        "longest_feedback_gap_ms": round(longest_ms, 1),
+        "longest_feedback_gap_ms": round(receive_gap_ms, 1),
+        "longest_controller_gap_ms": round(controller_gap_ms, 1),
     }
     return checks, facts
 
@@ -451,11 +506,26 @@ def _after_connect(
 ) -> int:
     reader = ReadOnlyDashboard(channel)
     feed = _Feed(stream)
+    feed.start()
+    try:
+        return _confirmed_run(robot, data_dir, channel, reader, feed, exchanges)
+    finally:
+        feed.stop()
+
+
+def _confirmed_run(
+    robot: RobotConfig,
+    data_dir: Path,
+    channel: TextChannel,
+    reader: ReadOnlyDashboard,
+    feed: _Feed,
+    exchanges: list[Exchange],
+) -> int:
     problems = _observe_at_rest(feed, reader)
     if problems:
         say(_refusal_found(problems))
         return EXIT_FAILED
-    shown = feed.samples[-1]
+    shown = feed.samples()[-1]
     enabled = shown.mode == _MODE_ENABLED_IDLE
     say(f"Robot {robot.id} at {robot.address.host}")
     say(f"The arm is {'enabled' if enabled else 'disabled'} (mode {shown.mode}).")
@@ -489,12 +559,10 @@ def _write_and_record(
     From the start of the write to the writing of the result file this is one block: Ctrl+C is
     noted (``interrupted``) and never skips a step, so once the command is written the file is.
     """
-    feed.pump()  # the "before" sample is the last packet read right before the write
-    before = feed.samples[-1]
+    before = feed.samples()[-1]  # the newest packet the reader thread has, right before the write
     started_utc = _utc_iso()
     outcome = _Reply()
     exchanges.clear()
-    feed.samples = []
     start_ns = time.perf_counter_ns()
     thread = threading.Thread(target=_send_reset, args=(channel, outcome), daemon=True)
     thread.start()
@@ -505,6 +573,12 @@ def _write_and_record(
     except KeyboardInterrupt:
         interrupted = True
         end_ns = time.perf_counter_ns()
+    while True:  # the reader thread is stopped and joined here, whatever interrupts
+        try:
+            feed.stop()
+            break
+        except KeyboardInterrupt:
+            interrupted = True
     deadline_ns = time.perf_counter_ns() + round(_REPLY_JOIN_S * _NS_PER_S)
     while True:  # an interrupt during the wait is noted and the wait goes on to its deadline
         try:
@@ -517,7 +591,9 @@ def _write_and_record(
         return EXIT_FAILED
     outcome.exchanges = exchanges
     t_write_ns = exchanges[0].t_send_ns
-    after = [s for s in feed.samples if s.t_ns >= t_write_ns]
+    received = feed.samples()
+    after = [s for s in received if s.t_ns >= t_write_ns]
+    series = [s for s in received if s.t_ns > before.t_ns]
     errors: ErrorIds | None = None
     why = "GetErrorID() was not read: the reply to ResetRobot() was still pending"
     if outcome.finished:
@@ -530,6 +606,8 @@ def _write_and_record(
         outcome=outcome,
         before=before,
         after=after,
+        series=series,
+        feed_failure=feed.failure,
         t_write_ns=t_write_ns,
         end_ns=end_ns,
         errors=errors,
