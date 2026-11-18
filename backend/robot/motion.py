@@ -119,7 +119,17 @@ class MotionClient:
             allowed = command_name(command) == _ALLOWED_NAME
         except ValueError:
             allowed = False
-        if not allowed or command.count("(") != 1:
+        # Exactly one complete command and nothing else: one "(", one ")" that is the last
+        # character, and no ";". Otherwise text after the ServoJ (a second command, or junk),
+        # or a ServoJ without its end, would be written to the motion port.
+        whole = (
+            allowed
+            and command.count("(") == 1
+            and command.count(")") == 1
+            and command.endswith(")")
+            and ";" not in command
+        )
+        if not whole:
             _log.warning("refused to send %s on the motion port", ascii(command))
             raise CommandNotAllowed(
                 f"{command!r} is not a ServoJ; the motion port takes nothing else. "
