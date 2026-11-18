@@ -11,10 +11,10 @@ Status values: `todo`, `in progress`, `in review`, `done`, `blocked`.
 |---|---|---|---|
 | M0 | Foundations: rules, vendor data, packaging, lock files, CI | — | done |
 | M1 | Phase 0: robot protocol layer (read-only), fake robot (read-only part), preflight tool | `phase-0` | done on the simulator; tagged `phase-0`; not yet run on the robot |
-| M2 | Phase 1 server: core, state machine, API contract for all phases, recording, diagnostics, tools | — | built; reviewed ready for the robot (monitor only) |
-| M3 | Phase 1 UI: status, plots, 3D view, recording, log | `phase-1` | built; browser tests E01-E19 in progress |
-| M4 | Phase 2: power, enable/disable, errors, Stop, control lock, confirmations | `phase-2` | built; review found it not ready; fixes merged (rulings 1-13); tests for the rulings and browser tests E20-E29 in progress; second review to follow |
-| M5 | Phase 3: motion loop, jog, plan check, Cartesian steps | `phase-3` | todo |
+| M2 | Phase 1 server: core, state machine, API contract for all phases, recording, diagnostics, tools | — | done on the simulator; tagged `phase-1`; not yet run on the robot |
+| M3 | Phase 1 UI: status, plots, 3D view, recording, log | `phase-1` | done on the simulator; tagged `phase-1`; browser tests E01-E19 green on Windows and Linux |
+| M4 | Phase 2: power, enable/disable, errors, Stop, control lock, confirmations | `phase-2` | done on the simulator; tagged `phase-2` after four reviews (rulings 1-32); browser tests E20-E29 green on Windows and Linux; not yet run on the robot |
+| M5 | Phase 3: motion loop, jog, plan check, Cartesian steps | `phase-3` | specified; starting; follow-ups F4, F5, F6 from the fourth review belong here |
 | M6 | Phase 4: points, hold-to-run go-to, drag mode, gripper | `phase-4` | todo |
 | M7 | Hardening: two-robot CI, soak test, guides, robot-day runbook, full review | — | todo |
 
