@@ -326,11 +326,13 @@ class ControlHub:
                 await self._changed(result.change)
                 continue
             if result.code == "halt_failed":
-                # The arm did not come to rest in time: Stop for that robot (latched).
+                # The arm did not come to rest in time: Stop for that robot, latched as a fault
+                # with cause ``halt_failed`` (rulings 100 N3 and 105: the stream is aborted and
+                # ``ResetRobot()`` sent at once).
                 self._submit_for(
                     robot_id,
                     CommandKind.STOP,
-                    {"reason": "take over: the arm did not stop"},
+                    {"reason": "take over", "cause": "halt_failed"},
                     requester,
                 )
             await self._send_to(

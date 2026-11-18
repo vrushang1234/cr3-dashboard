@@ -331,6 +331,12 @@ _STREAM_END_WORDS: Final[Mapping[str, str]] = MappingProxyType(
         "gate_failed": "the arm was disabled or changed during a motion",
     }
 )
+# Rulings 100 (N3), 101 (N7) and 105: a ``stop`` the server asks for because the arm did not stop
+# when asked (a take-over's halt, the halt at shutdown) latches as a FAULT with this cause; the
+# words of its ``stop`` event. Only the server sets ``cause`` on a ``stop`` command.
+_STOP_FAULT_WORDS: Final[Mapping[str, str]] = MappingProxyType(
+    {"halt_failed": "the arm did not stop when it was asked to"}
+)
 _IDLE_STATES: Final[frozenset[RobotState]] = frozenset(
     {RobotState.ENABLED_IDLE, RobotState.ENABLED_UNCLAIMED, RobotState.STOP_LATCHED}
 )
@@ -1425,17 +1431,30 @@ class RobotCore:
         return self._start_operation_locked(operation_kind, command, now_ns)
 
     def _stop_locked(self, command: Command, now_ns: int) -> _Admission:
-        """``stop``: latch now, before ``submit`` returns (core.md 7.4, motion.md 12)."""
+        """``stop``: latch now, before ``submit`` returns (core.md 7.4, motion.md 12).
+
+        With ``cause`` ``halt_failed`` in its parameters (set only by the server: a take-over or
+        the shutdown's halt that did not stop the arm, rulings 100 N3, 101 N7 and 105) the latch
+        is a FAULT with that cause: the stream is aborted and ``ResetRobot()`` sent at once
+        (ruling 74). Otherwise it is the operator's Stop, cause ``operator``, planned stop first.
+        """
         reason = command.params.get("reason")
-        words = "Stop latched"
-        if isinstance(reason, str) and reason:
-            words += f" ({_ascii(reason[:200])})"
-        self._latch_locked(
-            "operator", f"{words}.", now_ns, client_id=command.client_id, fault=False
-        )
-        # A planned stop of any stream (core.md 7.4), whose end reason is ``stop``.
-        if self._loop is not None and self._control.motion is not None:
-            self._loop.end(None, "stop")
+        cause = command.params.get("cause")
+        if isinstance(cause, str) and cause in _STOP_FAULT_WORDS:
+            words = f"Stop latched: {_STOP_FAULT_WORDS[cause]} ({cause})"
+            if isinstance(reason, str) and reason:
+                words += f": {_ascii(reason[:200])}"
+            self._latch_locked(cause, f"{words}.", now_ns, client_id=command.client_id, fault=True)
+        else:
+            words = "Stop latched"
+            if isinstance(reason, str) and reason:
+                words += f" ({_ascii(reason[:200])})"
+            self._latch_locked(
+                "operator", f"{words}.", now_ns, client_id=command.client_id, fault=False
+            )
+            # A planned stop of any stream (core.md 7.4), whose end reason is ``stop``.
+            if self._loop is not None and self._control.motion is not None:
+                self._loop.end(None, "stop")
         # api.md 5.4: false without ``power`` or when the robot is not connected. Connected is
         # both links up (core.md 7.2, D1); the dashboard link alone can still read up for a
         # while after the robot has gone, because a closed idle connection is noticed only on
