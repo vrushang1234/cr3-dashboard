@@ -159,6 +159,7 @@ A refusal is shown next to the control, and nothing was sent to the robot.
 | What you see | What to do |
 |---|---|
 | "Controlled by tab-xxxx" and the controls are disabled | Another tab (maybe an old one) holds control. Close it, or press Take Over. |
+| "Control is being set up for this tab." | The tab holds control but has not yet synchronised its clock with the server (it takes five messages). | Wait a moment. If it stays for more than a few seconds, reload the page. |
 | "Nobody has control" | Press Take control. Control is never given out again by itself after a tab closes. |
 | The page was frozen or the PC was busy for 5 seconds and control is gone | The server disconnects a silent tab and frees its control after a further 5 seconds. Reload the page and press Take control. |
 
