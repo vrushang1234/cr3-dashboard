@@ -400,6 +400,9 @@ class MotionLoop:
         self._thresholds = thresholds
         # Ruling 91: the largest joint change between consecutive targets the guard lets out.
         self._step_max_deg = step_bound_deg(thresholds.joint_speed_cap_deg_s, TICK_PERIOD_S)
+        # Ruling 104(a): the first target of a stream may differ from the anchor by the step
+        # bound or by the admission's start tolerance, whichever is larger.
+        self._first_step_max_deg = max(self._step_max_deg, START_TOL_DEG)
         self._heartbeat_timeout_ns = round(float(heartbeat_timeout_ms) * 1e6)
         self._settle_timeout_ns = round(float(settle_timeout_s) * 1e9)
         # Rulings 50 and 63: a stopping phase longer than this ends the stream (stop_overrun).
@@ -973,6 +976,7 @@ class MotionLoop:
         reference = stream.last_fresh
         assert reference is not None
         assert stream.window is not None
+        step_max_deg = self._first_step_max_deg if stream.sends == 0 else self._step_max_deg
         try:
             result = apply_guard(
                 generated,
@@ -980,7 +984,7 @@ class MotionLoop:
                 previous_sent_deg=previous,
                 window_deg=stream.window,
                 limits=self._limits,
-                step_max_deg=self._step_max_deg,
+                step_max_deg=step_max_deg,
             )
         except ValueError as exc:
             result = None
@@ -998,7 +1002,7 @@ class MotionLoop:
                     # Ruling 91: a step over the bound is not sent; the stream ends (a fault
                     # latch, through the host).
                     detail["excess_deg"] = result.excess_deg
-                    detail["step_limit_deg"] = self._step_max_deg
+                    detail["step_limit_deg"] = step_max_deg
             self._fault(stream, "guard_violation", detail)
             stream.aborted = True
             self._ring_append(row.done(stream, sample, fresh=fresh))
