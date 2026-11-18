@@ -18,6 +18,7 @@ import enum
 import io
 import json
 import platform
+import re
 import subprocess
 import traceback
 import zipfile
@@ -291,6 +292,10 @@ def _robot_members(
     emit(prefix + "recordings.json", recordings)
     emit(prefix + "status_bytes.jsonl", status_bytes)
     emit(prefix + "operations.jsonl", operations)
+    for path in _reset_check_files(data_dir, robot_id):
+        emit(
+            prefix + "reset-check/" + path.name, lambda path=path: path.read_text(encoding="utf-8")
+        )
     try:
         has_motion = diag().motion_health is not None
     except Exception:  # noqa: BLE001 - the members above already report the failure
@@ -314,6 +319,18 @@ def _robot_members(
     emit(prefix + "motion_records.jsonl", motion_records)
     emit(prefix + "motion_health.json", motion_health)
     emit(prefix + "plans.jsonl", plans)
+
+
+def _reset_check_files(data_dir: Path, robot_id: str) -> list[Path]:
+    """This robot's ``data/reset-check/<id>-<UTC time>.json`` files (tools.md 9), oldest first."""
+    pattern = re.compile(re.escape(robot_id) + r"-\d{8}T\d{6}Z\.json")
+    directory = data_dir / "reset-check"
+    try:
+        return sorted(
+            path for path in directory.iterdir() if pattern.fullmatch(path.name) and path.is_file()
+        )
+    except OSError:
+        return []
 
 
 def _plain_packet(packet: Any) -> dict[str, Any] | None:

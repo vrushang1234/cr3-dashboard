@@ -48,6 +48,7 @@ __all__ = [
     "FeedbackTracker",
     "TrackerCounters",
     "is_fresh",
+    "rest_reached",
 ]
 
 FRESH_MAX_AGE_MS: Final = 100.0
@@ -284,3 +285,12 @@ def is_fresh(view: FeedbackView | None, now_ns: int) -> bool:
         and view.controller_dt_ms > 0  # F2: a controller repeating a frozen packet
         and view.lag_ms <= FRESH_MAX_LAG_MS  # F3: old packets delivered late
     )
+
+
+def rest_reached(rest_since_ns: int | None, now_ns: int) -> bool:
+    """The last clause of the rest rule: the arm has counted as motionless (``rest_since_ns``,
+    from ``FeedbackTracker.rest_since_ns``) for at least ``REST_TIME_MS`` by ``now_ns``.
+
+    The one place this comparison is made: the core and the ``reset_check`` tool both call it.
+    """
+    return rest_since_ns is not None and now_ns - rest_since_ns >= _REST_TIME_NS
