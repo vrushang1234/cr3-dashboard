@@ -183,6 +183,7 @@ class ServerConfig(BaseModel):
     telemetry_hz: Annotated[Int, Field(ge=5, le=60)] = 30
     plot_batch_ms: Annotated[Int, Field(ge=50, le=500)] = 100
     console_log_level: Literal["debug", "info", "warning"] = "info"
+    process_priority: Literal["normal", "above_normal", "high"] = "above_normal"
 
 
 class LimitsConfig(BaseModel):

@@ -5184,6 +5184,10 @@
             "title": "Path",
             "type": "string"
           },
+          "process_priority": {
+            "title": "Process Priority",
+            "type": "string"
+          },
           "started_utc": {
             "title": "Started Utc",
             "type": "string"
@@ -5209,7 +5213,8 @@
           "verdict",
           "checks",
           "conditions",
-          "path"
+          "path",
+          "process_priority"
         ],
         "title": "SelfTestResult",
         "type": "object"

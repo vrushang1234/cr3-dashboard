@@ -21,6 +21,7 @@ from typing import IO, Any, Final
 
 from backend.core.config import AddressConfig, SimulatorConfig
 from backend.core.errors import CoreError
+from backend.core.platform_support import NOT_APPLICABLE, set_process_priority
 
 __all__ = ["SimProcess", "SimProcessError"]
 
@@ -55,6 +56,7 @@ class SimProcess:
         self._threads: list[threading.Thread] = []
         self._lock = threading.Lock()
         self._next_id = 0
+        self._reported_pid: int | None = None
 
     def _command(self) -> list[str]:
         simulator = self._simulator
@@ -141,6 +143,8 @@ class SimProcess:
                 )
             try:
                 document = json.loads(line)
+                reported = document.get("pid")
+                self._reported_pid = reported if isinstance(reported, int) else None
                 address = AddressConfig(
                     host=str(document["host"]),
                     dashboard_port=int(document["dashboard_port"]),
@@ -156,6 +160,32 @@ class SimProcess:
             self.stop()
             raise
         return address
+
+    def process_ids(self) -> tuple[int, ...]:
+        """The operating-system ids of this fake robot's processes that are ours.
+
+        The process the server started, and the process id the fake robot reported on its first
+        line (``os.getpid()`` of the real interpreter). On Windows a virtual environment's
+        ``python.exe`` is a launcher whose child is the real interpreter, so the two differ there.
+        """
+        process = self._process
+        if process is None:
+            return ()
+        ids = [process.pid]
+        if self._reported_pid is not None and self._reported_pid not in ids:
+            ids.append(self._reported_pid)
+        return tuple(ids)
+
+    def apply_priority(self, setting: str, *, library: Any = None) -> str:
+        """Give every process of the fake robot the priority class ``setting``.
+
+        Returns the class in force for the real interpreter (the last of ``process_ids``), or
+        ``not_applicable`` off Windows. Failures are logged by ``set_process_priority``.
+        """
+        in_force = NOT_APPLICABLE
+        for pid in self.process_ids():
+            in_force = set_process_priority(setting, pid=pid, library=library)
+        return in_force
 
     def _read_stdout(self, stream: IO[bytes]) -> None:
         try:

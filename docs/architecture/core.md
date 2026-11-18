@@ -60,6 +60,7 @@ is exactly the text of section 2.3. The file is UTF-8 YAML, read with a safe loa
 | `server.telemetry_hz` | int | `30` | 5–60 | rate of `state` messages |
 | `server.plot_batch_ms` | int | `100` | 50–500 | period of `plot` messages |
 | `server.console_log_level` | str | `info` | `debug`, `info`, `warning` | console only; the log file is always `debug` |
+| `server.process_priority` | str | `above_normal` | `normal`, `above_normal`, `high` | Windows only: priority class of the server and of a `--sim` fake robot; ignored elsewhere; never real-time |
 | `limits.joint_speed_cap_deg_s` | float | `18.0` | 1.0–36.0 | joint speed cap; 36 is the ceiling built into the code |
 | `limits.tool_speed_cap_mm_s` | float | `250.0` | 10.0–250.0 | tool speed cap; config can lower it, never raise it |
 | `recording.max_duration_s` | float | `3600` | 10–14400 | a recording stops by itself after this long |

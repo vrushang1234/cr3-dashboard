@@ -2318,6 +2318,8 @@ export interface components {
             duration_s: number;
             /** Path */
             path: string;
+            /** Process Priority */
+            process_priority: string;
             /** Started Utc */
             started_utc: string;
             /** Test Id */

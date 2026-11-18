@@ -86,6 +86,7 @@ include the robot checks. It changes nothing.
 | D09 Port | The port is used by another program. Close it, or change `server.port`. |
 | D10 Phase lock | The phase-lock file cannot be read, so every robot stays locked. Run `scripts\phase.bat status`; it says what to move away. Then mark the phases again. |
 | D11 Timer | A warning: this PC's timer is coarse or slow. Close other programs, run the self-test, upload the result. |
+| D15 Process priority | A warning: the running server has a different priority than `server.process_priority` says. Restart the dashboard. If the dashboard log says the priority could not be set, the dashboard still works; run the self-test and upload the result. |
 | D12 Robot connection | As the "refused", "no answer" and "could not connect" rows of section 1. |
 | D13 TCP mode | As the "not in TCP/IP mode" row of section 1. |
 | D14 Status packets | The status stream is not readable, or the robot type is not the configured one. Close DobotStudio Pro; check the model in `config.yaml`. |

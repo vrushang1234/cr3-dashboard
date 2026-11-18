@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from backend.control.ticker import PeriodicTicker
 from backend.core.errors import CoreError
+from backend.core.platform_support import process_priority
 from backend.core.recording import RecordingError
 from backend.core.state_machine import RobotState
 from backend.core.storage import write_atomic
@@ -141,6 +142,7 @@ class SelfTestResult:
     checks: tuple[SelfTestCheck, ...]
     conditions: tuple[SelfTestCondition, ...]
     path: str  # the stored result file
+    process_priority: str = "unknown"  # the server's priority class when the run ended
 
     def to_json(self) -> dict[str, Any]:
         """The stored form: the API's fields plus ``format_version``."""
@@ -165,6 +167,7 @@ class SelfTestResult:
                 {"name": c.name, "met": c.met, "detail": c.detail} for c in self.conditions
             ],
             "path": self.path,
+            "process_priority": self.process_priority,
         }
 
 
@@ -387,6 +390,7 @@ class SelfTest:
             checks=checks,
             conditions=conditions,
             path=str(path.resolve()),
+            process_priority=process_priority(),
         )
         write_atomic(path, (json.dumps(result.to_json(), indent=1) + "\n").encode("ascii"))
         with self._lock:
@@ -574,6 +578,7 @@ class SelfTest:
                     checks=tuple(SelfTestCheck(**item) for item in document["checks"]),
                     conditions=tuple(SelfTestCondition(**item) for item in document["conditions"]),
                     path=document["path"],
+                    process_priority=str(document.get("process_priority", "unknown")),
                 )
             except OSError, ValueError, KeyError, TypeError:
                 continue

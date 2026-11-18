@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 import backend
+from backend.core.platform_support import process_priority
 from backend.core.storage import write_atomic
 
 if TYPE_CHECKING:
@@ -340,7 +341,11 @@ def export_diagnostics(
         "tool": {"name": "cr3-dashboard server", "version": backend.__version__},
         "created_utc": created.strftime(_UTC_FORMAT),
         "instance_id": context.instance_id,
-        "environment": {"python": platform.python_version(), "platform": platform.platform()},
+        "environment": {
+            "python": platform.python_version(),
+            "platform": platform.platform(),
+            "process_priority": process_priority(),
+        },
         "git_commit": git_commit,
         "ui_build": context.ui_build,
         "sim": context.sim,

@@ -25,10 +25,15 @@ __all__ = [
     "CTRL_C_EVENT",
     "CTRL_LOGOFF_EVENT",
     "CTRL_SHUTDOWN_EVENT",
+    "NOT_APPLICABLE",
+    "PRIORITY_SETTINGS",
+    "UNKNOWN",
     "FileLock",
     "KeepAwake",
     "console_handler",
     "install_exit_handlers",
+    "process_priority",
+    "set_process_priority",
     "user_state_dir",
 ]
 
@@ -191,6 +196,142 @@ class KeepAwake:
                     break
                 self._cond.wait()  # woken by set() and close(); no timeout, nothing is paced
         _set_execution_state(kernel32, _ES_CONTINUOUS)
+
+
+# ---------------------------------------------------------------------- process priority
+
+PRIORITY_SETTINGS: Final = ("normal", "above_normal", "high")  # values of server.process_priority
+NOT_APPLICABLE: Final = "not_applicable"  # the value in force on systems that ignore the setting
+UNKNOWN: Final = "unknown"  # the class could not be read back
+
+_PRIORITY_CLASS: Final[Mapping[str, int]] = MappingProxyType(
+    {"normal": 0x20, "above_normal": 0x8000, "high": 0x80}
+)  # NORMAL_, ABOVE_NORMAL_ and HIGH_PRIORITY_CLASS; never REALTIME_PRIORITY_CLASS (0x100)
+_PRIORITY_NAME: Final[Mapping[int, str]] = MappingProxyType(
+    {
+        0x40: "idle",
+        0x4000: "below_normal",
+        0x20: "normal",
+        0x8000: "above_normal",
+        0x80: "high",
+        0x100: "realtime",
+    }
+)
+_PROCESS_SET_INFORMATION: Final = 0x0200
+_PROCESS_QUERY_LIMITED_INFORMATION: Final = 0x1000
+
+
+class _PriorityApi:
+    """The five kernel32 functions of the priority code, with exact prototypes (Windows only).
+
+    Any object with these attributes and ``get_last_error()`` can stand in for it in tests.
+    """
+
+    def __init__(self) -> None:
+        kernel32: Any = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        # HANDLE WINAPI GetCurrentProcess(void); a pseudo handle that needs no CloseHandle.
+        kernel32.GetCurrentProcess.argtypes = ()
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        # HANDLE WINAPI OpenProcess(DWORD access, BOOL inherit, DWORD pid); NULL on failure.
+        kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        # BOOL WINAPI SetPriorityClass(HANDLE, DWORD); 0 on failure.
+        kernel32.SetPriorityClass.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        kernel32.SetPriorityClass.restype = wintypes.BOOL
+        # DWORD WINAPI GetPriorityClass(HANDLE); 0 on failure.
+        kernel32.GetPriorityClass.argtypes = (wintypes.HANDLE,)
+        kernel32.GetPriorityClass.restype = wintypes.DWORD
+        # BOOL WINAPI CloseHandle(HANDLE)
+        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        self.GetCurrentProcess = kernel32.GetCurrentProcess
+        self.OpenProcess = kernel32.OpenProcess
+        self.SetPriorityClass = kernel32.SetPriorityClass
+        self.GetPriorityClass = kernel32.GetPriorityClass
+        self.CloseHandle = kernel32.CloseHandle
+
+    @staticmethod
+    def get_last_error() -> int:
+        return int(ctypes.get_last_error())
+
+
+def _read_class(api: Any, handle: Any) -> str:
+    code = int(api.GetPriorityClass(handle))
+    if code == 0:
+        raise OSError(api.get_last_error(), "GetPriorityClass failed")
+    return _PRIORITY_NAME.get(code, f"other_0x{code:X}")
+
+
+def process_priority(pid: int | None = None, *, library: Any = None) -> str:
+    """The priority class in force for a process: ``normal``, ``above_normal``, ``high`` ...
+
+    ``pid`` None means this process. Off Windows the answer is ``not_applicable``; if the class
+    cannot be read it is ``unknown``. ``library`` is for tests: an object with
+    ``GetCurrentProcess``,
+    ``OpenProcess``, ``SetPriorityClass``, ``GetPriorityClass``, ``CloseHandle`` and
+    ``get_last_error()``; giving one selects the Windows code path on any system.
+    """
+    if library is None and not _WINDOWS:
+        return NOT_APPLICABLE
+    try:
+        api = library if library is not None else _PriorityApi()
+        if pid is None:
+            return _read_class(api, api.GetCurrentProcess())
+        handle = api.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            raise OSError(api.get_last_error(), "OpenProcess failed")
+        try:
+            return _read_class(api, handle)
+        finally:
+            api.CloseHandle(handle)
+    except OSError as exc:
+        _log.warning("The priority of process %s cannot be read: %s", pid or "own", exc)
+        return UNKNOWN
+
+
+def set_process_priority(setting: str, *, pid: int | None = None, library: Any = None) -> str:
+    """Set a process's priority class from ``server.process_priority``; return what is in force.
+
+    ``pid`` None means this process. ``setting`` is one of ``PRIORITY_SETTINGS``. Off Windows
+    nothing is done and the answer is ``not_applicable`` (no ``nice``). Never raises: a failure
+    is logged as a warning with its reason, and the class read back afterwards is returned.
+    ``library`` is as for ``process_priority``.
+    """
+    if library is None and not _WINDOWS:
+        return NOT_APPLICABLE
+    wanted = _PRIORITY_CLASS.get(setting)
+    if wanted is None:
+        _log.warning("Unknown process priority %r; left unchanged.", setting)
+        return process_priority(pid, library=library)
+    handle: Any = None
+    api: Any = None
+    try:
+        api = library if library is not None else _PriorityApi()
+        if pid is None:
+            handle = api.GetCurrentProcess()
+        else:
+            handle = api.OpenProcess(
+                _PROCESS_SET_INFORMATION | _PROCESS_QUERY_LIMITED_INFORMATION, False, pid
+            )
+            if not handle:
+                raise OSError(api.get_last_error(), "OpenProcess failed")
+        if not api.SetPriorityClass(handle, wanted):
+            raise OSError(api.get_last_error(), "SetPriorityClass failed")
+    except OSError as exc:
+        _log.warning(
+            "The priority of process %s could not be set to %s: %s (error %s)",
+            pid or "own",
+            setting,
+            exc.strerror or exc,
+            exc.errno,
+        )
+    finally:
+        if api is not None and pid is not None and handle:
+            api.CloseHandle(handle)
+    in_force = process_priority(pid, library=library)
+    if in_force == setting:
+        _log.info("Process %s runs at %s priority.", pid or "own", setting)
+    return in_force
 
 
 # The console control events of SetConsoleCtrlHandler (wincon.h) and the exit reason of each.

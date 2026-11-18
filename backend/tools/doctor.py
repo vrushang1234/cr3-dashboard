@@ -23,6 +23,7 @@ from backend import __version__
 from backend.core.config import Config, RobotConfig, load_config, resolve_data_dir
 from backend.core.errors import ConfigError
 from backend.core.models import ROBOT_MODELS
+from backend.core.platform_support import process_priority
 from backend.robot.dashboard import ReadOnlyDashboard
 from backend.robot.errors import (
     ConnectFailed,
@@ -34,6 +35,7 @@ from backend.robot.errors import (
 from backend.robot.feedback import decode
 from backend.robot.modes import robot_mode_name, robot_type_name
 from backend.robot.transport import PacketStream, TextChannel
+from backend.session.instance_lock import ServerInfo
 from backend.session.phase_lock import load_phase_lock, passed_level
 from backend.tools._common import (
     EXIT_FAILED,
@@ -321,6 +323,27 @@ def _d08(data_dir: Path) -> tuple[Check, bool]:
             "not answer. Close its window, or end the process, then try again.",
         ),
         True,
+    )
+
+
+def _d15(config: Config | None, info: ServerInfo | None) -> Check:
+    """The configured priority class and, if a server is running, the one it really has."""
+    if config is None:
+        return Check("D15", "Process priority", "SKIP", "Skipped because D06 did not pass.")
+    setting = config.server.process_priority
+    if sys.platform != "win32":
+        return Check("D15", "Process priority", "INFO", f"{setting}; not applicable on this system")
+    if info is None or not info.pid:
+        return Check("D15", "Process priority", "INFO", f"{setting}; the server is not running")
+    in_force = process_priority(info.pid)
+    if in_force == setting:
+        return Check("D15", "Process priority", "PASS", f"{in_force} (in force in the server)")
+    return Check(
+        "D15",
+        "Process priority",
+        "WARN",
+        f"The setting is {setting}, but the server runs at {in_force}. "
+        "Restart the server to apply the setting.",
     )
 
 
@@ -631,6 +654,7 @@ def _doctor(argv: Sequence[str] | None, run: Runner) -> int:
         )
     else:
         checks.extend(_robot_checks(config))
+    checks.append(_d15(config, server_running(data_dir)))
 
     if options.json:
         _print_json(checks)

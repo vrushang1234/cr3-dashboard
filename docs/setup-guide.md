@@ -71,6 +71,9 @@ local configuration; it is not part of the code and updates never overwrite it.
 5. From Phase 2 on, `server:` has `idle_disable_s` (default `600`, allowed 60 to 3600): how many
    seconds with no browser connected before the dashboard disables an enabled arm. Leave it at the
    default except for the idle-timeout check in `docs/robot-day.md`, and put it back afterwards.
+5a. `server:` also has `process_priority` (`normal`, `above_normal` or `high`; default
+   `above_normal`). On Windows the dashboard runs at this priority so that a busy browser on the
+   same PC cannot starve it. Leave it at the default; it is ignored on other systems.
 6. Leave `reserve_stop_connection: false` unless the Phase 0 preflight reported
    `multi.dashboard.both_work`. When it is `true` the dashboard keeps a second connection to the
    robot that is used only for Stop commands.

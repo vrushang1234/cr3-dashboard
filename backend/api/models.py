@@ -614,6 +614,7 @@ class SelfTestResult(BaseModel):
     checks: list[SelfTestCheck]
     conditions: list[SelfTestCondition]
     path: str  # the stored result file
+    process_priority: str  # the server's priority class: normal, above_normal, high, not_applicable
 
 
 class SelfTestStatus(BaseModel):

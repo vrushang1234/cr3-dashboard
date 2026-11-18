@@ -6,6 +6,10 @@ server:
   host: 127.0.0.1
   port: 8000
   idle_disable_s: 600
+  # Windows only: the priority class of the server (and of the fake robot started by --sim), so
+  # that a busy browser on the same PC cannot starve the threads that read the robot.
+  # normal, above_normal or high. Never real-time. Ignored on other systems.
+  process_priority: above_normal
 
 limits:
   joint_speed_cap_deg_s: 18.0
