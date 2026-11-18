@@ -2,7 +2,7 @@ import { type ChildProcess, spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { expect, test as base, type Page, type Request, type WebSocket } from '@playwright/test';
 
 /**
@@ -89,6 +89,8 @@ export class SimServer {
     port: number,
     dataDir: string,
     private readonly config: string,
+    /** false: no --sim; the server talks to an external fake robot (config is an absolute path). */
+    private readonly sim = true,
   ) {
     this.port = port;
     this.dataDir = dataDir;
@@ -115,11 +117,11 @@ export class SimServer {
       [
         '-m',
         'backend.api',
-        '--sim',
+        ...(this.sim ? ['--sim'] : []),
         '--port',
         String(this.port),
         '--config',
-        join('tests', 'e2e', this.config),
+        isAbsolute(this.config) ? this.config : join('tests', 'e2e', this.config),
         '--data-dir',
         this.dataDir,
         '--ui-dir',
