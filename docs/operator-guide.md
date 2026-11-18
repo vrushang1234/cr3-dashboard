@@ -9,8 +9,11 @@ which phases have been marked as passed on it (`scripts\phase.bat status` shows 
   apply.
 - **Phase 1 passed: Phase 2 features, control.** The dashboard can also power the arm on, enable
   it, disable it and clear its errors, has a Stop button and a control lock, and disables the arm
-  when it is left alone or closed. **It still cannot move the arm.** Sections 8 to 13 apply as
-  well. In this guide "from Phase 2" means these features.
+  when it is left alone or closed. **These features cannot move the arm.** Sections 8 to 13 apply
+  as well. In this guide "from Phase 2" means these features.
+- **Phase 2 passed: Phase 3 features, jog and steps.** The dashboard can also **move the arm**:
+  joints by holding a button, and the tool by small clicked steps. Sections 15 to 19 apply as
+  well. In this guide "from Phase 3" means these features.
 
 **The physical emergency stop is the safety device.** The dashboard's Stop button is a convenience
 and is not a safety function. Keep the physical E-stop within reach whenever the robot is
@@ -31,6 +34,9 @@ Install the dashboard first: `docs/setup-guide.md`.
    Phase 2 robot test in `docs/robot-day.md` has been done before the dashboard is used for
    control day to day. Without the mark, the controls are missing or are greyed out and say that the
    function is locked until the previous phase has passed.
+6. For jog and steps (sections 15 to 19): Phase 2 is marked as passed on the robot, the Phase 3
+   robot test in `docs/robot-day.md` has been done, the six joint limits are entered and in force
+   (section 17), and the arm's whole reach is clear.
 
 ## 2. Start the dashboard
 
@@ -87,6 +93,7 @@ says what to do. When the cause is removed the dashboard reconnects by itself; d
   outputs (view only), the alarm list with cause and remedy, and the health of the two robot
   connections. **Refresh alarms** asks the robot for its alarms now.
 - **Control** (from Phase 2). Section 8 to 12.
+- **Jog and steps** (from Phase 3). Sections 15 to 19.
 - **Plots.** Joint angle, speed, current and temperature for the last minute. A gap in a plot
   means data stopped arriving there.
 - **3D view.** The arm, driven by the joint angles the robot reports. Nothing is commanded from
@@ -176,7 +183,8 @@ time limit) and then the result in words.
   dashboard is restarted. The payload is the weight and centre of the tool alone.
 - The **Dashboard move speed** slider (5 to 100 %, starts at 25 % every time the dashboard starts)
   shows two
-  speed limits, joint and tool. It limits later motion and sends nothing to the robot.
+  speed limits, joint and tool. It limits later motion and sends nothing to the robot. It is not
+  the "Robot speed ratio" in the top bar (section 16).
 - **Recovering from the physical E-stop.** After the physical E-stop is pressed the arm is in
   error and powered off. Release the button, then press Clear Errors, Power On and Enable in this
   order. While the E-stop is still pressed, Clear Errors fails with "the robot has an alarm":
@@ -191,8 +199,9 @@ time limit) and then the result in words.
 - Stop sets the **Stop latch**. The arm stays enabled. Control that would move the arm is refused
   until the latch is cleared. The top bar shows "Stopped. Press Clear Stop to allow motion
   again." and the Stop status says what the dashboard is doing.
-- If the arm is not moving, Stop sends nothing to the robot. If it was moving, the dashboard
-  stops it, and if it is still moving after 1.5 seconds it sends the robot a reset ("Sent a reset
+- If the arm is not moving, Stop sends nothing to the robot. If it was moving (from Phase 3, a jog
+  or a step), the dashboard ends the motion with a planned stop, which takes a fraction of a
+  second and not an instant, and if it is still moving after 1.5 seconds it sends the robot a reset ("Sent a reset
   to the robot"), after another 1.0 second a disable ("Sent a disable to the robot"), and after
   another 1.5 seconds, at most 4 seconds in all, the page is covered by "Press the emergency stop
   button" with the text "The arm has not stopped. Press the emergency stop button now. The
@@ -269,5 +278,151 @@ These full-page messages are final for that tab. Follow the instruction on the p
 | This page is from an older version of the dashboard. Reload it. | Press Reload (F5). |
 | The user interface does not match the server. Run the update script. | Close the dashboard, run `scripts\update.bat`, start it again. |
 | The dashboard server has stopped. This page will reconnect by itself. | Start it again with `scripts\start.bat`. |
+
+## 15. Jog and steps (from Phase 3)
+
+**This moves the arm.** The physical E-stop is the safety device; the dashboard's Stop, its limits
+and its checks are not safety functions. Before you move the arm: its whole reach is clear and
+nobody is near it, you have one hand on the mouse and the other at the E-stop, and the page reads
+"Ready." (the arm is enabled by this dashboard, you hold control, no Stop is set). Use a mouse or
+a touchscreen. **No key ever moves the arm.**
+
+The panel **Jog and steps** has two sections. A button is greyed out whenever the dashboard
+would refuse it, and the reason is written under the buttons: "Stop is set. Clear Stop before
+moving the arm.", "The arm was not enabled by this dashboard session. Enable it here first.",
+"The robot is not reporting fresh data.", "Another tab has control", "An operation is in
+progress.", "A motion is running.", "A step is being planned.", "The robot is {state}. Moving needs
+it enabled and idle." or, until the joint limits are in force, the message that they are not
+configured (section 17). Only one motion exists at a time.
+
+**Joint jog.** "Hold a button to move a joint. The motion stops when you let go." Each joint has a
+minus and a plus button, "J1 −" and "J1 +" and so on. Press and hold: the joint turns, and the
+motion status reads "Moving." Let go: the arm slows down and stops, and the status reads "Stopped:
+the button was released." Plus raises the joint's angle in the Status panel; minus lowers it. If
+the arm turns the other way from the 3D view or the angle readout, stop and do not use the
+dashboard to move it until it has been looked at. A jog goes towards the joint's limit and stops
+there by itself, 3 degrees inside the configured limit ("Finished: the move reached its end."); the
+same button is then refused with "Joint N is at its limit in that direction." until you jog the
+other way. A button that is held keeps the motion alive: the page sends a signal every 100 ms, and
+the dashboard stops the arm when the signals stop (section 18).
+
+**Cartesian steps.** A step moves the tool tip a small distance in a straight line, or turns it.
+Choose the **Frame**: **Base** moves along or turns about the robot's own base axes (whatever user
+frame is active), **Gripper** along or about the tool's own axes. Choose the size: 1, 5 or 10 mm
+for X, Y and Z, and 1 or 5 deg for Rx, Ry and Rz. Then **click** one of the twelve buttons ("X −",
+"X +" and so on). A step is one click: the dashboard first plans the whole step (the line
+"Planning the step."), asks the robot's own kinematics about it, shows the plan ("Plan ready: 0.8 s
+at 12.5 mm/s tool speed.") and, when it is ready within 2 seconds, runs it by itself. Letting go of
+the mouse does not stop a step. Stop does, and so does the E-stop. The status then reads "Finished:
+the move reached its end."
+
+- A step needs the dashboard to know the robot's **angle convention** if it turns the tool or moves
+  along the gripper's axes. The dashboard works it out while the arm is in at least three clearly
+  different tool orientations in one run; it starts again at every start. Until then such a
+  step is refused ("The step was refused.") with a message that says how many more different
+  orientations are needed. Jog the wrist joints to different orientations and click again. Steps
+  along the base axes need no convention.
+- A step that cannot be made is refused and nothing moves; the reason is shown under the step
+  buttons, with the problem in words (see `docs/troubleshooting.md`, section 9). "The step was not
+  ready in time. Click the step button again." and "The step plan is no longer valid. Click the
+  step button again." mean nothing moved; click once more, after you have looked at the top bar.
+- Steps and jogs only start with a real mouse or touch press. Space, Enter or any other key on a
+  focused button does nothing.
+
+## 16. The two speeds
+
+- **Dashboard move speed** (Control panel): the dashboard's own setting for the moves it
+  commands, from 5 to 100 %. It starts at 25 % every time the dashboard starts, and the line under
+  it says what it means: "25 %: joints up to 4.5 deg/s, tool up to 62.5 mm/s". 100 % is the
+  dashboard's caps, 18 deg/s for a joint and 250 mm/s for the tool unless `limits:` in
+  `config.yaml` lowers them (they can never be raised above 36 deg/s and 250 mm/s). The dashboard
+  enforces both caps itself, because the robot ignores its own speed setting for this kind of
+  move. A joint jog can be slower than the joint figure: the tool tip may not exceed the tool cap,
+  so the joints that lift the whole arm (J1 and J2) and long tools turn more slowly (with the
+  default 200 mm reach, 14.9 deg/s at 100 %). The setting is read when a motion begins; changing
+  it during a motion changes the next one. Changing it sends nothing to the robot.
+- **Robot speed ratio** (top bar): the controller's own percentage, read only. The dashboard never
+  sets it. If it changes while the arm is enabled by this dashboard, someone else changed it
+  (section 11).
+
+Neither is ever called just "speed".
+
+## 17. Joint limits and the tool's reach
+
+- **Joint limits.** The dashboard moves nothing until it knows the controller's limit for every
+  joint. Read them in DobotStudio Pro, and enter them in the panel **Jog and steps**, section
+  **Joint limits** (type the **Lower (deg)** and **Upper (deg)** of each joint, press **Save**; it
+  needs control and sends nothing to the robot), or in `joint_limits_deg` in `config.yaml`. **They
+  take effect when the dashboard is restarted** ("Takes effect when the dashboard is restarted.").
+  Check afterwards: no Status row says "limits not set", and **Show** lists the numbers. You can
+  enter limits narrower than the controller's, never wider than the model's ceilings (J3 within
+  -155 to 155 degrees, the others within -360 to 360). A number that is wider than the
+  controller's own limit is a mistake.
+- **The margin.** The dashboard stops each joint 3 degrees inside its limit
+  (`joint_limit_margin_deg` in `config.yaml`, 0.5 to 20). A joint that is already outside its
+  soft range, for example after the limits were narrowed or after drag mode, can be moved inward and
+  never further out.
+- **Reach.** `end_effector:` `reach_mm` in `config.yaml` is the distance from the centre of the
+  flange to the farthest point of the tool, in millimetres (default 200). It is an estimate. A
+  longer tool makes joint jogs slower; too small a number makes the tool tip faster than meant.
+  It is read at start.
+- **Calibration.** After the characterisation run of `docs/robot-day.md` (check 18) a calibration
+  file for each robot, `data\state\motion-calibration\<robot id>.json`, holds measured values for how
+  far the arm trails its target, how long it takes to stop and to settle, and how long the dashboard
+  waits for a held button. It is read when the dashboard starts, and is only ever read for the
+  robot it was made for. Without it the dashboard uses the assumed values. A calibration that
+  cannot be used, or does not fit the configured joint speed cap, is announced at the start in the
+  Log, and in the second case motion is unavailable for that robot until it or the cap is changed.
+
+## 18. What stops a motion
+
+Every motion ends with a **planned stop**: the arm slows to rest in a fraction of a second. It is
+not instant, and none of the following is a safety function. **The physical E-stop is.**
+
+| What happens | What the page says | Sets Stop? |
+|---|---|---|
+| You let go of the button, the pointer leaves the window, the window loses focus, the tab is hidden, you press the right mouse button, or the page stalls | "Stopped: the button was released." | no |
+| A jog or step reaches its end, or a jog reaches a limit | "Finished: the move reached its end." | no |
+| The dashboard stops hearing the held button's signal (every 100 ms; it waits about 0.3 s, less after the characterisation run) | "Stopped: the server stopped hearing from the held button." | no |
+| The tab that started the motion is closed or loses its connection | "Stopped: the connection to the dashboard server closed." | no |
+| The tab loses control (another tab took over) | "Stopped: this tab lost control." | no |
+| The arm is halted by a take-over or by shutting the dashboard down | "Stopped: the arm was halted." | no |
+| You press **Stop** (any tab) | "Stopped: Stop was pressed or set." | yes |
+| The dashboard detects a fault | "Stopped: the dashboard detected a fault." | yes |
+
+If the dashboard itself stops sending, because the server is killed or freezes, the commands
+that were driving the arm stop arriving, and the arm comes to rest by itself; a killed server
+does not disable the arm (section 13).
+
+After a Stop, press **Clear Stop** once the arm is at rest (section 10). A refused press (the arm
+did not move) is not a fault.
+
+## 19. When a motion ends in a fault
+
+The top bar reads "Stopped. Press Clear Stop to allow motion again." and the Stop status says
+"Stop is set because ..." and a cause. The Log says "Stop latched by the motion loop: {name}
+({measurements})." Press Clear Stop only when the arm is at rest and you know why it happened. If
+the cause is not clear, or it happens again, save diagnostics first. Causes, as the page
+shows them:
+
+| The page says | Plain meaning | What to do |
+|---|---|---|
+| Stop was pressed | You or someone else pressed Stop. | Clear Stop when ready. |
+| the arm did not follow its commanded path | The arm trailed the dashboard's targets by more than it is allowed to for three checks in a row (about 0.1 s). The arm may have been blocked, pushed or overloaded, or it follows more slowly than assumed. | Check that nothing touches the arm and the payload is right. Clear Stop. If it repeats, save diagnostics. |
+| the arm stalled | The dashboard commanded movement and the arm barely moved. The arm may be blocked, or the robot is ignoring motion commands (for example because its command queue is paused). | As above. Read the top bar. |
+| the robot stopped reporting during motion | Fresh data from the robot stopped while the arm was moving. | Check the cable; wait until values are live again. |
+| a check before the move failed | While moving, something was no longer true: the arm was not enabled, the robot's mode changed, the command queue stopped or the robot or session was lost. The Log names the check. | Read the top bar and the Log. |
+| a limit was about to be crossed | A target would have taken a joint past its soft limit, or too far ahead of the arm; the dashboard held it back and stopped. | Check the joint limits (section 17). |
+| tool speed | The tool moved more than 20 % faster than its cap for two checks in a row. | Save diagnostics. |
+| servoj rejected | The robot refused a motion command. | Save diagnostics. Do not repeat. |
+| motion link lost | The connection that carries motion commands dropped. The arm comes to rest by itself. | Wait for reconnection; Enable again if the top bar asks. |
+| loop stalled | The dashboard's motion loop was held up for more than 0.15 s (a very busy PC). | Close other programs; run the self-test (section 7). |
+| not settled | The arm was still moving after the motion had ended, for longer than the settle time. | Check that nothing is pushing the arm; save diagnostics. |
+| stop overrun | A planned stop took longer than allowed; the Stop sequence takes over (section 10): the E-stop instruction may follow. | If the arm is still moving, the physical E-stop. |
+| orientation check | While a step ran, the angle convention the plan relied on was no longer verified. | Save diagnostics. |
+| generator error | An internal fault in the motion calculation. | Save diagnostics. |
+
+Some causes are shown by their name with spaces if the page has no words for them; the meaning is
+in this table.
 
 More help: `docs/troubleshooting.md`.

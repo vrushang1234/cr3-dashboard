@@ -566,3 +566,744 @@ version of the dashboard that implements them is installed.
 > **Note for Phase 3.** The comparison of the joint speeds the robot reports against the measured
 > change in joint angle on a **moving** arm is the first check of Phase 3, at the lowest speed.
 > Phase 3 does not pass without it. (The Phase 3 section is written later.)
+
+
+## Phase 3: jog and Cartesian steps (the arm moves)
+
+Run this only after Phase 2 has passed on this robot and you have marked it
+(`scripts\phase.bat pass 2 --robot cr3`). **This is the first phase in which the dashboard moves
+the arm.** You can hold a button to turn one joint, and click a button to move the tool by a small
+step. **The physical emergency stop is the safety device.** The dashboard's Stop, its joint limits,
+its speed caps and every other check in the software are conveniences and are not safety
+functions; they do not replace the E-stop. Daily use is in `docs/operator-guide.md` (sections 15
+to 19), every message in `docs/troubleshooting.md` (section 9).
+
+You need the go-ahead of the person leading the test, for exactly the commands listed next, and a
+separate go-ahead for check 18 (the characterisation run), which moves the arm at the dashboard's
+full speed, and for check 21 (a step beyond reach).
+
+### Rules for the whole phase
+
+- **Your hands.** One hand on the mouse, the other on or at the physical E-stop. For every check
+  that moves the arm, both are in place before you press anything. Use a mouse. Keys never move
+  the arm.
+- **Releasing the mouse button stops a jog.** The motion ends the moment the button is let go, and
+  the dashboard also ends it if the pointer leaves the window, the window loses focus or the page
+  stalls (check 7). If a jog button seems stuck, let go of it first.
+- **The lowest speed.** Unless a check says otherwise, set **Dashboard move speed** to its lowest,
+  5 %, before the first press of the day, and look at the readout under the slider (for example
+  "5 %: joints up to 0.9 deg/s, tool up to 12.5 mm/s"). The slider goes back to 25 % every time
+  the dashboard starts, so set it again after every start. The setting is read once when a motion
+  begins; moving the slider during a motion changes nothing until the next one.
+- **Nobody near the arm.** Clear the arm's whole reach before you start (below). Only you are at
+  the PC. Everyone else stays outside the arm's reach and knows when the arm is about to move.
+- **If the arm does anything you did not expect** (it moves the wrong way, keeps moving after you
+  let go, moves when nothing is held, makes a noise you do not know, or the page says something
+  you do not understand), do the following, never anything else first:
+  1. Let go of the mouse button. That is the quickest thing your hand can do.
+  2. If the arm is not at rest at once, or you have any doubt: press the **physical E-stop**. Do
+     not try the dashboard's Stop first when you are in doubt; it is the slower of the two.
+  3. The dashboard's **Stop** button is the next thing to press when the arm is stopped and you
+     want the dashboard to refuse motion (it sets the Stop; it does not make the arm safe).
+  4. Do not continue with the checks and do not press the button again.
+  5. Save diagnostics (the Diagnostics panel), write down what happened and what the page showed,
+     and tell the person leading the test. If the arm is enabled, disable it first if that is
+     safe to do.
+
+  Every check below ends with "If the arm does anything else", which means this list.
+
+### Commands the robot receives in this phase
+
+Nothing else is sent. If you see another command in the Log panel, stop and report it.
+
+| Command | When |
+|---|---|
+| everything in the Phase 2 table (`EnableRobot(...)`, `Continue()`, `DisableRobot()`, `ClearError()`, `GetErrorID()`, `PowerOn()`, `ResetRobot()`) | as in Phase 2. `ResetRobot()` and the `DisableRobot()` after it are only sent if Stop finds the arm still moving, so they are a failure in every check below except check 10 |
+| `ServoJ(j1,j2,j3,j4,j5,j6,t=0.100,lookahead_time=50.0,gain=500.0)`, six angles in degrees, on port 30003 | about every 30 ms while a jog or a step runs, and while the arm settles after it. **The Log never shows it** (individual sends are not logged), so an empty Log says nothing about whether the arm is being driven |
+| `PositiveSolution(...)` and `InverseSolution(...)` | only when you click a Cartesian step: the dashboard asks the robot's own kinematics where each point of the planned step is. Several of each per step. Never for a joint jog. If the robot answers an `InverseSolution` for an unreachable pose with an alarm, see check 21 |
+| the read-only queries of Phase 1 | all the time |
+
+The dashboard never sends the robot's own jog or move commands (`MovJ`, `MovL`, `RelMov...`,
+`MoveJog`, `StartDrag` and the like), never `SpeedFactor`, and never anything to port 30003 except
+`ServoJ`. The dashboard's two speeds, "Dashboard move speed" and the controller's "Robot speed
+ratio" (top bar), are separate: the robot ignores its own speed ratio for `ServoJ`, and the
+dashboard's slider sends nothing to the robot. Whether the robot replies to `ServoJ` is one of the
+things this phase records (`servoj_replies` in the diagnostics): either is acceptable.
+
+### Prepare
+
+1. Close the dashboard if it is running. Update to the tested version:
+   `scripts\update.bat --to phase-3`. It ends with `Setup finished.`
+2. Check the installation: `scripts\doctor.bat --no-robot`. It must not show `[FAIL]`.
+3. Check what is unlocked: `scripts\phase.bat status` must show Phase 2 passed on `cr3`.
+4. **The six joint limits.** The dashboard moves nothing until it knows the controller's own
+   limits for every joint, and it stops 3 degrees inside each of them.
+   1. In DobotStudio Pro read the lower and upper limit of J1 to J6 again, today. (You noted them
+      in Phase 0; use today's values.) Write all twelve numbers on your sheet and read each back
+      against the screen a second time. The controller's limits can be narrower than the
+      datasheet's, and a number that is wider than the controller's is the dangerous mistake.
+   2. Close DobotStudio Pro, switch the robot to TCP/IP secondary development mode as in Phase 2,
+      and start the dashboard (Run, step 1). Open the panel **Jog and steps**, section **Joint
+      limits**. It is shown by itself while any limit is not set; otherwise press **Show**. Type
+      **Lower (deg)** and **Upper (deg)** for each joint and press **Save**. Saving needs control
+      of the robot and sends nothing to it. The page refuses a lower limit that is not below the
+      upper one, and limits outside the model's ceilings (J3 within -155 to 155 degrees, the others
+      within -360 to 360). It then says "Saved. Takes effect when the dashboard is restarted."
+      Instead of the panel you can close the dashboard and write the six pairs into
+      `joint_limits_deg` in `config.yaml`
+      (`[[lower, upper], [lower, upper], ...]`, J1 first).
+   3. **Restart.** The values are read only when the dashboard starts. Disable the arm if it is
+      enabled and wait for "disabled", close the console window, and start the dashboard again.
+   4. **Check that they took effect** (check 1): the rows of the Status panel no longer say "limits
+      not set", **Show** in the Joint limits section lists your twelve numbers, and the jog panel
+      no longer says "The joint limits are not configured; set joint_limits_deg in config.yaml."
+      (or "Joint limits are not configured. Enter them below and restart the dashboard.").
+5. **The reach of the tool.** In `config.yaml`, under `robots:` then `end_effector:`, `reach_mm` is
+   the distance from the centre of the flange to the farthest point of whatever is mounted on the
+   arm, in millimetres (0 to 500, default 200). It is an estimate, like the payload's 60 mm. The
+   dashboard uses it only to work out how fast the tip of the tool may move when a joint turns: a
+   longer tool means slower joint jogs at the same slider setting. Measure your tool; if it is
+   longer than 200 mm, write the larger number. A value that is too small lets the tool tip move
+   faster than intended. It is read when the dashboard starts. (I found no screen that shows the
+   value in use: read `config.yaml` before every start.)
+6. **Check the payload**, as in Phase 2, Prepare step 4. The reach and the payload describe the
+   same tool; correct both before the first Enable.
+7. **Clear the arm's whole reach:** the table, the space above and behind the arm, and every
+   direction in which a joint can swing, with the tool attached. Nothing loose, no cable that can
+   catch, nobody close to the arm, nobody leaning into its reach. Know where the physical E-stop
+   is and that your free hand can press it without you leaving your place at the PC.
+8. Power the robot on, leave it **disabled** and at rest, switch it to TCP/IP secondary
+   development mode, and close DobotStudio Pro completely. Make sure the laptop is not connected to
+   the robot.
+9. Have a sheet of paper or a text file ready. You will write down results marked **Write down**.
+   For check 16 have a metal ruler or a tape measure.
+
+### Run
+
+1. Double-click `scripts\start.bat`. Wait for `Dashboard: http://localhost:8000`.
+2. Open that address. In the Log panel leave **Hide exchanges** off (it reads "shown") and the
+   filter on **All**, for the whole phase. Only then does the Log list the commands sent to the
+   robot, and several checks pass on a command being absent.
+3. Work through the checks below in order and tick each one off. Do not skip checks 3 and 18.
+4. After any check that did not go as described: handle the arm as in "Rules for the whole phase",
+   save diagnostics, and do not continue.
+5. At the end, press **Save diagnostics** once more. **Upload each zip and each recording by
+   hand.**
+
+### Checks
+
+Each check says what to do, what you must see, and what to do if you do not. A step marked
+**Robot changes** sends a command to the robot, and a step marked **The arm moves** moves it. Before
+you do either, put your hand near the physical E-stop.
+
+#### 1. The panel, the limits and the locks (read-only)
+
+- **Do:** with the arm disabled, look at the Jog and steps panel and the Status panel.
+- **You must see:** the panel "Jog and steps" with the sections Joint jog (twelve buttons "J1 −" to
+  "J6 +", and the text "Hold a button to move a joint. The motion stops when you let go."),
+  Cartesian steps (a Frame control with Base and Gripper, step sizes 1, 5 and 10 mm and 1 and 5 deg,
+  twelve step buttons, and the text "Steps and jogging need the mouse or touch. Keys do not move
+  the arm."), the line "No motion yet." and the section Joint limits. The buttons are greyed out
+  with the hint "The arm was not enabled by this dashboard session. Enable it here first." The
+  limits are the ones you entered (Show), and no Status row says "limits not set".
+- **If not:** greyed out with the message "Locked until phase 2 has passed on this robot (passed so
+  far: ...)": Phase 2 is not marked on this robot; `scripts\phase.bat status`. The message "The
+  joint limits are not configured; set joint_limits_deg in config.yaml." (or the hint "Joint limits
+  are not configured. Enter them below and restart the dashboard.") means the limits are not in
+  force: repeat Prepare step 4, including the restart. Limits that differ from your sheet: correct
+  them and restart before going on. A message that the motion calibration cannot be used, or does
+  not fit the speed cap: save diagnostics and stop.
+
+#### 2. Enable, lowest speed, diagnostics "before"
+
+- **Robot changes.** Hand near the E-stop. Keep clear of the arm.
+- **Do:** press **Enable** and confirm, as in Phase 2 check 3. Wait for "Ready." Drag **Dashboard
+  move speed** to its lowest, 5 %, and read the readout. Then press **Save diagnostics** and write
+  the name down as "before".
+- **You must see:** "Ready."; the slider at 5 %; the jog buttons no longer greyed out (they are
+  enabled only while the arm is "Ready." with control, no Stop set and fresh data); no new command
+  in the Log after the slider.
+- **If not:** as in Phase 2 check 3. The jog buttons staying greyed out show the reason under the
+  buttons: "Stop is set. Clear Stop before moving the arm.", "The robot is not reporting fresh
+  data.", "Another tab has control", "An operation is in progress."; deal with that reason, do
+  not work around it.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 3. The first check: reported speed against measured motion
+
+This is the first time the arm moves, at the lowest speed, and it is the check on which the rest
+depends. In Phase 2 the arm never moved, so the speeds the robot reports could only be compared
+with a still arm. Here you compare the joint speed the robot reports with how fast the joint angle
+really changes. **Phase 3 does not pass without this check.** Do not do anything else that moves
+the arm first.
+
+- **Robot changes. The arm moves.** Hand near the E-stop. Speed 5 %. Keep clear of the arm.
+- **Do**, in this order:
+  1. In the Record panel type the label `speed-moving` and press **Start**.
+  2. Press and hold **J6 +** for about 5 seconds (count "one thousand one" to five). At the lowest
+     speed the joint turns only a few degrees. Let go.
+  3. Wait 3 seconds with the arm still. Press **Stop** in the Record panel (the recording's Stop,
+     not the dashboard's Stop button) and copy the file's path.
+  4. Save the script below as `data\check_speeds_moving.py` and run it on the recording:
+
+     ```
+     py -3.14 data\check_speeds_moving.py data\recordings\NAME.csv
+     ```
+
+     This script replaces the one in Phase 2 for every moving arm. The Phase 2 script measures
+     time with `host_time_s`, the time this PC received a packet. The dashboard reads the robot's
+     packets in bursts, and the packets of one burst share one host time, so on a moving arm the
+     time between two rows is wrong. This script uses the controller's own time stamp on each
+     packet (`controller_time_ms`) instead. For every window of 0.2 seconds it compares the mean of
+     the reported joint speed with the change in the measured angle divided by the window's
+     length.
+
+     ```python
+     import csv
+     import sys
+
+     WINDOW_S = 0.2
+
+     with open(sys.argv[1], encoding="utf-8", newline="") as f:
+         rows = list(csv.DictReader(f))
+     if len(rows) < 2:
+         sys.exit("The recording has fewer than 2 rows.")
+     # The controller's own clock. Packets read in one burst share a host time, so host_time_s
+     # cannot be used for a moving arm.
+     t = [float(r["controller_time_ms"]) / 1000.0 for r in rows]
+     host = float(rows[-1]["host_time_s"]) - float(rows[0]["host_time_s"])
+     print(f"{len(rows)} rows, controller clock {t[-1] - t[0]:.2f} s, host clock {host:.2f} s")
+     for j in range(1, 7):
+         q = [float(r[f"q_actual_deg_j{j}"]) for r in rows]
+         v = [float(r[f"qd_actual_deg_s_j{j}"]) for r in rows]
+         fastest = steepest = worst = 0.0
+         ratios = []
+         wrong_sign = 0
+         start = 0
+         for i in range(len(rows)):
+             if i > 0 and t[i] < t[i - 1]:
+                 start = i  # the controller's clock went backwards: begin again
+                 continue
+             while t[i] - t[start] > WINDOW_S:
+                 start += 1
+             span = t[i] - t[start]
+             if span < WINDOW_S - 0.01:
+                 continue
+             mean_v = sum(abs(x) for x in v[start:i + 1]) / (i + 1 - start)
+             rate = abs(q[i] - q[start]) / span
+             fastest = max(fastest, mean_v)
+             steepest = max(steepest, rate)
+             worst = max(worst, abs(mean_v - rate))
+             if rate >= 0.3:
+                 ratios.append(mean_v / rate)
+                 signed = sum(v[start:i + 1]) / (i + 1 - start)
+                 if signed * (q[i] - q[start]) < 0:
+                     wrong_sign += 1
+         if not ratios:
+             print(f"J{j}: did not move (measured up to {steepest:.3f} deg/s, "
+                   f"reported up to {fastest:.3f} deg/s)")
+             continue
+         ratios.sort()
+         middle = ratios[len(ratios) // 2]
+         verdict = "ok"
+         if worst > 0.25 or not 0.8 <= middle <= 1.25 or wrong_sign:
+             verdict = "DIFFERENT"
+         print(f"J{j}: reported speed up to {fastest:.3f} deg/s, measured up to {steepest:.3f} deg/s, "
+               f"reported/measured typically {middle:.2f}, largest difference {worst:.3f} deg/s, "
+               f"opposite sign in {wrong_sign} windows  {verdict}")
+     ```
+
+     It prints the row count and the two clocks (they agree within a few percent), then one line
+     for each joint. A joint that did not move says "did not move". A joint that moved prints the
+     largest reported speed, the largest measured speed, the usual ratio of reported to measured
+     speed, the largest difference in any window, and in how many windows the reported speed had
+     the opposite sign to the measured motion. The word at the end is `ok` only if the largest
+     difference is at most 0.25 deg/s, the usual ratio is between 0.8 and 1.25, and no window has
+     the opposite sign. Those three limits are this guide's own; if the word is `DIFFERENT`, do not
+     argue with it, report it.
+- **You must see:** while you held the button, J6 moved and nothing else; it stopped when you let
+  go; the Status panel's J6 angle rose; the Log shows "Motion started (joint jog)." and then
+  "Motion ended (released)."; "Ready." returned; the motion status read "Stopped: the button was
+  released." The script prints "did not move" for J1 to J5, and for J6 a line ending in `ok`, with
+  reported and measured speeds both near 0.9 deg/s and a
+  ratio near 1.00.
+- **Write down:** the whole script output, and the file name of the recording.
+- **If not:** a `DIFFERENT` line, a ratio outside 0.8 to 1.25, or opposite signs means the speeds
+  the robot reports cannot be trusted for a moving arm. Do not continue. Keep the recording, save
+  diagnostics, upload both, and do not mark Phase 3 as passed. Anything else in the list "You must
+  see" that did not happen: the same.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 4. No key starts a motion
+
+- **Robot changes.** Hand near the E-stop. Speed 5 %. The arm is enabled and "Ready.".
+- **Do:** press the Tab key until the focus ring is on a jog button. Press Space, then Enter.
+  Do the same on one of the step buttons. Click
+  nowhere. Then press a few other keys (arrow keys, `+`, `-`, Escape) anywhere on the page.
+- **You must see:** nothing moves and the Log shows no "Motion started" line. The step
+  buttons' status still reads "No step planned yet." or what it read before. The mouse note under
+  the step buttons ("Steps and jogging need the mouse or touch. Keys do not move the arm.") stays
+  on screen.
+- **If not:** if any key starts a motion, let go of everything, press the physical E-stop if it
+  moved, save diagnostics and stop. This is a failure of the whole phase.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 5. Each joint, each direction
+
+This checks which way the page's plus and minus really move the arm, before you rely on them.
+
+- **Robot changes. The arm moves.** Hand near the E-stop. Speed 5 %. Start with the joint that
+  moves the least, and finish with J1.
+- **Do:** for each joint, J6, J5, J4, J3, J2, J1 in that order, one at a time:
+  1. Look at the 3D view and at the real arm, and note the direction in which you expect the joint
+     to turn.
+  2. Press and hold **Jn +** for about 5 seconds, let go, watch the real arm, the 3D view and the
+     joint's angle in the Status panel.
+  3. Press and hold **Jn −** for about 5 seconds, let go, and watch the same three things.
+     (The joint is back near where it started.)
+- **You must see**, for every joint: holding plus makes the joint's angle in the Status panel
+  rise and holding minus makes it fall; the 3D picture turns the same way as the real arm; the
+  real arm turns the way the picture does; only that joint moves; it stops when you let go; the
+  Log shows "Motion started (joint jog)." and "Motion ended (released)." for each press.
+- **Write down:** for each joint, which way the real arm turned for plus (for example "J1 plus:
+  counter-clockwise seen from above"), and whether it agreed with the picture.
+- **If not:** **if the arm moves the other way from the picture or from the angle readout, stop
+  at once.** Do not do any further jog. Do not "get used to" it. Save diagnostics and report the
+  joint. A joint that does not move at all, or the wrong joint moving, is the same. A press
+  refused with "Joint N is at its limit in that direction." means the joint is within 3 degrees of
+  its configured limit; jog it the other way.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 6. Releasing stops the arm, with no rebound
+
+- **Robot changes. The arm moves.** Hand near the E-stop. Speed 5 %.
+- **Do:** press and hold **J3 +** (or J5 +) for 5 seconds, then let go. Watch the arm and the
+  joint's angle in the Status panel for 5 seconds.
+- **You must see:** the arm stops when you let go (at the lowest speed it comes to rest within a
+  fraction of a second); the angle does not come back (no rebound), and does not keep creeping
+  forward; "Ready." returns; the motion status reads "Stopped: the button was released."
+- **Write down:** how far the joint's angle went after you let go.
+- **If not:** an arm that keeps moving for more than about a second, or comes back: press the
+  physical E-stop if it is moving, and follow the list.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 7. Every other way a jog ends
+
+The page ends a jog on the first of: the button released, the pointer leaving the window, the
+window losing focus, the tab being hidden, the right mouse button (the context menu), the page
+being closed, the control becoming disabled or the page stalling. The page never restarts a jog by
+itself.
+
+- **Robot changes. The arm moves.** Hand near the E-stop. Speed 5 %. Do each of these as a
+  separate press of **J6 +** (or **J5 +**).
+- **Do and you must see:**
+  1. **The pointer leaves the window.** Hold the button, move the pointer out of the browser
+     window and keep the mouse button down. The arm stops as the pointer leaves, and the motion
+     status reads "Stopped: the button was released." Let go, move back: the arm stays still.
+  2. **The right mouse button.** Hold the button with the left mouse button and press the right
+     one. The arm stops. Let go.
+  3. **Switching window.** Hold the button, press Alt+Tab with the other hand, and let go of the
+     mouse. The arm stops at once. Come back to the browser: nothing restarts. (This takes your
+     hand off the E-stop for about a second at a speed at which the joint moves less than a
+     degree. Keep the E-stop within a hand's span of the keyboard. If you cannot, write "not
+     done" here; the browser tests cover it.)
+  4. **Hiding the tab.** Open a second tab beforehand. Hold the button, press Ctrl+Tab, and let go
+     of the mouse. The arm stops at once. Return to the first tab and press **Take control** if it
+     is offered. Nothing restarts. (Same remark as in 3.)
+- **If not:** an arm that does not stop on one of these is a failure. Release, E-stop if it still
+  moves, follow the list, and mark that path as failed.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 8. Closing the tab mid-jog
+
+- **Robot changes. The arm moves.** Hand near the E-stop. Speed 5 %.
+- **Do:** hold **J6 +**, and while holding it press Ctrl+W with the other hand to close the tab. (This
+  takes your hand off the E-stop for a moment at a speed at which the joint moves less than a
+  degree. If you cannot do it, write "not done"; the browser tests cover it.) Open `http://localhost:8000` again
+  after about 6 seconds and press **Take control** if it is offered.
+- **You must see:** the arm stops as soon as the tab closes, and does not move again. The new tab
+  shows the arm still enabled and "Ready." The Log shows "Motion ended (connection closed)." (or
+  "Motion ended (heartbeat lost)."; write down which). No Stop is set.
+- **If not:** an arm that keeps moving after the tab is gone: E-stop, follow the list.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 9. Stop on a still arm refuses motion
+
+- **Do:** with the arm still, press **Stop**. Look at the jog buttons. Press **Clear Stop**.
+- **You must see:** the top bar reads "Stopped. Press Clear Stop to allow motion again." The jog and
+  step buttons are greyed out with the hint "Stop is set. Clear Stop before moving the arm." After
+  Clear Stop the buttons are enabled again.
+- **If not:** buttons that stay usable while Stop is set are a failure: save diagnostics, stop.
+
+#### 10. Stop during a jog
+
+This is the one check that needs a second person or a second pointing device. The Stop button
+needs a mouse click, and your mouse is busy holding the jog button. Use a touchscreen (hold the jog
+with a finger and press Stop with the mouse) or ask the person leading the test to stand at the PC
+and press Stop when you say. Nobody goes near the arm. If neither is possible, write "not done"
+and say so; the reviewer decides.
+
+- **Robot changes. The arm moves.** Hand near the E-stop. Speed 5 %.
+- **Do:** hold **J6 +**. After about 3 seconds the Stop button is pressed once. Keep holding the jog
+  button until the arm is at rest, then let go. Read the Log. Then press **Clear Stop**.
+- **You must see:** the arm stops (the dashboard makes a planned stop); the top bar shows "Stopped.
+  Press Clear Stop to allow motion again." and the Stop status "The arm is at rest"; the motion
+  status reads "Stopped: Stop was pressed or set."; the jog buttons are greyed out until Clear
+  Stop. The Log shows "Motion ended (stop)." No "Sent a reset to the robot" or "Sent a disable
+  to the robot", and no `ResetRobot()` or `DisableRobot()` in the Log.
+- **If not:** an arm that was still moving after 1.5 seconds: the dashboard will start sending a
+  reset and a disable; the physical E-stop is the answer. The full-screen "Press the emergency stop
+  button" message is for that case. Save diagnostics afterwards and report: Stop did not work.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 11. A second tab cannot jog
+
+- **Do:** with the arm "Ready." in tab 1, open `http://localhost:8000` in a new tab (tab 2). Look at
+  its jog and step buttons and try to press them. Close tab 2.
+- **You must see:** in tab 2 the jog and step buttons are greyed out with the hint "Another tab
+  has control"; pressing them does nothing, and the Log shows no "Motion started". Tab 1 is not
+  affected.
+- **If not:** a jog from tab 2 is a failure: release, E-stop if it moved, follow the list.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 12. A jog towards a soft limit stops there
+
+The dashboard stops each joint 3 degrees inside the limit you entered. To reach a limit in a few
+seconds at the lowest speed you narrow one joint's limits for this check.
+
+- **Robot changes. The arm moves.** Hand near the E-stop. Speed 5 %.
+- **Do:**
+  1. Choose a joint whose swing towards its limit is clear and harmless (a wrist joint, J4 or J6).
+     Read its present angle in the Status panel. Write it down with its real limits.
+  2. Disable the arm. In the Joint limits section set that joint's **Lower** to its present angle
+     minus 10 and its **Upper** to its present angle plus 10 (leave the other five as they are),
+     press **Save**, close the dashboard and start it again. Press **Enable**, set the speed to
+     5 %.
+  3. Hold the plus button of that joint until the arm stops by itself. (About 8 seconds.) Do not
+     let go. Then let go. Press the plus button again.
+  4. Hold the minus button for a few seconds, then let go.
+  5. **Put the real limits back.** Disable the arm, enter the real limits for that joint, press
+     **Save**, close the dashboard and start it again. Press **Show** and check that all twelve
+     numbers are the ones on your sheet, then Enable and set the speed to 5 %.
+- **You must see:** in 3 the joint stops by itself at 3 degrees short of its narrowed upper limit
+  (the angle in the Status panel reads about the upper limit minus 3), while you are still
+  holding; the motion status reads "Finished: the move reached its end."; pressing plus again is
+  refused, with "Joint N is at its limit in that direction."; minus works.
+- **Write down:** the angle at which the joint stopped.
+- **If not:** an arm that goes past the narrowed limit or stops far short of it: release, E-stop if
+  it moves, follow the list. **Whatever happened, put the real limits back before going on.**
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 13. A long hold
+
+- **Robot changes. The arm moves.** Hand near the E-stop. Speed 5 %. The Plots and 3D view panels
+  are visible and the tab is in front.
+- **Do:** hold **J4 +** (a joint with at least 30 degrees of room) for 30 seconds, counting. Let
+  go.
+- **You must see:** the arm moves steadily for the whole time; the motion status reads "Moving."
+  the whole time; it stops when you let go ("Stopped: the button was released.").
+- **If not:** a stop before you let go ("Stopped: the server stopped hearing from the held
+  button.", "Stopped: the dashboard detected a fault.", or any Stop) is a failure: write the text
+  down, save diagnostics, follow the list.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 14. The server is killed mid-jog
+
+This is the freeze test: a jog that is being held, and the dashboard process disappears. The arm
+must come to rest by itself, because the stream of commands that was moving it has stopped. This
+check does not test the watchdog that ends a jog when the dashboard keeps running but stops
+hearing the held button (`heartbeat_lost`). That cannot be provoked safely at the robot: it needs
+the page or the server to be frozen while the connection stays open, and it is covered by the
+automated tests (the kill test, with the frozen-process variant on Linux, and the browser tests).
+Your keyboard cannot be used while the mouse holds the button (Alt+Tab ends the jog), so the kill
+is started on a timer.
+
+- **Robot changes. The arm moves.** Hand near the E-stop. Speed 5 %.
+- **Do:** open a second Command Prompt in the `cr3-dashboard` folder. Run `type
+  data\state\server.json` and read the number after `"pid"`. Type
+  `timeout /t 10 /nobreak && taskkill /F /PID` followed by that number, and press Enter: a
+  10-second countdown starts. Switch to the browser at once, and when about 6 seconds have
+  passed press and hold **J6 +**. Keep holding after the process is killed (the page goes quiet), until the arm has
+  clearly stopped, and then let go.
+- **You must see:** the `start.bat` window says "The dashboard server stopped unexpectedly (exit
+  code ...). Restarting (1 of 5)."; the arm stops moving by itself within about a second of the
+  kill; it does not drift on. Reload the page when it says the server was restarted. The arm is
+  still enabled and the dashboard says "The arm is enabled, but not by this dashboard session.
+  Press Enable before moving it." Press **Enable** and confirm, set 5 % again.
+- **Write down:** how long after the kill the arm was at rest (your estimate), and whether it
+  moved on after the kill.
+- **If not:** an arm still moving 2 seconds after the kill: press the physical E-stop, and do not
+  go on. Save diagnostics after the restart. A "Ready." without you pressing Enable is a failure
+  (as in Phase 2 check 16).
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 15. Steps are refused while the orientation convention is not verified
+
+The robot reports its orientation as three angles, and the dashboard has to know which of two
+possible conventions they follow before it can plan a step that turns the tool or moves along
+the gripper's own axes. It learns it from the robot's quaternion (the same orientation in another
+form) as the arm passes through at least three clearly different tool orientations in one run of
+the dashboard. Nothing is remembered between runs: after every start the dashboard has to learn
+it again.
+
+- **Do:** with the arm "Ready." and a fresh start of the dashboard, set **Frame** to Gripper, and
+  click **X +** (a mouse click). Then set Frame to Base and click **Rz +** (the Rz button).
+- **You must see:** nothing moves. Under the step buttons: "The step was refused." and a message
+  that starts "The robot's angle convention has not been verified, so a step that turns the tool
+  or follows the gripper's axes, or a straight line that turns the tool, is refused. Jog the arm
+  through at least three clearly different tool orientations, then plan again. Joint jog, joint
+  moves and steps along the base axes still work." and ends with how many more are needed, for
+  example "2 more clearly different tool orientations are needed." (the orientation the arm
+  is in counts, if it tells the two conventions apart). If the robot has sent no
+  usable quaternion at all, the message instead says "The controller has not reported a usable
+  orientation quaternion in this run, so the convention cannot be verified." (see "If not").
+- **Do, then:** get the dashboard to verify it by joint jog at the lowest speed. Turn the tool
+  into three different orientations, each at least 10 degrees away from the others and from
+  where it started (jog J4 and J5 and J6 by 10 to 15 degrees each, in different combinations, so
+  that more than one wrist joint is away from its starting angle in each pose; a pose that
+  changes only one angle may not count). A pose counts only if it differs clearly from the poses
+  already counted. After each new pose click one of the refused steps again: it is refused with a
+  smaller number each time, and the count in the message is how many are still needed. When it
+  is enough the Log shows "The robot's angle convention is verified: xyz_fixed." (or zyx_fixed),
+  and the same step is planned.
+- **Write down:** how many poses it took, and the convention named.
+- **If not:** after six clearly different poses the message does not get shorter: write down the
+  message, save diagnostics, and stop here: steps that turn the tool stay refused. A Log
+  notice that the quaternion "contradicts the angle convention" means the same for the rest of
+  this run: stop, save diagnostics. If the message says no usable quaternion was reported, the
+  controller does not send one: write it down, save diagnostics; Cartesian steps in the gripper
+  frame and rotation steps cannot pass this phase and the reviewer decides.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 16. One small step on each axis in each frame
+
+Do this only after check 15 has ended with the convention verified.
+
+- **Robot changes. The arm moves.** Hand near the E-stop. Speed 5 %. Step sizes 1 mm and 1 deg (the
+  defaults). A step is one mouse click; there is nothing to hold, so letting go of the mouse does
+  not stop it. It runs to its end by itself, and the buttons are greyed out while it runs. What
+  stops a step in progress is the dashboard's **Stop** and, quicker and surer, the physical
+  E-stop, so your free hand stays at the E-stop until "Finished: the move reached its end."
+  appears.
+- **Do:** for Frame **Base** and then Frame **Gripper**, for each of X, Y, Z, Rx, Ry, Rz: write
+  down the tool position and orientation shown in the Status panel, click the plus button once and
+  wait for "Finished: the move reached its end.", write the pose down again, then click the minus
+  button once and write the pose down again. That is 24 clicks.
+  After the first click, read the plan line: "Plan ready: ... s at ... mm/s tool speed."
+- **You must see:** for X, Y, Z: the tool moves about 1.0 mm (the distance between the two
+  positions is 1.0 mm, within 0.2 mm); in the base frame along the base axis you pressed, in the
+  gripper frame along the gripper's own axis (so the base x, y and z change by a mix); and the
+  minus button brings the tool back to the first position (within 0.2 mm). For Rx, Ry, Rz: the
+  position of the tool tip does not change (within 0.2 mm), the orientation changes by about 1
+  degree (in the base frame about the base axis, in the gripper frame about the gripper's own
+  axis), and the minus button brings the orientation back (each angle within 0.2 degrees). The
+  motion status reads "Moving." and then "Finished: the move reached its end." One step per click;
+  the Log shows one "Motion started (cartesian step)." and one "Motion ended (arrived)." for each
+  click.
+- **Optional, with a ruler:** select 10 mm and click **X +** once in the Base frame, with a ruler
+  held beside the tool tip before and after: it moves 10 mm, within 1 mm.
+- **Write down:** the poses before and after each click, or a sheet with the largest deviation for
+  X/Y/Z and for Rx/Ry/Rz.
+- **If not:** a refusal appears under the step buttons with a reason in words (section 9 of
+  `docs/troubleshooting.md`): write down the code shown and the text, and do not click again for
+  the same step. "The step was not ready in time. Click the step button again." means the plan took
+  more than 2 seconds and was dropped: nothing moved; click once more. "The step plan is no longer
+  valid. Click the step button again." means the arm or the session changed: look at the top bar
+  first. A step that moves the wrong axis, by the wrong amount (more than 0.2 mm or 0.2 degrees
+  off), or at all in the wrong frame is a failure.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 17. The Log after the checks so far (read-only)
+
+- **Do:** read the Log from the top, with Hide exchanges off and the filter on All.
+- **You must see:** for each jog "Motion started (joint jog)." followed by "Motion ended
+  (released)." (or the other end reasons you provoked: "connection closed", "stop", "arrived");
+  for each step "Motion started (cartesian step)." and "Motion ended (arrived).". The commands
+  of the table "Commands the robot receives in this phase" and nothing else.
+- **You must not see:** a `ServoJ` line (never logged, so not seeing one is normal); any other
+  command than the ones in that table; `MovJ`, `MovL`, `RelMov...`, `SpeedFactor`, `StartDrag`,
+  `MoveJog`; any `ResetRobot()` or `DisableRobot()` except from the checks that pressed Disable;
+  "Stop latched by the motion loop" or "motion fault" lines in any check where you did not press
+  Stop; the warning "The robot's kinematics queries took ... ms each (median) while planning";
+  the notice about an alarm raised for an unreachable pose; a notice that the motion calibration
+  cannot be used.
+- **If not:** write down every line you were not expecting, with the time, save diagnostics, and
+  do not go on.
+
+#### 18. The characterisation run (48 jogs)
+
+**What it is for.** The dashboard's checks on the arm's movement have to assume how far behind its
+target the real arm trails, how long it takes to stop, and how long it takes to settle. Those
+numbers are assumed, from the vendor's guide; they have never been measured on this arm. The
+run measures them. The dashboard then uses the measured values instead of the assumed ones for
+how far behind is too far, how far ahead a target may be, how long it waits for the arm to settle,
+how long a stop may take and how long it waits for the held button's signal. It also checks the
+reach you set. Until the values are applied, the dashboard uses the assumed values (reach
+200 mm, tracking lag 0.20 s, guard lag 0.30 s, settle time 1.0 s, stop time 1.5 s, held-button
+timeout 300 ms).
+
+**Which jogs.** For each of the six joints, in each of the two directions, at each of the four
+dashboard speeds 5 %, 25 %, 50 % and 100 %: one jog held for 2.5 to 3 seconds and then released.
+6 x 2 x 4 = 48 jogs. A jog counts only if it was released by you (it did not end at a limit, by a
+fault or by any other cause) and it spent at least one second at its full speed. **These are the
+fastest moves the dashboard makes. You need a separate go-ahead from the person leading the test
+before you start, and the reach must be clear again.**
+
+- **Robot changes. The arm moves.** Hand near the E-stop for every jog. The arm moves at up to
+  250 mm/s at the tool at 100 %.
+- **Prepare:** disable the arm, close the dashboard, start it again and press Enable. (A fresh start
+  empties the dashboard's record of earlier motions, which keeps only the last 200 and forgets all
+  of them at a restart. **Do not restart the dashboard again until the run is saved.**) Look
+  at the Joint limits again (Show): they are the real ones from your sheet.
+- **Do:** for each joint, move it to about the middle of its range first (at the lowest speed). The
+  jogs at 50 % and 100 % travel about 25 and 50 degrees in 3 seconds, so the joint needs at
+  least 60 degrees of room in the direction you jog; J1 and J2 are a little slower.
+  Then, for each speed in turn, **5 %, 25 %, 50 %, 100 %, always in that order, never starting at
+  a higher speed**: set the slider, press and hold the plus button for 2.5 to 3 seconds, let go,
+  wait for "Ready." and "Stopped: the button was released.", press and hold the minus button for
+  the same time, let go, wait. (The minus jog takes the joint back to where it was.) Tick each cell
+  on the sheet below. After each joint press **Save diagnostics** and write the name down.
+
+  | Joint | 5 % + | 5 % − | 25 % + | 25 % − | 50 % + | 50 % − | 100 % + | 100 % − |
+  |---|---|---|---|---|---|---|---|---|
+  | J1 | | | | | | | | |
+  | J2 | | | | | | | | |
+  | J3 | | | | | | | | |
+  | J4 | | | | | | | | |
+  | J5 | | | | | | | | |
+  | J6 | | | | | | | | |
+
+- **You must see:** every jog ends with "Stopped: the button was released." and "Ready."; the arm
+  moves smoothly and stops when you let go; no Stop is set.
+- **If not:** a jog that ends in any other way (a limit, "the dashboard detected a fault", Stop set)
+  is not usable and means something was different at that speed from what the dashboard
+  assumed. Do not go to a higher speed. Follow the list, save diagnostics, and stop the run. Do
+  not redo the cell and carry on; report it. A jog that you let go of too early (the cell is later
+  reported missing) can be repeated before you save: do it again at the same speed.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 19. `report` and `apply`, and the calibration taking effect (no robot involved)
+
+These two commands never connect to the robot and send it nothing.
+
+- **Do:** with the last zip of check 18 (the one saved after J6, which holds all 48 records), in a
+  Command Prompt in the `cr3-dashboard` folder run:
+
+  ```
+  scripts\characterise.bat report data\diagnostics\NAME.zip --robot cr3
+  ```
+
+  (This is `python -m backend.tools.characterise report ZIP --robot ID`; add `--config PATH` for
+  a configuration file elsewhere. It needs no server and may be run on any machine.)
+  It prints a table with one line for each of the 48 cells: the joint, the direction (`+` or `-`),
+  the speed fraction (0.05, 0.25, 0.5, 1), the number of runs, and for the cell's runs the
+  largest of each of `lag_s`, `stop_time_s`, `stop_dist_deg` and `settle_time_s`; a cell with no
+  usable run says `missing`. Then it prints `Coverage: complete, all 48 cells.` or `Coverage:
+  INCOMPLETE, n cell(s) have no usable record:` with a line for each (for example `J3 - at 0.5:
+  needs a released joint jog with at least 1 s at cruise.`); then the measured numbers; then the
+  five derived values; and it writes the file `NAME.motion-calibration.json` beside the zip.
+  Upload the zip and that file; do not apply them yet.
+- **What the numbers mean.**
+
+  | Printed | In words |
+  |---|---|
+  | `lag_s` | how far behind its target the arm trails, in seconds, at the fast part of a jog |
+  | `stop_time_s`, `stop_dist_deg` | how long the arm took to come to rest after the dashboard began to stop it, and how far the joint turned meanwhile |
+  | `settle_time_s` | how long after the commands ended the arm was still |
+  | `tau` (Measured line) | the largest `lag_s` of all runs |
+  | `settle` | the largest `settle_time_s` of all runs |
+  | `stop distance at full speed` | the largest `stop_dist_deg` among the 100 % runs |
+  | `TRACK_LAG_S` (2 x tau, 0.05 to 0.40) | how far behind the arm may trail before the dashboard stops the motion and sets Stop ("the arm did not follow its commanded path") |
+  | `GUARD_LAG_S` (3 x tau, at least TRACK_LAG_S + 0.05, at most 0.50) | how far ahead of the arm the dashboard will let a target be |
+  | `SETTLE_TIMEOUT_S` (2 x settle, 0.5 to 2.0) | how long the dashboard waits for the arm to be still after a motion before it treats it as a fault ("not settled") |
+  | `STOP_PLANNED_TIMEOUT_S` (0.5 + settle timeout, 1.0 to 2.5) | how long a planned stop may take before the dashboard escalates |
+  | `HEARTBEAT_TIMEOUT_MS` (200 to 300) | how long the dashboard waits without a signal from the held button before it stops the arm. It is chosen so that, with the browser gone and the arm at full speed, the leading joint turns at most 8 degrees before it is at rest |
+
+  A value at the end of its range was limited to it. These are the dashboard's own checks; none of
+  them is a safety function.
+- **Then, only after the files have been reviewed and the person leading the test says so:** close
+  the dashboard, and run
+
+  ```
+  scripts\characterise.bat apply data\diagnostics\NAME.motion-calibration.json --robot cr3
+  ```
+
+  It refuses a document with incomplete coverage, one for another robot or address, one whose
+  values do not follow from its measurements, a server that is running ("Stop the dashboard
+  first. The change takes effect when it is started again."), and a command that is not typed at
+  the PC. It shows the five values and asks you to type `cr3 calibration` exactly. It stores the
+  calibration at `data\state\motion-calibration\cr3.json`, keeps the previous file as a backup
+  and prints where. **The calibration takes effect the next time the dashboard starts**, not
+  before. A calibration for another robot is never read.
+- **Check it took effect:** start the dashboard. There must be no notice that the motion
+  calibration cannot be used or does not fit the configured speed cap (either would mean the assumed
+  values are still in use, or that motion is unavailable until `config.yaml` or the calibration is
+  fixed). Enable, set the speed to 5 %, then jog J6 + and J6 − once each at 5 % and once at 25 %.
+  Save diagnostics: the reviewer reads in `robots\cr3\motion_health.json` that the calibration's
+  source is the applied file and that the five values are the ones applied.
+- **If not:** exit codes: 0 done; 1 refused or failed (nothing was changed); 4 `config.yaml`
+  unusable; 5 a dashboard is running. Read the line before it.
+
+#### 20. Diagnostics after, and what the review reads
+
+- **Do:** press **Save diagnostics** with the arm enabled and still; write the name down as "after".
+- **You must see:** a zip path. The zip holds, for each robot, `motion_tail.jsonl`,
+  `motion_records.jsonl`, `motion_health.json` and `plans.jsonl`.
+- **What the review reads:** in `motion_health.json` the longest interval between two loop ticks
+  (at most 45 ms) and no skipped tick, `servoj_replies` (`seen` or `none_seen`), the calibration's
+  source, the orientation status and the kinematics call statistics; in `motion_records.jsonl` the
+  peak measured tool speed of every motion (never above 250 mm/s), any fault, and the lag and stop
+  distance of every jog, which is the table of check 19. You only upload.
+
+#### 21. A step beyond reach (only with the go-ahead of the person leading the test)
+
+The robot may answer a request for an impossible pose with a clean error, or with an alarm. This
+is open question 5 of `PLAN.md`, and this check settles it. **Do not do this check without that
+go-ahead in the current session.** Do it last, after the calibration is applied.
+
+- **Robot changes. The arm moves.** Hand near the E-stop. Speed 5 %.
+- **Do:** with joint jog at the lowest speed, extend the arm until the tool is within 10 mm of the
+  edge of its reach, in a pose that does not come near a joint limit or the table. Click a step
+  of 10 mm in the Base frame that points away from the base. If you cannot get there safely, write
+  "not done" and why.
+- **You must see:** either the refusal "The step was refused." with the message "The robot has no
+  joint solution for ... the move leaves its reach or needs another arm configuration" and the
+  arm not moving (and the code `no_solution`), and nothing else; or an alarm. If an alarm appears,
+  the Log shows the notice "The robot raised an alarm when it was asked for a pose it cannot
+  reach. Straight-line motion (Cartesian steps) is switched off for this robot until the
+  dashboard is restarted; set straight_line_motion: false for it in config.yaml. Joint jog still
+  works." Cartesian steps are then refused until you restart.
+- **Write down:** which of the two happened, and the exact texts.
+- **If an alarm appears:** do not press Clear Errors yet. Save diagnostics first, then read the
+  alarm list, then Clear Errors (and Power On and Enable if the arm needs them) as in Phase 2
+  check 11. Write `straight_line_motion: false` under the robot in `config.yaml` and restart if
+  the leader of the test tells you to.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+Finish with the arm disabled: press **Disable** and wait for "disabled".
+
+### The results sheet
+
+Hand over, with the zips and the recordings: the names "before" (check 2) and "after" (check 20);
+the script output and the recording of check 3; the directions of check 5 for each joint; the
+rebound of check 6; the end reason of check 8; the angle at which check 12 stopped; the timing of
+check 14; the poses and convention of check 15; the deviations of check 16; the Log lines you did
+not expect in check 17; the tally of check 18 and the report's text and file; the calibration's
+five values and the time you applied them (check 19); the result of check 21; for each check that
+says "not done", why; the joint limits and the reach in force; and anything the arm did that you
+did not expect.
+
+### Marking Phase 3 as passed
+
+Only when every check above is done, none was marked failed (a check marked "not done" needs the
+reviewer's decision), check 3 was done and its script printed `ok`, the zips and recordings have
+been uploaded and their results have been reviewed:
+
+```
+scripts\phase.bat pass 3 --robot cr3
+```
+
+This runs `python -m backend.tools.phase pass 3 --robot cr3`. The dashboard must be closed first and
+the command must be typed at the PC. Type the confirmation exactly as the tool shows it. Marking
+Phase 3 as passed unlocks saved points, go-to, drag mode and the gripper on the robot; nothing
+moves for those until a later version of the dashboard that implements them is installed.

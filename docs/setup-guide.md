@@ -34,9 +34,10 @@ found, install that program again.
 1. Go to the folder where the code should live.
 2. The first time only: `git clone https://github.com/vrushang1234/cr3-dashboard.git`
 3. `cd cr3-dashboard`
-4. Fetch the tested version and select it: `git fetch --tags` and then `git checkout phase-2`
+4. Fetch the tested version and select it: `git fetch --tags` and then `git checkout phase-3`
    (use the tag you were told to use: `phase-1` is the monitoring-only dashboard, `phase-2` adds
-   power, enable, disable, clear errors, Stop and the control lock).
+   power, enable, disable, clear errors, Stop and the control lock, `phase-3` adds jog and
+   Cartesian steps, which **move the arm**).
 
 ## 3. Run setup
 
@@ -61,8 +62,26 @@ local configuration; it is not part of the code and updates never overwrite it.
 
 1. Open `config.yaml` in Notepad.
 2. Check that `address: host:` is the robot's address, `192.168.5.11`.
-3. Leave `joint_limits_deg: null` until the controller's joint limits have been read in
-   DobotStudio Pro and written down (see `docs/robot-day.md`).
+3. **Joint limits (Phase 3).** Leave `joint_limits_deg: null` until the controller's six joint
+   limits have been read in DobotStudio Pro and written down (see `docs/robot-day.md`, Phase 3,
+   Prepare step 4). Then write them as six pairs, J1 first: `joint_limits_deg: [[-178.0, 178.0],
+   ...]` (lower, upper, in degrees; lower below upper; each inside the model's ceiling, J3 within
+   -155 to 155 and the others within -360 to 360). Or enter them in the dashboard's Jog and steps
+   panel, Joint limits section; it writes the same field. **They take effect when the dashboard is
+   restarted.** Until all six are set no jog or step is possible. The dashboard stops each joint
+   `joint_limit_margin_deg` (default 3.0, allowed 0.5 to 20) inside its limit.
+3a. **Reach (Phase 3).** Under `robots:` then `end_effector:` the optional `reach_mm` (0 to 500,
+   default 200) is the distance from the centre of the flange to the farthest point of the tool, in
+   millimetres. It is an estimate and is used only to limit how fast the tool tip can move when a
+   joint turns. Measure your tool; read at start.
+3b. `limits:` holds the two speed caps, `joint_speed_cap_deg_s` (default 18, at most 36) and
+   `tool_speed_cap_mm_s` (default 250, at most 250). Leave them. Lowering a cap is allowed; the
+   applied motion calibration must still fit it, or motion is unavailable for that robot (the
+   dashboard says so at start).
+3c. `robots:` may also hold `straight_line_motion` (default `true`). Set it to `false` only if the
+   Phase 0 report says the robot's kinematics commands are not usable, or after the dashboard
+   told you that the robot raised an alarm for an unreachable pose. It switches off Cartesian steps
+   and every kinematics query; joint jog is unaffected.
 4. From Phase 2 on, check the **payload**: `robots:` then `payload:` holds `mass_kg` (default
    `1.3`) and `center_mm` (default `[0.0, 0.0, 60.0]`). The dashboard sends these numbers to the
    robot with every Enable. They describe the tool mounted on the arm's flange alone, not what it
@@ -125,10 +144,13 @@ next phase's functions in the dashboard on that robot, and only for the robot an
 | nothing | nothing: it does not connect to the robot (only the preflight runs) |
 | Phase 0 | watch, record, save diagnostics, run the self-test |
 | Phase 1 | also power on, enable, disable, clear errors, set the speed, Stop and Clear Stop, use the control lock |
-| Phase 2 | also jog and steps (once a version that has them is installed) |
+| Phase 2 | also joint jog and Cartesian steps (**these move the arm**; the `phase-3` version has them) |
+| Phase 3 | also saved points, go-to, drag mode and the gripper (once a version that has them is installed) |
 
 Phase 2's test is in `docs/robot-day.md`; mark it only after every check has passed:
-`scripts\phase.bat pass 2 --robot cr3`. The server reads the marks when it starts, so a change
+`scripts\phase.bat pass 2 --robot cr3`. Phase 3's test is in the same file; mark it the same way
+(`scripts\phase.bat pass 3 --robot cr3`) only after every check has passed and its results have
+been reviewed. The server reads the marks when it starts, so a change
 takes effect the next time the dashboard is started. Never edit the phase-lock file by hand. If the
 server cannot read it, every robot stays locked and the doctor says why.
 
@@ -143,15 +165,22 @@ Double-click `scripts\start.bat`, or run it from a Command Prompt. See `docs/ope
 
 1. Press Disable in the dashboard if the arm is enabled and wait for "disabled". Then close the
    dashboard (close its window, or press Ctrl+C in it).
-2. In the `cr3-dashboard` folder: `scripts\update.bat --to phase-2` (the tag you were told to
+2. In the `cr3-dashboard` folder: `scripts\update.bat --to phase-3` (the tag you were told to
    use). The update refuses to run while the dashboard is open, and refuses if tracked files in
    the folder have been changed.
 3. It prints where you were (`To come back: update --to ...`). Write it down: that is how you go
    back.
 4. It runs setup for you. When it ends with `Setup finished.`, start the dashboard again.
 
-To go back to an earlier version: `scripts\update.bat --to phase-1` (or the commit it printed).
+To go back to an earlier version: `scripts\update.bat --to phase-2` (or the commit it printed).
 Marks of passed phases are kept in `data\state` and are not changed by an update or a rollback.
+
+**Calibration files.** The motion calibration made by the Phase 3 characterisation run
+(`scripts\characterise.bat`, see `docs/robot-day.md`) is kept in `data\state\motion-calibration\`,
+one file per robot (`cr3.json`; the tool prints where it keeps the backup of the previous one). It belongs to that robot at that address
+only, is read when the dashboard starts, and is not changed or removed by an update or a rollback.
+A version without Phase 3 ignores it. Marks of passed phases and calibration files are never part
+of the tracked code and are not overwritten by an update.
 
 ## If setup stops
 

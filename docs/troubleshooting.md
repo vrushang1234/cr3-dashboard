@@ -192,7 +192,160 @@ Save diagnostics.
 | A warning in the Log that the payload the robot reports differs from what was sent | Record it and save diagnostics. Nothing else changes. Whether the robot reports the payload at all after Enable is one of the things the Phase 2 test records. |
 | Payload saved, but the robot uses the old values | Payload changes take effect when the dashboard is restarted. Close it (disable the arm first) and start it again. |
 
-## 9. When asking for help
+## 9. Jog, steps and motion faults (from Phase 3)
+
+The physical emergency stop is the safety device. If the arm does something you did not expect,
+let go of the mouse button, and if it is not at rest at once, or you have any doubt, press the
+physical E-stop. Read this afterwards. Do not repeat the action that did it. Save diagnostics
+before you restart anything.
+
+### Why a jog or step button is greyed out
+
+The reason is written under the buttons.
+
+| What it says | What to do |
+|---|---|
+| Locked until phase 2 has passed on this robot (passed so far: ...). | Phase 2 is not marked on this robot. `scripts\phase.bat status`; see `docs/robot-day.md`. |
+| This build does not implement this function. | The installed version is older than Phase 3. Run `scripts\update.bat --to phase-3`. |
+| The joint limits are not configured; set joint_limits_deg in config.yaml. / Joint limits are not configured. Enter them below and restart the dashboard. | Enter the six limits (Joint limits section, or `config.yaml`) and restart the dashboard (`docs/setup-guide.md`, section 4). |
+| The motion calibration does not fit the configured joint speed cap; motion is unavailable until the calibration or the cap is changed and the dashboard is started again. | The applied calibration is inconsistent with `limits: joint_speed_cap_deg_s` in `config.yaml`. Put the cap back, or apply a calibration made for this cap, and restart. Save diagnostics. |
+| Not connected to the dashboard server | Wait for the page to reconnect. |
+| Another tab has control | Section 8. |
+| The robot is not reporting fresh data. | Check the cable; wait. |
+| Stop is set. Clear Stop before moving the arm. | Press Clear Stop when the arm is at rest. |
+| The arm was not enabled by this dashboard session. Enable it here first. | Press Enable and confirm. |
+| An operation is in progress. / A motion is running. / A step is being planned. | Wait for it to end. |
+| The robot is {state}. Moving needs it enabled and idle. | Read the top bar's sentence. |
+
+### Refusals of a jog or a step
+
+Shown as the motion status ("The motion was refused." or the sentence below). Nothing moved.
+
+| Sentence (code) | What it means | What to do |
+|---|---|---|
+| Joint N is at its limit in that direction. (`at_limit`) | The joint is within 0.05 degrees of room of its soft limit, which is 3 degrees inside the configured limit. | Jog the other way. If the limit is wrong, correct it (`docs/operator-guide.md`, section 17). |
+| The joint limits are not configured for this robot. (`limits_not_configured`) | | Enter them and restart. |
+| The motion calibration of this robot does not fit the configured joint speed cap; motion is unavailable. (`calibration_inconsistent`) | As above. | As above. |
+| The arm is not ready to move. (`not_ready`) | A check before a move failed: the arm is not enabled, has an alarm, is in the wrong mode, its command queue is stopped, the motion connection is down, the data is stale or Stop is set. | Read the top bar and the Log. |
+| The arm is not at rest. (`not_at_rest`) / The robot's feedback is not fresh. (`feedback_not_fresh`) | Planning a step needs a still arm and live data. | Wait; check the cable. |
+| A Stop is in progress. (`stop_in_progress`) | | Wait; press Clear Stop when it is at rest. |
+| The robot's present state does not allow this. (`state_refused`) | | Read the top bar. |
+| The robot is busy with another request. (`busy`) / The robot already has a motion. (`motion_active`) | Only one motion or operation at a time. | Wait for the result. |
+| The dashboard connection to the robot is down. (`dashboard_down`) | | Wait for reconnection. |
+| The request was too old to start a motion. (`late`) | The press reached the server more than 150 ms after the tab sent it (a busy PC or tab). | Press again. If it repeats, close other programs and run the self-test. |
+| This tab's clock is not synchronised yet. (`not_synced`) | The tab has just connected. | Wait a few seconds and press again. |
+| You do not hold control of this robot. (`not_lock_holder`) / Another tab holds control of this robot. (`lock_held`) | Section 8. | |
+| The motion message is malformed. / The motion id was used before. (`bad_message`) | A fault of the page. | Reload the page; save diagnostics. |
+| The plan is no longer valid ({reason}). Ask for a new one. (`plan_void`) | Reasons: `expired` (60 seconds old), `used`, `other_client`, `other_action`, `session_reset`, `arm_moved` (a joint moved by more than 0.1 deg), `unknown`. | Click the step again. |
+| This function is locked ... / This function arrives with a later phase. (`phase_locked`, `not_implemented`) | Section 1 above. | |
+| The server met an unexpected error. (`internal`) | | Save diagnostics. |
+
+### Refusals of a step (shown under the step buttons)
+
+The page says "The step was refused." and the sentence below. The code is on the page for the
+people who read it. Nothing moved.
+
+| Code | What it means | What to do |
+|---|---|---|
+| `orientation_unverified` | The robot's angle convention has not been verified, so a step that turns the tool or follows the gripper's axes is refused. The sentence ends with how many more clearly different tool orientations are needed, or says that the controller has not reported a usable quaternion in this run, or that the quaternion matches neither convention, in which case such steps stay refused until the dashboard is restarted. | Jog the wrist joints into different orientations and click again (`docs/operator-guide.md`, section 15). Steps along the base axes still work. For the other two messages save diagnostics. |
+| `no_solution` | "The robot has no joint solution for ... at pose ...; the move leaves its reach or needs another arm configuration." (or, for a turn, "The tool would have to turn more than 170 degrees; use the joint path."). | Choose another step or move the arm by joint jog. This can make the robot raise an alarm (the next row). |
+| `joint_limit` | "Sample i of n would take joint J to ... deg, beyond its soft range ... to ... deg." | Jog that joint away from its limit, or choose another step. |
+| `singularity` | "Joint J would jump ... deg between samples ...: the line passes near a singularity or changes the arm's configuration." | Move the arm by joint jog to a different pose, or take a smaller step. |
+| `kinematics_mismatch` | The robot's own kinematics disagree with the reported position (the sentence gives the numbers), or: "Straight-line motion is switched off for this robot, because its kinematics commands did not pass the Phase 0 check. Joint jog and joint moves still work.", or "Straight-line motion was switched off for this robot because it raised an alarm for a pose it cannot reach. Joint jog still works." | Save diagnostics. The last two are switched on again only by changing `straight_line_motion` in `config.yaml` and restarting. Joint jog is unaffected. |
+| `controller_error` | The robot did not answer a kinematics query, answered it badly, or planning took longer than 20 seconds ("Planning took longer than 20 s; the controller answered too slowly. Try again."). | Click once more. If it repeats, check the cable and save diagnostics. |
+| `cancelled` | A newer request or a reset ended the planning. | Click again. |
+| `frames_changed` | The active user or tool frame differs from the one a saved point was taught in (Phase 4). | Not shown in Phase 3. |
+
+Also under the step buttons: "The step was not ready in time. Click the step button again." (the
+plan took more than 2 seconds; it was dropped and nothing moved), "The step plan is no longer
+valid. Click the step button again." (the arm or the session changed), "The step could not be
+planned." with a reason (the request failed), and "Planning the step." (wait).
+
+### How a motion ended
+
+| The page says | What it means |
+|---|---|
+| Stopped: the button was released. | You let go, or the pointer left the window, the window lost focus, the tab was hidden, the right mouse button was pressed, or the page stalled. Normal. |
+| Finished: the move reached its end. | A step finished or a jog reached its limit. Normal. |
+| Stopped: the server stopped hearing from the held button. | The dashboard did not receive the held button's signal for about 0.3 s. Close other programs, run the self-test; save diagnostics if it repeats. |
+| Stopped: the connection to the dashboard server closed. | The tab that started it lost its connection. |
+| Stopped: this tab lost control. | Another tab took over. |
+| Stopped: Stop was pressed or set. | Section 8. |
+| Stopped: the arm was halted. | A take-over or the shutdown halted it. |
+| Stopped: the dashboard detected a fault. | Stop is set with a cause; read the next table. |
+
+### Causes of a Stop that a motion can set
+
+"Stop is set because ..." in the top bar's Stop status, and "Stop latched by the motion loop: {name}
+({measurements})." in the Log. Press Clear Stop when the arm is at rest. **If the arm is still moving,
+the physical E-stop.** The page's words are in `docs/operator-guide.md`, section 19, with the same
+names:
+
+| Name in the Log | What to do |
+|---|---|
+| `tracking_error` | The arm did not follow its targets. Check that nothing touches it and the payload is right. Save diagnostics if it repeats. |
+| `stalled` | The arm barely moved though it was commanded to. As above; read the top bar (a paused command queue). |
+| `stale_feedback` | The robot stopped reporting. Check the cable. |
+| `gate_failed` | A check before or during the move failed; the Log line names it (`not_enabled`, `mode`, `queue_stopped`, `wrong_robot`...). Read the top bar. |
+| `guard_violation` | A target would have crossed a limit or run too far ahead; it was held back. Check the joint limits. |
+| `tool_speed` | The measured tool speed was above 120 % of its cap for two checks. Save diagnostics. |
+| `servoj_rejected` | The robot refused a motion command. Save diagnostics; do not repeat. |
+| `motion_link_lost` | The connection for motion commands dropped. Wait for it to return. |
+| `loop_stalled` | The motion loop was late by more than 0.15 s. Close other programs; run the self-test. |
+| `not_settled` | The arm was still moving after the motion ended, longer than the settle time. Save diagnostics. |
+| `stop_overrun` | A planned stop took too long; the Stop sequence (section 8) takes over. |
+| `orientation_check` | The angle convention a running step relied on stopped being verified. |
+| `generator_error` | An internal fault. Save diagnostics. |
+
+If the whole page stops responding while the arm moves, nothing the page does matters: let go of
+the mouse, and if the arm does not stop at once press the physical E-stop.
+
+### Notices in the Log
+
+| Notice | What to do |
+|---|---|
+| The robot's angle convention is verified: xyz_fixed. (or zyx_fixed) | Nothing; turning and gripper-frame steps now plan. |
+| The robot's angle convention is unverified. ... / is unavailable. ... | See `orientation_unverified` above. |
+| The robot's orientation quaternion contradicts the angle convention; steps that turn the tool or follow its axes are refused for this run. | Restart the dashboard; if it returns, save diagnostics. If a step was running it ends with `orientation_check`. |
+| The robot raised an alarm when it was asked for a pose it cannot reach. Straight-line motion (Cartesian steps) is switched off for this robot until the dashboard is restarted; set straight_line_motion: false for it in config.yaml. Joint jog still works. | Save diagnostics before pressing Clear Errors. Then as after an alarm (section 8). |
+| The robot's kinematics queries took ... ms each (median) while planning; above ... ms planning is slow. | Save diagnostics; steps may be refused as too slow. |
+| The motion calibration cannot be used (...); the provisional values are in use. | The calibration file of this robot is damaged or out of range. The assumed values are used. Save diagnostics, then apply a correct calibration again (`characterise apply`). |
+| The motion calibration of robot {id} does not fit the configured joint speed cap of {n} deg/s (...). Motion is unavailable for this robot until the calibration or the cap in config.yaml is changed and the dashboard is started again. | As the greyed-out message above. |
+
+### Joint limits entry
+
+| What it says | What to do |
+|---|---|
+| Enter a number for both limits of J{n}. | Fill both boxes. |
+| J{n}: the lower limit must be below the upper limit. | Correct them. |
+| J{n}: limits must stay within {a} to {b} deg. | The model's ceiling; J3 is within -155 to 155, the others within -360 to 360. |
+| Saved. Takes effect when the dashboard is restarted. | Disable the arm, close the dashboard, start it again. |
+| Save is greyed out | Control is needed, or the function is locked (see above). |
+
+### `characterise` messages
+
+`scripts\characterise.bat report ZIP --robot cr3` never touches the robot and needs no server;
+`... apply FILE --robot cr3` needs the dashboard closed and must be typed at the PC. Exit codes:
+0 done; 1 refused or failed (nothing changed); 2 wrong options; 3 wrong Python; 4 `config.yaml`
+unusable; 5 a dashboard is running; 70 unexpected error.
+
+| Message | What to do |
+|---|---|
+| {zip} has no robots/{id}/motion_records.jsonl. | The zip is not from a Phase 3 dashboard, or holds no records for that robot id. Check `--robot` and that diagnostics were saved after the jogs. |
+| {zip} cannot be read as a diagnostics zip: ... | Use a zip written by Save diagnostics. |
+| Coverage: INCOMPLETE, n cell(s) have no usable record: / J{n} + at {f}: needs a released joint jog with at least 1 s at cruise. | That jog is missing or was not usable (it ended at a limit, by a fault, by Stop, or before one second at full speed). Repeat the missing jogs in a single run of the dashboard, with all 48 in the same zip, and run `report` again. Nothing is applied. |
+| config.yaml could not be used, so no calibration document was written. | Fix `config.yaml` or give `--config PATH`. |
+| There is no robot "{id}" in the configuration; no document written. / There is no robot "{id}" in config.yaml. | Use the id from `config.yaml` (`cr3`). |
+| No usable record at all; no calibration document was written. | Repeat the run. |
+| The file is not a motion calibration of format version 1. / The file has no measured or derived values. / The file has a missing or non-numeric value. / The file has an out-of-range measurement. / {name} is outside its bounds or does not follow from the measurements. | The file was edited or is damaged. Make it again with `report`. Never edit it. |
+| The file is for robot {a} at {b}, not {c} at {d}. | A calibration belongs to one robot at one address. Use the file made for this one. |
+| The file's coverage is incomplete. Repeat the missing jogs and run report again. | As above. |
+| Stop the dashboard first. The change takes effect when it is started again. | Close the dashboard. |
+| This command must be typed at the PC. | Type it in a Command Prompt. |
+| Not confirmed. Nothing was changed. | Type `cr3 calibration` exactly as shown. |
+| The calibration could not be written: ... Nothing was changed. | Check that `data\state` can be written. |
+
+## 10. When asking for help
 
 Keep: the text of the message, what you were doing, and the diagnostics zip. Upload the zip by
 hand. Nothing is sent automatically.
