@@ -116,6 +116,9 @@ class Faults:
         self.feedback_delay_s: float = 0.0
         self.feedback_first_packet_hold_s: float = 0.0
         self.feedback_timestamp_frozen: bool = False
+        # one-shot: from the next packet on, the controller's timestamps run this many ms ahead
+        # (packets are still delivered on time; only their own clock has a gap), then it reads 0
+        self.feedback_timestamp_jump_ms: int = 0
         # power, enable, alarms (fake-robot.md section 8)
         self.power_on_reply_delayed: bool = False
         self.enable_ignored: bool = False

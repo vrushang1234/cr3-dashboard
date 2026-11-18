@@ -169,6 +169,7 @@ class RobotServer:
         self._clock_start_ms = 0
         self._frozen_timestamp_ms: int | None = None
         self._last_timestamp_ms = 0
+        self._timestamp_offset_ms = 0
         self._demo_started_k: int | None = None
         self._next_k = 0
         self._dispatcher = Dispatcher(
@@ -725,7 +726,11 @@ class RobotServer:
             )
         else:
             quat = (0.0, 0.0, 0.0, 0.0)
-        timestamp_ms = self._clock_start_ms + round(k * period_s * 1000)
+        jump_ms = self._faults.feedback_timestamp_jump_ms
+        if jump_ms:
+            self._timestamp_offset_ms += jump_ms
+            self._faults.feedback_timestamp_jump_ms = 0
+        timestamp_ms = self._clock_start_ms + round(k * period_s * 1000) + self._timestamp_offset_ms
         if self._faults.feedback_timestamp_frozen:
             if self._frozen_timestamp_ms is None:
                 self._frozen_timestamp_ms = self._last_timestamp_ms or timestamp_ms

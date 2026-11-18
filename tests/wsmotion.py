@@ -242,7 +242,12 @@ class Tab:
 
     def stop_motion(self, motion_id: str, robot_id: str = "r0") -> None:
         self.send(
-            {"type": "motion_stop", "robot_id": robot_id, "motion_id": motion_id, "reason": "test"}
+            {
+                "type": "motion_stop",
+                "robot_id": robot_id,
+                "motion_id": motion_id,
+                "reason": "pointerup",
+            }
         )
 
     # -- the lock ---------------------------------------------------------------------------------

@@ -107,7 +107,16 @@ def record(
     stop_dist: float = 3.0,
     cruise: float = 1.3,
     end_reason: str = "released",
+    host: str | None = "127.0.0.1",
+    simulated: bool | None = False,
+    run: str | None = "run-1",
+    cap: float | None = 18.0,
+    reach: float | None = 120.0,
+    payload: float | None = 0.5,
+    recorded_utc: str | None = "2026-03-01T10:00:00Z",
+    fault: str | None = None,
 ) -> dict[str, Any]:
+    """A released joint jog as the server now writes it (ruling 94(a)); None leaves a field out."""
     request = {"joint": joint, "direction": direction}
     row: dict[str, Any] = {
         "kind": "joint_jog",
@@ -119,6 +128,18 @@ def record(
         "stop_distance_deg": stop_dist,
         "settle_time_s": settle,
     }
+    for name, value in (
+        ("host", host),
+        ("simulated", simulated),
+        ("server_instance_id", run),
+        ("joint_speed_cap_deg_s", cap),
+        ("tool_reach_mm", reach),
+        ("payload", payload),
+        ("recorded_utc", recorded_utc),
+        ("fault", fault),
+    ):
+        if value is not None:
+            row[name] = value
     if nested:
         row["request"] = request
     else:
@@ -197,7 +218,7 @@ def test_the_measured_cap_is_the_configured_joint_speed_cap(
             limits={"joint_speed_cap_deg_s": 30.0},
         ),
     )
-    zip_path = write_zip(tmp_path / "b.zip", full_set(stop_dist=2.0))
+    zip_path = write_zip(tmp_path / "b.zip", full_set(stop_dist=2.0, cap=30.0))
     code, text = run_tool(
         ["report", str(zip_path), "--robot", "r0", "--config", str(config)], monkeypatch
     )

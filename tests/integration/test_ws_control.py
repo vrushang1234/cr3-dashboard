@@ -113,7 +113,13 @@ def test_selftest_report_is_accepted_silently(one: ServerRig, tabs: list[WsClien
             "motion": {"kind": "joint_jog", "joint": 1, "direction": 1},
         },
         {"type": "motion_heartbeat", "robot_id": "r0", "motion_id": "m1", "n": 1, "t_ms": 9e5},
-        {"type": "motion_stop", "robot_id": "r0", "motion_id": "m1", "t_ms": 9e5, "reason": "x"},
+        {
+            "type": "motion_stop",
+            "robot_id": "r0",
+            "motion_id": "m1",
+            "t_ms": 9e5,
+            "reason": "pointerup",
+        },
     ],
     ids=["motion_start", "motion_heartbeat", "motion_stop"],
 )

@@ -18,7 +18,7 @@ import {
 import { bound, slow } from './slow.ts';
 import { readZip } from './zip.ts';
 
-test.use({ serverConfig: 'config-motion.yaml', viewport: { width: 1280, height: 1500 } });
+test.use({ serverConfig: 'config-motion.yaml', viewport: { width: 1280, height: 2400 } });
 
 test('E38 4x CPU throttling, a 10 s jog with plots and the 3D view visible', async ({
   page,
