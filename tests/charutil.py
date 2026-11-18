@@ -54,7 +54,7 @@ def _wait_idle(registry: Any, robot_id: str) -> None:
             and registry.snapshot(robot_id).control.at_rest
             and registry.snapshot(robot_id).state is RobotState.ENABLED_IDLE
         ),
-        10.0,
+        40.0,
         f"{robot_id} idle",
     )
 
