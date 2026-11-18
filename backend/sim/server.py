@@ -193,10 +193,12 @@ class RobotServer:
                 sock, listener.sock = listener.sock, None
                 _shutdown_close(sock)
 
-    def drop_connections(self, port: PortName) -> None:
+    def drop_connections(self, port: PortName, connection_id: int | None = None) -> None:
         with self._lock:
             conns = list(self._listeners[port].conns)
         for conn in conns:
+            if connection_id is not None and conn.conn_id != connection_id:
+                continue
             self._close_conn(conn)
 
     def received(self) -> tuple[ReceivedCommand, ...]:

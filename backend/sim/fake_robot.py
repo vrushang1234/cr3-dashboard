@@ -125,9 +125,9 @@ class FakeRobot:
         """False: new connections are refused. True: listen again on the same port number."""
         self._server.set_listening(port, listening)
 
-    def drop_connections(self, port: PortName) -> None:
-        """Close every open connection on `port`."""
-        self._server.drop_connections(port)
+    def drop_connections(self, port: PortName, connection_id: int | None = None) -> None:
+        """Close every open connection on `port`, or only the one numbered `connection_id`."""
+        self._server.drop_connections(port, connection_id)
 
     # -- state ---------------------------------------------------------------------------------
 
