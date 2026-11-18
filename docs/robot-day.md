@@ -307,7 +307,8 @@ E-stop.
   Stop**.
 - **You must see:** within a second the top bar shows the Stopped state and its sentence "Stopped.
   Press Clear Stop to allow motion again." The Stop status reads "The arm is at rest". Clear Stop
-  becomes available. After you press it the sentence returns to "Ready." and the arm is still
+  becomes available. While stopped the dashboard also offers Enable and Disable; Clear Stop is the
+  normal way on. After you press it the sentence returns to "Ready." and the arm is still
   enabled. No full-screen message appeared.
 - **If not:**
   - A full-screen message "Press the emergency stop button" means the arm is not at rest. Press the
@@ -358,7 +359,7 @@ This checks that Stop ends a pending operation and that nothing further is sent 
 - **Do:** press **Enable**, press the confirm button, and at once press **Stop**, while the Control
   panel still shows "Enabling". Look at the operation result, then at the Log, then press **Clear
   Stop**.
-- **You must see:** the operation ends at once with the result "stopped" (not "the robot did not
+- **You must see:** the operation ends at once with the result "Stop was pressed" (code `stopped`; not "the robot did not
   confirm in time" ten seconds later). In the Log, after the entry for Stop, there is **no
   `Continue()` and no other command** except the Stop's own. EnableRobot may already have been sent
   before you pressed Stop. After Clear Stop the arm is either "disabled" or "enabled, but not by this
@@ -367,23 +368,27 @@ This checks that Stop ends a pending operation and that nothing further is sent 
 - **If you pressed Stop too late** (the Enable already succeeded and showed "Ready."), press
   Disable and try again. Try up to three times. If you cannot get Stop in time, write that down; do
   not tick the check.
-- **If not:** "Ready." after Stop, a result other than "stopped", or any `Continue()` after the
+- **If not:** "Ready." after Stop, a result other than "Stop was pressed", or any `Continue()` after the
   Stop, is a failure: press Disable, save diagnostics, stop.
 - **Afterwards:** if the state is "enabled, but not by this dashboard session", press Disable.
   Finish with the arm disabled.
 
-#### 10. Reported joint speeds against measured joint angles
+#### 10. Reported joint speeds read zero while the arm is still
 
-The dashboard treats the arm as at rest only when the robot's reported joint speeds are all below
-0.5 deg/s **and** no joint angle has changed by more than 0.05 deg in the last 200 ms. This check
-compares the speeds the robot reports with how fast the angles actually change.
+Phase 2 never moves the arm. This check only confirms that, with the arm still, the speeds the
+robot reports are close to zero and the dashboard shows the arm at rest. (The dashboard treats the
+arm as at rest only when the reported joint speeds are all below 0.5 deg/s **and** no joint angle
+has changed by more than 0.05 deg in the last 200 ms.) The comparison of reported speed against the
+measured change in angle on a moving arm is not done here: see the note at the end of this section.
 
 - **Robot changes.** Hand near the E-stop. The arm is disabled.
 - **Do:** in the Record panel type the label `speed-check` and press **Start**. Press **Enable**
   and confirm. Leave the arm alone for 20 seconds. Press **Disable**. Wait 10 seconds. Press
   **Stop** in the Record panel and copy the file's path.
+  While the arm is enabled and still, Stop and Clear Stop are not needed; look at the Stop status
+  or the top bar: the arm must be shown at rest ("Ready.").
   Save the script below as `data\check_speeds.py`, then in a Command Prompt in the `cr3-dashboard`
-  folder run it on the recording:
+  folder run it on the recording (the same script is used for the Phase 3 comparison):
 
   ```
   py -3.14 data\check_speeds.py data\recordings\NAME.csv
@@ -418,18 +423,14 @@ compares the speeds the robot reports with how fast the angles actually change.
             f"largest difference {worst:.3f} deg/s  {verdict}")
   ```
 
-- **You must see:** about 125 rows per second, "dropped" 0, and six lines ending `ok`. Each line
-  compares, over every 200 ms window of the recording, the average reported speed with the angle
-  change divided by the time. `ok` means they never differ by more than 0.25 deg/s (which is 0.05
-  deg in 200 ms).
-- **Write down:** the six lines. Also write whether any "reported speed" was above 0.5 deg/s. If
-  every joint shows 0.000 or tiny values, the arm did not move during the recording: the check
-  then only shows that the reported speeds and the angles agree at rest. Write "arm did not move"
-  and say so when you upload.
-- **If not:** any line ending `DIFFERENT` is a failure. Write down the joint, the two numbers and
-  the time of the worst window if you can find it, keep the recording, save diagnostics and upload
-  both. Do not mark Phase 2 as passed: the at-rest rule that Clear Stop, Take Over and shutdown
-  depend on is then unproven.
+- **You must see:** about 125 rows per second, "dropped" 0, the arm shown at rest while it is
+  still, and in all six script lines "reported speed up to" at most 0.25 deg/s. (Ignore the other
+  numbers and the `ok`/`DIFFERENT` word in this phase.)
+- **Write down:** the largest "reported speed up to" value over the six lines.
+- **If not:** a value above 0.25 deg/s with the arm still, or the arm not shown at rest, is a
+  failure. Write down the joint and the value, keep the recording, save diagnostics and upload both.
+  Do not mark Phase 2 as passed: the at-rest rule that Clear Stop, Take Over and shutdown depend on
+  is then in doubt.
 
 #### 11. The physical E-stop and recovery from the dashboard alone
 
@@ -524,7 +525,7 @@ arm. A killed server, a crash or a power cut leave the arm as it was.
 
 ### The results sheet
 
-Hand over, with the zips: the "Write down" items of checks 3, 8, 9, 10, 11 and 12, the idle value
+Hand over, with the zips: the "Write down" items of checks 3, 8, 9, 10 (the largest reported speed), 11 and 12, the idle value
 you restored in check 15, and for each of checks 13 to 16 whether the arm was disabled afterwards.
 
 ### Marking Phase 2 as passed
@@ -540,3 +541,7 @@ This runs `python -m backend.tools.phase pass 2 --robot cr3`. The dashboard must
 the command must be typed at the PC. Type the confirmation exactly as the tool shows it. Marking
 Phase 2 as passed unlocks the jog and step capabilities on the robot; nothing moves until a later
 version of the dashboard that implements them is installed.
+
+> **Note for Phase 3.** The comparison of the joint speeds the robot reports against the measured
+> change in joint angle on a **moving** arm is the first check of Phase 3, at the lowest speed.
+> Phase 3 does not pass without it. (The Phase 3 section is written later.)

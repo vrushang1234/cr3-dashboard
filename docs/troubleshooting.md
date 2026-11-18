@@ -123,7 +123,7 @@ dashboard.
 | the robot rejected the command | The robot answered the command with an error. | Read the alarm list. Save diagnostics. Do not press it again until you know why. |
 | the robot has an alarm | An alarm appeared or remains. After the physical E-stop this is expected while the button is still pressed. | Release the E-stop, then Clear Errors. If an alarm remains, read its cause in the alarm list. |
 | the connection to the robot was lost | The link dropped during the action. | Wait for the dashboard to reconnect. The arm may be in a different state from what you asked: read the top bar before doing anything. |
-| stopped | The Stop was pressed while this action was pending. The action was ended and nothing further was sent for it. | Press Clear Stop when the arm is at rest. The arm may or may not have been enabled already; the top bar says. |
+| Stop was pressed (code `stopped`) | The Stop was pressed while this action was pending. The action was ended and nothing further was sent for it. | Press Clear Stop when the arm is at rest. The arm may or may not have been enabled already; the top bar says. |
 
 ### Refusals
 

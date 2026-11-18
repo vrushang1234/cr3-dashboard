@@ -205,6 +205,8 @@ time limit) and then the result in words.
   the robot `Continue()` if its command queue is not running.
 - Stop can be pressed with the arm disabled, powered off or in error; it stays set, and takes
   effect when the arm is enabled next. Clear it with Clear Stop.
+- While Stop is set the dashboard offers Clear Stop, Enable and Disable (other controls that need
+  control are disabled). **Disable is available while stopped.** Clear Stop is the normal way on.
 
 ## 11. When something else controls the robot (from Phase 2)
 
