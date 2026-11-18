@@ -19,12 +19,14 @@ from backend.sim.commands import (
     UNMODELLED_DASHBOARD,
     CloseConnection,
     Dispatcher,
+    ServoJArgs,
     command_name,
     extract_commands,
     format_echo,
+    parse_servoj,
     split_args,
 )
-from backend.sim.faults import EchoStyle, Faults, MultiClientPolicy, TcpModeFault
+from backend.sim.faults import EchoStyle, Faults, MultiClientPolicy, ServoJReply, TcpModeFault
 from backend.sim.kinematics import ArmModel
 from backend.sim.packet import PACKET_SIZE, build_packet
 from backend.sim.records import FakeRobotConfig, PortName, ReceivedCommand
@@ -37,11 +39,26 @@ _DEMO_AMPLITUDE_DEG = 5.0
 _PORTS: tuple[PortName, ...] = ("dashboard", "motion", "feedback")
 _POLL_S = 0.1
 _SLEEP_SLICE_S = 0.02
+_MOTION_POLL_S = 0.02
 _NOT_TCP_MODE_BODY = "not tcp mode or system is starting"
 
 
 # a silence of the feedback stream at least this long (s) is listed in the snapshot
 _SILENCE_RECORD_S = 0.1
+
+
+def _turn_about_z(
+    quaternion: tuple[float, float, float, float], angle_deg: float
+) -> tuple[float, float, float, float]:
+    """The orientation `quaternion` (w, x, y, z) turned about its own z axis by `angle_deg`."""
+    if angle_deg == 0.0:
+        return quaternion
+    half = math.radians(angle_deg) / 2.0
+    w, x, y, z = quaternion
+    c, s = math.cos(half), math.sin(half)
+    # q * (c, 0, 0, s): a rotation about the tool's z axis is applied on the right
+    out = (w * c - z * s, x * c + y * s, y * c - x * s, z * c + w * s)
+    return out if out[0] >= 0.0 else (-out[0], -out[1], -out[2], -out[3])
 
 
 @dataclass(eq=False)
@@ -126,6 +143,15 @@ class RobotServer:
         self._received: list[ReceivedCommand] = []
         self._unmodelled: list[str] = []
         self._packets_sent = 0
+        # ServoJ bookkeeping (M5), under `_lock`; a command in `_servo_pending` has arrived but
+        # takes effect only at its due time (`follower_delay_s`)
+        self._servoj_total = 0
+        self._last_servoj_ns: int | None = None
+        self._servoj_accepted = 0
+        self._servoj_ignored = 0
+        self._last_servoj_outcome = ""
+        self._servo_pending: deque[tuple[float, ServoJArgs]] = deque()
+        self._servo_last_due_s = 0.0
         self._feedback_silences: deque[tuple[int, float, int, str]] = deque(maxlen=64)
         self._started = False
         self._clock_start_ms = 0
@@ -241,6 +267,17 @@ class RobotServer:
     def feedback_silences(self) -> tuple[tuple[int, float, int, str], ...]:
         with self._lock:
             return tuple(self._feedback_silences)
+
+    def servo_stats(self) -> tuple[int, int | None, int, int, str]:
+        """(total, last time_ns, accepted, ignored, last outcome) of the ServoJ commands."""
+        with self._lock:
+            return (
+                self._servoj_total,
+                self._last_servoj_ns,
+                self._servoj_accepted,
+                self._servoj_ignored,
+                self._last_servoj_outcome,
+            )
 
     def unmodelled(self) -> tuple[str, ...]:
         with self._lock:
@@ -359,8 +396,13 @@ class RobotServer:
     def _serve_text(self, conn: _Conn) -> None:
         buffer = bytearray()
         try:
-            conn.sock.settimeout(_POLL_S)
+            conn.sock.settimeout(_MOTION_POLL_S if conn.port == "motion" else _POLL_S)
             while not self._stop.is_set() and not conn.closed:
+                if conn.port == "motion" and self._faults.motion_no_read:
+                    # the port stops reading: the client's send buffer fills
+                    if self._sleep_until(time.perf_counter() + _MOTION_POLL_S):
+                        break
+                    continue
                 try:
                     data = conn.sock.recv(4096)
                 except TimeoutError:
@@ -397,6 +439,8 @@ class RobotServer:
     def _handle_command(self, conn: _Conn, text: str) -> bool:
         """Process one complete command. Returns False when the connection must be closed."""
         name = command_name(text)
+        if conn.port == "motion" and name == "servoj":
+            return self._handle_servoj(conn, text, name)
         self._record(conn, text, name)
         if conn.port == "motion":
             with self._lock:
@@ -451,6 +495,65 @@ class RobotServer:
                         self._unmodelled.append(name)
         reply = f"{error_id},{{{body}}},{echo};".encode("latin-1", "replace")
         return self._send(conn, reply + faults.reply_suffix)
+
+    def _handle_servoj(self, conn: _Conn, text: str, name: str) -> bool:
+        """A ServoJ on the motion port (fake-robot.md 7). The record, the counters and the
+        follower's state change under one hold of the state lock and the server lock, so a test
+        that has seen the command in `received()` finds the counters and the target consistent."""
+        faults = self._faults
+        time_ns = time.perf_counter_ns()
+        now_s = time.perf_counter()
+        error_id = 0
+        fault_error = False
+        with self._state.lock, self._lock:
+            self._received.append(
+                ReceivedCommand(
+                    port="motion",
+                    connection_id=conn.conn_id,
+                    text=text,
+                    name=name,
+                    time_ns=time_ns,
+                )
+            )
+            self._servoj_total += 1
+            self._last_servoj_ns = time_ns
+            number = faults.next_servoj_call_number()
+            after = faults.servoj_error_after
+            if after is not None and number >= after:
+                error_id = -1
+                fault_error = True
+                self._last_servoj_outcome = "fault_error"
+            else:
+                parsed = parse_servoj(split_args(text))
+                if isinstance(parsed, int):
+                    error_id = parsed
+                    self._last_servoj_outcome = "rejected"
+                else:
+                    due_s = max(now_s + max(0.0, faults.follower_delay_s), self._servo_last_due_s)
+                    self._servo_last_due_s = due_s
+                    self._servo_pending.append((due_s, parsed))
+            self._drain_servo(now_s)
+        if faults.servoj_reply is ServoJReply.NONE and not fault_error:
+            return True
+        echo = format_echo(text, normalised=faults.echo_style is EchoStyle.NORMALISED)
+        return self._send(conn, f"{error_id},{{}},{echo};".encode("latin-1", "replace"))
+
+    def _drain_servo(self, now_s: float) -> None:
+        """Let every delayed ServoJ whose time has come take effect (callers hold the state lock
+        and the server lock)."""
+        while self._servo_pending and self._servo_pending[0][0] <= now_s:
+            _, args = self._servo_pending.popleft()
+            outcome = self._state.apply_servo(
+                args.joints_deg,
+                args.t_s,
+                speed_limit_deg_s=self._config.servo_speed_limit_deg_s,
+                now_s=now_s,
+            )
+            if outcome == "accepted":
+                self._servoj_accepted += 1
+            elif outcome == "ignored":
+                self._servoj_ignored += 1
+            self._last_servoj_outcome = outcome
 
     @staticmethod
     def _send(conn: _Conn, data: bytes) -> bool:
@@ -540,9 +643,21 @@ class RobotServer:
             self._apply_demo_speeds(k, period_s)
         with state.lock:
             state.settle()
-            state.advance(period_s)
+            now_s = time.perf_counter()
+            with self._lock:
+                self._drain_servo(now_s)
+            faults = self._faults
+            if not state.follow(
+                period_s,
+                tau_factor=faults.follower_tau_factor,
+                frozen=faults.follower_frozen,
+                ignores_stop_hold=faults.follower_ignores_stop_hold,
+                now_s=now_s,
+            ):
+                state.advance(period_s)
             state.tick = k
             joints = state.joints_deg
+            target_joints = state.servo_target_deg or joints
             speeds = state.speeds_deg_s
             mode = state.mode()
             user_index = state.user_index
@@ -567,7 +682,10 @@ class RobotServer:
                 for i, (c, p) in enumerate(zip(pose, previous_pose, strict=True))
             )
         if self._config.quaternion_populated:
-            quat = self._model.fk_quaternion(joints, tool=tool, user=user)
+            quat = _turn_about_z(
+                self._model.fk_quaternion(joints, tool=tool, user=user),
+                self._faults.quaternion_offset_deg,
+            )
         else:
             quat = (0.0, 0.0, 0.0, 0.0)
         timestamp_ms = self._clock_start_ms + round(k * period_s * 1000)
@@ -587,7 +705,7 @@ class RobotServer:
             "v_main": 24.0,
             "v_robot": 48.0,
             "i_robot": 1.0,
-            "q_target_deg": joints,
+            "q_target_deg": target_joints,
             "q_actual_deg": joints,
             "qd_target_deg_s": speeds,
             "qd_actual_deg_s": speeds,

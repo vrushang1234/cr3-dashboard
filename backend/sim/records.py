@@ -40,6 +40,10 @@ class FakeRobotConfig:
     quaternion_populated: bool = True  # False: both quaternion fields are all zeros
     clock_start_ms: int | None = None  # None: the host's Unix time in ms at start()
     time_scale: float = 1.0  # slow operations take (real duration / time_scale)
+    # The controller's soft limits for the ServoJ follower: six (lower, upper) pairs, or None for
+    # the URDF limits.
+    joint_limits_deg: tuple[tuple[float, float], ...] | None = None
+    servo_speed_limit_deg_s: float = 180.0  # ServoJ overspeed: alarm 48 + (joint - 1)
 
 
 @dataclass(frozen=True)
@@ -91,3 +95,19 @@ class FakeRobotSnapshot:
     # robot's own perf_counter.
     feedback_silences: tuple[tuple[int, float, int, str], ...]
     unmodelled_commands: tuple[str, ...]
+    # ServoJ follower (M5). `servo_target_deg` is the target the follower is chasing (None when
+    # there is none). `servoj_total` counts every ServoJ received on the motion port (accepted,
+    # ignored, malformed or answered with an error), `last_servoj_ns` is the perf_counter_ns of the
+    # newest (the `time_ns` of its `received()` record; None before the first), and
+    # `servoj_accepted_total` / `servoj_ignored_total` count what the follower did with the ones
+    # that took effect (an ignored command, an overspeed alarm, a rejected one or a fault-answered
+    # one is not accepted). `last_servoj_outcome` is "accepted", "ignored", "overspeed",
+    # "rejected" (error reply of the argument rules), "fault_error" (servoj_error_after) or ""
+    # before the first. A delayed command (`follower_delay_s`) is counted in `servoj_total` when it
+    # arrives and in the others when it takes effect.
+    servo_target_deg: tuple[float, float, float, float, float, float] | None = None
+    servoj_total: int = 0
+    last_servoj_ns: int | None = None
+    servoj_accepted_total: int = 0
+    servoj_ignored_total: int = 0
+    last_servoj_outcome: str = ""

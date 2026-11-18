@@ -562,14 +562,14 @@ def test_the_motion_port_still_answers_nothing(
     robot = robot_factory(initial_enabled=True)
     sock = connect(robot.host, robot.motion_port)
     try:
-        sock.sendall(b"ServoJ(1,2,3,4,5,6)")
+        sock.sendall(b"MovJ(1,2,3,4,5,6)")
         wait_until(lambda: len(robot.received()) == 1, 2.0, "recorded")
         sock.settimeout(0.3)
         with pytest.raises(TimeoutError):
             sock.recv(10)
     finally:
         sock.close()
-    assert robot.snapshot().unmodelled_commands == ("servoj",)
+    assert robot.snapshot().unmodelled_commands == ("movj",)
 
 
 def test_new_calls_in_the_in_process_api(robot_factory: Callable[..., FakeRobot]) -> None:

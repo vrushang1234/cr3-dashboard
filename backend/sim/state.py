@@ -14,6 +14,10 @@ __all__ = ["RobotState", "Six", "derive_mode"]
 
 Six = tuple[float, float, float, float, float, float]
 _ZERO_POSE = Pose(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+# a joint this close (deg) to its servo target has reached it
+SNAP_DEG = 1e-4
+# with `follower_ignores_stop_hold`: no ServoJ for this long (s) means the target stopped changing
+STOP_HOLD_SILENCE_S = 0.1
 _NO_SERVO: tuple[tuple[int, ...], ...] = ((), (), (), (), (), ())
 
 
@@ -37,11 +41,18 @@ class RobotState:
         powered: bool,
         enabled: bool,
         speed_ratio: float,
+        soft_limits_deg: Sequence[tuple[float, float]] | None = None,
     ) -> None:
         if enabled and not powered:
             raise ValueError("a robot cannot be enabled while powered off")
         self.lock = threading.RLock()
         self.limits_deg = tuple(limits_deg)
+        # the controller's soft limits, used by the ServoJ follower
+        self.soft_limits_deg: tuple[tuple[float, float], ...] = (
+            self.limits_deg if soft_limits_deg is None else tuple(soft_limits_deg)
+        )
+        if len(self.soft_limits_deg) != 6 or any(lo >= hi for lo, hi in self.soft_limits_deg):
+            raise ValueError("joint_limits_deg needs six (lower, upper) pairs with lower < upper")
         self.joints_deg: Six = self.checked_joints(joints_deg)
         self.speeds_deg_s: Six = (0.0,) * 6
         self.powered = powered
@@ -63,7 +74,13 @@ class RobotState:
         # Phase 2 (fake-robot.md 8): timed transitions, applied by `settle`.
         self.powering_on = False
         self.estop = False
-        self.enabled_since_clear_error = False
+        # an arm that starts enabled counts as enabled since the (nonexistent) last ClearError
+        self.enabled_since_clear_error = enabled
+        # ServoJ follower (M5)
+        self.servo_target_deg: Six | None = None
+        self.servo_t_s = 0.1
+        self.servo_drifting = False
+        self.servo_last_command_s = 0.0
         self._power_on_done_at: float | None = None
         self._enable_done_at: float | None = None
         self._disable_done_at: float | None = None
@@ -96,6 +113,9 @@ class RobotState:
             self._cancel_pending()
             self.powered = powered
             self.enabled = enabled
+            self.discard_servo()
+            if enabled:
+                self.enabled_since_clear_error = True
 
     def set_alarms(
         self, controller: Sequence[int] = (), servo: Mapping[int, Sequence[int]] | None = None
@@ -212,12 +232,14 @@ class RobotState:
             self._disable_done_at = None
             self._enable_done_at = time.perf_counter() + duration_s
             self.enabled_since_clear_error = True
+            self.discard_servo()
 
     def begin_disable(self, duration_s: float) -> None:
         with self.lock:
             self._enable_done_at = None
             self._disable_done_at = time.perf_counter() + duration_s
             self.speeds_deg_s = (0.0,) * 6
+            self.discard_servo()
 
     def clear_errors(self, persistent: frozenset[int]) -> None:
         """ClearError: remove every alarm not persistent and not held by the E-stop."""
@@ -237,6 +259,7 @@ class RobotState:
             self.enabled = False
             self.dragging = False
             self.speeds_deg_s = (0.0,) * 6
+            self.discard_servo()
             self.add_controller_alarm(116)
 
     def release_estop(self) -> None:
@@ -247,6 +270,113 @@ class RobotState:
         with self.lock:
             self.queue_running = running
             self.paused = paused
+
+    # -- the ServoJ follower (fake-robot.md 7, motion port) -----------------------------------
+
+    def discard_servo(self) -> None:
+        """Forget the servo target: the arm stops where it is."""
+        with self.lock:
+            if self.servo_target_deg is not None:
+                self.speeds_deg_s = (0.0,) * 6
+            self.servo_target_deg = None
+            self.servo_drifting = False
+
+    def servo_accepts(self) -> bool:
+        """True if a ServoJ takes effect: enabled, no alarm, enabled since the last ClearError,
+        queue running, not dragging (the caller holds the lock or accepts a stale answer)."""
+        with self.lock:
+            self.settle()
+            return (
+                self.enabled
+                and not (self.controller_alarms or any(self.servo_alarms))
+                and self.enabled_since_clear_error
+                and self.queue_running
+                and not self.dragging
+            )
+
+    def apply_servo(
+        self,
+        target_deg: Six,
+        t_s: float,
+        *,
+        speed_limit_deg_s: float,
+        now_s: float,
+    ) -> str:
+        """A ServoJ takes effect. Returns "accepted", "ignored" or "overspeed"."""
+        with self.lock:
+            if not self.servo_accepts():
+                return "ignored"
+            for j, (target, position) in enumerate(zip(target_deg, self.joints_deg, strict=True)):
+                if abs(target - position) / t_s > speed_limit_deg_s:
+                    self.add_controller_alarm(48 + j)
+                    self.discard_servo()
+                    return "overspeed"
+            self.servo_target_deg = target_deg
+            self.servo_t_s = t_s
+            self.servo_last_command_s = now_s
+            return "accepted"
+
+    def follow(
+        self,
+        dt_s: float,
+        *,
+        tau_factor: float,
+        frozen: bool,
+        ignores_stop_hold: bool,
+        now_s: float,
+    ) -> bool:
+        """One feedback tick of the follower. Returns True if there is a servo target, in which
+        case the caller must not apply drift for this tick."""
+        with self.lock:
+            target = self.servo_target_deg
+            if target is None:
+                return False
+            if (
+                not self.enabled
+                or self.dragging
+                or self.controller_alarms
+                or any(self.servo_alarms)
+            ):
+                self.discard_servo()
+                return True
+            if frozen:
+                self.speeds_deg_s = (0.0,) * 6
+                return True
+            if (
+                ignores_stop_hold
+                and not self.servo_drifting
+                and now_s - self.servo_last_command_s > STOP_HOLD_SILENCE_S
+                and any(self.speeds_deg_s)
+            ):
+                self.servo_drifting = True  # the target stopped changing: keep drifting
+            old = self.joints_deg
+            new = list(old)
+            speeds = [0.0] * 6
+            if self.servo_drifting:
+                for i in range(6):
+                    new[i] = old[i] + self.speeds_deg_s[i] * dt_s
+                    speeds[i] = self.speeds_deg_s[i]
+            else:
+                tau_s = max(tau_factor * self.servo_t_s, 1e-9)
+                gain = 1.0 - math.exp(-dt_s / tau_s)
+                for i in range(6):
+                    new[i] = old[i] + (target[i] - old[i]) * gain
+                    if abs(target[i] - new[i]) <= SNAP_DEG:
+                        new[i] = target[i]
+                    else:
+                        speeds[i] = (new[i] - old[i]) / dt_s
+            alarm_id: int | None = None
+            for i, (low, high) in enumerate(self.soft_limits_deg):
+                if new[i] > high and new[i] >= old[i]:
+                    new[i], alarm_id = high, alarm_id or 64 + 2 * i
+                elif new[i] < low and new[i] <= old[i]:
+                    new[i], alarm_id = low, alarm_id or 65 + 2 * i
+            self.joints_deg = tuple(new)  # type: ignore[assignment]
+            self.speeds_deg_s = tuple(speeds)  # type: ignore[assignment]
+            if alarm_id is not None:
+                self.add_controller_alarm(alarm_id)
+                self.discard_servo()
+            return True
 
     # -- derived values ------------------------------------------------------------------------
 

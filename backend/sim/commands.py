@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import contextlib
+import math
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from backend.sim.faults import Faults, IkFailureMode
 from backend.sim.kinematics import ArmModel, KinematicsError, Pose
@@ -15,8 +17,10 @@ __all__ = [
     "UNMODELLED_DASHBOARD",
     "CloseConnection",
     "Dispatcher",
+    "ServoJArgs",
     "extract_commands",
     "format_echo",
+    "parse_servoj",
     "split_args",
 ]
 
@@ -164,6 +168,66 @@ def _index(arg: str, k: int) -> int:
     return value
 
 
+@dataclass(frozen=True)
+class ServoJArgs:
+    """A parsed ServoJ command."""
+
+    joints_deg: tuple[float, float, float, float, float, float]
+    t_s: float
+    lookahead: float
+    gain: float
+
+
+# name -> (position, default, lower, upper) of the optional parameters (protocol.md 5)
+_SERVOJ_OPTIONAL: dict[str, tuple[int, float, float, float]] = {
+    "t": (7, 0.1, 0.02, 3600.0),
+    "lookahead_time": (8, 50.0, 20.0, 100.0),
+    "gain": (9, 500.0, 200.0, 1000.0),
+}
+
+
+def parse_servoj(args: list[str]) -> ServoJArgs | int:
+    """Parse the arguments of a ServoJ: the ServoJArgs, or the negative ErrorID of the first
+    failure (wrong count -20000, unparsable argument k -3000k, outside its range -4000k).
+
+    The first six are positional joint angles; `t`, `lookahead_time` and `gain` follow, each
+    named (``t=0.1``) or positional (arguments 7, 8, 9), each optional. A parameter given twice,
+    or an unknown name, is an unparsable argument.
+    """
+    if not 6 <= len(args) <= 9:
+        return -20000
+    joints: list[float] = []
+    given: dict[str, float] = {}
+    for k, arg in enumerate(args, 1):
+        key, sep, value = arg.partition("=")
+        if k <= 6:
+            if sep or not _FLOAT.fullmatch(arg):
+                return -(30000 + k)
+            number = float(arg)
+            if not math.isfinite(number):
+                return -(40000 + k)
+            joints.append(number)
+            continue
+        if sep:
+            name, text = key.strip().lower(), value.strip()
+        else:
+            name = next((n for n, spec in _SERVOJ_OPTIONAL.items() if spec[0] == k), "")
+            text = arg
+        if name not in _SERVOJ_OPTIONAL or name in given or not _FLOAT.fullmatch(text):
+            return -(30000 + k)
+        _, _, low, high = _SERVOJ_OPTIONAL[name]
+        number = float(text)
+        if not low <= number <= high:
+            return -(40000 + k)
+        given[name] = number
+    return ServoJArgs(
+        tuple(joints),  # type: ignore[arg-type]
+        given.get("t", 0.1),
+        given.get("lookahead_time", 50.0),
+        given.get("gain", 500.0),
+    )
+
+
 class Dispatcher:
     """Executes the read-only commands against the state (one handler per lower-case name)."""
 
@@ -274,6 +338,8 @@ class Dispatcher:
         user_index = _index(args[6], 7)
         tool_index = _index(args[7], 8)
         user, tool = self._frames(user_index, tool_index)
+        if self._faults.fk_fail_always:
+            raise _Reject(-1)
         delay = self._faults.kinematics_delay_s
         pose = self._model.fk(joints, tool=tool, user=user).as_tuple()
         dx, dy, dz = self._faults.fk_offset_mm
@@ -313,6 +379,8 @@ class Dispatcher:
                 seed = list(self._state.joints_deg)
         user, tool = self._frames(user_index, tool_index)
         call_number = self._faults.next_ik_call_number()
+        jump_after = self._faults.ik_jump_after_calls
+        jump_number = self._faults.next_ik_jump_call_number()
         fail_after = self._faults.ik_fail_after_calls
         failing = self._faults.ik_fail_always or (
             fail_after is not None and call_number >= fail_after
@@ -333,10 +401,13 @@ class Dispatcher:
             self._sleep(self._faults.kinematics_delay_s)
         if solution is None:
             if self._faults.ik_failure is IkFailureMode.ERROR_AND_ALARM:
-                self._state.add_controller_alarm(17)
+                other = self._faults.ik_other_alarm
+                self._state.add_controller_alarm(17 if other is None else other)
             raise _Reject(-1)
         out = list(solution)
         out[0] += self._faults.ik_joint_offset_deg
+        if jump_after is not None and jump_number >= jump_after:
+            out[3] += self._faults.ik_jump_deg  # a configuration flip
         return _fmt_list(out)
 
     # -- power, enable, alarms (fake-robot.md section 8) --------------------------------------
@@ -403,6 +474,7 @@ class Dispatcher:
             return ""
         with self._state.lock:
             self._state.speeds_deg_s = (0.0,) * 6
+            self._state.discard_servo()
             if self._faults.reset_stops_queue:
                 self._state.queue_running = False
         return ""
