@@ -5,7 +5,7 @@ Five tools the operator runs on the bench PC, and the server process they manage
 built in M2. The preflight tool is specified in `preflight.md` and is unchanged.
 
 Contents: 1 common rules · 2 setup · 3 update · 4 start and the server process · 5 doctor ·
-6 phase · 7 the UI build and its swap · 8 wrappers · 9 reset_check
+6 phase · 7 the UI build and its swap · 8 wrappers · 9 reset_check · 10 suspend_server
 
 ## 1. Common rules
 
@@ -28,6 +28,7 @@ Contents: 1 common rules · 2 setup · 3 update · 4 start and the server proces
   replace. Their output is shown as it arrives. A missing program is a failed step, not a crash.
 - No tool sends anything to the robot except `doctor`, which sends `RobotMode()` only (section 5),
   and `reset_check`, which sends one `ResetRobot()` after a typed confirmation (section 9).
+  `suspend_server` (section 10) opens no connection to the robot at all.
   **On a machine that is not on the robot network, and in every test, `doctor` runs with
   `--no-robot` or with a configuration that points at a fake robot.**
 
@@ -367,3 +368,46 @@ the diagnostics the operator saves.
 
 Timing follows the conventions: `perf_counter_ns`, sleeping to absolute deadlines, never paced by
 a socket timeout.
+
+## 10. `suspend_server`
+
+```
+python -m backend.tools.suspend_server --after SECONDS --for SECONDS [--config PATH]
+```
+
+BOARD.md rulings 102 and 106. Freezes the running dashboard server for a few seconds and lets it
+run again. It exists for one check of the Phase 3 robot test: what the controller does when the
+motion commands stop arriving while the connection stays open, and what the dashboard does when it
+runs again (it finds that its motion loop was held up, sets Stop and sends `ResetRobot()`). The
+operator cannot freeze the server by hand during a jog, because a click in any other window ends
+the jog (the page ends a jog when its window loses focus). It is not part of daily use.
+
+**It sends nothing to the robot and opens no connection to it.** It only stops and continues one
+process of this PC: the server process (`python -m backend.api`) that holds the checkout lock of
+the configured data directory. It never touches the `start` tool that watches over it.
+
+| Rule | Message when broken | Exit |
+|---|---|---:|
+| `--after` is a number from 0 to 60, `--for` a number from 0.5 to 10; both are required | `argparse` usage | 2 |
+| the configuration loads | as the other tools | 4 |
+| a server is running on this data directory | "No dashboard server is running. Start the dashboard first." | 1 |
+| the server process can be opened for suspending | "The server process (pid {pid}) cannot be frozen: {reason}. Nothing was changed." | 1 |
+
+**The run.** It prints `Freezing the dashboard server (pid {pid}) in {after} s for {for} s. Ctrl+C
+cancels.`, sleeps to an absolute `perf_counter` deadline, freezes the process, prints `FROZEN`,
+sleeps to the second deadline, lets the process run again and prints
+`RUNNING AGAIN after {seconds:.2f} s`. Exit 0.
+
+**The process is always let run again**: after the time, on Ctrl+C (exit 130), and on any error
+after it was frozen. If letting it run again fails, the tool says so in one line that tells the
+operator to close the dashboard's window and start it again, and exits 1. Ctrl+C before the freeze
+changes nothing (exit 130).
+
+**How.** Windows: `NtSuspendProcess` and `NtResumeProcess` of `ntdll` on a handle opened with
+`PROCESS_SUSPEND_RESUME`, through `ctypes`. Other systems: `SIGSTOP` and `SIGCONT`. Both live in
+`backend/core/platform_support.py` as `suspend_process(pid)` and `resume_process(pid)`, which raise
+`OSError` with a plain reason; the tool has no platform code of its own. The same code path is
+what the fault tests use to freeze a server during a jog on the fake robot, so the tool is tested
+on every system the suite runs on.
+
+Wrappers `scripts/suspend_server.bat` and `scripts/suspend_server.sh` (section 8).
