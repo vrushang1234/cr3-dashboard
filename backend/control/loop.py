@@ -20,8 +20,9 @@ Stream states: ``IDLE`` -> ``RUNNING`` -> ``STOPPING`` -> ``HOLDING`` -> ``IDLE`
 
 Every way a tick can go wrong ends in "send nothing further and stop": a hard gate failure, an
 abort result from the guard, the motion link closing, a sample that is missing, a target the
-command builder refuses, or an unexpected exception (``tick`` never raises). Nothing is sent that
-did not pass the gate and the guard on the same tick.
+command builder refuses, a planned stop still running ``STOP_PLANNED_TIMEOUT_S`` after it began
+(the fault ``stop_overrun``, ruling 50), or an unexpected exception (``tick`` never raises).
+Nothing is sent that did not pass the gate and the guard on the same tick.
 
 ``tick`` reads the clock once (``clock_ns``, at step 1) and takes everything else from the
 mailbox, the host and the tick it is given. It does no file, logging, JSON or DNS work and never
@@ -66,6 +67,7 @@ from backend.safety.monitors import (
     ToolSpeedMonitor,
     TrackingMonitor,
 )
+from backend.safety.stop import STOP_PLANNED_TIMEOUT_S
 
 if TYPE_CHECKING:
     from backend.control.planner import PlannedPath
@@ -100,6 +102,8 @@ TICK_RING_SIZE: Final = 2000  # the last 60 s of ticks with a stream active (mot
 _LATE_TICK_NS: Final = 5_000_000  # a tick that woke more than 5 ms after its due time is late
 _IDLE_DRAIN_NS: Final = 1_000_000_000  # drain once per second while idle (motion.md 3)
 _MAX_SEND_GAP_NS: Final = round(MAX_SEND_GAP_S * 1e9)
+# Ruling 50: a stopping phase longer than this ends the stream with the fault stop_overrun.
+_STOP_OVERRUN_NS: Final = round(STOP_PLANNED_TIMEOUT_S * 1e9)
 _CRUISE_SHARE: Final = 0.9  # ticks with v >= 0.9 v_s are "at cruise" (motion.md 16)
 _LAG_SAMPLES_KEPT: Final = 4096
 _MAILBOX_EVENTS_MAX: Final = 256
@@ -239,6 +243,7 @@ class _Stream:
         self.fault: str | None = None
         self.fault_detail: Mapping[str, Any] | None = None
         self.aborted = False
+        self.latched = False  # this motion has asked the host to latch Stop
         self.stop_begin_ns: int | None = None
         self.stop_begin_deg: Joints | None = None
         self.hold_since_ns: int | None = None
@@ -791,6 +796,27 @@ class MotionLoop:
             self._request_end(stream, "heartbeat_lost")
         if stream.state == _RUNNING and (stream.end_reason is not None or stream.fault is not None):
             self._begin_stop(stream, now_ns)
+        # Ruling 50: the loop bounds its own stopping, from the tick on which it began.
+        if (
+            stream.state == _STOPPING
+            and stream.stop_begin_ns is not None
+            and now_ns - stream.stop_begin_ns > _STOP_OVERRUN_NS
+        ):
+            latched = sample is not None and sample.gate.stop_latched is True
+            self._fault(
+                stream,
+                "stop_overrun",
+                {
+                    "stopping_s": (now_ns - stream.stop_begin_ns) / 1e9,
+                    "limit_s": STOP_PLANNED_TIMEOUT_S,
+                },
+                latch=not latched,
+                override=True,
+            )
+            stream.aborted = True
+            self._ring_append(row.done(stream, sample, fresh=False))
+            self._finish(stream, now_ns)
+            return
         if (
             stream.state == _HOLDING
             and stream.hold_since_ns is not None
@@ -1068,16 +1094,24 @@ class MotionLoop:
         detail: Mapping[str, Any],
         *,
         latch: bool = True,
+        override: bool = False,
     ) -> None:
-        """Record a fault; the first one of a motion is reported to the host (sets the latch)."""
+        """Record a fault; the first one of a motion is reported to the host (sets the latch).
+
+        ``override`` (``stop_overrun``) replaces an earlier fault in the record, keeping its name
+        as ``previous_fault``; the host is asked to latch only if this motion has not already.
+        """
         if stream.fault is not None:
-            return
+            if not override:
+                return
+            detail = {**detail, "previous_fault": stream.fault}
         stream.fault = name
         stream.fault_detail = dict(detail)
         if stream.end_reason is None:
             stream.end_reason = "fault"
-        if not latch:
+        if not latch or stream.latched:
             return
+        stream.latched = True
         self._faults_total += 1
         try:
             self._host.fault(name, {"motion_id": stream.motion_id, **detail})
