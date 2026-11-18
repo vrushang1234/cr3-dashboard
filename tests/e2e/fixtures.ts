@@ -1,10 +1,17 @@
 import type { ChildProcess } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { removeFolder, spawnTree, stopTree } from './processes.ts';
-import { expect, test as base, type Page, type Request, type WebSocket } from '@playwright/test';
+import {
+  expect,
+  test as base,
+  type Page,
+  type Request,
+  type TestInfo,
+  type WebSocket,
+} from '@playwright/test';
 
 /**
  * Shared harness: a real `python -m backend.api --sim` server per test on a port in 8200-8299,
@@ -40,6 +47,21 @@ export async function pickPort(): Promise<number> {
     if (await portIsFree(port)) return port;
   }
   throw new Error('no free port in 8200-8299');
+}
+
+const LINK_LINE = /link|down|\bup\b|reconnect|stream_|reply_timeout|closed_by_robot/i;
+
+/** The last 150 lines of `text`, preceded by every earlier line that mentions a link going down or up. */
+export function tailWithLinkLines(text: string, tail = 150): string {
+  const lines = text.split(/\r?\n/);
+  const cut = Math.max(0, lines.length - tail);
+  const earlier = lines.slice(0, cut).filter((line) => LINK_LINE.test(line));
+  return [
+    `--- ${String(earlier.length)} earlier line(s) about links (of ${String(cut)} before the tail) ---`,
+    ...earlier,
+    `--- last ${String(lines.length - cut)} line(s) ---`,
+    ...lines.slice(cut),
+  ].join('\n');
 }
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
@@ -178,6 +200,27 @@ export class SimServer {
     }
   }
 
+  /**
+   * When the test did not end as expected: attach the tail of this server's console output and of
+   * its log file (the last 150 lines each, plus every line about a link going down or up), so a
+   * failure on a CI machine can be diagnosed from the report alone. Passing tests stay quiet.
+   */
+  async attachDiagnostics(testInfo: TestInfo, force = false): Promise<void> {
+    if (!force && testInfo.status === testInfo.expectedStatus) return;
+    const files: [string, string][] = [['server-console', this.log]];
+    for (const name of ['server.jsonl.1', 'server.jsonl']) {
+      const path = join(this.dataDir, 'logs', name);
+      try {
+        if (existsSync(path)) files.push([`server-log-${name}`, readFileSync(path, 'utf-8')]);
+      } catch (error) {
+        files.push([`server-log-${name}`, `unreadable: ${String(error)}`]);
+      }
+    }
+    for (const [name, text] of files) {
+      await testInfo.attach(name, { body: tailWithLinkLines(text), contentType: 'text/plain' });
+    }
+  }
+
   async token(): Promise<string> {
     if (this.tokenValue !== null) return this.tokenValue;
     const html = await (await fetch(`${this.url}/`)).text();
@@ -304,7 +347,7 @@ export interface Fixtures {
 
 export const test = base.extend<Fixtures & Options>({
   serverConfig: ['config.yaml', { option: true }],
-  server: async ({ serverConfig }, use) => {
+  server: async ({ serverConfig }, use, testInfo) => {
     const dataDir = mkdtempSync(join(tmpdir(), 'cr3-e2e-data-'));
     const server = new SimServer(await pickPort(), dataDir, serverConfig);
     try {
@@ -312,6 +355,7 @@ export const test = base.extend<Fixtures & Options>({
       await use(server);
     } finally {
       await server.stop();
+      await server.attachDiagnostics(testInfo);
       removeFolder(dataDir);
     }
   },

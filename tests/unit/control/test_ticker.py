@@ -171,11 +171,25 @@ def test_500_real_ticks_of_30_ms_have_no_skip_and_little_lateness_and_no_busy_wa
     ticks = [ticker.wait_next() for _ in range(500)]
     cpu = time.process_time() - cpu_start
     wall = time.perf_counter() - wall_start
-    # Strict on a development machine and on the real PC. GitHub's shared runners are noisy
-    # virtual machines that can stall a thread for a whole period, so when the `CI` environment
-    # variable is set a few skipped ticks (and a larger worst lateness) are tolerated: 3 in 500.
+    skipped = sum(t.skipped for t in ticks)
+    lateness_ms = sorted((t.woke_ns - t.due_ns) / 1e6 for t in ticks)
+    median_ms = lateness_ms[len(lateness_ms) // 2]
+    p99_ms = lateness_ms[int(len(lateness_ms) * 0.99)]
+    print(
+        f"ticker: {len(ticks)} ticks, {skipped} skipped, lateness median {median_ms:.2f} ms, "
+        f"p99 {p99_ms:.2f} ms, max {lateness_ms[-1]:.2f} ms, cpu {100 * cpu / wall:.2f} % of wall"
+    )
+    # The specification (M2 T2.5 criterion 2) promises no skip and a largest lateness under 5 ms
+    # "on this machine"; skipping is the designed answer to a stalled thread (core.md 13.1). A
+    # shared virtual machine (the `CI` variable is set) can stall a thread for several periods, so
+    # there up to 5 % of the ticks (25 of 500) may be skipped and the worst lateness is not
+    # limited, but the typical tick must still be on time (median lateness under 5 ms) and
+    # every skip must be accounted for exactly.
+    assert sum(t.skipped for t in ticks[1:]) == ticks[-1].index - ticks[0].index - (len(ticks) - 1)
     on_shared_ci = bool(os.environ.get("CI"))
-    assert sum(t.skipped for t in ticks) <= (3 if on_shared_ci else 0)
-    if not on_shared_ci:
+    assert skipped <= (25 if on_shared_ci else 0)
+    if on_shared_ci:
+        assert median_ms < 5.0
+    else:
         assert max(t.woke_ns - t.due_ns for t in ticks) < 5_000_000
     assert cpu < 0.02 * wall

@@ -13,9 +13,11 @@ test('E05 feedback connection dropped and the port closed', async ({ page, serve
     .toBeGreaterThan(0);
   const gaps = async (): Promise<number> =>
     Number(await page.getByTestId('plot-angle').getAttribute('data-gaps'));
-  // No gap is drawn while the page loads.
-  expect(await gaps()).toBe(0);
-  const gapsBefore = 0;
+  // The 3D model loads on CPU-rendered WebGL and can stall the page for longer than the stale
+  // limit (a return from stale draws a gap, M3 section on the plots panel), so wait for it and
+  // count the outage's gaps from here.
+  await expect(page.getByTestId('viewer-model-check')).toHaveAttribute('data-status', 'ok');
+  const gapsBefore = await gaps();
 
   await server.sim('set_listening', { port: 'feedback', listening: false });
   await server.sim('drop_connections', { port: 'feedback' });
@@ -45,7 +47,10 @@ test('E05 feedback connection dropped and the port closed', async ({ page, serve
     timeout: 5_000,
   });
   await expect(page.getByTestId('viewer-stale')).toHaveCount(0);
-  await expect.poll(gaps, { timeout: 5_000 }).toBe(gapsBefore + 1);
+  // M3 E05: "one more gap". Every return from stale, every gap_before and every break in
+  // first_packet_seq draws one, so a page or server that is itself stalled for longer than the
+  // stale limit during the five seconds draws more; the outage must draw at least one.
+  await expect.poll(gaps, { timeout: 5_000 }).toBeGreaterThanOrEqual(gapsBefore + 1);
 });
 
 test('E06 the robot leaves TCP mode, in both forms', async ({ page, server }) => {

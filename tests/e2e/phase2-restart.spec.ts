@@ -15,7 +15,7 @@ const PYTHON = process.env['CR3_PYTHON'] ?? 'python';
  * enabled) and the server is started without --sim against its ports, with a phase-lock record
  * (level 1) written for it as a fixture. The server is killed and started again.
  */
-test('E28 server killed and restarted while enabled', async ({ page }) => {
+test('E28 server killed and restarted while enabled', async ({ page }, testInfo) => {
   const dir = mkdtempSync(join(tmpdir(), 'cr3-e2e-restart-'));
   let fake: ChildProcess | null = null;
   let server: SimServer | null = null;
@@ -110,6 +110,9 @@ test('E28 server killed and restarted while enabled', async ({ page }) => {
     // The page asks for Enable: the button is offered and nothing was enabled or disabled for us.
     await expect(page.getByTestId('enable')).toBeEnabled();
     await expect(page.getByTestId('topbar-message')).not.toHaveText('');
+  } catch (error) {
+    await server?.attachDiagnostics(testInfo, true);
+    throw error;
   } finally {
     await server?.stop();
     if (fake !== null) await stopTree(fake);

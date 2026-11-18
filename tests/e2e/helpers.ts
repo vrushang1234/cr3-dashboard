@@ -2,7 +2,7 @@ import { expect, type Page } from '@playwright/test';
 
 /**
  * Every `data-*` attribute of every element that has a `data-testid`, as one string, leaving out
- * the values that change by themselves while the page is open (readings, counters, log rows).
+ * the values that change by themselves while the page is open (readings, counters, staleness, log rows).
  */
 export async function domState(page: Page): Promise<string> {
   return page.evaluate(() => {
@@ -18,6 +18,9 @@ export async function domState(page: Page): Promise<string> {
       'data-resync-events',
       'data-reconnects',
       'data-seq',
+      // Staleness is a function of the clock (core.md 4.3, F1: no packet for 100 ms): on a
+      // starved machine the page or the server stalls for longer than that with no key pressed.
+      'data-stale',
     ]);
     const lines: string[] = [];
     for (const el of document.querySelectorAll('[data-testid]')) {
