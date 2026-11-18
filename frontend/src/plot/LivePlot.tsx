@@ -431,6 +431,7 @@ export function LivePlot({
 
   return (
     <figure className="liveplot" aria-label={title}>
+      <div className="liveplot__title">{title}</div>
       <div className="liveplot__bar">
         {series.length >= 2 ? (
           <ul className="liveplot__legend" aria-label={`${title} series`}>

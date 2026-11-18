@@ -376,7 +376,7 @@ function SpeedControl({
       >
         <span data-testid="speed-slider" data-fraction={fraction.toFixed(2)}>
           <Slider
-            label="Speed"
+            label="Dashboard move speed"
             value={percent}
             min={SPEED_MIN_PERCENT}
             max={SPEED_MAX_PERCENT}
