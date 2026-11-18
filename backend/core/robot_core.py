@@ -119,8 +119,10 @@ from backend.core.state_machine import (
     state_message,
 )
 from backend.core.tracker import (
+    SILENT,
     FeedbackTracker,
     TrackerCounters,
+    freshness,
     is_fresh,
     rest_reached,
 )
@@ -339,6 +341,17 @@ _STOP_ESTOP_TEXT: Final[str] = (
 
 def _now_ns() -> int:
     return time.perf_counter_ns()
+
+
+_STALE_KEYS: Final = ("rule", "age_ms", "lag_ms", "controller_dt_ms")
+
+
+def _stale_info(fault: object, detail: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """F14 (BOARD.md ruling 93): the ``stale_feedback`` figures of an event's data, taken from a
+    fault's detail, or None for any other fault or a detail that does not carry them."""
+    if fault != "stale_feedback" or not detail or detail.get("rule") is None:
+        return None
+    return {key: detail.get(key) for key in _STALE_KEYS}
 
 
 def _sleep_until_ns(deadline_ns: int) -> None:
@@ -1114,7 +1127,9 @@ class RobotCore:
         self._streaming_id: str | None = None  # state lock: the motion the loop reports
         # State lock: (motion id, cause) of the stream the core last aborted for an event; the
         # motion's record then names that cause as its fault (ruling 73).
-        self._abort_cause: tuple[str, str] | None = None
+        # The third item is the cause's detail for the record (F14: a lost feedback link's
+        # freshness figures), or None.
+        self._abort_cause: tuple[str, str, Mapping[str, Any] | None] | None = None
         # Ruling 89 (A8): the supervisor's check that the loop runs the motion the core shows.
         self._motion_admitted_ns: int | None = None  # state lock: when the motion was admitted
         self._no_stream_cycles = 0  # supervisor: cycles in a row with a motion but no stream
@@ -1373,6 +1388,7 @@ class RobotCore:
                     "cause": cause,
                     "client_id": command.client_id,
                     "fault": None,
+                    "stale_feedback": None,
                 },
             )
         elif operation_kind is OperationKind.DISABLE:
@@ -1407,7 +1423,14 @@ class RobotCore:
         return _Admission(True, data={"sent_to_robot": sent})
 
     def _latch_locked(
-        self, cause: str, message: str, now_ns: int, *, client_id: str | None, fault: bool
+        self,
+        cause: str,
+        message: str,
+        now_ns: int,
+        *,
+        client_id: str | None,
+        fault: bool,
+        detail: Mapping[str, Any] | None = None,
     ) -> bool:
         """Set the Stop latch with ``cause`` (core.md 7.5); True if it was not set before.
 
@@ -1428,6 +1451,9 @@ class RobotCore:
         takes the sequence to the reset rung at once (BOARD.md ruling 84): the stream is aborted,
         ``ResetRobot()`` is queued, the cause shown stays the first one, and the ``stop`` event
         ``escalated`` names the fault in ``fault``; the aborted motion's record names it too.
+
+        ``detail`` is the fault's detail; for ``stale_feedback`` its rule and figures go in the
+        ``stop`` event's ``stale_feedback`` (F14, ruling 93).
         """
         control = self._control
         before = self._stop_sequencer.status
@@ -1456,6 +1482,7 @@ class RobotCore:
                     "cause": self._control.stop.cause,
                     "client_id": client_id,
                     "fault": None,
+                    "stale_feedback": _stale_info(cause, detail),
                 },
             )
         elif self._stop_sequencer.status.phase != before.phase:
@@ -1474,6 +1501,7 @@ class RobotCore:
                     "cause": after.cause,
                     "client_id": None,
                     "fault": cause,
+                    "stale_feedback": _stale_info(cause, detail),
                 },
             )
         self._carry_out_stop_locked(actions, now_ns, abort_cause=cause if fault else None)
@@ -1790,6 +1818,18 @@ class RobotCore:
             in_settle_time=self._in_settle_time_locked(),
         )
 
+    def _lost_feedback_detail(self, now_ns: int) -> dict[str, Any]:
+        """F14: the ``stale_feedback`` detail when the feedback link itself was lost: the rule
+        is ``silent`` (nothing more arrives), with the figures of the last view."""
+        verdict = freshness(self._view, now_ns)
+        return {
+            "failure": "feedback_link_lost",
+            "rule": SILENT if self._view is not None else verdict.rule,
+            "age_ms": verdict.age_ms,
+            "lag_ms": verdict.lag_ms,
+            "controller_dt_ms": verdict.controller_dt_ms,
+        }
+
     def _session_reset_locked(
         self,
         control: _ControlRecord,
@@ -1797,6 +1837,7 @@ class RobotCore:
         code: Literal["link_lost", "alarm"],
         *,
         stream_cause: str | None,
+        stream_detail: Mapping[str, Any] | None = None,
     ) -> _ControlRecord:
         """core.md 7.5 "session reset"; returns the new record (the caller stores it).
 
@@ -1806,8 +1847,9 @@ class RobotCore:
         A motion of ours that was admitted or streaming is aborted (nothing more is sent). When
         ``stream_cause`` names the event (ruling 73), Stop is latched at once with that cause as
         a fault latch (ruling 74), the record returned is then also ``self._control``, and the
-        motion's record names the cause as its fault. ``stream_cause`` is ``None`` only for the
-        Stop sequence's own disable rung, whose latch is already set.
+        motion's record names the cause as its fault (and ``stream_detail`` as its fault
+        detail, F14). ``stream_cause`` is ``None`` only for the Stop sequence's own disable
+        rung, whose latch is already set.
         """
         operation = control.operation
         pending = self._pending
@@ -1817,7 +1859,7 @@ class RobotCore:
         self._external.reset()
         self._recorded_speed_scaling = None
         motion = control.motion
-        self._motion_reset_locked(now_ns, stream_cause, motion)
+        self._motion_reset_locked(now_ns, stream_cause, motion, stream_detail)
         reset = replace(
             control,
             session_enabled=False,
@@ -1836,6 +1878,7 @@ class RobotCore:
             now_ns,
             client_id=None,
             fault=True,
+            detail=stream_detail,
         )
         return self._control
 
@@ -1866,7 +1909,10 @@ class RobotCore:
         elif lost:
             # Ruling 73: a stream of ours ends with the link that was lost.
             cause = "dashboard_down" if "dashboard" in lost else "stale_feedback"
-            control = self._session_reset_locked(control, now_ns, "link_lost", stream_cause=cause)
+            detail = None if cause == "dashboard_down" else self._lost_feedback_detail(now_ns)
+            control = self._session_reset_locked(
+                control, now_ns, "link_lost", stream_cause=cause, stream_detail=detail
+            )
         elif alarm:
             control = self._session_reset_locked(control, now_ns, "alarm", stream_cause="alarm")
         view = self._view
@@ -2216,6 +2262,7 @@ class RobotCore:
                     "cause": after.cause,
                     "client_id": None,
                     "fault": None,
+                    "stale_feedback": None,
                 },
             )
         if not self._power and after.phase == StopPhase.AT_REST.value:
@@ -2233,6 +2280,7 @@ class RobotCore:
                     "cause": after.cause,
                     "client_id": None,
                     "fault": None,
+                    "stale_feedback": None,
                 },
             )
 
@@ -2669,6 +2717,7 @@ class RobotCore:
                 "what": "started",
                 "end_reason": None,
                 "client_id": request.owner_client_id,
+                "stale_feedback": None,
             },
         )
         jog = request.jog
@@ -2892,31 +2941,40 @@ class RobotCore:
 
     # ------------------------------------------------------------------ Phase 3: supervision
 
-    def _abort_stream_locked(self, cause: str | None, motion: MotionView | None) -> None:
+    def _abort_stream_locked(
+        self,
+        cause: str | None,
+        motion: MotionView | None,
+        detail: Mapping[str, Any] | None = None,
+    ) -> None:
         """End the stream at the loop's next tick, sending nothing more (``MotionLoop.abort``).
 
         With ``cause``, the core ended ``motion`` for that event (ruling 73): unless an earlier
         abort already named a cause for the same motion, its record will carry ``cause`` as its
-        fault (``_on_motion_ended``).
+        fault, and ``detail`` (if any) as its fault detail (``_motion_ended_locked``).
         """
         if self._loop is None:
             return
         if cause is not None and motion is not None:
             known = self._abort_cause
             if known is None or known[0] != motion.motion_id:
-                self._abort_cause = (motion.motion_id, cause)
+                self._abort_cause = (motion.motion_id, cause, detail)
         self._loop.abort()
 
     def _motion_reset_locked(
-        self, now_ns: int, cause: str | None, motion: MotionView | None
+        self,
+        now_ns: int,
+        cause: str | None,
+        motion: MotionView | None,
+        detail: Mapping[str, Any] | None = None,
     ) -> None:
         """The motion part of a session reset (M5 section 7.1): the loop sends nothing more,
         the motion link closes, and every plan is forgotten (a ready plan turns ``void`` with
-        ``session_reset``; one being made is refused ``cancelled``). ``cause`` and ``motion``
-        are those of ``_abort_stream_locked``."""
+        ``session_reset``; one being made is refused ``cancelled``). ``cause``, ``motion`` and
+        ``detail`` are those of ``_abort_stream_locked``."""
         if not self._motion_enabled:
             return
-        self._abort_stream_locked(cause, motion)
+        self._abort_stream_locked(cause, motion, detail)
         self._motion_go = False
         link = self._links["motion"]
         if link.state is not LinkState.OFF or link.reason != "not_needed":
@@ -3125,6 +3183,11 @@ class RobotCore:
         control = snapshot.control
         feedback_up = snapshot.feedback_link.state is LinkState.UP
         tool = packet.tool_vector_actual
+        # F14: the rule that failed and its figures travel with the gate's facts. A feedback
+        # link that is down is silent whatever the last view says (``_fresh_locked``).
+        verdict = freshness(view, now_ns)
+        fresh = feedback_up and verdict.fresh
+        stale_rule = None if fresh else (verdict.rule or SILENT)
         return LoopSample(
             packet_seq=view.packet_seq,
             t_rx_ns=view.t_rx_ns,
@@ -3142,7 +3205,11 @@ class RobotCore:
                 run_queued_cmd=packet.run_queued_cmd,
                 motion_link_up=snapshot.motion_link.state is LinkState.UP,
                 stop_latched=control.stop.latched,
-                fresh=feedback_up and is_fresh(view, now_ns),
+                fresh=fresh,
+                stale_rule=stale_rule,
+                age_ms=verdict.age_ms,
+                lag_ms=verdict.lag_ms,
+                controller_dt_ms=verdict.controller_dt_ms,
             ),
         )
 
@@ -3211,6 +3278,8 @@ class RobotCore:
             fault = row.get("fault")
             if fault == "session" or (row.get("aborted") and fault in (None, "aborted")):
                 row["fault"] = aborted_for[1]
+                if aborted_for[2] is not None:
+                    row["fault_detail"] = dict(aborted_for[2])  # F14: the core's figures
         plan = self._motion_plan
         plan_id = plan[1] if plan is not None and plan[0] == motion_id else None
         row["plan_id"] = plan_id
@@ -3242,6 +3311,7 @@ class RobotCore:
                 "what": "ended",
                 "end_reason": end_reason,
                 "client_id": row.get("owner_client_id"),
+                "stale_feedback": _stale_info(fault, row.get("fault_detail")),
             },
         )
         self._pending_logs.append((logging.INFO, f"motion {motion_id} ended: {end_reason}", row))
@@ -3254,7 +3324,7 @@ class RobotCore:
         )
         message = f"Stop latched by the motion loop: {cause}" + (f" ({shown})." if shown else ".")
         with self._state_lock:
-            self._latch_locked(cause, message, now_ns, client_id=None, fault=True)
+            self._latch_locked(cause, message, now_ns, client_id=None, fault=True, detail=detail)
             self._pending_logs.append(
                 (logging.WARNING, f"motion fault {cause}", {"cause": cause, **dict(detail)})
             )

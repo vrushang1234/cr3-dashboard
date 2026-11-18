@@ -1685,6 +1685,7 @@ export interface components {
              * @enum {string}
              */
             motion_kind: "joint_jog" | "cartesian_step" | "goto_joint" | "goto_linear";
+            stale_feedback: components["schemas"]["StaleFeedbackInfo"] | null;
             /**
              * What
              * @enum {string}
@@ -2447,6 +2448,27 @@ export interface components {
             /** Tool Speed Mm S */
             tool_speed_mm_s: number;
         };
+        /**
+         * StaleFeedbackInfo
+         * @description BOARD.md F14 (ruling 93): why the feedback was not fresh when a `stale_feedback` fault
+         *     was raised. `rule`: `silent` (no packet for 100 ms, or the feedback link lost),
+         *     `frozen_clock` (the controller's timestamp did not advance), `backlog` (packets delivered
+         *     late), `no_sample` (no feedback at all; the figures are then null). `age_ms`: time since the
+         *     newest packet was received; `lag_ms` and `controller_dt_ms` of that packet (core.md 4.3).
+         */
+        StaleFeedbackInfo: {
+            /** Age Ms */
+            age_ms: number | null;
+            /** Controller Dt Ms */
+            controller_dt_ms: number | null;
+            /** Lag Ms */
+            lag_ms: number | null;
+            /**
+             * Rule
+             * @enum {string}
+             */
+            rule: "silent" | "frozen_clock" | "backlog" | "no_sample";
+        };
         /** StartRecording */
         StartRecording: {
             /**
@@ -2560,6 +2582,7 @@ export interface components {
             fault: string | null;
             /** Phase */
             phase: ("planned_stop" | "reset_robot" | "disable_robot" | "estop_required" | "at_rest") | null;
+            stale_feedback: components["schemas"]["StaleFeedbackInfo"] | null;
             /**
              * What
              * @enum {string}

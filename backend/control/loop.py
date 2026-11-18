@@ -326,6 +326,26 @@ def _lag_95(stream: _Stream) -> float | None:
     return ordered[rank - 1]
 
 
+def _stale_detail(failure: str, gate: GateInputs | None) -> dict[str, Any]:
+    """The detail of a ``stale_feedback`` fault (BOARD.md F14): which freshness rule failed and
+    its figures, from the gate's facts; ``no_sample`` with no figures when there was no sample."""
+    if gate is None:
+        return {
+            "failure": failure,
+            "rule": "no_sample",
+            "age_ms": None,
+            "lag_ms": None,
+            "controller_dt_ms": None,
+        }
+    return {
+        "failure": failure,
+        "rule": gate.stale_rule,
+        "age_ms": gate.age_ms,
+        "lag_ms": gate.lag_ms,
+        "controller_dt_ms": gate.controller_dt_ms,
+    }
+
+
 def _is_error_reply(reply: Reply) -> bool:
     """A reply with a non-zero ErrorID, or one that mentions "not tcp mode" (motion.md 3)."""
     return reply.error_id != 0 or mentions_not_tcp_mode(reply.frame)
@@ -705,10 +725,11 @@ class MotionLoop:
                 "fault",
                 "stale_feedback",
                 latch=True,
-                detail={"failure": "no_sample"},
+                detail=_stale_detail("no_sample", None),
             )
             return None
-        verdict = check_gate(self._gate_inputs(sample), starting=True)
+        gate = self._gate_inputs(sample)
+        verdict = check_gate(gate, starting=True)
         if not verdict.ready:
             failure = verdict.failure or "session"
             cause = _GATE_LATCH_CAUSE.get(failure, "gate_failed")
@@ -718,7 +739,9 @@ class MotionLoop:
                 "fault",
                 cause or failure,
                 latch=cause is not None,
-                detail={"failure": failure},
+                detail=_stale_detail(failure, gate)
+                if failure == "stale_feedback"
+                else {"failure": failure},
             )
             return None
 
@@ -901,12 +924,13 @@ class MotionLoop:
         # Step 4: readiness gate (checked in full for the first tick by _begin).
         fresh = False
         if sample is None:
-            self._fault(stream, "stale_feedback", {"failure": "no_sample"})
+            self._fault(stream, "stale_feedback", _stale_detail("no_sample", None))
             stream.aborted = True
             self._ring_append(row.done(stream, sample, fresh=False))
             self._finish(stream, now_ns)
             return
-        verdict = check_gate(self._gate_inputs(sample), starting=False)
+        gate = self._gate_inputs(sample)
+        verdict = check_gate(gate, starting=False)
         if verdict.ready:
             fresh = True
         elif verdict.hard:
@@ -920,7 +944,7 @@ class MotionLoop:
         else:
             # Soft: only freshness fails. The planned stop runs now, guarded against the last
             # fresh position; the stream cannot settle on stale data.
-            self._fault(stream, "stale_feedback", {"failure": verdict.failure})
+            self._fault(stream, "stale_feedback", _stale_detail("stale_feedback", gate))
             if stream.state == _RUNNING:
                 self._begin_stop(stream, now_ns)
         if fresh:

@@ -3225,6 +3225,16 @@
             "title": "Motion Kind",
             "type": "string"
           },
+          "stale_feedback": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StaleFeedbackInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "what": {
             "enum": [
               "started",
@@ -3239,7 +3249,8 @@
           "motion_kind",
           "what",
           "end_reason",
-          "client_id"
+          "client_id",
+          "stale_feedback"
         ],
         "title": "MotionEventData",
         "type": "object"
@@ -5591,6 +5602,62 @@
         "title": "SpeedSetting",
         "type": "object"
       },
+      "StaleFeedbackInfo": {
+        "description": "BOARD.md F14 (ruling 93): why the feedback was not fresh when a `stale_feedback` fault\nwas raised. `rule`: `silent` (no packet for 100 ms, or the feedback link lost),\n`frozen_clock` (the controller's timestamp did not advance), `backlog` (packets delivered\nlate), `no_sample` (no feedback at all; the figures are then null). `age_ms`: time since the\nnewest packet was received; `lag_ms` and `controller_dt_ms` of that packet (core.md 4.3).",
+        "properties": {
+          "age_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Age Ms"
+          },
+          "controller_dt_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Controller Dt Ms"
+          },
+          "lag_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lag Ms"
+          },
+          "rule": {
+            "enum": [
+              "silent",
+              "frozen_clock",
+              "backlog",
+              "no_sample"
+            ],
+            "title": "Rule",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule",
+          "age_ms",
+          "lag_ms",
+          "controller_dt_ms"
+        ],
+        "title": "StaleFeedbackInfo",
+        "type": "object"
+      },
       "StartRecording": {
         "additionalProperties": false,
         "properties": {
@@ -5973,6 +6040,16 @@
             ],
             "title": "Phase"
           },
+          "stale_feedback": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StaleFeedbackInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "what": {
             "enum": [
               "latched",
@@ -5989,7 +6066,8 @@
           "phase",
           "cause",
           "client_id",
-          "fault"
+          "fault",
+          "stale_feedback"
         ],
         "title": "StopEventData",
         "type": "object"
