@@ -7,7 +7,9 @@ simulated to the end (and with a stop begun at a random tick): ``s`` never decre
 ``fraction * tool cap * 0.030``. For a jog path with the jog caps of 9.2 the tool speed bound
 ``v_lim[j] * lever[j] * pi/180 <= f * Vt`` holds.
 
-The loop-driven half (targets the sink receives) needs T5.7 and is added with it.
+The loop-driven half drives ``MotionLoop.tick`` (``tests/looputil.py``) with jogs and planned
+paths, stops begun at any tick, and late and skipped ticks, and checks every target the sink
+received: per sending tick no joint moves more than its ``v_lim * 0.030``.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from __future__ import annotations
 import itertools
 import math
 
+import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -22,6 +25,8 @@ from backend.control.path import JointPath, jog_path, path_limits, path_metrics
 from backend.control.profile import TICK_PERIOD_S, PathProfile
 from backend.safety.limits import JointLimits
 from backend.safety.speed import jog_caps_deg_s, lever_arms_mm
+from tests.looputil import WIRE_TOL as WIRE
+from tests.looputil import Event, StartSpec, check_outcome, run_script
 
 T = TICK_PERIOD_S
 REL = 1e-6
@@ -146,3 +151,78 @@ def test_a_jog_keeps_the_tool_inside_the_tool_cap(
         previous = q
         if state.finished:
             break
+
+
+# -- the loop-driven half: the targets the sink receives from MotionLoop.tick ----------------------
+
+
+@settings(max_examples=80)
+@given(
+    joint=st.integers(0, 5),
+    direction=st.sampled_from([1, -1]),
+    fraction=st.sampled_from([0.05, 0.25, 0.5, 1.0]),
+    caps=st.tuples(*[st.floats(5.0, 36.0)] * 6),
+    stop_at=st.one_of(st.none(), st.integers(0, 120)),
+    dts=st.lists(st.sampled_from([12, 30, 30, 30, 45, 60, 90, 140]), min_size=1, max_size=20),
+)
+def test_a_jogs_targets_stay_inside_its_caps_per_tick_whatever_the_timing(
+    joint, direction, fraction, caps, stop_at, dts
+) -> None:
+    # I3 for a jog: per sending tick no joint moves more than v_lim * T, v_lim <= f * cap, and
+    # only the jogged joint moves; late and skipped ticks do not make a target jump.
+    script = [
+        Event(start=StartSpec(kind="jog", joint=joint, direction=direction, fraction=fraction))
+    ]
+    script += [Event(heartbeat_age_ms=0.0, dt_ms=dts[k % len(dts)]) for k in range(150)]
+    if stop_at is not None:
+        script[stop_at].end = "mine"
+    outcome = run_script(script, caps=caps, tail=60)
+    assert check_outcome(outcome) == []
+    targets = [q for _, q in outcome.rig.sends]
+    start = outcome.rig.log[0].sample.q_actual_deg
+    v_lim = fraction * caps[joint]
+    previous = start
+    for q in targets:
+        for j in range(6):
+            if j != joint:
+                assert q[j] == pytest.approx(start[j], abs=WIRE)
+        assert abs(q[joint] - previous[joint]) <= v_lim * T * (1 + REL) + 2 * WIRE
+        previous = q
+
+
+@settings(max_examples=60)
+@given(
+    delta=st.tuples(*[st.floats(-15.0, 15.0)] * 6),
+    segments=st.integers(1, 8),
+    fraction=st.sampled_from([0.05, 0.25, 0.5, 1.0]),
+    cap=st.floats(5.0, 36.0),
+    stop_at=st.one_of(st.none(), st.integers(0, 120)),
+    dts=st.lists(st.sampled_from([12, 30, 30, 45, 90, 140]), min_size=1, max_size=10),
+)
+def test_a_plans_targets_stay_inside_its_caps_per_tick(
+    delta, segments, fraction, cap, stop_at, dts
+) -> None:
+    script = [
+        Event(
+            start=StartSpec(
+                kind="plan", hold=False, delta=delta, segments=segments, fraction=fraction
+            )
+        )
+    ]
+    script += [Event(dt_ms=dts[k % len(dts)]) for k in range(150)]
+    if stop_at is not None:
+        script[stop_at].end = "mine"
+    outcome = run_script(script, plan_cap=cap, tail=60)
+    assert check_outcome(outcome) == []
+    targets = [q for _, q in outcome.rig.sends]
+    if max(abs(d) for d in delta) < 1e-6:
+        assert targets == []
+        return
+    previous = outcome.rig.log[0].sample.q_actual_deg
+    for q in targets:
+        for j in range(6):
+            # Each joint's share of the one path speed: |delta_j| / max |delta| of f * cap * 0.95.
+            v_lim = 0.95 * fraction * cap * abs(delta[j]) / max(abs(d) for d in delta)
+            assert v_lim <= fraction * cap
+            assert abs(q[j] - previous[j]) <= v_lim * T * (1 + REL) + 2 * WIRE
+        previous = q
