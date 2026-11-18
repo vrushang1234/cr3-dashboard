@@ -16,8 +16,11 @@ Six = tuple[float, float, float, float, float, float]
 _ZERO_POSE = Pose(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 # a joint this close (deg) to its servo target has reached it
 SNAP_DEG = 1e-4
-# with `follower_ignores_stop_hold`: no ServoJ for this long (s) means the target stopped changing
+# with `follower_ignores_stop_hold`: an unchanged target for this long (s), whether or not
+# ServoJ commands keep arriving, means the target stopped changing (a hold or a silence)
 STOP_HOLD_SILENCE_S = 0.1
+# a target that differs by no more than this (deg) from the previous one has not changed
+TARGET_CHANGE_DEG = 1e-9
 _NO_SERVO: tuple[tuple[int, ...], ...] = ((), (), (), (), (), ())
 
 
@@ -81,6 +84,7 @@ class RobotState:
         self.servo_t_s = 0.1
         self.servo_drifting = False
         self.servo_last_command_s = 0.0
+        self.servo_changed_s = 0.0  # when the accepted target last took a different value
         self._power_on_done_at: float | None = None
         self._enable_done_at: float | None = None
         self._disable_done_at: float | None = None
@@ -311,6 +315,11 @@ class RobotState:
                     self.add_controller_alarm(48 + j)
                     self.discard_servo()
                     return "overspeed"
+            previous = self.servo_target_deg
+            if previous is None or any(
+                abs(a - b) > TARGET_CHANGE_DEG for a, b in zip(previous, target_deg, strict=True)
+            ):
+                self.servo_changed_s = now_s
             self.servo_target_deg = target_deg
             self.servo_t_s = t_s
             self.servo_last_command_s = now_s
@@ -345,7 +354,7 @@ class RobotState:
             if (
                 ignores_stop_hold
                 and not self.servo_drifting
-                and now_s - self.servo_last_command_s > STOP_HOLD_SILENCE_S
+                and now_s - self.servo_changed_s > STOP_HOLD_SILENCE_S
                 and any(self.speeds_deg_s)
             ):
                 self.servo_drifting = True  # the target stopped changing: keep drifting

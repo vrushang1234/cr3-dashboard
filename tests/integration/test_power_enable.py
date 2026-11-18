@@ -365,18 +365,26 @@ def test_the_core_verdict_follows_the_command_table_in_every_reachable_state(
         wait_no_operation(rig, 8.0)
 
 
-def test_phase_3_and_4_commands_still_answer_not_implemented(rigs: list[CoreRig]) -> None:
+def test_phase_4_commands_still_answer_not_implemented(rigs: list[CoreRig]) -> None:
     rig = rigs[0]
     wait_for_state(rig, RobotState.DISABLED)
     for kind in (
-        CommandKind.JOG_START,
-        CommandKind.PLAN_STEP,
         CommandKind.PLAN_GOTO,
         CommandKind.DRAG_START,
         CommandKind.GRIPPER_HOME,
     ):
         result = submit(rig, kind)
         assert (result.accepted, result.code) == (False, "not_implemented"), kind
+
+
+def test_phase_3_commands_are_implemented_and_refused_by_the_state_when_disabled(
+    rigs: list[CoreRig],
+) -> None:
+    rig = rigs[0]
+    wait_for_state(rig, RobotState.DISABLED)
+    for kind in (CommandKind.JOG_START, CommandKind.PLAN_STEP):
+        result = submit(rig, kind)
+        assert (result.accepted, result.code) == (False, "state_refused"), kind
 
 
 # -- criterion 12: speed -------------------------------------------------------------------------

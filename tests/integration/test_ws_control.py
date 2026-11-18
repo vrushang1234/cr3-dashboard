@@ -117,16 +117,24 @@ def test_selftest_report_is_accepted_silently(one: ServerRig, tabs: list[WsClien
     ],
     ids=["motion_start", "motion_heartbeat", "motion_stop"],
 )
-def test_phase_3_messages_are_answered_not_implemented_and_have_no_effect(
+def test_phase_3_messages_on_a_disabled_arm_are_refused_or_ignored_and_have_no_effect(
     one: ServerRig, tabs: list[WsClient], message: dict[str, Any]
 ) -> None:
+    # Phase 3 is implemented (M5 task file 5.1, 7.2): a `motion_start` is answered by exactly one
+    # `motion_state` `refused` (this tab got the lock with its hello, and the arm is disabled, so
+    # the core refuses `state_refused`; the refusal order is M5 5.1); a heartbeat or stop for a
+    # motion the sender does not own is ignored, with no answer at all.
     client, _, _ = connect(one, tabs)
     one.fakes[0].clear_received()
     client.send(message)
-    error = client.wait_for(lambda m: m["type"] in ("error", "motion_state"), 2.0, "answer")
-    assert error["type"] == "error"
-    assert error["code"] == "not_implemented"
-    assert error["details"] == {"phase": 3}
+    if message["type"] == "motion_start":
+        answer = client.wait_for(lambda m: m["type"] in ("error", "motion_state"), 2.0, "answer")
+        assert answer["type"] == "motion_state"
+        assert answer["status"] == "refused"
+        assert answer["code"] == "state_refused"
+        assert answer["motion_id"] == "m1"
+    else:
+        assert [m for m in client.collect(0.3) if m["type"] in ("error", "motion_state")] == []
     time.sleep(0.1)
     assert {r.name for r in one.fakes[0].received()} <= {"robotmode", "geterrorid"}
     assert one.fakes[0].snapshot().connections_total["motion"] == 0
