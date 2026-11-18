@@ -88,7 +88,7 @@ from backend.core.drivers import (
 from backend.core.events import EventBus, EventLevel
 from backend.core.external import ExternalDetector, ExternalFacts
 from backend.core.models import ROBOT_MODELS, RobotModelSpec
-from backend.core.motion_records import MotionRecordStore, record_key
+from backend.core.motion_records import MotionRecordStore, motion_records_path, record_key
 from backend.core.operations import Operation, OperationFacts, OperationKind
 from backend.core.plans import PROGRESS_EVENT_S, PlanBook, PlanRecord
 from backend.core.recording import Recorder, RecordingInfo
@@ -910,6 +910,7 @@ class RobotCore:
         calibration_source: str = PROVISIONAL,
         motion_refused: bool = False,
         motion_records_path: Path | None = None,
+        server_instance_id: str | None = None,
     ) -> None:
         """Build the unit; nothing is started and no socket is opened.
 
@@ -922,6 +923,9 @@ class RobotCore:
         stays unavailable: no motion thread is started and the motion port is never opened.
         Its motion capabilities report, and its motion commands answer, ``calibration_inconsistent``
         (BOARD.md ruling 69, F8).
+        ``server_instance_id`` is the server run's instance id; every motion record carries it
+        with the robot's host, the simulated flag, the joint speed cap, the tool reach and the
+        payload in force (BOARD.md ruling 94(a)). ``None`` outside a server.
         """
         self.robot_id: str = robot.id
         self._robot = robot
@@ -941,6 +945,23 @@ class RobotCore:
         self._power = Capability.POWER in granted and Capability.POWER in implemented
         self._reserve_stop = self._power and robot.reserve_stop_connection
         payload = robot.payload
+        # Ruling 94(a): what every motion record says about the robot, the run and the setup. The
+        # payload in force is the configured one, which is sent with every Enable (gripper.md 10).
+        self._record_setup: Mapping[str, Any] = MappingProxyType(
+            {
+                "host": robot.address.host,
+                "simulated": simulated,
+                "server_instance_id": server_instance_id,
+                "joint_speed_cap_deg_s": float(joint_speed_cap_deg_s),
+                "tool_reach_mm": (
+                    float(robot.end_effector.reach_mm) if robot.end_effector is not None else 0.0
+                ),
+                "payload": {
+                    "mass_kg": float(payload.mass_kg),
+                    "center_mm": [float(value) for value in payload.center_mm],
+                },
+            }
+        )
         enable_text = enable_robot_command(
             payload.mass_kg, payload.center_mm[0], payload.center_mm[1], payload.center_mm[2]
         )
@@ -3260,7 +3281,17 @@ class RobotCore:
         self._flush_events()
 
     def _keep_motion_record(self, row: dict[str, Any]) -> None:
-        """Append a finished motion's record to the ring and hand it to the record writer."""
+        """Append a finished motion's record to the ring and hand it to the record writer.
+
+        The record gets the robot, run and setup fields of ruling 94(a) here (a few small
+        copies; nothing slow).
+        """
+        setup = self._record_setup
+        row.update(setup)
+        row["payload"] = {
+            "mass_kg": setup["payload"]["mass_kg"],
+            "center_mm": list(setup["payload"]["center_mm"]),
+        }
         with self._rings_lock:
             self._motion_records.append(MappingProxyType(row))
         if self._record_store is not None:
@@ -4647,9 +4678,14 @@ class DobotCrV3Driver:
         data_dir: Path,
         end_effector: EndEffectorDriver | None,
         attendance: Callable[[], int] | None = None,
+        server_instance_id: str | None = None,
     ) -> RobotCore:
         """Build the robot's core. Reads the alarm tables and the motion calibration (motion.md
-        16; a simulated robot always uses the provisional values); opens no socket."""
+        16; a simulated robot always uses the provisional values); opens no socket.
+
+        ``server_instance_id`` is the server run's id, carried by every motion record (ruling
+        94(a)). A simulated robot's records file is kept apart from a real robot's (ruling
+        94(b), ``motion_records_path``)."""
         try:
             spec = self.models()[robot.model]
         except KeyError:
@@ -4723,7 +4759,8 @@ class DobotCrV3Driver:
             calibrated=calibration.times,
             calibration_source=calibration.source,
             motion_refused=calibration.refusal is not None,
-            motion_records_path=Path(data_dir) / "state" / "motion-records" / f"{robot.id}.jsonl",
+            motion_records_path=motion_records_path(data_dir, robot.id, simulated=simulated),
+            server_instance_id=server_instance_id,
         )
 
 

@@ -60,8 +60,12 @@ class DeviceRegistry:
         grants: Mapping[str, frozenset[Capability]],
         simulated: frozenset[str],
         data_dir: Path,
+        instance_id: str | None = None,
     ) -> None:
         """Build one unit per robot; opens no socket.
+
+        ``instance_id`` is the server run's instance id, which every motion record carries
+        (BOARD.md ruling 94(a)); ``None`` outside a server.
 
         A robot is simulated only when its id is in ``simulated`` and its host is in
         127.0.0.0/8 (core.md 3.5); a simulated robot gets every capability. Any other robot gets
@@ -88,6 +92,7 @@ class DeviceRegistry:
                 data_dir=data_dir,
                 end_effector=end_effector,
                 attendance=self._read_attendance,
+                server_instance_id=instance_id,
             )
         self._units: Mapping[str, RobotUnit] = MappingProxyType(units)
 

@@ -109,6 +109,7 @@ class ServerRuntime:
             grants=grants,
             simulated=options.simulated,
             data_dir=options.data_dir,
+            instance_id=self.instance_id,
         )
         if not phase_lock.readable:
             self.registry.events.publish(

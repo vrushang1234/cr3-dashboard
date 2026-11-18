@@ -166,11 +166,13 @@ class RobotDriver(Protocol):
         data_dir: Path,
         end_effector: EndEffectorDriver | None,
         attendance: Callable[[], int] | None = None,
+        server_instance_id: str | None = None,
     ) -> RobotUnit:
         """Build the robot unit of one configured robot. Opens no socket.
 
         ``attendance`` returns the ``time.perf_counter_ns()`` of the last attendance touch
         (session.md 9); without it the unit counts from its own construction.
+        ``server_instance_id`` is the server run's instance id (BOARD.md ruling 94(a)).
         """
         ...
 
