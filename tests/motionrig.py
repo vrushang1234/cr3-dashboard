@@ -528,6 +528,70 @@ def enabled_rig(core_factory: CoreFactory, **kwargs: Any) -> MotionRig:
     return rig
 
 
+def reserved_stop_rig(core_factory: CoreFactory, **kwargs: Any) -> tuple[MotionRig, int]:
+    """An enabled rig with the reserved Stop connection up; returns it and that connection's id
+    on the fake robot (the one polled with `RobotMode()`, not `GetErrorID()`)."""
+    extra = dict(kwargs.pop("robot_extra", None) or {})
+    extra["reserve_stop_connection"] = True
+    rig = enabled_rig(core_factory, robot_extra=extra, **kwargs)
+    wait_until(
+        lambda: rig.fake.snapshot().connections_open["dashboard"] >= 2,
+        6.0,
+        "the reserved Stop connection",
+    )
+
+    def reserved() -> int | None:
+        main = {r.connection_id for r in rig.dashboard_named("geterrorid")}
+        polled = {r.connection_id for r in rig.dashboard_named("robotmode")} - main
+        return min(polled) if polled else None
+
+    wait_until(lambda: reserved() is not None, 4.0, "a poll on the reserved connection")
+    conn = reserved()
+    assert conn is not None
+    return rig, conn
+
+
+def reject_one(rig: MotionRig) -> None:
+    """The controller answers the next ServoJ with an error, and only that one: no error reply
+    is left over to be read by the next stream (replies are not paired with requests,
+    motion.md 3)."""
+    rig.fake.faults.servoj_error_count = 1
+    rig.fake.faults.servoj_error_after = 1
+
+
+@dataclass
+class ClearStopTries:
+    """Clear Stop submitted again and again until it was accepted (ruling 114(a))."""
+
+    accepted_ns: int  # just before the submit that was accepted
+    refused: list[tuple[int, str | None]]  # (just before the submit, the refusal code)
+
+    def codes(self) -> set[str | None]:
+        return {code for _, code in self.refused}
+
+
+def clear_stop_until_accepted(
+    rig: MotionRig,
+    timeout_s: float,
+    *,
+    while_refused: Callable[[int], None] | None = None,
+) -> ClearStopTries:
+    """Submit Clear Stop every 10 ms until it is accepted; `while_refused(n)` is called after the
+    n-th refusal (to undo a fault part-way). Fails after `timeout_s`."""
+    deadline = time.perf_counter() + timeout_s
+    refused: list[tuple[int, str | None]] = []
+    while True:
+        assert time.perf_counter() < deadline, f"Clear Stop never accepted: {refused[-3:]}"
+        before_ns = time.perf_counter_ns()
+        result = rig.submit(CommandKind.CLEAR_STOP)
+        if result.accepted:
+            return ClearStopTries(before_ns, refused)
+        refused.append((before_ns, result.code))
+        if while_refused is not None:
+            while_refused(len(refused))
+        time.sleep(0.01)
+
+
 def stays(predicate: Callable[[], bool], seconds: float, what: str) -> None:
     """`predicate` holds at every check for `seconds` (for things that must NOT happen)."""
     deadline = time.perf_counter() + seconds

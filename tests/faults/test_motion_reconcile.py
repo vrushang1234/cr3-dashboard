@@ -255,3 +255,50 @@ def test_no_motion_is_reconciled_in_the_grace_after_admission_over_200_jogs(
     assert not [
         e for e in rig.events_of("notice", t0) if e.data.get("code") == "motion_state_mismatch"
     ]
+
+
+class InjectedFault(Exception):
+    """The exception the replaced later step of the supervisor's cycle raises."""
+
+
+def test_the_reconciled_motions_record_is_kept_when_a_later_step_of_the_cycle_raises(
+    core_factory: CoreFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ruling 114(c): the reconciliation ends a motion (fault ``internal``) and a later step of
+    the same supervisor cycle raises; the core's record of that motion is still kept and is in
+    the diagnostics. Reaches inside the core (ruling 112(d)): besides the lost end report of the
+    tests above, the step of the cycle that runs after the reconciliation (the settle window,
+    ``_supervise_settle_locked``) is replaced by one that raises once, in the very cycle in which
+    the reconciliation made its record; no command or fault of the fake robot makes it raise."""
+    rig = enabled_rig(core_factory)
+    core = rig.core
+    real_reconcile = core._reconcile_motion_locked
+    real_settle = core._supervise_settle_locked
+    made = threading.Event()
+    raised = threading.Event()
+
+    def reconcile(now_ns: int, loop_streaming: bool, records: list[dict[str, Any]]) -> None:
+        before = len(records)
+        real_reconcile(now_ns, loop_streaming, records)
+        if len(records) > before:
+            made.set()
+
+    def settle(now_ns: int) -> None:
+        if made.is_set() and not raised.is_set():
+            raised.set()
+            raise InjectedFault("a later step of the cycle failed")
+        real_settle(now_ns)
+
+    monkeypatch.setattr(core, "_reconcile_motion_locked", reconcile)
+    monkeypatch.setattr(core, "_supervise_settle_locked", settle)
+    motion_id, _, _ = _lose_a_jog(rig, monkeypatch, "streaming")
+    try:
+        assert raised.wait(2.0), "precondition: the later step raised in the reconciling cycle"
+        record = rig.record(motion_id, 1.0)  # fails if the record was lost with the cycle
+        assert (record["fault"], record["recorded_by"]) == ("internal", "core"), record
+        end = rig.wait_motion_end(motion_id, 2.0)
+    finally:
+        rig.stop_heartbeats()
+    assert end.data["end_reason"] == "fault"
+    assert rig.snap().control.stop.cause == "internal"
+    assert len(_ended_events(rig, motion_id)) == 1

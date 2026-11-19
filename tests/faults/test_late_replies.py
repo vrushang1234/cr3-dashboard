@@ -2,7 +2,9 @@
 
 Replies on port 30003 are not paired with the commands they answer. An error reply to the last
 `ServoJ` of a jog can arrive after that jog has ended; it belongs to no stream. It must never
-fault the next jog, it is counted in the motion health, and it is reported as a warning.
+fault the next jog, it is counted in the motion health, and it is reported as a warning. Ruling
+114(f): after a motion that ended normally the warning says that no motion was stopped for it;
+after a motion ended by `servoj_rejected` it no longer says so (the replies carry no number).
 
 How the late reply is made: at the release of jog A the fake robot stops reading its motion port,
 so A's last commands wait unread in its socket while A ends. The fake is then told to answer the
@@ -21,6 +23,8 @@ from tests.motionrig import enabled_rig
 from tests.support import wait_until
 
 pytestmark = pytest.mark.serial
+
+NOTHING_STOPPED = "No motion was stopped"  # the stable part of the notice after a normal end
 
 
 def late_error_reply_after_a_jog(rig: Any) -> float:
@@ -91,6 +95,8 @@ def test_a_late_error_reply_does_not_fault_the_next_jog(core_factory: CoreFactor
     assert len(notices) == 1
     assert notices[0].level == "warning"
     assert "ServoJ" in notices[0].message  # the reply's text is quoted
+    # ruling 114(f): after a motion that ended normally the notice says what it said before
+    assert NOTHING_STOPPED in notices[0].message, notices[0].message
 
 
 def test_a_late_error_reply_read_by_the_idle_drain_is_reported_and_latches_nothing(
@@ -112,5 +118,48 @@ def test_a_late_error_reply_read_by_the_idle_drain_is_reported_and_latches_nothi
     notices = late_reply_notices(rig)
     assert len(notices) == 1
     assert notices[0].level == "warning"
+    assert NOTHING_STOPPED in notices[0].message, notices[0].message
     assert not rig.snap().control.stop.latched
     rig.jog_works()
+
+
+def test_late_error_replies_after_a_servoj_rejected_end_do_not_claim_nothing_was_stopped(
+    core_factory: CoreFactory,
+) -> None:
+    """Ruling 114(f): replies carry no number, so after a motion ended by `servoj_rejected`
+    further late error replies may belong to that motion or to an earlier one; their notice no
+    longer says that no motion was stopped, and names the refusal that ended the motion. Made
+    with the fake robot's delayed error replies: four `ServoJ` in a row are refused and each
+    refusal arrives 150 ms after its command, so the first ends the jog and the later ones come
+    after it has ended."""
+    rig = enabled_rig(core_factory)
+    faults = rig.fake.faults
+    t0 = time.perf_counter_ns()
+    motion_id, result = rig.jog(1, 1)
+    assert result.accepted, result
+    rig.wait_fake_moving(1, 3.0)
+    time.sleep(0.2)
+    faults.servoj_error_reply_delay_s = 0.15
+    faults.servoj_error_count = 4
+    faults.servoj_error_after = 1
+    try:
+        end = rig.wait_motion_end(motion_id, 3.0)
+    finally:
+        rig.stop_heartbeats()
+    assert rig.record(motion_id)["fault"] == "servoj_rejected", end.data
+    wait_until(
+        lambda: motion_health(rig)["motion_port"]["late_error_replies"] >= 1,
+        3.0,
+        "a late error reply read after the jog ended",
+    )
+    wait_until(lambda: len(late_reply_notices(rig)) >= 1, 1.0, "the notice to be published")
+    faults.servoj_error_after = None
+    faults.servoj_error_reply_delay_s = 0.0
+    notices = [n for n in late_reply_notices(rig) if n.t_ns > t0]
+    assert notices
+    for notice in notices:
+        assert NOTHING_STOPPED not in notice.message, (
+            f"after a servoj_rejected end the notice still says no motion was stopped: "
+            f"{notice.message}"
+        )
+        assert "servoj_rejected" in notice.message, notice.message

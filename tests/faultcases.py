@@ -35,6 +35,7 @@ from typing import Literal
 
 from backend.core.events import Event
 from backend.core.snapshot import StopPhase
+from backend.core.state_machine import CommandKind
 from backend.sim.records import ReceivedCommand
 from tests.motionrig import (
     F1_STALE_S,
@@ -141,10 +142,10 @@ class FaultCase:
     release_reason: str | None = None  # for `release`: the reason given with motion_stop
     stale: bool = False  # freshness fails: targets must stay near the last fresh position
     disable_rung: DisableRung = "never"
-    # For a lost dashboard link (rulings 85, 8 and 19): the fault latch's ResetRobot() is queued
-    # while the link is down and written at the reconnect (True: the arm is still moving then),
-    # or dropped because the sequence came to rest first (False).
-    reset_at_reconnect: bool | None = None
+    # For a lost dashboard link (rulings 85 and 114(a)): the fault latch's ResetRobot() is queued
+    # while the link is down and written once at the reconnect, whether the arm is still moving
+    # then ("moving") or the sequence came to rest first ("at_rest"): it is owed until written.
+    reset_at_reconnect: Literal["moving", "at_rest"] | None = None
 
     def __str__(self) -> str:
         return self.name
@@ -246,7 +247,7 @@ DASHBOARD = FaultCase(
     undo=_set("follower_ignores_stop_hold", False),
     port="dashboard",
     disable_rung="maybe",  # DisableRobot() too if the reconnect takes more than 1.0 s
-    reset_at_reconnect=True,
+    reset_at_reconnect="moving",
 )
 DASHBOARD_AT_REST = FaultCase(
     "dashboard_link_dropped_at_rest",
@@ -256,7 +257,7 @@ DASHBOARD_AT_REST = FaultCase(
     "fault",
     undo=lambda rig: rig.fake.set_listening("dashboard", True),
     port="dashboard",
-    reset_at_reconnect=False,
+    reset_at_reconnect="at_rest",
 )
 LOCK_LOST = FaultCase(
     "lock_lost",
@@ -348,29 +349,36 @@ def _wait_new_packet(rig: MotionRig) -> None:
 
 
 def _dashboard_reset(rig: MotionRig, case: FaultCase, latched: Event) -> ReceivedCommand | None:
-    """Rulings 85, 8 and 19 for a fault latch while the dashboard link is down: the reset is
-    written once, on the new connection, when the arm is still moving at the reconnect; it is
-    never written when the sequence came to rest before the reconnect."""
+    """Rulings 85 and 114(a) for a fault latch while the dashboard link is down: the reset is
+    queued and written once, on the new connection, at the reconnect, also when the sequence
+    came to rest before it (the reset of a fault latch is owed until it has been written; rulings
+    8 and 19 drop only an operator Stop's commands and `DisableRobot()` once at rest, which
+    `tests/faults/test_owed_reset.py` checks). Until then Clear Stop is refused
+    `stop_in_progress`."""
     dropped = {r.connection_id for r in rig.dashboard_received() if r.time_ns <= latched.t_ns}
 
     def reconnected() -> bool:
         return any(r.connection_id not in dropped for r in rig.dashboard_received(latched.t_ns))
 
-    if case.reset_at_reconnect:
+    if case.reset_at_reconnect == "moving":
         reset = rig.wait_dashboard("resetrobot", latched.t_ns - int(0.5e9), 4.0)
         assert reset.connection_id not in dropped, "the reset went on the lost connection"
         return reset
     at_rest = rig.wait_stop_event("at_rest", latched.t_ns, timeout_s=6.0)
     assert not reconnected(), "precondition: no reconnect before the sequence was at rest"
+    assert not rig.dashboard_named("resetrobot", latched.t_ns - int(0.5e9)), (
+        "precondition: the reset was not written before the reconnect"
+    )
+    refused = rig.submit(CommandKind.CLEAR_STOP)
+    assert (refused.accepted, refused.code) == (False, "stop_in_progress"), (
+        f"Clear Stop with the fault's reset unwritten: {refused} (ruling 114(a))"
+    )
     case.undo(rig)  # the robot listens again: the product reconnects
     wait_until(reconnected, 6.0, "the dashboard reconnect")
-    time.sleep(0.4)  # a queued reset would have been written by now
-    resets = rig.dashboard_named("resetrobot", latched.t_ns - int(0.5e9))
-    assert not resets, (
-        f"ResetRobot() {[ms(r.time_ns - at_rest.t_ns) for r in resets]} ms after the sequence "
-        "was at rest (rulings 8 and 19: dropped once at rest)"
-    )
-    return None
+    reset = rig.wait_dashboard("resetrobot", latched.t_ns - int(0.5e9), 2.0)
+    assert reset.connection_id not in dropped, "the reset went on the lost connection"
+    assert reset.time_ns > at_rest.t_ns, "precondition: the sequence was at rest before the reset"
+    return reset
 
 
 def _fault_latch_sequence(rig: MotionRig, case: FaultCase, latched: Event) -> None:
@@ -378,7 +386,7 @@ def _fault_latch_sequence(rig: MotionRig, case: FaultCase, latched: Event) -> No
     rung with `ResetRobot()` at the latch, sends it only once, and sends `DisableRobot()` 1.0 s
     after the latch exactly when the arm cannot be shown at rest by then; it ends at rest."""
     # With the dashboard link lost the reset is queued as Stop commands are (ruling 85) and
-    # written at the reconnect unless the sequence is at rest by then (rulings 8 and 19).
+    # written once at the reconnect, at rest or not (ruling 114(a)).
     reset_now = case.port != "dashboard"
     reset = rig.assert_reset_at_latch(latched) if reset_now else None
     if case.port == "dashboard":
@@ -398,8 +406,7 @@ def _fault_latch_sequence(rig: MotionRig, case: FaultCase, latched: Event) -> No
     if reset is not None:
         rig.assert_no_servoj_after(reset)
     resets = rig.dashboard_named("resetrobot", latched.t_ns - int(0.5e9))
-    expected_resets = 0 if case.reset_at_reconnect is False else 1
-    assert len(resets) == expected_resets, [ms(r.time_ns - latched.t_ns) for r in resets]
+    assert len(resets) == 1, [ms(r.time_ns - latched.t_ns) for r in resets]
     disables = rig.dashboard_named("disablerobot", latched.t_ns)
     if case.disable_rung == "never":
         assert not disables, (

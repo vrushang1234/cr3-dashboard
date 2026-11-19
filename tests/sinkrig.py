@@ -157,3 +157,75 @@ class Worker:
 def wait_event(event: threading.Event, what: str) -> None:
     """Wait for ``event`` (a condition the test is sure will come), failing after ``WAIT_S``."""
     assert event.wait(WAIT_S), f"timed out waiting for {what}"
+
+
+STALL_MAX_S = 10.0  # the longest any stand-in below holds a thread if a test never lets it go
+
+
+class StallingSink:
+    """Takes the place of the motion loop's sink (``MotionLoop._sink``) and passes every call on
+    to the core's real sink. Once ``arm()`` is called, the next ``send`` stops the motion thread
+    right before it reaches the real sink (the tick has read its mailbox and computed its
+    target) until ``release`` is set: a motion thread that hangs in the middle of a tick with
+    its stream active. The core's own reference to its sink is untouched.
+
+    ``command`` is the command the stalled send carries; ``stalled_ns`` and ``released_ns`` are
+    when the thread stopped and went on.
+    """
+
+    def __init__(self, real: Any) -> None:
+        self.real = real
+        self.stalled = threading.Event()
+        self.release = threading.Event()
+        self.command: str | None = None
+        self.stalled_ns: int | None = None
+        self.released_ns: int | None = None
+        self._armed = False
+        self._guard = threading.Lock()
+
+    def arm(self) -> None:
+        with self._guard:
+            self._armed = True
+
+    @property
+    def is_connected(self) -> bool:
+        return bool(self.real.is_connected)
+
+    def drain(self) -> Any:
+        return self.real.drain()
+
+    def send(self, command: str) -> None:
+        with self._guard:
+            stall, self._armed = self._armed, False
+        if stall:
+            self.command = command
+            self.stalled_ns = time.perf_counter_ns()
+            self.stalled.set()
+            self.release.wait(STALL_MAX_S)  # a bound only; the test releases it
+            self.released_ns = time.perf_counter_ns()
+        self.real.send(command)
+
+
+class Gate:
+    """Wraps a no-argument method of the core (the supervisor's Stop step): once armed, the next
+    call stops until ``release`` is set, then runs the real method. Holding the supervisor's
+    first step holds its whole cycle."""
+
+    def __init__(self, real: Any) -> None:
+        self.real = real
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self._armed = False
+        self._guard = threading.Lock()
+
+    def arm(self) -> None:
+        with self._guard:
+            self._armed = True
+
+    def __call__(self) -> None:
+        with self._guard:
+            hold, self._armed = self._armed, False
+        if hold:
+            self.entered.set()
+            self.release.wait(STALL_MAX_S)  # a bound only; the test releases it
+        self.real()
