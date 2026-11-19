@@ -1,4 +1,5 @@
-"""T4.8 acceptance (x2): the Phase 2 routes, confirmations, the lock and the order of checks."""
+"""T4.8 acceptance (x2): the Phase 2 routes, confirmations, the lock and the order of checks;
+M6 9.2 criterion 1 (T6.18 C1): the drag confirmation is bound and voided as Enable's is."""
 
 from __future__ import annotations
 
@@ -11,11 +12,21 @@ import pytest
 import yaml
 
 from backend.sim import FakeRobotConfig
+from tests.motionutil import WIDE_LIMITS
 from tests.serverutil import ServerRig, request
 from tests.support import wait_until
+from tests.wsmotion import server_extra, server_fake
 from tests.wsutil import WsClient, control, control_states
 
 ENABLE_PAYLOAD_TEXT = "Payload 1.3 kg at (0, 0, 60) mm"
+# session.md 7: the texts of the Phase 4 confirmations
+DRAG_TEXT = (
+    "Turn on drag mode? The arm will move freely under your hand. "
+    "Keep a hand on the arm before you confirm."
+)
+GRIPPER_HOME_TEXT = (
+    "Home the gripper? The jaws will open fully. Anything it is holding will be released."
+)
 
 
 @contextmanager
@@ -114,39 +125,155 @@ def test_a_confirmation_is_void_after_use_from_another_tab_and_for_other_actions
         assert used.json()["error"]["details"]["reason"] == "used"
         unknown = post(server, "/robots/r0/enable", "tab-a", json={"confirm_token": "nope"})
         assert unknown.json()["error"]["details"]["reason"] == "unknown"
-        # drag and gripper confirmations are Phase 4
-        for action in ("drag_start", "gripper_home"):
-            response = post(server, "/robots/r0/confirmations", "tab-a", json={"action": action})
-            assert (response.status_code, response.json()["error"]["details"]) == (
-                501,
-                {"phase": 4},
-            )
+        # Phase 4 (M6 9.2): the drag and gripper confirmations are refused with their
+        # capability's reason while it is not available. This server has no joint limits.
+        response = post(server, "/robots/r0/confirmations", "tab-a", json={"action": "drag_start"})
+        assert (response.status_code, response.json()["error"]) == (
+            409,
+            {
+                "code": "limits_not_configured",
+                "message": response.json()["error"]["message"],
+                "robot_id": "r0",
+                "details": {"state": "enabled_idle", "command": "drag_start"},
+            },
+        )
+        check_gripper_home_confirmation(server, "tab-a")
         bad = post(server, "/robots/r0/confirmations", "tab-a", json={"action": "jog"})
         assert bad.status_code == 422
-
-
-def test_a_confirmation_is_void_after_a_session_reset_and_after_the_arm_moved(
-    server: ServerRig,
-) -> None:
-    with tab(server, "tab-a"):
-        wait_until(lambda: at_rest(server), 5.0, "at rest")
+    # from another tab: a token is bound to the client it was issued to (`other_client`)
+    with tab(server, "tab-a") as (a, _), tab(server, "tab-b") as (b, _):
         token = confirm(server, "tab-a")
-        server.fakes[0].set_alarms(controller=[17])  # an alarm resets the session (epoch + 1)
-        wait_state(server, "error")
-        server.fakes[0].set_alarms()
+        refused = post(server, "/robots/r0/enable", "tab-b", json={"confirm_token": token})
+        assert refused.json()["error"]["code"] == "not_lock_holder"  # check 6 before check 7
+        assert post(server, "/robots/r0/disable", "tab-a").status_code == 202
         wait_state(server, "disabled")
+        hand_lock_to(server, a, b)
         wait_until(lambda: at_rest(server), 5.0, "at rest")
-        response = post(server, "/robots/r0/enable", "tab-a", json={"confirm_token": token})
-        assert response.status_code == 409
-        assert response.json()["error"]["details"]["reason"] == "session_reset"
-        token = confirm(server, "tab-a")
-        joints = list(server.fakes[0].snapshot().joints_deg)
-        joints[5] += 2.0  # more than the 0.5 deg tolerance
-        server.fakes[0].set_joints(joints)
-        time.sleep(0.2)
-        wait_until(lambda: at_rest(server), 5.0, "at rest")
-        response = post(server, "/robots/r0/enable", "tab-a", json={"confirm_token": token})
-        assert response.json()["error"]["details"]["reason"] == "arm_moved"
+        other = post(server, "/robots/r0/enable", "tab-b", json={"confirm_token": token})
+        assert (other.status_code, other.json()["error"]["code"]) == (409, "confirmation_void")
+        assert other.json()["error"]["details"] == {"reason": "other_client"}
+        assert state_of(server)["state"] == "disabled"
+
+
+def capability(rig: ServerRig, name: str, robot_id: str = "r0") -> dict[str, Any]:
+    descriptor = request(rig, "GET", f"/robots/{robot_id}").json()
+    found: dict[str, Any] = next(c for c in descriptor["capabilities"] if c["name"] == name)
+    return found
+
+
+def check_gripper_home_confirmation(rig: ServerRig, client_id: str) -> None:
+    """Refused with the `gripper` capability's reason while that is not available (M6 9.2);
+    `not_implemented` is answered as api.md 3 (501, the phase)."""
+    gripper = capability(rig, "gripper")
+    response = post(rig, "/robots/r0/confirmations", client_id, json={"action": "gripper_home"})
+    if gripper["available"]:
+        assert response.status_code == 201, response.text
+        assert response.json()["message"] == GRIPPER_HOME_TEXT
+        return
+    error = response.json()["error"]
+    assert error["code"] == gripper["reason"]
+    if gripper["reason"] == "not_implemented":
+        assert (response.status_code, error["details"]) == (501, {"phase": 4})
+    else:
+        assert response.status_code in (403, 409)
+
+
+def hand_lock_to(rig: ServerRig, holder: WsClient, other: WsClient, robot_id: str = "r0") -> None:
+    """The holder releases the lock, then `other` requests it (session.md 5)."""
+    now_ms = time.perf_counter() * 1000.0
+    holder.send({"type": "lock_release", "robot_id": robot_id, "t_ms": now_ms})
+    wait_until(
+        lambda: state_of(rig, robot_id)["control"]["lock"]["holder_label"] is None, 3.0, "free"
+    )
+    other.send({"type": "lock_request", "robot_id": robot_id, "t_ms": now_ms + 1.0})
+    wait_until(
+        lambda: state_of(rig, robot_id)["control"]["lock"]["holder_label"] is not None,
+        3.0,
+        "granted",
+    )
+
+
+def move_joint_6(rig: ServerRig, by_deg: float) -> None:
+    """Place the fake's arm `by_deg` further on joint 6 and wait until the server sees it."""
+    joints = list(rig.fakes[0].snapshot().joints_deg)
+    joints[5] += by_deg
+    rig.fakes[0].set_joints(joints)
+    wait_until(
+        lambda: abs(state_of(rig)["feedback"]["joints_deg"][5] - joints[5]) < 0.01,
+        3.0,
+        "the move seen",
+    )
+    wait_until(lambda: at_rest(rig), 5.0, "at rest")
+
+
+@pytest.mark.parametrize("robots", [1, 2], ids=["one-robot", "two-robots"])
+def test_a_drag_confirmation_is_bound_like_the_enable_one(server_factory: Any, robots: int) -> None:
+    """M6 9.2 criterion 1, session.md 7: one action's token is void for another (`other_action`,
+    both ways, and for the other robot), after use (`used`), from another tab (`other_client`),
+    after the arm moved more than 0.5 deg (`arm_moved` at 0.6 deg, while 0.4 deg passes to the
+    core) and after a session reset. Only the one valid token reaches the robot."""
+    rig = server_factory(
+        robots=robots, robot_extra=server_extra(), fake_config=server_fake(WIDE_LIMITS)
+    )
+    with tab(rig, "tab-a") as (a, _), tab(rig, "tab-b") as (b, _):
+        assert enable(rig, "tab-a").status_code == 202
+        wait_state(rig, "enabled_idle")
+        wait_until(lambda: at_rest(rig), 5.0, "at rest")
+        issued = post(rig, "/robots/r0/confirmations", "tab-a", json={"action": "drag_start"})
+        assert issued.status_code == 201, issued.text
+        assert issued.json()["message"] == DRAG_TEXT
+        rig.fakes[0].clear_received()
+
+        def void(path: str, token: str, client_id: str = "tab-a") -> str:
+            response = post(rig, path, client_id, json={"confirm_token": token})
+            assert (response.status_code, response.json()["error"]["code"]) == (
+                409,
+                "confirmation_void",
+            ), response.text
+            reason: str = response.json()["error"]["details"]["reason"]
+            return reason
+
+        # another action, both ways; another robot
+        assert void("/robots/r0/enable", confirm(rig, "tab-a", "drag_start")) == "other_action"
+        assert void("/robots/r0/drag/start", confirm(rig, "tab-a")) == "other_action"
+        if robots == 2:
+            assert void("/robots/r1/drag/start", confirm(rig, "tab-a", "drag_start")) == (
+                "other_action"
+            )
+        # used once, then void
+        token = confirm(rig, "tab-a", "drag_start")
+        first = post(rig, "/robots/r0/drag/start", "tab-a", json={"confirm_token": token})
+        assert first.status_code == 202, first.text
+        wait_state(rig, "drag")
+        assert void("/robots/r0/drag/start", token) == "used"
+        wait_until(lambda: state_of(rig)["control"]["operation"] is None, 5.0, "no operation")
+        assert post(rig, "/robots/r0/drag/stop", "tab-a").status_code == 202
+        wait_state(rig, "enabled_idle")
+        wait_until(lambda: state_of(rig)["control"]["operation"] is None, 5.0, "no operation")
+        # the tolerance, on the disabled arm (moving an enabled one is external control)
+        assert post(rig, "/robots/r0/disable", "tab-a").status_code == 202
+        wait_state(rig, "disabled")
+        wait_until(lambda: at_rest(rig), 5.0, "at rest")
+        token = confirm(rig, "tab-a", "drag_start")
+        move_joint_6(rig, 0.4)
+        inside = post(rig, "/robots/r0/drag/start", "tab-a", json={"confirm_token": token})
+        assert inside.json()["error"]["code"] == "state_refused"  # the token was good
+        token = confirm(rig, "tab-a", "drag_start")
+        move_joint_6(rig, 0.6)
+        assert void("/robots/r0/drag/start", token) == "arm_moved"
+        # from another tab
+        token = confirm(rig, "tab-a", "drag_start")
+        hand_lock_to(rig, a, b)
+        assert void("/robots/r0/drag/start", token, "tab-b") == "other_client"
+        # after a session reset
+        token = confirm(rig, "tab-b", "drag_start")
+        rig.fakes[0].set_alarms(controller=[17])
+        wait_state(rig, "error")
+        rig.fakes[0].set_alarms()
+        wait_state(rig, "disabled")
+        assert void("/robots/r0/drag/start", token, "tab-b") == "session_reset"
+        starts = [r.name for r in rig.fakes[0].received() if r.name == "startdrag"]
+        assert starts == ["startdrag"]
 
 
 def test_enable_without_the_confirmation_body_is_a_validation_error(server: ServerRig) -> None:

@@ -16,8 +16,6 @@ LATER_PHASE_ROUTES = [
     ("POST", "/robots/{id}/points", 4, {}),
     ("PATCH", "/robots/{id}/points/pt1", 4, {}),
     ("DELETE", "/robots/{id}/points/pt1", 4, None),
-    ("POST", "/robots/{id}/drag/start", 4, {"confirm_token": "x"}),
-    ("POST", "/robots/{id}/drag/stop", 4, None),
     ("POST", "/robots/{id}/end-effector/home", 4, {"confirm_token": "x"}),
     ("POST", "/robots/{id}/end-effector/move", 4, {"opening_permille": 500}),
     ("PUT", "/robots/{id}/end-effector/force", 4, {"force_percent": 50}),
@@ -279,6 +277,24 @@ def test_later_phase_routes_answer_501_with_their_phase_and_have_no_effect(
     error = error_of(response)
     assert error["code"] == "not_implemented"
     assert error["details"] == {"phase": phase}
+    assert error["robot_id"] == "r0"
+    time.sleep(0.05)
+    assert {r.name for r in server.fakes[0].received()} <= {"robotmode", "geterrorid"}
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [("/robots/{id}/drag/start", {"confirm_token": "x"}), ("/robots/{id}/drag/stop", None)],
+)
+def test_the_drag_routes_are_implemented_lock_routes_and_have_no_effect_without_the_lock(
+    server: ServerRig, path: str, body: dict | None
+) -> None:
+    """Phase 4 (M6 9.2, T6.18 C1): no longer 501; check 6 refuses a client without the lock."""
+    server.fakes[0].clear_received()
+    response = request(server, "POST", path.format(id="r0"), json=body, client_id="c1")
+    assert response.status_code == 403
+    error = error_of(response)
+    assert error["code"] == "not_lock_holder"
     assert error["robot_id"] == "r0"
     time.sleep(0.05)
     assert {r.name for r in server.fakes[0].received()} <= {"robotmode", "geterrorid"}
