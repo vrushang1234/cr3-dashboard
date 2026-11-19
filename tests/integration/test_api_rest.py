@@ -12,10 +12,6 @@ from tests.support import wait_until
 from tests.wsutil import control
 
 LATER_PHASE_ROUTES = [
-    ("GET", "/robots/{id}/points", 4, None),
-    ("POST", "/robots/{id}/points", 4, {}),
-    ("PATCH", "/robots/{id}/points/pt1", 4, {}),
-    ("DELETE", "/robots/{id}/points/pt1", 4, None),
     ("POST", "/robots/{id}/drag/start", 4, {"confirm_token": "x"}),
     ("POST", "/robots/{id}/drag/stop", 4, None),
     ("POST", "/robots/{id}/end-effector/home", 4, {"confirm_token": "x"}),
@@ -253,11 +249,13 @@ def test_build_before_robot(server: ServerRig) -> None:
     assert "server_ui_build_id" in details
 
 
-def test_robot_before_implemented_before_lock(server: ServerRig) -> None:
+def test_robot_before_lock_before_body(server: ServerRig) -> None:
+    """The points routes are implemented (T6.10): the robot is checked first, then the lock, and
+    only the holder's body is read."""
     unknown = request(server, "POST", "/robots/zz/points", json={}, client_id="c1")
     assert (unknown.status_code, error_of(unknown)["code"]) == (404, "unknown_robot")
-    later = request(server, "POST", "/robots/r0/points", json={}, client_id="c1")
-    assert (later.status_code, error_of(later)["code"]) == (501, "not_implemented")
+    not_holder = request(server, "POST", "/robots/r0/points", json={}, client_id="c1")
+    assert (not_holder.status_code, error_of(not_holder)["code"]) == (403, "not_lock_holder")
 
 
 # -- Phase 3 and 4 routes -------------------------------------------------------------------------
@@ -311,13 +309,15 @@ def test_a_plan_request_with_a_malformed_body_is_422_and_has_no_effect(
     assert {r.name for r in server.fakes[0].received()} <= {"robotmode", "geterrorid"}
 
 
-def test_a_goto_point_plan_request_is_still_501_for_phase_4(server: ServerRig, holder: str) -> None:
+def test_a_goto_point_plan_request_for_an_unknown_point_is_404_and_has_no_effect(
+    server: ServerRig, holder: str
+) -> None:
     server.fakes[0].clear_received()
     body = {"kind": "goto_point", "point_id": "pt1", "path": "joint"}
     response = request(server, "POST", "/robots/r0/plans", json=body, client_id=holder)
-    assert response.status_code == 501
-    assert error_of(response)["code"] == "not_implemented"
-    assert error_of(response)["details"] == {"phase": 4}
+    assert response.status_code == 404
+    assert error_of(response)["code"] == "not_found"
+    assert error_of(response)["robot_id"] == "r0"
     time.sleep(0.05)
     assert {r.name for r in server.fakes[0].received()} <= {"robotmode", "geterrorid"}
 

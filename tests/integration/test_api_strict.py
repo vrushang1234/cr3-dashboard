@@ -35,7 +35,6 @@ READS = ("get", "robotmode")
 # Texts that are not a number a float can hold: a frame with one closes the socket (4400), like
 # `NaN` and `Infinity` (ruling 103(d), extended by ruling 115(f) to `1e400`).
 NOT_JSON = ("NaN", "Infinity", "-Infinity", "1e999", "-1e999")
-NOT_IMPLEMENTED_YET = {"/robots/{id}/points", "/robots/{id}/points/{point_id}"}
 
 
 def _models_of(schema: Any, components: dict[str, Any]) -> set[str]:
@@ -138,7 +137,7 @@ def test_a_rest_body_of_the_wrong_type_is_refused_and_changes_nothing(
         if template.startswith("/sim/") and error["code"] == "not_found":
             gated += 1  # the simulator's control route exists only for a server run by `sim`
             continue
-        if template in NOT_IMPLEMENTED_YET or error["code"] in ("phase_locked", "not_implemented"):
+        if error["code"] in ("phase_locked", "not_implemented"):
             gated += 1
             continue
         assert error["code"] == "invalid_request", (field_path, what, response.text)
