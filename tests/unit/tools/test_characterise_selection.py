@@ -597,8 +597,28 @@ def _other(was: tuple[str, str, str, str, str]) -> str:
         ),
         ({"tool_reach_mm": 0.02}, ("1.3", "0", "0", "60", "0.02")),
         ({"tool_reach_mm": 200.0}, ("1.3", "0", "0", "60", "200")),
+        # just beyond the tolerance (ruling 119(d))
+        (
+            {"payload": {"mass_kg": 1.3011, "center_mm": [0.0, 0.0, 60.0]}},
+            ("1.3011", "0", "0", "60", "0"),
+        ),
+        (
+            {"payload": {"mass_kg": 1.3, "center_mm": [0.0, 0.0, 60.011]}},
+            ("1.3", "0", "0", "60.011", "0"),
+        ),
+        ({"tool_reach_mm": 0.011}, ("1.3", "0", "0", "60", "0.011")),
     ],
-    ids=["mass", "x", "y", "z", "reach", "reach-200-against-no-end-effector"],
+    ids=[
+        "mass",
+        "x",
+        "y",
+        "z",
+        "reach",
+        "reach-200-against-no-end-effector",
+        "mass-just-beyond",
+        "z-just-beyond",
+        "reach-just-beyond",
+    ],
 )
 def test_apply_refuses_a_setup_that_differs_by_more_than_the_tolerance(
     monkeypatch: pytest.MonkeyPatch,
@@ -666,8 +686,24 @@ def test_apply_refuses_a_document_without_a_usable_setup(
         {"payload": {"mass_kg": 1.3005, "center_mm": [0.005, -0.005, 60.005]}},
         {"payload": {"mass_kg": 1.2995, "center_mm": [0.0, 0.0, 59.995]}},
         {"tool_reach_mm": 0.005},
+        # exactly at the tolerance; the floating point difference is a little off (ruling 119(d))
+        {"payload": {"mass_kg": 1.301, "center_mm": [0.0, 0.0, 60.0]}},
+        {"payload": {"mass_kg": 1.299, "center_mm": [0.0, 0.0, 60.0]}},
+        {"payload": {"mass_kg": 1.3, "center_mm": [0.0, 0.0, 60.01]}},
+        {"payload": {"mass_kg": 1.3, "center_mm": [0.01, 0.0, 60.0]}},
+        {"tool_reach_mm": 0.01},
     ],
-    ids=["exact", "above", "below", "reach"],
+    ids=[
+        "exact",
+        "above",
+        "below",
+        "reach",
+        "mass-at-tolerance",
+        "mass-at-tolerance-below",
+        "z-at-tolerance",
+        "x-at-tolerance",
+        "reach-at-tolerance",
+    ],
 )
 def test_apply_accepts_a_setup_that_matches_or_lies_inside_the_tolerances(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, measured: dict[str, Any]

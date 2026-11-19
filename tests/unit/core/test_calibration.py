@@ -18,8 +18,10 @@ from backend.core.calibration import (
     CALIBRATION_FORMAT_VERSION,
     PROVISIONAL,
     CalibratedTimes,
+    Setup,
     calibration_path,
     load_calibration,
+    setup_matches,
     write_calibration,
 )
 from backend.core.config import RobotConfig
@@ -550,6 +552,75 @@ def test_the_tolerances_are_inclusive_at_exactly_0_001_kg_and_0_01_mm(tmp_path: 
         assert result.source == PROVISIONAL
         assert len(result.problems) == 1
         assert "another setup" in result.problems[0]
+
+
+# Ruling 119(d): "differs by at most the tolerance" has 1e-9 of slack for floating point. These
+# pairs have a difference that is not exactly the tolerance in binary (1.301 - 1.3 is a little
+# above 0.001, 0.501 - 0.5 and 60.01 - 60 a little off in either direction), and all of them are
+# at the tolerance as written.
+AT_TOLERANCE = [
+    # (configured mass, configured z, measured changes, id)
+    (0.5, 60.0, {"payload": {"mass_kg": 0.501, "center_mm": [0.0, 0.0, 60.0]}}, "mass-0.501-0.5"),
+    (0.5, 60.0, {"payload": {"mass_kg": 0.499, "center_mm": [0.0, 0.0, 60.0]}}, "mass-0.499-0.5"),
+    (1.3, 60.0, {"payload": {"mass_kg": 1.301, "center_mm": [0.0, 0.0, 60.0]}}, "mass-1.301-1.3"),
+    (1.3, 60.0, {"payload": {"mass_kg": 1.299, "center_mm": [0.0, 0.0, 60.0]}}, "mass-1.299-1.3"),
+    (1.3, 60.0, {"payload": {"mass_kg": 1.3, "center_mm": [0.0, 0.0, 60.01]}}, "z-60.01-60"),
+    (1.3, 60.0, {"payload": {"mass_kg": 1.3, "center_mm": [0.0, 0.0, 59.99]}}, "z-59.99-60"),
+    (1.3, 60.0, {"payload": {"mass_kg": 1.3, "center_mm": [0.01, 0.0, 60.0]}}, "x-0.01-0"),
+    (1.3, 60.0, {"payload": {"mass_kg": 1.3, "center_mm": [0.0, -0.01, 60.0]}}, "y-minus-0.01-0"),
+    (1.3, 60.0, {"tool_reach_mm": 0.01}, "reach-0.01-0"),
+]
+BEYOND_TOLERANCE = [
+    (0.5, 60.0, {"payload": {"mass_kg": 0.5011, "center_mm": [0.0, 0.0, 60.0]}}, "mass-0.5011-0.5"),
+    (1.3, 60.0, {"payload": {"mass_kg": 1.3, "center_mm": [0.0, 0.0, 60.011]}}, "z-60.011-60"),
+    (1.3, 60.0, {"payload": {"mass_kg": 1.3, "center_mm": [0.011, 0.0, 60.0]}}, "x-0.011-0"),
+    (1.3, 60.0, {"payload": {"mass_kg": 1.3, "center_mm": [0.0, -0.011, 60.0]}}, "y-0.011-0"),
+    (1.3, 60.0, {"tool_reach_mm": 0.011}, "reach-0.011-0"),
+]
+
+
+@pytest.mark.parametrize(
+    ("mass", "z_mm", "changes"), [c[:3] for c in AT_TOLERANCE], ids=[c[3] for c in AT_TOLERANCE]
+)
+def test_a_difference_at_the_tolerance_matches_whatever_the_floating_point_says(
+    tmp_path: Path, mass: float, z_mm: float, changes: dict[str, Any]
+) -> None:
+    robot = robot_with(tmp_path, mass=mass, center=(0.0, 0.0, z_mm))
+    result = stored_load(tmp_path, with_measured(**changes), robot)
+    assert result.problems == ()
+    assert result.source != PROVISIONAL
+    assert result.times == CalibratedTimes(1.1, 1.6, 230.0)
+
+
+@pytest.mark.parametrize(
+    ("mass", "z_mm", "changes"),
+    [c[:3] for c in BEYOND_TOLERANCE],
+    ids=[c[3] for c in BEYOND_TOLERANCE],
+)
+def test_a_difference_just_beyond_the_tolerance_does_not_match(
+    tmp_path: Path, mass: float, z_mm: float, changes: dict[str, Any]
+) -> None:
+    robot = robot_with(tmp_path, mass=mass, center=(0.0, 0.0, z_mm))
+    result = stored_load(tmp_path, with_measured(**changes), robot)
+    assert result.source == PROVISIONAL
+    assert len(result.problems) == 1
+    assert "another setup" in result.problems[0]
+
+
+def test_setup_matches_directly_at_and_beyond_the_tolerance() -> None:
+    def setup(mass: float, z_mm: float, reach: float = 0.0, x_mm: float = 0.0) -> Setup:
+        return Setup(mass, (x_mm, 0.0, z_mm), reach)
+
+    assert setup_matches(setup(0.501, 60.0), setup(0.5, 60.0))
+    assert setup_matches(setup(1.301, 60.0), setup(1.3, 60.0))
+    assert setup_matches(setup(1.3, 60.01), setup(1.3, 60.0))
+    assert setup_matches(setup(1.3, 60.0, x_mm=0.01), setup(1.3, 60.0))
+    assert setup_matches(setup(1.3, 60.0, reach=0.01), setup(1.3, 60.0))
+    assert setup_matches(setup(1.3, 60.0), setup(1.301, 60.0))  # the other way round
+    assert not setup_matches(setup(0.5011, 60.0), setup(0.5, 60.0))
+    assert not setup_matches(setup(1.3, 60.011), setup(1.3, 60.0))
+    assert not setup_matches(setup(1.3, 60.0, reach=0.011), setup(1.3, 60.0))
+    assert not setup_matches(setup(1.3, 60.0), setup(1.3011, 60.0))
 
 
 def test_the_order_of_the_loader_checks_is_cap_then_setup_then_values(
