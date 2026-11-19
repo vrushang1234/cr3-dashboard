@@ -1112,6 +1112,9 @@ class RobotCore:
         self._calibration_source = calibration_source
         self._stop_sequencer = StopSequencer(planned_timeout_s=self._times.stop_planned_timeout_s)
         self._stop_latches = 0  # state lock: +1 per Stop latch set (ruling 86)
+        # State lock: the number of the latch whose fault ResetRobot() is queued and not yet
+        # written (ruling 114(a)); owed only while that latch is the current one.
+        self._reset_owed_latch: int | None = None
         self._external = ExternalDetector()
         self._pending: _PendingOperation | None = None
         self._live_operation_id: str | None = None  # read by the workers without the lock
@@ -2217,7 +2220,9 @@ class RobotCore:
             at_rest=self._at_rest_locked(view, control, now_ns),
             enable_status=view.packet.enable_status if view is not None else 0,
             stop_latched=control.stop.latched,
-            stop_at_rest=control.stop.phase is StopPhase.AT_REST,
+            # Ruling 114(a): Clear Stop waits for a fault's reset that has not been written.
+            stop_at_rest=control.stop.phase is StopPhase.AT_REST
+            and not (kind is CommandKind.CLEAR_STOP and self._reset_owed_locked()),
             external_latched=control.external_latched,
             operation_pending=self._pending is not None,
             limits_configured=self._robot.joint_limits_deg is not None,
@@ -2320,8 +2325,9 @@ class RobotCore:
 
         Queued whenever ``power`` is granted, also while the dashboard link is known to be down
         (BOARD.md ruling 85): whether it is still written at the reconnect is decided there
-        (rulings 8 and 19: dropped once the sequence is at rest), and again just before it is
-        written (ruling 86). Without ``power`` nothing is queued.
+        (rulings 8 and 19: dropped once the sequence is at rest, except a fault's reset that is
+        still owed, ruling 114(a)), and again just before it is written (ruling 86). Without
+        ``power`` nothing is queued.
         """
         if not self._power:
             return
@@ -2338,11 +2344,16 @@ class RobotCore:
 
         ``abort_cause`` is the cause of a fault latch (ruling 74), whose ``ABORT_STREAM`` comes
         with the latch: the aborted motion's record names it as its fault. ``None`` for the
-        escalation of the operator's Stop.
+        escalation of the operator's Stop. The ``ResetRobot()`` queued for a fault (a fault latch,
+        or a fault during an operator's planned stop, ruling 84) is owed until it has been
+        written (ruling 114(a)); without ``power`` nothing is queued and nothing is owed.
         """
         for action in actions:
             if action is StopAction.SEND_RESET:
                 self._queue_stop_job_locked(reset_robot_command())
+                if abort_cause is not None and self._power:
+                    # Ruling 114(a): a fault's reset is owed until it has been written.
+                    self._reset_owed_latch = self._stop_latches
             elif action is StopAction.SEND_DISABLE:
                 # The disable rung is also a session reset (motion.md 12); the latch is set.
                 self._control = self._session_reset_locked(
@@ -3949,6 +3960,32 @@ class RobotCore:
         stop = self._control.stop
         return stop.latched and stop.phase is not StopPhase.AT_REST
 
+    def _reset_owed_locked(self) -> bool:
+        """Ruling 114(a): the ``ResetRobot()`` of the current fault latch has not been written.
+
+        It is owed from the moment it is queued (only with ``power``) until it has been written,
+        on either connection; one written whose reply did not come counts as written. It stays
+        owed only while its latch is the current one.
+        """
+        owed = self._reset_owed_latch
+        return owed is not None and self._control.stop.latched and owed == self._stop_latches
+
+    def _owed_reset_job_locked(self, job: Job) -> bool:
+        """``job`` is the owed ``ResetRobot()`` (ruling 114(a)): kept across a reconnect and a
+        hand-over at rest or not; rulings 8 and 19 apply to every other Stop job."""
+        return (
+            job.job_class is JobClass.STOP
+            and job.stop_latch == self._reset_owed_latch
+            and command_name(job.command) == self._reset_name
+            and self._reset_owed_locked()
+        )
+
+    def _note_reset_written(self, job: Job) -> None:
+        """The owed ``ResetRobot()`` of ``job``'s latch has been written (ruling 114(a))."""
+        with self._state_lock:
+            if job.stop_latch is not None and job.stop_latch == self._reset_owed_latch:
+                self._reset_owed_latch = None
+
     def _stop_write_wanted_locked(self, job: Job) -> bool:
         """Ruling 86: the sequence that queued ``job`` still wants it: the Stop latch that
         queued it is still set (not cleared by Clear Stop, and no later latch since).
@@ -4240,9 +4277,12 @@ class RobotCore:
         now_ns = _now_ns()
         with self._state_lock:
             # Stop jobs kept through the reconnect are sent only if the Stop sequence has not
-            # reached at rest (BOARD.md, rulings after the Phase 1 and 2 review, ruling 8).
+            # reached at rest (BOARD.md, rulings after the Phase 1 and 2 review, ruling 8),
+            # except the owed reset of the current fault latch (ruling 114(a)).
             if not self._stop_jobs_wanted_locked():
-                self._jobs.drop_class(JobClass.STOP)
+                for job in self._jobs.drop_class(JobClass.STOP):
+                    if self._owed_reset_job_locked(job):
+                        self._jobs.put(job)  # the class was just emptied: order is kept
             self._set_link_locked("dashboard", LinkState.UP, None, now_ns, attempts=0, next_ns=None)
             self._jobs.put(Job(JobClass.QUERY, get_error_id_command(), "server"))
             self._next_poll_ns = now_ns + self._poll_period_ns
@@ -4284,6 +4324,7 @@ class RobotCore:
         if job.job_class is JobClass.STOP and not self._stop_write_ready(job, name, channel):
             return None  # ruling 86: the sequence no longer wants it; nothing is written
         self._local.last_outcome = None
+        stop_reset = job.job_class is JobClass.STOP and name == self._reset_name
         try:
             if name == self._error_id_name:
                 error_ids = self._exchange(client.get_error_ids, job.origin, channel)
@@ -4321,6 +4362,15 @@ class RobotCore:
             else:
                 self._report_reply(job, reply_name, "no_reply")
             raise
+        finally:
+            # Ruling 114(a): a Stop's reset that reached the connection is no longer owed, also
+            # when its reply did not come; one never written (no exchange, or the write
+            # failed) stays owed.
+            if stop_reset and getattr(self._local, "last_outcome", None) not in (
+                None,
+                "send_failed",
+            ):
+                self._note_reset_written(job)
         self._report_reply(job, reply_name, "ok")
         return None
 
@@ -4717,15 +4767,19 @@ class RobotCore:
                     # Under the state lock, so no Stop job is queued here after this point. The
                     # failed job goes first, then the ones that were waiting; polls are dropped.
                     # None is handed over once the sequence is at rest or the latch is clear
-                    # (BOARD.md, rulings after the second Phase 2 review, ruling 19).
+                    # (BOARD.md, rulings after the second Phase 2 review, ruling 19), except the
+                    # owed reset of the current fault latch (ruling 114(a)).
                     self._stop_channel_up = False
                     self._next_stop_poll_ns = None
                     waiting = self._stop_jobs.clear(keep_stop=False)
-                    if self._stop_jobs_wanted_locked():
-                        for job in waiting:
-                            if job.job_class is JobClass.STOP:
-                                self._jobs.put(job)
-                        for job in reversed(failed):
+                    wanted = self._stop_jobs_wanted_locked()
+                    for job in waiting:
+                        if job.job_class is JobClass.STOP and (
+                            wanted or self._owed_reset_job_locked(job)
+                        ):
+                            self._jobs.put(job)
+                    for job in reversed(failed):
+                        if wanted or self._owed_reset_job_locked(job):
                             self._jobs.put_front(job)
             if reason is None or self._stopping.is_set():
                 break
