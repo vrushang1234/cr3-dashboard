@@ -32,12 +32,16 @@ from backend.robot.wire import (
     enable_robot_command,
     get_angle_command,
     get_error_id_command,
+    get_hold_regs_command,
     get_pose_command,
     get_terminal485_command,
     inverse_solution_command,
     mentions_not_tcp_mode,
+    modbus_close_command,
+    modbus_create_command,
     parse_error_ids,
     parse_integer,
+    parse_integers,
     parse_numbers,
     parse_reply,
     parse_terminal485,
@@ -45,6 +49,9 @@ from backend.robot.wire import (
     power_on_command,
     reset_robot_command,
     robot_mode_command,
+    set_hold_regs_command,
+    start_drag_command,
+    stop_drag_command,
 )
 
 __all__ = [
@@ -75,16 +82,18 @@ READ_ONLY_COMMANDS: Final[frozenset[str]] = frozenset(
 POWER_COMMANDS: Final[frozenset[str]] = frozenset(
     {"poweron", "enablerobot", "disablerobot", "clearerror", "resetrobot", "continue"}
 )
-DRAG_COMMANDS: Final[frozenset[str]] = frozenset({"startdrag", "stopdrag"})  # used from M6
+DRAG_COMMANDS: Final[frozenset[str]] = frozenset({"startdrag", "stopdrag"})
 MODBUS_COMMANDS: Final[frozenset[str]] = frozenset(
     {"modbuscreate", "modbusclose", "getholdregs", "setholdregs"}
-)  # used from M6
+)
 
 _DEFAULT_REPLY_TIMEOUT_S: Final[float] = 2.0
+_MAX_MASTER_INDEX: Final[int] = 4
 
 # Reply timeout in seconds by lower-cased command name; any other name waits 2.0 s.
 REPLY_TIMEOUT_S: Final[Mapping[str, float]] = {
     "poweron": 15.0,
+    **dict.fromkeys(DRAG_COMMANDS, 2.0),
     **dict.fromkeys(MODBUS_COMMANDS, 1.0),
 }
 
@@ -348,3 +357,42 @@ class ControlDashboard(ReadOnlyDashboard):
     def continue_queue(self) -> None:
         """``Continue()``: resume the paused command queue."""
         self.send(continue_command())
+
+    def start_drag(self) -> None:
+        """``StartDrag()``: enter drag mode."""
+        self.send(start_drag_command())
+
+    def stop_drag(self) -> None:
+        """``StopDrag()``: leave drag mode."""
+        self.send(stop_drag_command())
+
+    def modbus_create(self, slave_id: int) -> int:
+        """``ModbusCreate(127.0.0.1,60000,<slave_id>,1)``: the master index, 0 to 4."""
+        command = modbus_create_command(slave_id)
+        reply = self.send(command)
+        try:
+            index = parse_integer(reply.body)
+            if not 0 <= index <= _MAX_MASTER_INDEX:
+                raise MalformedReply(
+                    f"master index {index} is not from 0 to {_MAX_MASTER_INDEX}", text=reply.body
+                )
+        except MalformedReply as exc:
+            raise self._body_error(command, exc) from exc
+        return index
+
+    def modbus_close(self, index: int) -> None:
+        """``ModbusClose(<index>)``: release the master."""
+        self.send(modbus_close_command(index))
+
+    def get_hold_regs(self, index: int, address: int, count: int) -> tuple[int, ...]:
+        """``GetHoldRegs(<index>,<address>,<count>,U16)``: ``count`` register values."""
+        command = get_hold_regs_command(index, address, count)
+        reply = self.send(command)
+        try:
+            return parse_integers(reply.body, count)
+        except MalformedReply as exc:
+            raise self._body_error(command, exc) from exc
+
+    def set_hold_regs(self, index: int, address: int, values: Sequence[int]) -> None:
+        """``SetHoldRegs(<index>,<address>,<n>,{...},U16)``: write 1 to 4 registers."""
+        self.send(set_hold_regs_command(index, address, values))
