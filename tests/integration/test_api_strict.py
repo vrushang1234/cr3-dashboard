@@ -32,6 +32,9 @@ BASE = "/api/v1"
 # Commands that only read; anything else the fake receives would be a write to the robot.
 READS = ("get", "robotmode")
 # Capabilities of a later phase: the route says so before it reads the body.
+# Texts that are not a number a float can hold: a frame with one closes the socket (4400), like
+# `NaN` and `Infinity` (ruling 103(d), extended by ruling 115(f) to `1e400`).
+NOT_JSON = ("NaN", "Infinity", "-Infinity", "1e999", "-1e999")
 NOT_IMPLEMENTED_YET = {"/robots/{id}/points", "/robots/{id}/points/{point_id}"}
 
 
@@ -210,8 +213,8 @@ def test_a_control_message_of_the_wrong_type_is_refused_as_malformed(
         rig.fakes[0].clear_received()
         before = state_of(rig)
         for field_path, what, text, body in cases(name):
-            if text in ("NaN", "Infinity", "-Infinity"):
-                continue  # not JSON; the next test
+            if text in NOT_JSON:
+                continue  # not a number the server can read; the tests below
             client.send_raw(body)
             kind, code = refusal_of(client)
             assert (kind, code) in (("error", "bad_message"), ("motion_state", "bad_message")), (
@@ -277,10 +280,10 @@ def test_a_frame_with_nan_or_infinity_closes_the_socket_with_4400(
 ) -> None:
     rig = server_factory(robots=1)
     path = "/ws/telemetry" if name in WS_TELEMETRY else "/ws/control"
-    number_cases = [c for c in cases(name) if c[2] in ("NaN", "Infinity")]
+    number_cases = [c for c in cases(name) if c[2] in ("NaN", "Infinity", "1e999")]
     if not number_cases:
         pytest.skip("the message has no number")
-    for field_path, what, _text, body in number_cases[:2]:
+    for field_path, what, _text, body in number_cases[:3]:
         if name in ("ControlHello", "TelemetryHello"):
             client = open_ws(rig, path)
         elif name in WS_TELEMETRY:
@@ -293,3 +296,59 @@ def test_a_frame_with_nan_or_infinity_closes_the_socket_with_4400(
         finally:
             client.close()
     assert writes(rig) == []
+
+
+# A number too large for a float (ruling 115(f)): the frame is not JSON the server can read.
+TOO_BIG_FRAMES = {
+    "1e999": '{"type": "ping", "n": 1, "t_ms": 1e999}',
+    "-1e999": '{"type": "ping", "n": 1, "t_ms": -1e999}',
+    "nested in an object": '{"type": "ping", "n": 1, "t_ms": 1.5, "extra": {"deep": 1e999}}',
+    "nested in an array": '{"type": "ping", "n": 1, "t_ms": 1.5, "extra": [1, 1e999]}',
+    "nested in both": '{"type": "ping", "n": 1, "t_ms": 1.5, "x": [{"y": [-1e999]}]}',
+    "a big exponent": '{"type": "ping", "n": 1, "t_ms": 1.5, "extra": 1E+400}',
+    "in an array frame": "[1e999]",
+}
+
+
+@pytest.mark.parametrize("frame", list(TOO_BIG_FRAMES), ids=str)
+def test_a_control_frame_with_a_number_too_big_for_a_float_closes_the_socket_with_4400(
+    server_factory: ServerFactory, frame: str
+) -> None:
+    rig = server_factory(robots=1)
+    client, _welcome, _states = control(rig, settle_s=0.0)
+    try:
+        rig.fakes[0].clear_received()
+        client.send_raw(TOO_BIG_FRAMES[frame])
+        assert client.wait_closed(4.0) == 4400, frame
+    finally:
+        client.close()
+    assert writes(rig) == []
+
+
+@pytest.mark.parametrize("frame", list(TOO_BIG_FRAMES)[:6], ids=str)
+def test_a_telemetry_frame_with_a_number_too_big_for_a_float_closes_the_socket_with_4400(
+    server_factory: ServerFactory, frame: str
+) -> None:
+    rig = server_factory(robots=1)
+    client, _welcome = telemetry(rig)
+    big = TOO_BIG_FRAMES[frame].replace('"type": "ping"', '"type": "subscribe"')
+    try:
+        client.send_raw(big)
+        assert client.wait_closed(4.0) == 4400, frame
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize("text", ["1.5e3", "2.5E+3", "1500e0", "15e2"])
+def test_a_number_with_an_exponent_that_fits_still_parses(
+    server_factory: ServerFactory, text: str
+) -> None:
+    """The control case: 1.5e3 is 1500, an ordinary `t_ms`; the socket stays open and answers."""
+    rig = server_factory(robots=1)
+    client, _welcome, _states = control(rig, settle_s=0.0)
+    try:
+        client.send_raw('{"type": "ping", "n": 77, "t_ms": ' + text + "}")
+        pong = client.wait_for(lambda m: m["type"] == "pong" and m.get("n") == 77, 3.0, "a pong")
+        assert pong["n"] == 77
+    finally:
+        client.close()

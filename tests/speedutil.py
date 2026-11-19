@@ -89,8 +89,14 @@ def constant(rate_deg_s: float, reported_deg_s: float | None = None) -> JointFn:
     return lambda t: (rate_deg_s * t, reported)
 
 
-SHIFT_MIN_ROWS = -50
-SHIFT_MAX_ROWS = 50
+SEARCH_S = 0.4  # tools.md 11 (ruling 115(c)): the search covers 0.4 s either way
+
+
+def search_rows(interval_ms: float) -> int:
+    """K: the number of rows in 0.4 s (0.4 s over the median forward step, rounded, at least 1)."""
+    return max(1, round(SEARCH_S * 1000.0 / interval_ms))
+
+
 OPPOSITE_FLOOR_DEG_S = 0.15
 COST_EQUAL_DEG_S = 1e-6
 
@@ -105,7 +111,7 @@ class Figures:
     moved: bool
     shift: int | None = None  # rows; positive when the reported speed trails
     delay_ms: float | None = None  # shift times the median forward step
-    found: bool = False  # False when the shift is -50 or +50 (or the joint did not move)
+    found: bool = False  # False when the shift is -K or +K (or the joint did not move)
     cost: float | None = None  # the cost at the chosen shift
     costs: dict[int, float] | None = None  # the cost of every shift that has any pair
 
@@ -161,6 +167,7 @@ def reference(
     n = len(rows)
     starts, stretch = _windows(t)
     interval = median_interval_ms(t) if n > 1 else 0.0
+    k_max = search_rows(interval) if n > 1 else 1
     out: list[Figures] = []
     for j in range(6):
         if (j + 1) not in joints:
@@ -192,7 +199,7 @@ def reference(
             ]
 
         costs: dict[int, float] = {}
-        for k in range(SHIFT_MIN_ROWS, SHIFT_MAX_ROWS + 1):
+        for k in range(-k_max, k_max + 1):
             ps = pairs(k)
             if ps:
                 costs[k] = sum(abs(speed[i + k] - rate[i]) for i in ps) / len(ps)
@@ -218,7 +225,7 @@ def reference(
                 True,
                 best,
                 best * interval,
-                abs(best) < SHIFT_MAX_ROWS,
+                abs(best) < k_max,
                 costs[best],
                 costs,
             )

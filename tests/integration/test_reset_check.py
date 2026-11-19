@@ -458,6 +458,7 @@ def assert_good_run(rig: Rig, code: int, text: str, mode: int) -> dict[str, Any]
     assert len(document["angles_before_deg"]) == 6
     assert document["angles_before_deg"][0] == pytest.approx(106.075, abs=0.01)
     assert document["command"] == "ResetRobot()"
+    assert document["sent"] == "yes"  # ruling 115(d): "unknown" is for a write that did not return
     assert "ResetRobot" in document["reply_raw"]
     assert document["reply_error_id"] == 0
     assert 0 <= document["reply_time_ms"] < 1500
