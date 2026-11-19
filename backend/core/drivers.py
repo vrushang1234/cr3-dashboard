@@ -2,7 +2,8 @@
 
 A robot driver is a factory registered under a name; it builds one robot unit per configured
 robot. Nothing above the driver names a Dobot type. An end-effector driver describes the end
-effector (core.md 3.3); in this build it implements nothing else.
+effector and builds the text of every exchange with it (core.md 3.3, gripper.md 3 to 8); the
+``EndEffectorManager`` carries the exchanges out.
 """
 
 from collections.abc import Callable, Mapping
@@ -19,6 +20,8 @@ from backend.core.models import RobotModelSpec
 from backend.core.recording import Recorder
 from backend.core.snapshot import PlotSample, RobotSnapshot
 from backend.core.state_machine import CommandKind, RobotState
+from backend.robot import dh_ag145, wire
+from backend.robot.errors import ProtocolError
 
 __all__ = [
     "Command",
@@ -143,6 +146,33 @@ class EndEffectorDriver(Protocol):
         """The features and ranges of the configured end effector."""
         ...
 
+    def create_master(self, slave_id: int) -> str:
+        """The command that creates the controller's Modbus master for ``slave_id``."""
+        ...
+
+    def close_master(self, index: int) -> str:
+        """The command that releases master ``index``."""
+        ...
+
+    def read_registers(self, index: int, address: int, count: int) -> str:
+        """The command that reads ``count`` registers from ``address``; ``ValueError`` for a
+        register the driver never reads."""
+        ...
+
+    def write_register(self, index: int, address: int, value: int) -> str:
+        """The command that writes ``value`` to register ``address``; ``ValueError`` for a
+        register or value the driver never writes."""
+        ...
+
+    def master_index(self, body: str) -> int | None:
+        """The master index in the reply body of a create, or None when it holds none."""
+        ...
+
+    def register_values(self, body: str, address: int, count: int) -> tuple[int, ...] | None:
+        """The values in the reply body of a read, or None unless there are exactly ``count``
+        integers each in its register's range."""
+        ...
+
 
 class RobotDriver(Protocol):
     """A robot driver (core.md 3.2)."""
@@ -179,15 +209,37 @@ class RobotDriver(Protocol):
         ...
 
 
+# The value each readable register may hold (gripper.md 4: a value outside it is a rejected
+# exchange). Registers 256, 512 and 769 read 0 or 1, 513 a grasp state, 514 a position
+# (protocol.md 10); 257 and 259 the ranges they are written with.
+_READ_RANGES: Final[Mapping[int, range]] = MappingProxyType(
+    {
+        dh_ag145.REG_INITIALISE: range(2),
+        dh_ag145.REG_FORCE: dh_ag145.WRITABLE[dh_ag145.REG_FORCE],
+        dh_ag145.REG_POSITION: dh_ag145.WRITABLE[dh_ag145.REG_POSITION],
+        dh_ag145.REG_INIT_STATE: range(2),
+        dh_ag145.REG_GRIP_STATE: range(len(dh_ag145.GRASP_NAMES)),
+        dh_ag145.REG_ACTUAL_POSITION: range(1001),
+        dh_ag145.REG_INIT_DIRECTION: range(2),
+    }
+)
+_MASTER_INDICES: Final = range(5)
+
+
 class DhAg145Driver:
-    """The DH Robotics AG-105-145 gripper (core.md 3.3). In this build: descriptor only."""
+    """The DH Robotics AG-105-145 gripper (core.md 3.3; gripper.md 3 to 8).
+
+    Pure: the helpers only build and read the text of exchanges, from the register rules of
+    ``backend.robot.dh_ag145`` and the builders of ``backend.robot.wire``. A register or value
+    those rules refuse raises ``ValueError`` before any command text exists.
+    """
 
     name: str = "dh_ag145"
     kind: Literal["gripper"] = "gripper"
 
     def implemented(self) -> bool:
-        """The gripper's functions arrive with Phase 4."""
-        return False
+        """Implemented from Phase 4 (M6)."""
+        return True
 
     def describe(self, config: EndEffectorConfig) -> EndEffectorDescription:
         """Opening 0 (closed) to 1000 (fully open) per mille, force 20 to 100 percent."""
@@ -201,6 +253,45 @@ class DhAg145Driver:
             force_min_percent=20,
             force_max_percent=100,
         )
+
+    def create_master(self, slave_id: int) -> str:
+        """``ModbusCreate`` of the controller's local master for ``slave_id`` (gripper.md 3)."""
+        return wire.modbus_create_command(slave_id)
+
+    def close_master(self, index: int) -> str:
+        """``ModbusClose`` of master ``index``, 0 to 4."""
+        return wire.modbus_close_command(index)
+
+    def read_registers(self, index: int, address: int, count: int) -> str:
+        """``GetHoldRegs`` of ``count`` registers from ``address``, each one the driver reads."""
+        dh_ag145.check_read(address, count)
+        return wire.get_hold_regs_command(index, address, count)
+
+    def write_register(self, index: int, address: int, value: int) -> str:
+        """``SetHoldRegs`` of one value; only 256 with 1, 257 with 20 to 100 and 259 with 0 to
+        1000 are ever built (gripper.md 6)."""
+        dh_ag145.check_write(address, value)
+        return wire.set_hold_regs_command(index, address, (value,))
+
+    def master_index(self, body: str) -> int | None:
+        """The one integer 0 to 4 of a ``ModbusCreate`` reply; None for any other body."""
+        try:
+            (index,) = wire.parse_integers(body, 1)
+        except ProtocolError:
+            return None
+        return index if index in _MASTER_INDICES else None
+
+    def register_values(self, body: str, address: int, count: int) -> tuple[int, ...] | None:
+        """Exactly ``count`` integers, each in its register's range; None otherwise."""
+        dh_ag145.check_read(address, count)
+        try:
+            values = wire.parse_integers(body, count)
+        except ProtocolError:
+            return None
+        for register, value in zip(range(address, address + count), values, strict=True):
+            if value not in _READ_RANGES[register]:
+                return None
+        return values
 
 
 _END_EFFECTOR_DRIVERS: Final[Mapping[str, EndEffectorDriver]] = MappingProxyType(

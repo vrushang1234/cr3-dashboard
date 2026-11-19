@@ -194,9 +194,11 @@ class MotionView:
 
 @dataclass(frozen=True, slots=True)
 class EndEffectorView:
-    """The end effector's last known state; the fields of the API's ``EndEffectorState``.
+    """The end effector's last known state (core.md 5); the API's ``EndEffectorState`` takes
+    ``age_ms`` from ``t_poll_ns`` when a message is built.
 
-    Before Phase 4 every value is ``None`` and ``comms`` is ``"not_connected"``.
+    Before the first Connect gripper of a server run every value is ``None`` and ``comms`` is
+    ``"not_connected"``. ``age_ms`` is unused and leaves with T6.11.
     """
 
     comms: Literal["ok", "failed", "not_connected"]
@@ -205,7 +207,11 @@ class EndEffectorView:
     opening_permille: int | None  # 0 closed .. 1000 open
     target_permille: int | None
     force_percent: int | None
-    age_ms: float | None
+    age_ms: float | None = None
+    reason: str | None = None  # a COMMS_REASONS value of end_effector.py, or None
+    homing: bool = False  # a Home is in progress
+    t_poll_ns: int | None = None  # perf_counter_ns of the last successful poll
+    connecting: bool = False  # a Connect gripper is in progress
 
 
 @dataclass(frozen=True, slots=True)

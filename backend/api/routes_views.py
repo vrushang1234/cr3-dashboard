@@ -23,6 +23,7 @@ from backend.core.selftest import SelfTestResult as CoreSelfTestResult
 from backend.core.snapshot import (
     AlarmView,
     ControlView,
+    EndEffectorView,
     FeedbackView,
     LinkState,
     LinkStatus,
@@ -282,6 +283,23 @@ class StateBuilder:
         return models.AlarmsInfo(items=items, age_ms=age, flag_mismatch=view.flag_mismatch)
 
     @staticmethod
+    def _end_effector(view: EndEffectorView, now_ns: int) -> models.EndEffectorState:
+        """``age_ms`` is the time since the last successful poll (gripper.md 5)."""
+        age = None if view.t_poll_ns is None else max((now_ns - view.t_poll_ns) / _NS_PER_MS, 0.0)
+        return models.EndEffectorState(
+            comms=view.comms,
+            homed=view.homed,
+            grasp=view.grasp,
+            opening_permille=view.opening_permille,
+            target_permille=view.target_permille,
+            force_percent=view.force_percent,
+            age_ms=age,
+            reason=view.reason,  # a COMMS_REASONS value or None
+            homing=view.homing,
+            connecting=view.connecting,
+        )
+
+    @staticmethod
     def _control(view: ControlView) -> models.ControlInfo:
         operation = view.operation
         motion = view.motion
@@ -355,7 +373,7 @@ class StateBuilder:
             "control": control.model_copy(update=update),
             "end_effector": None
             if end_effector is None
-            else models.EndEffectorState.model_validate(dataclasses.asdict(end_effector)),
+            else self._end_effector(end_effector, now_ns),
             "recording": None if recording is None else recording_model(recording),
             "health": models.HealthInfo(**health),
         }
