@@ -586,7 +586,21 @@ def _write_and_record(
             break
         except KeyboardInterrupt:
             interrupted = True
-    if not exchanges or exchanges[0].outcome == "send_failed":
+    unknown = not exchanges and not outcome.finished
+    if unknown:
+        # The thread that writes the command has not finished: the write may have gone out.
+        exchanges.append(
+            Exchange(
+                seq=1,
+                command=COMMAND,
+                outcome="timeout",
+                reply="",
+                stale="",
+                t_send_ns=start_ns,
+                t_done_ns=time.perf_counter_ns(),
+            )
+        )
+    elif not exchanges or exchanges[0].outcome == "send_failed":
         say("The command ResetRobot() could not be written. Nothing was sent.")
         return EXIT_FAILED
     outcome.exchanges = exchanges
@@ -613,9 +627,9 @@ def _write_and_record(
         errors=errors,
         errors_why=why,
     )
-    say(f"The command ResetRobot() was sent once to {robot.id}.")
-    for check in checks:
-        say(f"[{check.status}] {check.id} {check.text}")
+    if unknown:
+        checks[0] = _Check("R01", "FAIL", "The command may have been sent; no reply.")
+        facts["reply_time_ms"] = None
     path: Path | None = None
     for _attempt in range(3):
         document: dict[str, Any] = {
@@ -628,6 +642,7 @@ def _write_and_record(
             "enabled_before": before.mode == _MODE_ENABLED_IDLE,
             "angles_before_deg": list(before.angles_deg),
             "command": COMMAND,
+            "sent": "unknown" if unknown else "yes",
             **facts,
             "errors_after": _errors_json(errors),
             "observation_s": round((end_ns - start_ns) / _NS_PER_S, 3),
@@ -639,6 +654,13 @@ def _write_and_record(
             break
         except KeyboardInterrupt:
             interrupted = True
+    # The file is written; only now is anything printed (a held-up console cannot lose it).
+    if unknown:
+        say(f"The command ResetRobot() may have been sent to {robot.id}.")
+    else:
+        say(f"The command ResetRobot() was sent once to {robot.id}.")
+    for check in checks:
+        say(f"[{check.status}] {check.id} {check.text}")
     if path is not None:
         say(f"Result file: {path}")
     failed = sum(1 for check in checks if check.status == "FAIL")
