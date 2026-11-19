@@ -1083,7 +1083,7 @@ operation.
 | `property/test_drag_never_streams.py` | for any interleaving of drag, jog, plan and Stop commands: no `ServoJ` is received while the fake reports `drag_status == 1` |
 | `integration/test_goto.py` **x2** | 8.1 criteria 1 to 5, 7 |
 | `integration/test_points_api.py` | 8.1 criterion 6; 9.1 |
-| `integration/test_drag.py` | 8.2 criteria 1 to 5, 8, 10, 11; 9.2 criteria 1 to 4 |
+| `integration/test_drag_mode.py` (named so because two test modules may not share a basename) | 8.2 criteria 1 to 5, 8, 10, 11; 9.2 criteria 1 to 4 |
 | `integration/test_gripper.py` **x2** | 8.3 criteria 1 to 6, 11 and 12; 9.3 |
 | `integration/test_shutdown_phase4.py` | 9.4 |
 | `integration/test_phase_lock_phase4.py` | 8.1 criterion 8, 8.2 criterion 10, 8.3 criterion 10, at `passed` 2 and 3 on a robot that is not simulated (the fake robot on localhost, passed to the runtime as a real one, as the Phase 2 and 3 lock tests do) |
