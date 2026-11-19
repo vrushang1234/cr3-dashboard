@@ -6,8 +6,8 @@ Threads of one unit and what each owns (core.md 4.1):
 ``cr3-fb-<id>``             the feedback ``PacketStream`` (port 30004); read cycles, tracker
 ``cr3-dash-<id>``           the dashboard ``TextChannel`` (port 29999); the job queue's worker
 ``cr3-sup-<id>``            no socket; schedules link attempts and polls, advances the pending
-                            operation and the Stop sequence, detects external control, runs the
-                            idle timer, republishes
+                            operation and the Stop sequence, applies the drag rules (M6),
+                            detects external control, runs the idle timer, republishes
 ``cr3-stop-<id>``           with ``reserve_stop_connection`` and ``power``: a second dashboard
                             ``TextChannel`` that carries ``STOP`` jobs only (M4 section 7.1)
 ``cr3-recinfo-<id>``        no socket; refreshes the active recording's figures (file stat)
@@ -37,7 +37,10 @@ it. Robot-changing commands reach a dashboard client only as jobs queued by admi
 7.3, which applies the phase lock) or by those objects, and the client itself carries the phase
 lock's allow-list (core.md 3.1). The arm moves only by the motion loop's ``ServoJ`` stream on
 the motion port: a joint jog, a Cartesian step or a go-to (motion.md 6), each admitted under the
-state lock after the table of core.md 7.3, which applies the phase lock.
+state lock after the table of core.md 7.3, which applies the phase lock. In drag mode (M6,
+gripper.md 11) the arm is moved by hand and the dashboard commands no motion: ``DragSupervisor``
+(one owner, the state lock) keeps ``drag_ours`` and decides when the server ends drag mode by
+itself; the drag commands are on a client's allow-list only when ``drag`` is granted.
 """
 
 import logging
@@ -92,6 +95,12 @@ from backend.core.capabilities import (
 )
 from backend.core.config import Config, RobotConfig
 from backend.core.diagnostics import RawPacketRecord, RobotDiagnostics
+from backend.core.drag import (
+    DRAG_END_REASONS,
+    DRAG_SPEED_LIMIT_FACTOR,
+    DragFacts,
+    DragSupervisor,
+)
 from backend.core.drivers import (
     Command,
     CommandResult,
@@ -140,7 +149,12 @@ from backend.core.tracker import (
     rest_reached,
 )
 from backend.robot.alarms import AlarmTable, DescribedAlarm
-from backend.robot.dashboard import POWER_COMMANDS, ControlDashboard, ReadOnlyDashboard
+from backend.robot.dashboard import (
+    DRAG_COMMANDS,
+    POWER_COMMANDS,
+    ControlDashboard,
+    ReadOnlyDashboard,
+)
 from backend.robot.errors import (
     AlarmTableError,
     CommandNotAllowed,
@@ -176,6 +190,8 @@ from backend.robot.wire import (
     power_on_command,
     reset_robot_command,
     robot_mode_command,
+    start_drag_command,
+    stop_drag_command,
 )
 from backend.safety.gate import GateInputs, check_gate
 from backend.safety.guard import Thresholds
@@ -355,6 +371,34 @@ _STREAM_END_WORDS: Final[Mapping[str, str]] = MappingProxyType(
 # words of its ``stop`` event. Only the server sets ``cause`` on a ``stop`` command.
 _STOP_FAULT_WORDS: Final[Mapping[str, str]] = MappingProxyType(
     {"halt_failed": "the arm did not stop when it was asked to"}
+)
+# M6 (gripper.md 11.4): the Stop causes of drag mode, latched at the planned-stop rung like the
+# operator's Stop; the words of their ``stop`` event (M6 section 2).
+_DRAG_STOP_FAILED_TEXT: Final[str] = (
+    "Stop latched: drag mode did not turn off when the dashboard asked (drag_stop_failed)."
+)
+# gripper.md 11.3, rules 2 to 4: the notice a drag_stop of that rule publishes, (code, text).
+_DRAG_NOTICES: Final[Mapping[str, tuple[str, str]]] = MappingProxyType(
+    {
+        "limit": (
+            "drag_ended_limit",
+            (
+                "Drag mode was turned off because J{joint} reached its limit margin. Jog it back "
+                "inward."
+            ),
+        ),
+        "unattended": (
+            "drag_ended_unattended",
+            "Drag mode was turned off because no browser tab holds control.",
+        ),
+        "session": (
+            "drag_ended_session",
+            (
+                "Drag mode was turned off because the connection to the robot was interrupted. "
+                "Press Enable before moving the arm."
+            ),
+        ),
+    }
 )
 _IDLE_STATES: Final[frozenset[RobotState]] = frozenset(
     {RobotState.ENABLED_IDLE, RobotState.ENABLED_UNCLAIMED, RobotState.STOP_LATCHED}
@@ -625,7 +669,7 @@ class _PendingOperation:
     """The pending operation and who asked for it."""
 
     operation: Operation
-    origin: Literal["operator", "idle_timer", "shutdown"]
+    origin: Literal["operator", "idle_timer", "shutdown", "server"]
     exchange_origin: ExchangeOrigin
     client_id: str | None
 
@@ -645,12 +689,15 @@ def _ascii(text: str) -> str:
     return "".join(char if " " <= char <= "~" else "?" for char in text)
 
 
-def _operation_origin(origin: str) -> Literal["operator", "idle_timer", "shutdown"]:
-    """The ``operation`` event's origin (api.md 7) for a command origin."""
+def _operation_origin(origin: str) -> Literal["operator", "idle_timer", "shutdown", "server"]:
+    """The ``operation`` event's origin (api.md 7) for a command origin; ``server`` (M6) is a
+    ``drag_stop`` the server built itself for a drag rule."""
     if origin == "idle_timer":
         return "idle_timer"
     if origin == "shutdown":
         return "shutdown"
+    if origin == "server":
+        return "server"
     return "operator"
 
 
@@ -1076,6 +1123,9 @@ class RobotCore:
         # client is built with the read-only allow-list and nothing else is ever queued.
         self._power = Capability.POWER in granted and Capability.POWER in implemented
         self._reserve_stop = self._power and robot.reserve_stop_connection
+        # M6 section 8.2: the drag commands are on a client's allow-list, and the Stop sequence
+        # sends StopDrag() for drag mode that is not ours, only with ``drag`` granted.
+        self._drag = self._power and Capability.DRAG in granted and Capability.DRAG in implemented
         payload = robot.payload
         # Ruling 94(a): what every motion record says about the robot, the run and the setup. The
         # payload in force is the configured one, which is sent with every Enable (gripper.md 10).
@@ -1108,6 +1158,8 @@ class RobotCore:
                     clear_error_command(),
                     continue_command(),
                     get_error_id_command(),
+                    start_drag_command(),
+                    stop_drag_command(),
                 )
             }
         )
@@ -1162,6 +1214,13 @@ class RobotCore:
         # written (ruling 114(a)); owed only while that latch is the current one.
         self._reset_owed_latch: int | None = None
         self._external = ExternalDetector()
+        # M6 (gripper.md 11): drag_ours and the drag rules; every call under the state lock.
+        self._drag_sup = DragSupervisor()
+        # State lock: the number of the latch whose sequence queued StopDrag(); while it is the
+        # current latch and fresh feedback still shows drag mode, the arm is not motionless for
+        # the Stop sequence (motion.md 12, gripper.md 11.4).
+        self._stop_drag_latch: int | None = None
+        self._drag_end_joint: int | None = None  # state lock: the joint of the last limit rule
         self._pending: _PendingOperation | None = None
         self._live_operation_id: str | None = None  # read by the workers without the lock
         self._recorded_speed_scaling: float | None = None
@@ -1535,6 +1594,10 @@ class RobotCore:
                 {"what": "acknowledged", "reason": reason},
             )
             return _Admission(True)
+        if kind is CommandKind.DRAG_START:
+            return self._drag_start_locked(command, now_ns)
+        if kind is CommandKind.DRAG_STOP:
+            return self._drag_stop_locked(command, now_ns)
         operation_kind = _OPERATION_OF.get(kind)
         if operation_kind is None:
             # check_command refuses every command whose capability this build lacks;
@@ -1573,8 +1636,10 @@ class RobotCore:
         server built itself: a take-over or the shutdown's halt that did not stop the arm,
         rulings 100 N3, 101 N7, 105 and 114(b)) the latch is a FAULT with that cause: the stream
         is aborted and ``ResetRobot()`` sent at once (ruling 74). A ``cause`` from any other
-        origin is ignored. Otherwise it is the operator's Stop, cause ``operator``, planned stop
-        first.
+        origin is ignored. With ``cause`` ``drag_stop_failed`` and origin ``server`` (M6: the
+        shutdown's ``drag_stop`` that did not end drag mode, core.md 7.4) the latch has that
+        cause at the planned-stop rung. Otherwise it is the operator's Stop, cause ``operator``,
+        planned stop first.
         """
         reason = command.params.get("reason")
         cause = command.params.get("cause") if command.origin == "server" else None
@@ -1583,6 +1648,10 @@ class RobotCore:
             if isinstance(reason, str) and reason:
                 words += f": {_ascii(reason[:200])}"
             self._latch_locked(cause, f"{words}.", now_ns, client_id=command.client_id, fault=True)
+        elif cause == "drag_stop_failed":
+            self._latch_locked(
+                cause, _DRAG_STOP_FAILED_TEXT, now_ns, client_id=command.client_id, fault=False
+            )
         else:
             words = "Stop latched"
             if isinstance(reason, str) and reason:
@@ -1643,14 +1712,7 @@ class RobotCore:
         if first:
             self._stop_latches += 1  # ruling 86: the number of this latch's sequence
         actions = self._stop_sequencer.latch(
-            cause,
-            StopInputs(
-                now_ns=now_ns,
-                stream_active=control.motion is not None,
-                motionless=self._motionless_locked(now_ns),
-                drag_ours=control.drag_ours,
-            ),
-            fault=fault,
+            cause, self._stop_inputs_locked(control, now_ns), fault=fault
         )
         if first:
             self._sync_stop_view_locked()
@@ -1693,6 +1755,126 @@ class RobotCore:
             self._control = replace(self._control, operation=None)
             self._jobs.drop_operation(pending.operation.operation_id)
         return first
+
+    # ------------------------------------------------------------------ Phase 4: drag mode
+
+    def _drag_start_locked(self, command: Command, now_ns: int) -> _Admission:
+        """``drag_start`` after the table, G3 and G12 (gripper.md 11.1; M6 section 8.2):
+        ``at_limit`` with the joint when a joint is not inside its soft range; else the
+        operation, and drag mode is ours from now on (``DragSupervisor.started``). A failure of
+        the operation calls ``start_failed`` (``_finish_operation_locked``)."""
+        joint = self._limit_joint_locked(self._view)
+        if joint is not None:
+            return _Admission(False, "at_limit", data={"joint": joint})
+        self._drag_sup.started()
+        self._sync_drag_ours_locked()
+        return self._start_operation_locked(OperationKind.DRAG_START, command, now_ns)
+
+    def _drag_stop_locked(self, command: Command, now_ns: int) -> _Admission:
+        """``drag_stop`` (gripper.md 11.1, 11.3; M6 section 8.2): the operation. Its ``reason``
+        is read only from origin ``server`` or ``shutdown`` (ruling 114(b)); the reason of a drag
+        rule publishes that rule's notice."""
+        reason = command.params.get("reason")
+        if command.origin not in ("server", "shutdown") or reason not in DRAG_END_REASONS:
+            reason = None
+        admission = self._start_operation_locked(OperationKind.DRAG_STOP, command, now_ns)
+        notice = _DRAG_NOTICES.get(reason) if isinstance(reason, str) else None
+        if notice is not None:
+            code, text = notice
+            if reason == "limit":
+                joint = self._drag_end_joint
+                if joint is None:
+                    joint = self._limit_joint_locked(self._view)
+                text = text.format(joint=joint if joint is not None else "?")
+            self._event("notice", "warning", text, {"code": code})
+        return admission
+
+    def _limit_joint_locked(self, view: FeedbackView | None) -> int | None:
+        """The lowest joint (1 to 6) of ``view`` at or beyond a soft limit (motion.md 8.1), a
+        joint that is not a finite number included; ``None`` when every joint is inside its soft
+        range, or without limits or a view."""
+        limits = self._joint_limits
+        if limits is None or view is None:
+            return None
+        for index, angle in enumerate(view.packet.q_actual_deg):
+            if not limits.soft_lower(index) < angle < limits.soft_upper(index):
+                return index + 1
+        return None
+
+    def _sync_drag_ours_locked(self) -> None:
+        """The control record's ``drag_ours`` is ``DragSupervisor.ours`` (M6 section 8.2)."""
+        ours = self._drag_sup.ours
+        if self._control.drag_ours is not ours:
+            self._control = replace(self._control, drag_ours=ours)
+
+    def _supervise_drag_locked(self, now_ns: int) -> str | None:
+        """One supervisor cycle of the drag rules (gripper.md 11.3; core.md 4.5): the facts to
+        ``DragSupervisor.update`` and its decision carried out. ``ended`` opens the settle
+        window (gripper.md 11.2) from the view that first showed drag mode off; ``latch`` latches
+        Stop with cause ``drag_speed`` at the planned-stop rung, once (it repeats while the speed
+        stays over). Returns the ``end`` reason, for which the caller submits ``drag_stop`` with
+        origin ``server`` once the state lock is released."""
+        view = self._view
+        packet = view.packet if view is not None else None
+        control = self._control
+        pending = self._pending
+        tool = packet.tool_vector_actual if packet is not None else (0.0, 0.0, 0.0)
+        decision = self._drag_sup.update(
+            DragFacts(
+                now_ns=now_ns,
+                fresh=self._fresh_locked(view, now_ns),
+                drag_status=packet.drag_status if packet is not None else 0,
+                alarm=packet is not None and (packet.error_status == 1 or packet.robot_mode == 9),
+                links_up=self._links["dashboard"].state is LinkState.UP
+                and self._links["feedback"].state is LinkState.UP,
+                session_enabled=control.session_enabled,
+                drag_stop_pending=pending is not None
+                and pending.operation.kind is OperationKind.DRAG_STOP,
+                tool_xyz_mm=(tool[0], tool[1], tool[2]),
+                timestamp_ms=packet.timestamp_ms if packet is not None else 0,
+                limit_joint=self._limit_joint_locked(view),
+                unattended_s=(now_ns - self._attendance()) / _NS_PER_S,
+                tool_speed_cap_mm_s=self._tool_cap_mm_s,
+            )
+        )
+        self._sync_drag_ours_locked()
+        if decision.ended:
+            # gripper.md 11.2: window (b) of core.md 6.2, from the first view showing it off.
+            self._settle_from_ns = view.t_rx_ns if view is not None else now_ns
+        if decision.latch is not None and not self._stop_sequencer.status.latched:
+            limit_mm_s = DRAG_SPEED_LIMIT_FACTOR * self._tool_cap_mm_s
+            self._pending_logs.append(
+                (
+                    logging.WARNING,
+                    "the arm was moved by hand faster than drag mode allows (drag_speed)",
+                    {"speed_mm_s": decision.speed_mm_s, "limit_mm_s": limit_mm_s},
+                )
+            )
+            self._latch_locked(
+                "drag_speed",
+                f"Stop latched: the arm was moved by hand faster than {limit_mm_s:g} mm/s "
+                "(drag_speed).",
+                now_ns,
+                client_id=None,
+                fault=False,
+            )
+        if decision.end == "limit":
+            self._drag_end_joint = decision.joint
+        return decision.end
+
+    def _submit_drag_end(self, reason: str) -> None:
+        """Rules 2 to 4 of gripper.md 11.3: ``drag_stop`` with origin ``server``. Not under the
+        state lock. A refusal is not logged: ``busy`` is tried again next cycle while the rule
+        holds, and while Stop is latched the Stop sequence ends drag mode."""
+        self.submit(
+            Command(
+                robot_id=self.robot_id,
+                kind=CommandKind.DRAG_STOP,
+                params=MappingProxyType({"reason": reason}),
+                origin="server",
+                client_id=None,
+            )
+        )
 
     def plot_samples(self, after_seq: int, *, limit: int = 500) -> tuple[PlotSample, ...]:
         """The samples with ``packet_seq > after_seq``, oldest first, at most ``limit``."""
@@ -1998,11 +2180,14 @@ class RobotCore:
             drag_ours=control.drag_ours,
             stream_active=control.motion is not None,
             queue_move_active=False,
-            in_settle_time=self._in_settle_time_locked(),
+            # gripper.md 11.2: motion while drag mode is ours is the hand's, also on the views
+            # between the first one showing drag mode off and the supervisor cycle that ends it.
+            in_settle_time=self._in_settle_time_locked() or control.drag_ours,
             # F15 (ruling 93): a disable of ours (operator, idle timer or shutdown) is pending,
             # and the arm is at rest by measurement on fresh feedback.
             disable_ours=pending is not None and pending.operation.kind is OperationKind.DISABLE,
             at_rest=self._motionless_locked(now_ns) is True,
+            drag_status=packet.drag_status if packet is not None else 0,
         )
 
     def _lost_feedback_detail(self, now_ns: int) -> dict[str, Any]:
@@ -2028,8 +2213,9 @@ class RobotCore:
     ) -> _ControlRecord:
         """core.md 7.5 "session reset"; returns the new record (the caller stores it).
 
-        The pending operation fails with ``code`` unless it is ``disable``; the latch and
-        ``external_latched`` survive; the external-control detector starts again.
+        The pending operation fails with ``code`` unless it is ``disable``; the latch,
+        ``external_latched`` and (M6, gripper.md 11.1) ``drag_ours`` survive; the
+        external-control detector starts again.
 
         A motion of ours that was admitted or streaming is aborted (nothing more is sent). When
         ``stream_cause`` names the event (ruling 73), Stop is latched at once with that cause as
@@ -2043,6 +2229,8 @@ class RobotCore:
         if pending is not None and pending.operation.kind is not OperationKind.DISABLE:
             self._finish_operation_locked(pending, "failed", code, now_ns)
             operation = None
+            # M6: a failed drag_start or drag_stop changes drag_ours or latches Stop there.
+            control = replace(control, stop=self._control.stop, drag_ours=self._control.drag_ours)
         self._external.reset()
         self._recorded_speed_scaling = None
         motion = control.motion
@@ -2050,7 +2238,6 @@ class RobotCore:
         reset = replace(
             control,
             session_enabled=False,
-            drag_ours=False,
             session_epoch=control.session_epoch + 1,
             operation=operation,
             motion=None,
@@ -2361,6 +2548,24 @@ class RobotCore:
             return None
         return rest_reached(self._rest_since_ns, now_ns)
 
+    def _stop_inputs_locked(self, control: _ControlRecord, now_ns: int) -> StopInputs:
+        """The Stop sequencer's inputs (motion.md 12). ``drag_ours`` is true when drag mode of
+        ours is on, or the newest view shows drag mode and ``drag`` is granted, so that
+        ``StopDrag()`` is sent for both; ``motionless`` is false while a ``StopDrag()`` of the
+        current latch has been issued and fresh feedback still shows drag mode (gripper.md
+        11.4, M6 section 8.2)."""
+        view = self._view
+        drag_on = view is not None and view.packet.drag_status == 1
+        motionless = self._motionless_locked(now_ns)
+        if motionless is True and drag_on and self._stop_drag_latch == self._stop_latches:
+            motionless = False
+        return StopInputs(
+            now_ns=now_ns,
+            stream_active=control.motion is not None,
+            motionless=motionless,
+            drag_ours=self._drag_sup.ours or (self._drag and drag_on),
+        )
+
     def _sync_stop_view_locked(self) -> None:
         """Publish the sequencer's status as the control record's ``StopView``."""
         status = self._stop_sequencer.status
@@ -2418,8 +2623,13 @@ class RobotCore:
             elif action is StopAction.ABORT_STREAM:
                 # Rung 2 (motion.md 12): the stream ends at once; nothing more is sent.
                 self._abort_stream_locked(abort_cause, self._control.motion)
-            # SEND_STOP_DRAG: drag mode is never started by this build (M6), so drag_ours is
-            # always false and it is never returned.
+            elif action is StopAction.SEND_STOP_DRAG:
+                # gripper.md 11.4: a STOP job under the rules of every Stop command (rulings 85,
+                # 86, 104(b)); the sequencer returns it before a fault latch's reset, so both go
+                # to the same queue in that order.
+                self._queue_stop_job_locked(stop_drag_command())
+                if self._power:
+                    self._stop_drag_latch = self._stop_latches
 
     def _advance_stop_locked(self, now_ns: int) -> None:
         """One supervisor cycle of the Stop sequence."""
@@ -2427,15 +2637,7 @@ class RobotCore:
         before = sequencer.status
         if not before.latched:
             return
-        control = self._control
-        actions = sequencer.advance(
-            StopInputs(
-                now_ns=now_ns,
-                stream_active=control.motion is not None,
-                motionless=self._motionless_locked(now_ns),
-                drag_ours=control.drag_ours,
-            )
-        )
+        actions = sequencer.advance(self._stop_inputs_locked(self._control, now_ns))
         self._carry_out_stop_locked(actions, now_ns)
         after = sequencer.status
         if after.phase != before.phase:
@@ -2598,6 +2800,20 @@ class RobotCore:
                     "The arm has been disabled.",
                     {"code": "idle_disable"},
                 )
+        if outcome == "failed" and operation.kind is OperationKind.DRAG_START:
+            # gripper.md 11.1: ours stays only if the newest view shows drag mode on.
+            view = self._view
+            self._drag_sup.start_failed(view.packet.drag_status if view is not None else None)
+            self._sync_drag_ours_locked()
+        elif (
+            outcome == "failed"
+            and operation.kind is OperationKind.DRAG_STOP
+            and not self._stop_sequencer.status.latched
+        ):
+            # gripper.md 11.1: whoever asked for it; a Stop already latched keeps its cause.
+            self._latch_locked(
+                "drag_stop_failed", _DRAG_STOP_FAILED_TEXT, now_ns, client_id=None, fault=False
+            )
 
     def _advance_operation_locked(self, now_ns: int) -> None:
         """One supervisor cycle of the pending operation (core.md 7.4)."""
@@ -2772,6 +2988,7 @@ class RobotCore:
             and client.is_connected,
             stop_latched=control.stop.latched,
             fresh=self._fresh_locked(view, now_ns),
+            drag_status=packet.drag_status,
         )
 
     def _plan_capability_locked(
@@ -3533,6 +3750,7 @@ class RobotCore:
                 age_ms=verdict.age_ms,
                 lag_ms=verdict.lag_ms,
                 controller_dt_ms=verdict.controller_dt_ms,
+                drag_status=packet.drag_status,
             ),
         )
 
@@ -4462,11 +4680,17 @@ class RobotCore:
             self._link_failed("dashboard", reason)
 
     def _dashboard_client(self, channel: TextChannel) -> ReadOnlyDashboard:
-        """``ControlDashboard`` with the power commands when ``power`` is granted, else the
-        read-only client: the phase lock enforced at the socket (core.md 3.1)."""
+        """``ControlDashboard`` with the power commands when ``power`` is granted (and the drag
+        commands when ``drag`` is too, M6), else the read-only client: the phase lock enforced
+        at the socket (core.md 3.1)."""
         if self._power:
-            return ControlDashboard(channel, extra_commands=POWER_COMMANDS)
+            return ControlDashboard(channel, extra_commands=self._control_commands())
         return ReadOnlyDashboard(channel, reply_timeout_s=REPLY_TIMEOUT_S)
+
+    def _control_commands(self) -> frozenset[str]:
+        """The allow-list beyond the read-only commands: ``DRAG_COMMANDS`` only with ``drag``
+        granted (M6 section 8.2), for the main and the reserved Stop connection alike."""
+        return POWER_COMMANDS | DRAG_COMMANDS if self._drag else POWER_COMMANDS
 
     def _serve_dashboard(self, client: ReadOnlyDashboard) -> str | None:
         """Bring the link up with ``RobotMode()``, then serve jobs. Returns the failure reason."""
@@ -4920,9 +5144,10 @@ class RobotCore:
         """One supervisor cycle after the Stop sequence's own guarded step (``_supervise_stop``,
         ruling 89 A7): links, polls, the operation; with motion, the reconciliation of the
         core's motion with the loop (ruling 89 A8), the watch on the motion thread (ruling
-        114(e)) and the settle window; external control; the motion link and plans; publication;
-        idle; the orientation verifier. The records of motions the core ended are kept after
-        the state lock is released, also when a later step raised (ruling 114(c))."""
+        114(e)); the settle window; the drag rules (M6; a ``drag_stop`` they ask for is
+        submitted once the state lock is released); external control; the motion link and plans;
+        publication; idle; the orientation verifier. The records of motions the core ended are
+        kept after the state lock is released, also when a later step raised (ruling 114(c))."""
         go_events: Mapping[Port, threading.Event] = {
             "dashboard": self._dashboard_go,
             "feedback": self._feedback_go,
@@ -4932,6 +5157,7 @@ class RobotCore:
         loop_streaming = loop is not None and loop.stream_active
         now_ns = _now_ns()
         idle_for: int | None = None
+        drag_end: str | None = None
         records: list[dict[str, Any]] = []
         try:
             with self._state_lock:
@@ -4967,8 +5193,11 @@ class RobotCore:
                 if self._motion_enabled:
                     self._reconcile_motion_locked(now_ns, loop_streaming, records)
                     self._watch_motion_thread_locked(now_ns, loop_streaming, records)
-                    # Before external control: a settle time that ran out is our fault (ruling 59).
-                    self._supervise_settle_locked(now_ns)
+                # Before external control: a settle time that ran out is our fault (ruling 59).
+                # Also without motion: drag mode of ours opens the window too (gripper.md 11.2).
+                self._supervise_settle_locked(now_ns)
+                # M6 (gripper.md 11.3): the drag rules, before external control.
+                drag_end = self._supervise_drag_locked(now_ns)
                 self._detect_external_locked(now_ns)
                 if self._motion_enabled:
                     self._supervise_motion_locked(now_ns)
@@ -4987,6 +5216,8 @@ class RobotCore:
             for row in records:
                 self._keep_motion_record(row)
         self._flush_events()
+        if drag_end is not None:
+            self._submit_drag_end(drag_end)
         if idle_for is not None:
             self._idle_disable(idle_for)
         if self._motion_enabled:
@@ -5030,7 +5261,7 @@ class RobotCore:
                 self._stopping.wait(_retry_delay_s(failures, exc.reason))
                 continue
             self._stop_connections += 1
-            client = ControlDashboard(channel, extra_commands=POWER_COMMANDS)
+            client = ControlDashboard(channel, extra_commands=self._control_commands())
             failed: list[Job] = []
             reason: str | None = None
             came_up = False
@@ -5155,8 +5386,8 @@ class DobotCrV3Driver:
         return MappingProxyType({"CR3": ROBOT_MODELS["CR3"]})
 
     def implemented(self) -> frozenset[Capability]:
-        """Monitoring, recording, power, joint jog, Cartesian steps, saved points and go-to;
-        drag mode and the gripper arrive with the rest of Phase 4."""
+        """Monitoring, recording, power, joint jog, Cartesian steps, saved points, go-to and
+        drag mode; the gripper arrives with the rest of Phase 4."""
         return frozenset(
             {
                 Capability.MONITOR,
@@ -5166,6 +5397,7 @@ class DobotCrV3Driver:
                 Capability.STEP,
                 Capability.POINTS,
                 Capability.GOTO,
+                Capability.DRAG,
             }
         )
 
