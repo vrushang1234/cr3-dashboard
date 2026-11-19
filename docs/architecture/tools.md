@@ -463,40 +463,52 @@ pass.
 
 **Windows**, the same for both modes. Time is the controller's own stamp
 (`controller_time_ms / 1000`); the host's time is not used, because the dashboard reads packets in
-bursts and the packets of one burst share a host time. For every row `i`, the window is the rows
-from the earliest row `s` with `t[i] - t[s] <= 0.2 s` up to `i`; windows shorter than 0.19 s are
-skipped; where the controller's time goes backwards the windows start again at that row. In each
-window, per joint: `speed[i]` is the mean of the reported speeds (signed) and `rate[i]` is
-`(q[i] - q[s]) / (t[i] - t[s])` (signed). A window is a moving window when `|rate[i]| >= 0.3
-deg/s`; a joint with no moving window did not move.
+bursts and the packets of one burst share a host time. Differences of time are compared after
+rounding to the microsecond, so that a window of exactly 0.2 s is never lost to floating point.
+For every row `i`, the window is the rows from the earliest row `s` with `t[i] - t[s] <= 0.2 s` up
+to `i`; windows shorter than 0.19 s are skipped; where the controller's time goes backwards the
+windows start again at that row. In each window, per joint: `speed[i]` is the mean of the reported
+speeds (signed) and `rate[i]` is `(q[i] - q[s]) / (t[i] - t[s])` (signed). A window is a moving
+window when `|rate[i]| >= 0.3 deg/s`; a joint with no moving window did not move.
 
-**Figures per joint**, over all its windows: "reported up to" is the largest `|speed|`; "measured
-up to" is the largest `|rate|`; "typical ratio" is the median of `|speed| / |rate|` over the moving
-windows (for an even count, the mean of the two middle values); "opposite" is the number of moving
-windows in which `speed` and `rate` have opposite signs.
+**Plain figures per joint**, over all its windows: "reported up to" is the largest `|speed|`;
+"measured up to" is the largest `|rate|`.
 
 **How far the reported speed trails**, for a joint that moved. A controller may filter the speed
 it reports, so that it trails the angle by some tens of milliseconds; that is not a disagreement,
-and it is measured on its own. For each shift `k` of whole rows from -25 to +50 (about -0.2 s to
-+0.4 s at the robot's 8 ms), the cost is the mean of `|speed[i + k] - rate[i]|` over the rows `i`
-for which both windows exist in the same stretch of the controller's clock and at least one of
-the two is a moving window. The shift with the smallest cost is taken (of equal costs, the one
-nearest zero). "Trails by" is that shift times the median time between rows, in milliseconds
-(negative when the reported speed leads). "Largest difference" is the largest
-`|speed[i + k] - rate[i]|` at that shift, over the same rows. For a joint that did not move,
-"largest difference" is taken at shift 0 over all windows and "trails by" is not given.
+and it is measured on its own. For each shift `k` of whole rows from -50 to +50 (about 0.4 s
+either way at the robot's 8 ms), the pairs of that shift are the rows `i` for which the windows of
+`i` and of `i + k` both exist in the same stretch of the controller's clock and at least one of the
+two is a moving window; the cost of the shift is the mean of `|speed[i + k] - rate[i]|` over its
+pairs (a shift with no pair is not considered). Of the shifts whose cost is within 1e-6 deg/s of
+the smallest cost, the one nearest zero is taken, and of two equally near, the positive one. So a
+recording in which no shift is better than another (a constant speed with no start or end in it)
+gives shift 0. "Trails by" is the shift times the median forward step of the controller's clock,
+in milliseconds (negative when the reported speed leads). If the shift taken is -50 or +50, the
+edge of the search, the delay could not be found: the line says so and the joint is `DIFFERENT`.
+
+**Figures at that shift**, for a joint that moved, over the pairs of the shift taken: "largest
+difference" is the largest `|speed[i + k] - rate[i]|`; "typical ratio" is the median of
+`|speed[i + k]| / |rate[i]|` over the pairs in which `i` is a moving window (for an even count, the
+mean of the two middle values); "opposite" is the number of pairs in which `i` is a moving window,
+`|speed[i + k]| >= 0.15 deg/s`, and `speed[i + k]` and `rate[i]` have opposite signs. The floor of
+0.15 deg/s keeps the noise of a reported speed that is still near zero from counting as a wrong
+sign. For a joint that did not move, "largest difference" is taken at shift 0 over all windows,
+and the ratio, the count and the delay are not given.
 
 **`still`.** Every joint must have "reported up to" at most 0.25 deg/s and "measured up to" at
 most 0.25 deg/s (the rest rule: no joint changes by more than 0.05 deg in 200 ms). One line per
 joint ending in `ok` or `NOT STILL`.
 
 **`moving --joint N`.** Joint N must have moved, and its line ends in `ok` only if all four hold:
-the typical ratio is from 0.8 to 1.25 (the scale is right); no moving window has the opposite sign;
-the reported speed trails or leads by at most 200 ms (the length of the rest rule's own window);
-and the largest difference is at most 0.25 deg/s plus 10 % of that joint's "measured up to".
+the typical ratio is from 0.8 to 1.25 (the scale is right); "opposite" is 0 (the sign is right);
+the delay was found and the reported speed trails or leads by at most 200 ms (the length of the
+rest rule's own window); and the largest difference is at most 0.25 deg/s plus 25 % of that
+joint's "measured up to" (the 25 % matches the scale that the ratio allows, so that this limit
+catches a reported speed that is wrong in places, not one whose scale is within the allowance).
 Otherwise the line ends in `DIFFERENT`, or in `DID NOT MOVE` if it did not move. Every other joint
 must not have moved: its line ends in `did not move`, otherwise `MOVED`. `--joint` is required and
-is 1 to 6. These limits are the checklist's own (BOARD.md ruling 109).
+is 1 to 6. These limits are the checklist's own (BOARD.md rulings 109 and 111).
 
 **Output.** First line: the number of rows and the length of the recording by the controller's
 clock and by the host's. Then one line per joint with its figures to three decimals (the ratio to
