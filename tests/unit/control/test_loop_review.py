@@ -240,7 +240,7 @@ def _assert_steps_within(rig: Rig, cap: float) -> None:
     if previous is None:
         return
     for i, target in enumerate(rig.targets):
-        limit = max(bound_deg(cap), START_TOL_DEG) if i == 0 else bound_deg(cap)
+        limit = START_TOL_DEG + bound_deg(cap) if i == 0 else bound_deg(cap)
         step = max(abs(a - b) for a, b in zip(target, previous, strict=True))
         assert step <= limit + 1e-9, (i, step, limit)
         previous = target

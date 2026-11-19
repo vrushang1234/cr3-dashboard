@@ -413,9 +413,9 @@ that would be sent next may not exceed `step_bound` for any joint. A larger step
 stream ends with the fault `guard_violation` (detail `reason` `step`, the `joint` (1-based), the
 `excess_deg` over the bound and the `step_limit_deg` applied), as a fault latch, and nothing is
 sent on that tick. The first target of a stream is compared with the anchor (the measured
-position at the start, section 8.3), and for it the bound is the larger of `step_bound` and
-`START_TOL_DEG`, because a planned path may start that far from the measured position; every
-later step keeps `step_bound`. If a legitimate path can exceed the bound (a Cartesian step near a
+position at the start, section 8.3), and for it the bound is `START_TOL_DEG` plus `step_bound`:
+a planned path may start up to `START_TOL_DEG` from the measured position, and the first target
+is that first sample moved on by one period of the profile; every later step keeps `step_bound`. If a legitimate path can exceed the bound (a Cartesian step near a
 singularity, say), that is a defect of the planner to report, not a reason to loosen the bound
 (BOARD.md rulings 91 and 104).
 
@@ -435,9 +435,9 @@ or anything else) always starts from the arm as it is now:
 - a jog path is built from the measured position at the tick the stream starts;
 - a planned path is run only if its first sample is within `START_TOL_DEG` of the measured position
   at that tick, and its token is void once the arm has moved (`session.md` 7);
-- the profile starts at `s = 0` with zero speed, so the first target sent is the measured position
-  within `START_TOL_DEG` (the guard accepts the first step up to the larger of its step bound
-  and `START_TOL_DEG`, section 8.2);
+- the profile starts at `s = 0` with zero speed, and the first target sent is one period along
+  it, so it is the measured position within `START_TOL_DEG` plus one step bound (which is what
+  the guard accepts for the first step, section 8.2);
 - the monitors and the guard's "previous target" are reset to the measured position.
 
 ## 9. Speed caps
@@ -988,10 +988,10 @@ The property tests of M5 prove these over arbitrary inputs. They are the contrac
 | I2 | Every `ServoJ` sent satisfies the limit rule against the one before it; motion that reduces a violation is never refused (item 13). |
 | I3 | Between consecutive ticks no generator target moves a joint by more than `v_lim[j] * TICK_PERIOD_S`, and `v_lim[j] <= f * Vcap <= 36 deg/s`; for a jog, `v_lim[j] * lever[j] * pi/180 <= f * Vt`. |
 | I4 | No `ServoJ` is sent while a hard gate condition fails, in `IDLE`, or after an abort. |
-| I5 | The first target of every stream is within `START_TOL_DEG` of the measured position. |
+| I5 | The first target of every stream is within `START_TOL_DEG` plus `step_bound` of the measured position. |
 | I6 | After a stop begins, `s` advances by no more than the stop distance given in section 5.4 for the speed at that moment, never decreases, and the motion never returns to `RUNNING`. |
 | I7 | A motion in `RUNNING` in hold mode never outlives its newest effective heartbeat time by more than the timeout plus one tick. |
 | I8 | A plan or confirmation token is honoured at most once, and only while everything it was bound to still holds (item 17). |
 | I9 | No code path emits a queue-move command (item 14), and nothing but `MotionLoop` calls `MotionClient.send`. |
-| I10 | No `ServoJ` moves any joint farther from the previous one sent than `step_bound`, except the first of a stream, which may move up to the larger of `step_bound` and `START_TOL_DEG` from the anchor (section 8.2). |
+| I10 | No `ServoJ` moves any joint farther from the previous one sent than `step_bound`, except the first of a stream, which may move up to `START_TOL_DEG` plus `step_bound` from the anchor (section 8.2). |
 | I11 | No `ServoJ` is written while the fence is set, and a `ResetRobot()` is written no earlier than one tick period after the last `ServoJ` written (section 12). |

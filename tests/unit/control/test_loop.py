@@ -696,7 +696,7 @@ def test_a_generator_jump_is_not_sent_and_raises_guard_violation_step(
     )
     window = guard_window_deg(pl.v_lim_deg_s, Thresholds())
     bound = 36.0 * PERIOD_S * 1.05
-    first_bound = max(bound, START_TOL_DEG)
+    first_bound = START_TOL_DEG + bound  # BOARD.md ruling 112(a)
     jump_tick = jump_at - 1
     # Nothing on the jump tick, nothing after it; every target before it within the bound.
     assert rig.log[jump_tick].sent == []

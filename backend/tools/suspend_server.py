@@ -106,6 +106,13 @@ def _suspend_server(argv: Sequence[str] | None) -> int:
         say("No dashboard server is running. Start the dashboard first.")
         return EXIT_FAILED
     pid = int(info.pid)
+    if pid <= 0:
+        # The lock is held, but the file that names its holder cannot be used.
+        say(
+            "The server process cannot be frozen: its process id is not known "
+            "(data/state/server.json cannot be read). Nothing was changed."
+        )
+        return EXIT_FAILED
     say(
         f"Freezing the dashboard server (pid {pid}) in {_fmt(options.after)} s "
         f"for {_fmt(options.freeze_s)} s. Ctrl+C cancels."

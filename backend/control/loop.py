@@ -400,9 +400,11 @@ class MotionLoop:
         self._thresholds = thresholds
         # Ruling 91: the largest joint change between consecutive targets the guard lets out.
         self._step_max_deg = step_bound_deg(thresholds.joint_speed_cap_deg_s, TICK_PERIOD_S)
-        # Ruling 104(a): the first target of a stream may differ from the anchor by the step
-        # bound or by the admission's start tolerance, whichever is larger.
-        self._first_step_max_deg = max(self._step_max_deg, START_TOL_DEG)
+        # Rulings 104(a) and 112(a): a planned path may begin up to the admission's start
+        # tolerance from the anchor, and its first target is that first sample moved on by one
+        # period of the profile. So the first target of a stream may differ from the anchor by
+        # the start tolerance plus one step bound.
+        self._first_step_max_deg = START_TOL_DEG + self._step_max_deg
         self._heartbeat_timeout_ns = round(float(heartbeat_timeout_ms) * 1e6)
         self._settle_timeout_ns = round(float(settle_timeout_s) * 1e9)
         # Rulings 50 and 63: a stopping phase longer than this ends the stream (stop_overrun).

@@ -480,6 +480,7 @@ Order of evaluation for one command: record it; `tcp_mode`; `silent_commands`;
 | `feedback_first_packet_hold_s` | `0.0` | each feedback connection's first write is held until that long after its accept; the packets of the time between are sent with it |
 | `feedback_timestamp_frozen` | `False` | every packet carries the `timestamp_ms` the last packet before the fault carried |
 | `feedback_timestamp_jump_ms` | `0` | one-shot: from the next packet on, the controller's timestamps run this many ms ahead for the rest of the instance's life (the packets still arrive on time; only their own clock has a gap); the attribute then returns to 0 |
+| `feedback_repeat` | `False` | while true, every feedback packet is a byte-for-byte copy of the last packet built before it was set (the same sequence and time stamp), still sent on time, while the simulated arm goes on moving: a controller that repeats a frozen packet |
 | `feedback_field_overrides` | `{}` (`dict[str, object]`) | field name (as in `protocol.md` 6.2) to the value written into every packet instead of the one the state gives |
 
 ### Connections [M1]
@@ -505,6 +506,7 @@ every open connection on that port, as a cable pull or a controller restart woul
 | `press_estop()`, `release_estop()` | M4 | the physical E-stop: power off and controller alarm 116 (section 2) |
 | `servoj_reply` | M5 | `ServoJReply.NONE` (the guide) or `OK` (reported): whether `ServoJ` is answered |
 | `servoj_error_after` | M5 | `None` (`int | None`); the n-th `ServoJ` since the value was set, and every later one, is answered `-1,{},<echo>;` (even with `servoj_reply` `NONE`) and has no other effect |
+| `servoj_error_count` | M5 | `None` (`int | None`); how many `ServoJ` in a row get the error of `servoj_error_after`, counted from the first that does; `None` means every later one. After that many, `ServoJ` is accepted again |
 | `follower_tau_factor` | M5 | `1.0`; the follower's time constant is this factor times the `t` of the newest accepted `ServoJ` |
 | `follower_delay_s` | M5 | `0.0`; a `ServoJ` takes effect this long after it arrives, in order (it is counted in `servoj_total` when it arrives and in the other counters when it takes effect) |
 | `follower_frozen` | M5 | `False`; the arm holds still: joint speeds are zero, the servo target is kept and nothing is raised |

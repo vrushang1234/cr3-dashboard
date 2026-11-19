@@ -400,6 +400,19 @@ def _posix_stop_or_continue(pid: int, *, suspend: bool) -> None:
         raise OSError(exc.errno, f"permission to {verb} the process was refused") from exc
 
 
+def _one_other_process(pid: int) -> None:
+    """Refuse a process id that does not name exactly one other process.
+
+    On POSIX a signal to pid 0 goes to the caller's whole process group and to -1 to every
+    process the caller may signal: freezing "pid 0" would stop the caller itself, its shell and
+    everything started from it. Freezing oneself can never be undone by oneself either.
+    """
+    if pid <= 0:
+        raise OSError(f"{pid} is not the id of a process")
+    if pid == os.getpid():
+        raise OSError("a process cannot freeze itself")
+
+
 def suspend_process(pid: int, *, library: Any = None) -> None:
     """Freeze every thread of a process, as a whole; ``resume_process`` lets it run again.
 
@@ -407,6 +420,7 @@ def suspend_process(pid: int, *, library: Any = None) -> None:
     ``SIGSTOP``. Raises ``OSError`` with a plain reason. ``library`` is for tests, as for
     ``process_priority``: giving one selects the Windows code path on any system.
     """
+    _one_other_process(pid)
     if library is None and not _WINDOWS:
         _posix_stop_or_continue(pid, suspend=True)
     else:
@@ -415,6 +429,7 @@ def suspend_process(pid: int, *, library: Any = None) -> None:
 
 def resume_process(pid: int, *, library: Any = None) -> None:
     """Let a process frozen by ``suspend_process`` run again (``NtResumeProcess``, ``SIGCONT``)."""
+    _one_other_process(pid)
     if library is None and not _WINDOWS:
         _posix_stop_or_continue(pid, suspend=False)
     else:
