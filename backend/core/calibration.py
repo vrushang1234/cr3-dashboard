@@ -67,6 +67,7 @@ PROVISIONAL: Final = "provisional"
 # Ruling 117(c): how far a document's setup may differ from the configuration's and still match.
 SETUP_MASS_TOL_KG: Final = 0.001
 SETUP_LENGTH_TOL_MM: Final = 0.01  # each centre coordinate and the tool reach
+_SETUP_SLACK: Final = 1e-9  # float slack: a difference exactly at a tolerance matches
 
 # A robot id as config.yaml allows it (core.md 2.1); it is the calibration file's name.
 _ROBOT_ID: Final = re.compile(r"[a-z][a-z0-9_-]{0,31}")
@@ -163,12 +164,13 @@ def setup_matches(measured: Setup, configured: Setup) -> bool:
     """True when the mass agrees within ``SETUP_MASS_TOL_KG`` and each centre coordinate and the
     reach within ``SETUP_LENGTH_TOL_MM``."""
     return (
-        abs(measured.mass_kg - configured.mass_kg) <= SETUP_MASS_TOL_KG
+        abs(measured.mass_kg - configured.mass_kg) <= SETUP_MASS_TOL_KG + _SETUP_SLACK
         and all(
-            abs(a - b) <= SETUP_LENGTH_TOL_MM
+            abs(a - b) <= SETUP_LENGTH_TOL_MM + _SETUP_SLACK
             for a, b in zip(measured.center_mm, configured.center_mm, strict=True)
         )
-        and abs(measured.tool_reach_mm - configured.tool_reach_mm) <= SETUP_LENGTH_TOL_MM
+        and abs(measured.tool_reach_mm - configured.tool_reach_mm)
+        <= SETUP_LENGTH_TOL_MM + _SETUP_SLACK
     )
 
 

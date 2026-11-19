@@ -38,7 +38,7 @@ __all__ = [
 ]
 
 JOINTS: Final = 6
-REST_WINDOW_S: Final = 0.2  # the start and the end of a line recording must be at rest this long
+REST_WINDOW_S: Final = 0.25  # the start and the end of a line recording must be at rest this long
 REST_WINDOW_MIN_S: Final = 0.19  # a rest window whose rows span less is not a rest check
 REST_MAX_CHANGE_MM: Final = 0.05  # no coordinate changes by more than this in a rest window
 MIN_MOVE_MM: Final = 20.0  # a shorter move is refused
@@ -49,6 +49,7 @@ DRIFT_MAX_MM_DEFAULT: Final = 2.0  # gripper.md 11.5 (provisional)
 DRIFT_MAX_MM_RANGE: Final = (0.1, 50.0)
 DRIFT_MAX_DEG_DEFAULT: Final = 0.2  # gripper.md 11.5 (provisional)
 DRIFT_MAX_DEG_RANGE: Final = (0.01, 5.0)
+DRIFT_MAX_GAP_S: Final = 0.1  # two rows of a drift recording further apart are refused
 DRAG_ON: Final = 1.0  # the value of drag_status while drag mode is on
 _LIMIT_SLACK: Final = 1e-9  # float slack when comparing a figure with its limit
 _US_PER_S: Final = 1_000_000
@@ -56,6 +57,7 @@ _MS_PER_S: Final = 1000.0
 _REST_WINDOW_US: Final = round(REST_WINDOW_S * _US_PER_S)
 _REST_WINDOW_MIN_US: Final = round(REST_WINDOW_MIN_S * _US_PER_S)
 _DRIFT_WINDOW_US: Final = round(DRIFT_WINDOW_S * _US_PER_S)
+_DRIFT_MAX_GAP_US: Final = round(DRIFT_MAX_GAP_S * _US_PER_S)
 
 _COLUMNS: Final = (
     "controller_time_ms",
@@ -101,10 +103,27 @@ def _micro(later_s: float, earlier_s: float) -> int:
     return round((later_s - earlier_s) * _US_PER_S)
 
 
-def _check_clock(controller_time_s: Sequence[float]) -> None:
-    for n, (a, b) in enumerate(itertools.pairwise(controller_time_s), start=2):
+def _file_lines(count: int, line_numbers: Sequence[int] | None) -> Sequence[int]:
+    """The file's line of each row: the header is line 1, so the first row is on line 2."""
+    return line_numbers if line_numbers is not None else range(2, count + 2)
+
+
+def _check_clock(controller_time_s: Sequence[float], lines: Sequence[int]) -> None:
+    for i, (a, b) in enumerate(itertools.pairwise(controller_time_s), start=1):
         if _micro(b, a) < 0:
-            raise PathRefused(f"The controller's clock went back at row {n}.")
+            raise PathRefused(f"The controller's clock went back at line {lines[i]}.")
+
+
+def _check_gaps(controller_time_s: Sequence[float], lines: Sequence[int]) -> None:
+    for i, (a, b) in enumerate(itertools.pairwise(controller_time_s), start=1):
+        if _micro(b, controller_time_s[0]) > _DRIFT_WINDOW_US:
+            break
+        gap_us = _micro(b, a)
+        if gap_us > _DRIFT_MAX_GAP_US:
+            raise PathRefused(
+                f"The recording has a gap of {gap_us / _US_PER_S:.3f} s at line {lines[i]}; "
+                "record again."
+            )
 
 
 def _rest_change_mm(points: Sequence[Point]) -> float:
@@ -140,12 +159,17 @@ def _rest_window(
     return [tcp_mm[i] for i in rows]
 
 
-def measure_line(controller_time_s: Sequence[float], tcp_mm: Sequence[Point]) -> LineFigures:
+def measure_line(
+    controller_time_s: Sequence[float],
+    tcp_mm: Sequence[Point],
+    line_numbers: Sequence[int] | None = None,
+) -> LineFigures:
     """The figures of a ``line`` recording; raises ``PathRefused`` when nothing can be measured.
-    ``tcp_mm[i]`` is the tool position of row ``i``. Pure: no I/O."""
+    ``tcp_mm[i]`` is the tool position of row ``i``; ``line_numbers[i]`` its line in the file
+    (default: the header is line 1, so row 0 is line 2). Pure: no I/O."""
     if len(controller_time_s) < 2:
         raise PathRefused("The recording has fewer than two rows. Record for longer.")
-    _check_clock(controller_time_s)
+    _check_clock(controller_time_s, _file_lines(len(controller_time_s), line_numbers))
     covered_us = _micro(controller_time_s[-1], controller_time_s[0])
     if covered_us < 2 * _REST_WINDOW_US:
         raise PathRefused(
@@ -203,22 +227,26 @@ def measure_drift(
     tcp_mm: Sequence[Point],
     q_deg: Sequence[Sequence[float]],
     drag_status: Sequence[float],
+    line_numbers: Sequence[int] | None = None,
 ) -> DriftFigures:
     """The figures of a ``drift`` recording; raises ``PathRefused`` when drag mode was not on in
     every row or the recording is shorter than 10 s. ``q_deg[j][i]`` is joint ``j`` (0 to 5) in
-    row ``i``. Pure: no I/O."""
+    row ``i``; ``line_numbers[i]`` is row ``i``'s line in the file (default: row 0 is line 2).
+    Pure: no I/O."""
     if len(controller_time_s) < 2:
         raise PathRefused("The recording has fewer than two rows. Record for longer.")
-    _check_clock(controller_time_s)
-    for n, status in enumerate(drag_status, start=1):
+    lines = _file_lines(len(controller_time_s), line_numbers)
+    _check_clock(controller_time_s, lines)
+    for i, status in enumerate(drag_status):
         if status != DRAG_ON:
-            raise PathRefused(f"Drag mode was not on for the whole recording (row {n}).")
+            raise PathRefused(f"Drag mode was not on for the whole recording (line {lines[i]}).")
     covered_us = _micro(controller_time_s[-1], controller_time_s[0])
     if covered_us < _DRIFT_WINDOW_US:
         raise PathRefused(
             f"The recording covers {covered_us / _US_PER_S:.3f} s; "
             f"{DRIFT_WINDOW_S:.0f} s are needed."
         )
+    _check_gaps(controller_time_s, lines)
     rows = [
         i
         for i, t in enumerate(controller_time_s)
@@ -304,6 +332,7 @@ class _Recording:
     tcp_mm: list[Point]
     drag_status: list[float]
     q_deg: list[list[float]]
+    line_numbers: list[int]
 
 
 def _read(path: Path) -> _Recording:
@@ -321,6 +350,7 @@ def _read(path: Path) -> _Recording:
                     "Use a file made with the Record panel."
                 )
             rows: list[list[float]] = []
+            line_numbers: list[int] = []
             for line_number, cells in enumerate(reader, start=2):
                 if not cells:
                     continue
@@ -338,6 +368,7 @@ def _read(path: Path) -> _Recording:
                         raise PathRefused(f"{path.name} line {line_number}: {name} is not finite.")
                     values.append(value)
                 rows.append(values)
+                line_numbers.append(line_number)
     except (OSError, UnicodeDecodeError, csv.Error) as exc:
         reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)
         raise PathRefused(f"{path} cannot be read: {reason}.") from None
@@ -352,6 +383,7 @@ def _read(path: Path) -> _Recording:
         ],
         drag_status=[row[column["drag_status"]] for row in rows],
         q_deg=[[row[column[f"q_actual_deg_j{j}"]] for row in rows] for j in range(1, JOINTS + 1)],
+        line_numbers=line_numbers,
     )
 
 
@@ -363,7 +395,9 @@ def _check_path(argv: Sequence[str] | None) -> int:
     try:
         recording = _read(options.recording)
         if options.mode == "line":
-            line = measure_line(recording.controller_time_s, recording.tcp_mm)
+            line = measure_line(
+                recording.controller_time_s, recording.tcp_mm, recording.line_numbers
+            )
             passed = line_passes(line, options.max_mm)
             say(f"{line.rows} rows, the move is {line.move_mm:.3f} mm long.")
             say(
@@ -376,6 +410,7 @@ def _check_path(argv: Sequence[str] | None) -> int:
                 recording.tcp_mm,
                 recording.q_deg,
                 recording.drag_status,
+                recording.line_numbers,
             )
             passed = drift_passes(drift, options.max_mm, options.max_deg)
             say(
