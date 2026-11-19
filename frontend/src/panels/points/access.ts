@@ -11,6 +11,8 @@ export interface PointsView {
   reason: string | null;
   atRest: boolean;
   fresh: boolean;
+  /** The newest feedback shows drag mode on (the controller's drag flag). */
+  dragFlag: boolean;
   joints: number[] | null;
   pose: number[] | null;
   userIndex: number | null;
@@ -35,6 +37,7 @@ function viewKey(s: RobotState | null): string {
     reason: s.reason,
     atRest: s.control.at_rest,
     fresh: f?.fresh ?? false,
+    dragFlag: f?.flags.drag ?? false,
     joints: f === null ? null : round(f.joints_deg, 6),
     pose: f === null ? null : round(f.tcp_pose, 6),
     userIndex: f?.user_index ?? null,

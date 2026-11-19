@@ -1286,6 +1286,32 @@ describe('the drag toggle', () => {
     );
   });
 
+  it('says so too once an enabled session has latched it, while drag mode is still on', async () => {
+    // Ruling 128(a): 100 ms after drag mode begins elsewhere in an enabled session the reason
+    // becomes the latched one; the arm is still in drag mode and Stop is still what ends it.
+    const base = stateOf('external_control', {}, { reason: 'drag_started_during_session' });
+    const feedback = base.feedback;
+    if (feedback === null) throw new Error('the fixture state has feedback');
+    await mount({
+      state: { ...base, feedback: { ...feedback, flags: { ...feedback.flags, drag: true } } },
+      handlers: dragHandlers(),
+    });
+    expect(screen.getByTestId('drag-foreign').textContent).toBe(
+      'The arm is in drag mode that this dashboard session did not start. Press Stop to turn drag mode off.',
+    );
+  });
+
+  it('no longer says so when the latched reason remains but drag mode has ended', async () => {
+    const base = stateOf('external_control', {}, { reason: 'drag_started_during_session' });
+    const feedback = base.feedback;
+    if (feedback === null) throw new Error('the fixture state has feedback');
+    await mount({
+      state: { ...base, feedback: { ...feedback, flags: { ...feedback.flags, drag: false } } },
+      handlers: dragHandlers(),
+    });
+    expect(q('drag-foreign')).toBeNull();
+  });
+
   it('does not show drag-foreign for other external-control reasons', async () => {
     await mount({
       state: stateOf('external_control', {}, { reason: 'moved_elsewhere' }),

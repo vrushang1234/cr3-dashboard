@@ -36,7 +36,13 @@ export function DragSection({ robot, access, view }: DragSectionProps): ReactEle
 
   const base = `/robots/${encodeURIComponent(robot.id)}`;
   const on = view?.state === 'drag';
-  const foreign = view?.state === 'external_control' && view.reason === 'drag_started_elsewhere';
+  // Drag mode that this session did not start (BOARD.md ruling 128(a)): the derived reason, or,
+  // once an enabled session has latched it, the latched reason for as long as the feedback still
+  // shows drag mode. The words tell the operator the one thing that ends it: Stop.
+  const foreign =
+    view?.state === 'external_control' &&
+    (view.reason === 'drag_started_elsewhere' ||
+      (view.reason === 'drag_started_during_session' && view.dragFlag));
 
   // Why the toggle is disabled, as the server would refuse. Turning drag mode off needs the lock
   // and no other operation; it does not need the limits or the session.
