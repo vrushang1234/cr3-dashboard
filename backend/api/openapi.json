@@ -3525,6 +3525,21 @@
             ],
             "title": "Code"
           },
+          "details": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Details"
+          },
           "end_reason": {
             "anyOf": [
               {
@@ -4549,7 +4564,7 @@
         "additionalProperties": false,
         "properties": {
           "name": {
-            "maxLength": 40,
+            "maxLength": 200,
             "minLength": 1,
             "title": "Name",
             "type": "string"
@@ -4660,7 +4675,7 @@
           "name": {
             "anyOf": [
               {
-                "maxLength": 40,
+                "maxLength": 200,
                 "minLength": 1,
                 "type": "string"
               },

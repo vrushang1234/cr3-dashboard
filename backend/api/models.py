@@ -834,12 +834,18 @@ class Point(BaseModel):  # phase 4
     inside_limits: bool | None = None
 
 
+# A point's name is judged by the points store after the blanks around it are removed (1 to 40
+# characters, ruling 120(c)); the model only bounds the raw text.
+_POINT_NAME_RAW_MAX: Final = 200
+
+
 class PointCreate(_Request):
-    name: str = Field(min_length=1, max_length=40)  # the arm's present position is stored
+    # the arm's present position is stored
+    name: str = Field(min_length=1, max_length=_POINT_NAME_RAW_MAX)
 
 
 class PointUpdate(_Request):
-    name: str | None = Field(default=None, min_length=1, max_length=40)
+    name: str | None = Field(default=None, min_length=1, max_length=_POINT_NAME_RAW_MAX)
     reteach: bool = False  # true: replace the position with the arm's present one
 
 
@@ -1399,6 +1405,8 @@ class MotionState(BaseModel):  # phase 3; sent to the motion's owner
         | None
     )
     message: str
+    # M6 section 2: a ``plan_void`` refusal carries its ``reason`` here; null otherwise.
+    details: dict[str, JsonValue] | None = None
 
 
 ControlServerMessage = Annotated[
