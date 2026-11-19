@@ -146,14 +146,21 @@ def test_gripper_force_outside(value: int) -> None:
 
 
 def test_point_names() -> None:
+    """Ruling 120(c): the model bounds the RAW name at 200 characters; the points store judges
+    the trimmed one (40 allowed, 41 refused), by the route with 422 and the field."""
     ok(models.PointCreate, name="n")
     ok(models.PointCreate, name="n" * 40)
+    ok(models.PointCreate, name="n" * 41)  # too long only after trimming: the store's judgement
+    ok(models.PointCreate, name="n" * 200)
+    ok(models.PointCreate, name="   " + "n" * 38 + " " * 19)  # 60 raw characters, 38 trimmed
     bad(models.PointCreate, name="")
-    bad(models.PointCreate, name="n" * 41)
+    bad(models.PointCreate, name="n" * 201)
+    bad(models.PointCreate, name=" " * 201)
     ok(models.PointUpdate)
     assert models.PointUpdate().reteach is False
+    ok(models.PointUpdate, name="n" * 200)
     bad(models.PointUpdate, name="")
-    bad(models.PointUpdate, name="n" * 41)
+    bad(models.PointUpdate, name="n" * 201)
 
 
 PLAN = TypeAdapter(models.PlanRequest)

@@ -178,7 +178,12 @@ def test_c2_every_new_field_is_optional_in_the_schema() -> None:
 # -- the Phase 4 request bodies, parsed from JSON text as the server parses them ------------------
 
 PHASE4_BODIES: dict[str, list[str]] = {
-    "PointCreate": ['{"name": "a"}', '{"name": "' + "n" * 40 + '"}'],
+    "PointCreate": [
+        '{"name": "a"}',
+        '{"name": "' + "n" * 40 + '"}',
+        '{"name": "' + "n" * 200 + '"}',  # ruling 120(c): the model bounds the raw name at 200
+        '{"name": "' + " " * 11 + "n" * 38 + " " * 11 + '"}',  # 60 raw, 38 trimmed
+    ],
     "PointUpdate": [
         "{}",
         '{"name": "a"}',
@@ -198,7 +203,7 @@ PHASE4_BODIES: dict[str, list[str]] = {
     "GripperForce": ['{"force_percent": 20}', '{"force_percent": 100}'],
 }
 PHASE4_REFUSED: dict[str, list[str]] = {
-    "PointCreate": ["{}", '{"name": ""}', '{"name": null}', '{"name": "' + "n" * 41 + '"}'],
+    "PointCreate": ["{}", '{"name": ""}', '{"name": null}', '{"name": "' + "n" * 201 + '"}'],
     "PointUpdate": ['{"name": ""}', '{"name": 5}', '{"reteach": null}', '{"reteach": "true"}'],
     "GotoPointRequest": ['{"kind": "goto_point", "point_id": "p"}', "{}"],
     "Confirmed": ["{}", '{"confirm_token": null}'],
