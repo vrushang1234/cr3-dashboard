@@ -713,19 +713,25 @@ class _StampedSink:
     BOARD.md ruling 83: the sink has a lock and a ``fenced`` flag. A send checks the flag, writes
     and stamps the time all under the lock, and writes nothing while fenced. Before a
     ``ResetRobot()`` is written the core sets the fence and reads the stamp under the same lock
-    (``fence``), then sleeps to one tick period after the stamp: a tick that stalled between
-    reading its mailbox and sending can therefore never write after the reset, however long it
-    stalled. The fence is lifted only when the next stream is admitted (``lift_fence``).
+    (``fence``, in the same state-lock section as the check of ruling 86), then sleeps to one
+    tick period after the stamp: a tick that stalled between reading its mailbox and sending
+    can therefore not write after the reset. The fence is lifted only when the next stream is
+    admitted (``lift_fence``), and the loop's stream count is noted then: until the loop has
+    begun a stream after that count nothing is written either (ruling 114(d)), so a tick of an
+    old stream that stalled through a whole Stop and Clear Stop never writes into the new
+    admission, however long it stalled. Every send refused this way is counted
+    (``fenced_sends``).
 
     The socket is non-blocking (``MotionClient``), so the lock is held for one buffered write
     at most. Lock order: the state lock, then this lock; the motion thread takes no other lock
     while holding it.
 
     ``last_send_ns`` is ``time.perf_counter_ns()`` taken right after a send returned, so it is
-    the moment the last ``ServoJ`` went out (ruling 59: window (b) runs from there). It is
-    written under the lock by the motion thread only; other threads may read it without the lock
-    (one attribute read) and never wait for the motion thread. A send that raised (a partial
-    command is never executed, ruling 33) or was fenced does not count.
+    the moment the last ``ServoJ`` went out (ruling 59: window (b) runs from there; ruling
+    114(e): the supervisor's watch on the motion thread measures from it). It is written under
+    the lock by the motion thread only; other threads may read it without the lock (one
+    attribute read) and never wait for the motion thread. A send that raised (a partial command
+    is never executed, ruling 33) or was refused does not count.
 
     Ruling 112(c): replies on the motion port are not paired with the commands they answer, so
     a reply that is waiting when a stream begins belongs to no stream. At the first send of
@@ -4748,7 +4754,12 @@ class RobotCore:
         )
 
     def _supervise(self) -> None:
-        """One supervisor cycle: links, polls, the operation, Stop, external control, idle."""
+        """One supervisor cycle after the Stop sequence's own guarded step (``_supervise_stop``,
+        ruling 89 A7): links, polls, the operation; with motion, the reconciliation of the
+        core's motion with the loop (ruling 89 A8), the watch on the motion thread (ruling
+        114(e)) and the settle window; external control; the motion link and plans; publication;
+        idle; the orientation verifier. The records of motions the core ended are kept after
+        the state lock is released, also when a later step raised (ruling 114(c))."""
         go_events: Mapping[Port, threading.Event] = {
             "dashboard": self._dashboard_go,
             "feedback": self._feedback_go,
