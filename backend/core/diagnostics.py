@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 import backend
 from backend.core.platform_support import process_priority
+from backend.core.points import points_path
 from backend.core.storage import write_atomic
 
 if TYPE_CHECKING:
@@ -86,6 +87,10 @@ class RobotDiagnostics:
     motion_records: tuple[Mapping[str, Any], ...] = ()
     motion_health: Mapping[str, Any] | None = None
     plans: tuple[Mapping[str, Any], ...] = ()
+    # M6 section 8.3, present only for a robot with an end effector configured: the view, the
+    # master index, the stale indices, the failure counts, whether Connect was pressed in this
+    # run, the stored confirmation and the last 100 gripper exchanges with their durations.
+    end_effector: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -297,6 +302,20 @@ def _robot_members(
             prefix + "reset-check/" + path.name, lambda path=path: path.read_text(encoding="utf-8")
         )
     try:
+        has_end_effector = diag().end_effector is not None
+    except Exception:  # noqa: BLE001 - the members above already report the failure
+        has_end_effector = False
+    if has_end_effector:
+
+        def end_effector() -> str:
+            data = dict(diag().end_effector or {})
+            view = data.get("view")
+            if isinstance(view, Mapping):
+                data["view"] = _relative_ns(view, start_ns)
+            return _dumps(data)
+
+        emit(prefix + "end_effector.json", end_effector)
+    try:
         has_motion = diag().motion_health is not None
     except Exception:  # noqa: BLE001 - the members above already report the failure
         has_motion = False
@@ -372,6 +391,7 @@ def export_diagnostics(
     emit("phase_lock.json", lambda: _dumps(_phase_lock(data_dir)))
     emit("events.jsonl", lambda: _events(registry, start_ns))
     emit("selftest.json", lambda: _dumps(_latest_selftest(data_dir)))
+    emit("points.json", lambda: _points_copy(data_dir, sim=context.sim))
     optional_log("server.jsonl")
     optional_log("server.jsonl.1")
     for robot_id in robot_ids:
@@ -424,6 +444,16 @@ def export_diagnostics(
     write_atomic(path, buffer.getvalue())
     _announce(registry, path, created)
     return path
+
+
+def _points_copy(data_dir: Path, *, sim: bool) -> bytes:
+    """``points.json`` (M6 section 8.3): the points file in use, simulated or real, byte for
+    byte, or ``null`` when there is none."""
+    path = points_path(data_dir, simulated=sim)
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return b"null"
 
 
 def _phase_lock(data_dir: Path) -> Any:

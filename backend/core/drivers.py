@@ -131,6 +131,12 @@ class RobotUnit(Protocol):
         65). False, and nothing changes, for an unknown or already void plan; never blocks."""
         ...
 
+    def release_end_effector(self, timeout_s: float) -> bool:
+        """Shutdown step 5 (session.md 10.1; M6 section 8.3): release the end effector's
+        controller resources within ``timeout_s``. True when none is held afterwards. Writes no
+        register."""
+        ...
+
 
 class EndEffectorDriver(Protocol):
     """An end-effector driver (core.md 3.3)."""
@@ -171,6 +177,11 @@ class EndEffectorDriver(Protocol):
     def register_values(self, body: str, address: int, count: int) -> tuple[int, ...] | None:
         """The values in the reply body of a read, or None unless there are exactly ``count``
         integers each in its register's range."""
+        ...
+
+    def is_register_read(self, command: str) -> bool:
+        """True for a command this driver built that only reads registers (a ``QUERY`` job);
+        False for a write, a create or a close (``COMMAND`` jobs, core.md 4.4)."""
         ...
 
 
@@ -227,6 +238,9 @@ _READ_RANGES: Final[Mapping[int, range]] = MappingProxyType(
     }
 )
 _MASTER_INDICES: Final = range(5)
+# The name of the register read, taken from its builder (the layering test keeps command names
+# out of backend/core).
+_READ_NAME: Final = wire.command_name(wire.get_hold_regs_command(0, dh_ag145.REG_INIT_STATE, 1))
 
 
 class DhAg145Driver:
@@ -295,6 +309,14 @@ class DhAg145Driver:
             if value not in _READ_RANGES[register]:
                 return None
         return values
+
+    def is_register_read(self, command: str) -> bool:
+        """True for a register read (a ``QUERY`` job); False for ``SetHoldRegs``,
+        ``ModbusCreate`` and ``ModbusClose`` (``COMMAND`` jobs, core.md 4.4) and anything else."""
+        try:
+            return wire.command_name(command) == _READ_NAME
+        except ValueError:
+            return False
 
 
 _END_EFFECTOR_DRIVERS: Final[Mapping[str, EndEffectorDriver]] = MappingProxyType(

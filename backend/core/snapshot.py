@@ -198,7 +198,7 @@ class EndEffectorView:
     ``age_ms`` from ``t_poll_ns`` when a message is built.
 
     Before the first Connect gripper of a server run every value is ``None`` and ``comms`` is
-    ``"not_connected"``. ``age_ms`` is unused and leaves with T6.11.
+    ``"not_connected"``.
     """
 
     comms: Literal["ok", "failed", "not_connected"]
@@ -207,7 +207,6 @@ class EndEffectorView:
     opening_permille: int | None  # 0 closed .. 1000 open
     target_permille: int | None
     force_percent: int | None
-    age_ms: float | None = None
     reason: str | None = None  # a COMMS_REASONS value of end_effector.py, or None
     homing: bool = False  # a Home is in progress
     t_poll_ns: int | None = None  # perf_counter_ns of the last successful poll
