@@ -536,7 +536,7 @@ RELEASE_HANDLER_WAIT_S: Final = 3.0
 def install_release_handlers(
     request_release: Callable[[], None],
     wait_done: Callable[[float], bool],
-) -> Callable[[], None]:
+) -> Callable[..., None]:
     """While a process is frozen, route every request to end this tool to ``request_release``.
 
     ``tools.md`` 10. ``SIGINT`` (Ctrl+C) on every system, and ``SIGTERM`` and ``SIGHUP`` on POSIX,
@@ -571,9 +571,15 @@ def install_release_handlers(
 
         _register_console_handler(handle)
 
-    def restore() -> None:
+    def restore(*, process_is_ending: bool = False) -> None:
+        """Put the previous handlers back. ``process_is_ending``: the caller is about to leave
+        the process, so an interrupt is ignored from here on instead: a Ctrl+C that arrives
+        while the interpreter shuts down would otherwise print a traceback of its own."""
         active[0] = False
         for signum, handler in previous.items():
-            signal.signal(signum, handler)
+            if process_is_ending and signum == signal.SIGINT:
+                signal.signal(signum, signal.SIG_IGN)
+            else:
+                signal.signal(signum, handler)
 
     return restore

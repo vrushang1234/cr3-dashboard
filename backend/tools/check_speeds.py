@@ -200,7 +200,9 @@ def measure(
             shift, pairs = _best_shift(speed, rate, moving, valid, stretch, search_rows)
             largest = max(abs(speed[m] - rate[i]) for i, m in pairs)
             ratios = [abs(speed[m]) / abs(rate[i]) for i, m in pairs if moving[i]]
-            ratio = statistics.median(ratios)
+            # No pair of the shift taken begins with a moving window: the scale cannot be
+            # judged, the ratio is not given, and the joint is DIFFERENT (tools.md 11).
+            ratio = statistics.median(ratios) if ratios else None
             opposite = sum(
                 1
                 for i, m in pairs

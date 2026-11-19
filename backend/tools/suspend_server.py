@@ -161,7 +161,7 @@ class _Release:
         self.done = True
 
 
-def _suspend_server(argv: Sequence[str] | None) -> int:
+def _suspend_server(argv: Sequence[str] | None, *, process_is_ending: bool) -> int:
     wrong = check_python()
     if wrong is not None:
         return wrong
@@ -198,12 +198,12 @@ def _suspend_server(argv: Sequence[str] | None) -> int:
     release.start()
     try:
         _sleep_until(freeze_at_s)
+        # From here until the tool ends, Ctrl+C and every request to end only ask for the release.
+        restore = install_release_handlers(release.request, release.wait_done)
     except KeyboardInterrupt:
         release.cancel()
         say("Interrupted. Nothing was changed.")
         return EXIT_INTERRUPTED
-    # From here until the release is made, Ctrl+C and every request to end ask for the release.
-    restore = install_release_handlers(release.request, release.wait_done)
     try:
         try:
             suspend_process(pid)
@@ -223,28 +223,40 @@ def _suspend_server(argv: Sequence[str] | None) -> int:
         say("FROZEN")  # the release does not wait for this write
         while not release.done:
             time.sleep(_SLEEP_STEP_S)
+        if release.error is not None:
+            say(
+                f"The server process (pid {pid}) could not be let run again: "
+                f"{release.error.strerror or release.error}. "
+                "Close the dashboard's window and start it again."
+            )
+            return EXIT_FAILED
+        say(f"RUNNING AGAIN after {release.released_at_s - frozen_at_s:.2f} s")
+        if release.requested:
+            say("Interrupted.")
+            return EXIT_INTERRUPTED
+        return EXIT_OK
     finally:
-        restore()
-    if release.error is not None:
-        say(
-            f"The server process (pid {pid}) could not be let run again: "
-            f"{release.error.strerror or release.error}. "
-            "Close the dashboard's window and start it again."
-        )
-        return EXIT_FAILED
-    say(f"RUNNING AGAIN after {release.released_at_s - frozen_at_s:.2f} s")
-    if release.requested:
-        say("Interrupted.")
-        return EXIT_INTERRUPTED
-    return EXIT_OK
+        # Only now: a second Ctrl+C that came while the lines above were being printed must not
+        # cut them off (it once did: the server ran again, but "RUNNING AGAIN" was never said).
+        # And when this is the whole process, not at all: an interrupt during the interpreter's
+        # shutdown would print a traceback.
+        restore(process_is_ending=process_is_ending)
 
 
-def main(argv: Sequence[str] | None = None, *, run: Runner | None = None) -> int:
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    run: Runner | None = None,
+    process_is_ending: bool = False,
+) -> int:
     """Run the tool and return its exit code (``tools.md`` 1 and 10). ``run`` is unused: this
-    tool starts no other program."""
+    tool starts no other program. ``process_is_ending``: the caller exits with the result at
+    once (the command line does), so interrupts stay ignored after the release."""
     del run
-    return guard("suspend_server", lambda: _suspend_server(argv))
+    return guard(
+        "suspend_server", lambda: _suspend_server(argv, process_is_ending=process_is_ending)
+    )
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(process_is_ending=True))

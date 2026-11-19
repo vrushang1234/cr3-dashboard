@@ -404,16 +404,20 @@ def test_the_identity_is_refused_before_the_process_is_opened(bench: Bench) -> N
 
 
 @pytest.mark.skipif(not POSIX, reason="pid 0 is a process group only on POSIX")
-def test_the_identity_is_refused_before_the_process_id_is_checked(bench: Bench) -> None:
+def test_an_unknown_process_id_is_said_before_the_identity_is_asked(bench: Bench) -> None:
     """The lock is held but `server.json` is not there: no pid, no port, no `instance_id`. The
-    table puts the identity check (it cannot pass) before the pid check, so the message is the
-    identity's."""
+    table of `tools.md` 10 puts the process id first: with no file there is no port to ask
+    either, and "its process id is not known" tells the operator what is wrong, where the
+    identity's message would only say that something is."""
     holder = hold_file_lock(bench.data / "state" / "server.lock")
     bench.children.append(holder)
     assert holder.status == "held"
     code, out = bench.run(*bench.args(0.0, 0.5), timeout_s=10.0)
     assert code == 1, out
-    assert out.strip() == NOT_THAT_SERVER, out
+    assert out.strip() == (
+        "The server process cannot be frozen: its process id is not known "
+        "(data/state/server.json cannot be read). Nothing was changed."
+    ), out
 
 
 # -- the run ------------------------------------------------------------------------------------

@@ -418,8 +418,8 @@ the configured data directory. It never touches the `start` tool that watches ov
 | `--after` is a number from 0 to 60, `--for` a number from 0.5 to 4; both are required. Four seconds is the most, because a control socket that is silent for 5 s is closed by the server (`session.md`), and the check must not lose the tab's control | `argparse` usage | 2 |
 | the configuration loads | as the other tools | 4 |
 | a server is running on this data directory | "No dashboard server is running. Start the dashboard first." | 1 |
-| the process named in `server.json` is the server: `GET /api/v1/health` on the port named there answers within 2 s with the same `instance_id`. (The lock alone does not prove it: after a server was killed, another tool can hold the lock while the file still names the dead server's process id, which the system may have given to another process.) | "The dashboard server named in data/state/server.json does not answer as that server. Nothing was changed." | 1 |
 | its process id is known and is not this tool's own | "The server process cannot be frozen: its process id is not known (data/state/server.json cannot be read). Nothing was changed." | 1 |
+| the process named in `server.json` is the server: `GET /api/v1/health` on the port named there answers within 2 s with the same `instance_id`. (The lock alone does not prove it: after a server was killed, another tool can hold the lock while the file still names the dead server's process id, which the system may have given to another process.) | "The dashboard server named in data/state/server.json does not answer as that server. Nothing was changed." | 1 |
 | the server process can be opened for suspending | "The server process (pid {pid}) cannot be frozen: {reason}. Nothing was changed." | 1 |
 
 **The run.** It prints `Freezing the dashboard server (pid {pid}) in {after} s for {for} s. Ctrl+C
@@ -517,7 +517,8 @@ that the reviewer of the robot test sees it.
 **Figures at that shift**, for a joint that moved, over the pairs of the shift taken: "largest
 difference" is the largest `|speed[i + k] - rate[i]|`; "typical ratio" is the median of
 `|speed[i + k]| / |rate[i]|` over the pairs in which `i` is a moving window (for an even count, the
-mean of the two middle values); "opposite" is the number of pairs in which `i` is a moving window,
+mean of the two middle values; if the shift taken has no such pair, the ratio cannot be given, the
+line prints `n/a` for it and the joint is `DIFFERENT`); "opposite" is the number of pairs in which `i` is a moving window,
 `|speed[i + k]| >= 0.15 deg/s`, and `speed[i + k]` and `rate[i]` have opposite signs. The floor of
 0.15 deg/s keeps the noise of a reported speed that is still near zero from counting as a wrong
 sign. For a joint that did not move, "largest difference" is taken at shift 0 over all windows,
