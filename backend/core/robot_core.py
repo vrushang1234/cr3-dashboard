@@ -4169,13 +4169,13 @@ class RobotCore:
             self._motion_plan = None
             kept = self._plans.get(plan_id)
             if kept is not None and kept.status == "running" and kept.motion_id == motion_id:
-                if end_reason == "arrived" and kept.planned is not None:
+                if end_reason == "arrived" and not row.get("fault") and kept.planned is not None:
                     arrival_error_deg = self._arrival_error_locked(
                         kept.planned.path.samples[-1], now_ns
                     )
-                if end_reason == "arrived":
+                if end_reason == "arrived" and not row.get("fault"):
                     self._put_plan_locked(kept.with_status("done", planned=None), now_ns)
-                elif end_reason == "fault" and row.get("fault") == "arm_moved":
+                elif row.get("fault") == "arm_moved":
                     # Ruling 125(b): the loop refused the plan at its first tick (nothing was
                     # sent): the arm moved after admission.
                     self._void_plan_locked(kept, "arm_moved", now_ns)
@@ -4195,7 +4195,7 @@ class RobotCore:
             words += f": {fault}"
         self._event(
             "motion",
-            "warning" if end_reason == "fault" else "info",
+            "warning" if end_reason == "fault" or fault else "info",  # ruling 125(e)
             _ascii(f"Motion ended ({words})."),
             {
                 "motion_id": motion_id,
@@ -4206,6 +4206,7 @@ class RobotCore:
                 "client_id": row.get("owner_client_id"),
                 "stale_feedback": _stale_info(fault, row.get("fault_detail")),
                 "arrival_error_deg": arrival_error_deg,
+                "fault": fault if isinstance(fault, str) else None,  # ruling 125(e)
             },
         )
         self._pending_logs.append((logging.INFO, f"motion {motion_id} ended: {end_reason}", row))

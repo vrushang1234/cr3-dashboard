@@ -1065,7 +1065,10 @@ class ControlHub:
                         and owned is not None
                         and owned.motion_id == event.data.get("motion_id")
                     ):
-                        notices.append(self._end(robot_id, owned, event.data.get("end_reason")))
+                        reason = (
+                            "fault" if event.data.get("fault") else event.data.get("end_reason")
+                        )
+                        notices.append(self._end(robot_id, owned, reason))  # ruling 125(e)
 
     def _end(self, robot_id: str, owned: _Owned, reason: Any) -> _Notice:
         end_reason = reason if reason in _END_REASONS else "fault"

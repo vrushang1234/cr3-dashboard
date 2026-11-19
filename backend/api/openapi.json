@@ -3269,6 +3269,18 @@
             ],
             "title": "End Reason"
           },
+          "fault": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Fault"
+          },
           "motion_id": {
             "title": "Motion Id",
             "type": "string"

@@ -1041,6 +1041,8 @@ class MotionEventData(BaseModel):
     # Phase 4: on `ended` with `end_reason` `arrived` of a planned motion, the largest joint
     # difference between the settled arm and the path's end (motion.md 6); otherwise null.
     arrival_error_deg: float | None = None
+    # Ruling 125(e): on `ended`, the motion record's fault whatever its `end_reason`, else null.
+    fault: str | None = None
 
 
 class PointEventData(BaseModel):
