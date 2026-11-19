@@ -1723,6 +1723,11 @@ export interface components {
             client_id: string | null;
             /** End Reason */
             end_reason: ("released" | "arrived" | "heartbeat_lost" | "connection_closed" | "lock_lost" | "stop" | "fault" | "halted") | null;
+            /**
+             * Fault
+             * @default null
+             */
+            fault: string | null;
             /** Motion Id */
             motion_id: string;
             /**

@@ -56,9 +56,11 @@ export function GotoSection({
   const run = useRef<{ pointId: string; path: GotoPath } | null>(null);
   const handledEnds = useRef(new Set<string>());
   const [motion, setMotion] = useState<MotionState | null>(null);
-  const [arrival, setArrival] = useState<{ motionId: string; errorDeg: number | null } | null>(
-    null,
-  );
+  const [arrival, setArrival] = useState<{
+    motionId: string;
+    errorDeg: number | null;
+    fault: boolean;
+  } | null>(null);
   const [continueFor, setContinueFor] = useState<{ pointId: string; path: GotoPath } | null>(null);
 
   // N1 (ruling 100): the status is cleared when the control socket closes.
@@ -94,8 +96,14 @@ export function GotoSection({
   useNewEvents(robot.id, (event) => {
     if (event.kind !== 'motion' || event.data.what !== 'ended') return;
     if (event.data.motion_id !== lastMotionId.current) return;
-    setArrival({ motionId: event.data.motion_id, errorDeg: event.data.arrival_error_deg });
-    decide(event.data.motion_id, event.data.end_reason);
+    // Ruling 125(e): a motion with a fault is a faulted motion, whatever its end_reason.
+    const fault = event.data.fault != null;
+    setArrival({
+      motionId: event.data.motion_id,
+      errorDeg: fault ? null : event.data.arrival_error_deg,
+      fault,
+    });
+    decide(event.data.motion_id, fault ? 'fault' : event.data.end_reason);
   });
 
   // The one automatic request: once the arm is at rest and this tab still holds the lock. A
@@ -274,7 +282,7 @@ function GotoStatus({
   arrival,
 }: {
   motion: MotionState | null;
-  arrival: { motionId: string; errorDeg: number | null } | null;
+  arrival: { motionId: string; errorDeg: number | null; fault: boolean } | null;
 }): ReactElement {
   let text = 'No go-to motion yet.';
   if (motion !== null) {
@@ -282,6 +290,7 @@ function GotoStatus({
     else if (motion.status === 'stopping') text = 'Stopping.';
     else if (motion.status === 'refused') text = motion.message || 'The motion was refused.';
     else if (motion.end_reason === null) text = 'Ended.';
+    else if (arrival?.motionId === motion.motion_id && arrival.fault) text = END_REASON_WORDS.fault;
     else if (
       motion.end_reason === 'arrived' &&
       arrival?.motionId === motion.motion_id &&

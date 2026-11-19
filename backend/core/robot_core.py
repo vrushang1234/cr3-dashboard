@@ -4206,6 +4206,7 @@ class RobotCore:
                 "client_id": row.get("owner_client_id"),
                 "stale_feedback": _stale_info(fault, row.get("fault_detail")),
                 "arrival_error_deg": arrival_error_deg,
+                "fault": fault if isinstance(fault, str) else None,  # ruling 125(e)
             },
         )
         self._pending_logs.append((logging.INFO, f"motion {motion_id} ended: {end_reason}", row))
