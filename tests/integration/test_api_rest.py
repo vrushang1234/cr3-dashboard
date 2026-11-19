@@ -11,12 +11,14 @@ from tests.serverutil import ServerRig, request
 from tests.support import wait_until
 from tests.wsutil import control
 
-# The Phase 4 routes not built yet: the drag routes (M6 T6.12) and the end-effector routes (T6.15).
+# Every Phase 4 route is built; none answers 501 any more. The drag routes (T6.12): further down.
 # The points routes and `goto_point` plans are built (T6.10): see the tests further down.
-LATER_PHASE_ROUTES = [
-    ("POST", "/robots/{id}/end-effector/home", 4, {"confirm_token": "x"}),
-    ("POST", "/robots/{id}/end-effector/move", 4, {"opening_permille": 500}),
-    ("PUT", "/robots/{id}/end-effector/force", 4, {"force_percent": 50}),
+# The end-effector routes are built (T6.15): they answer by the specification (M6 section 9.3).
+END_EFFECTOR_ROUTES = [
+    ("POST", "/robots/{id}/end-effector/connect", None),
+    ("POST", "/robots/{id}/end-effector/home", {"confirm_token": "x"}),
+    ("POST", "/robots/{id}/end-effector/move", {"opening_permille": 500}),
+    ("PUT", "/robots/{id}/end-effector/force", {"force_percent": 50}),
 ]
 
 
@@ -293,27 +295,6 @@ def test_the_points_routes_are_built_and_change_points_only_for_the_lock_holder(
 # -- Phase 3 and 4 routes -------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("method", "path", "phase", "body"), LATER_PHASE_ROUTES)
-def test_later_phase_routes_answer_501_with_their_phase_and_have_no_effect(
-    server: ServerRig, method: str, path: str, phase: int, body: dict | None
-) -> None:
-    server.fakes[0].clear_received()
-    response = request(
-        server,
-        method,
-        path.format(id="r0"),
-        json=body,
-        client_id="c1",
-    )
-    assert response.status_code == 501
-    error = error_of(response)
-    assert error["code"] == "not_implemented"
-    assert error["details"] == {"phase": phase}
-    assert error["robot_id"] == "r0"
-    time.sleep(0.05)
-    assert {r.name for r in server.fakes[0].received()} <= {"robotmode", "geterrorid"}
-
-
 @pytest.mark.parametrize(
     ("path", "body"),
     [("/robots/{id}/drag/start", {"confirm_token": "x"}), ("/robots/{id}/drag/stop", None)],
@@ -328,6 +309,54 @@ def test_the_drag_routes_are_implemented_lock_routes_and_have_no_effect_without_
     error = error_of(response)
     assert error["code"] == "not_lock_holder"
     assert error["robot_id"] == "r0"
+    time.sleep(0.05)
+    assert {r.name for r in server.fakes[0].received()} <= {"robotmode", "geterrorid"}
+
+
+@pytest.mark.parametrize(("method", "path", "body"), END_EFFECTOR_ROUTES)
+def test_end_effector_routes_without_the_lock_are_403_and_have_no_effect(
+    server: ServerRig, method: str, path: str, body: dict | None
+) -> None:
+    """A client that does not hold the lock is refused `not_lock_holder` before anything else."""
+    holder_client, _welcome, _states = control(server, "holder-9d2e41c7")
+    try:
+        server.fakes[0].clear_received()
+        response = request(server, method, path.format(id="r0"), json=body, client_id="c2")
+        assert response.status_code == 403, response.text
+        error = error_of(response)
+        assert (error["code"], error["robot_id"]) == ("not_lock_holder", "r0")
+        assert (
+            "holder-9d2e41c7" not in response.text
+        )  # ruling 5: the id is a secret (a label is not)
+        time.sleep(0.05)
+        assert {r.name for r in server.fakes[0].received()} <= {"robotmode", "geterrorid"}
+    finally:
+        holder_client.close()
+
+
+@pytest.mark.parametrize(("method", "path", "body"), END_EFFECTOR_ROUTES)
+def test_end_effector_routes_of_a_robot_without_one_are_409_no_end_effector(
+    server: ServerRig, holder: str, method: str, path: str, body: dict | None
+) -> None:
+    """These robots have no end effector configured: the holder is refused `no_end_effector`
+    and nothing is sent to the robot."""
+    if path.endswith("/home"):  # the confirmation is redeemed before admission
+        issued = request(
+            server,
+            "POST",
+            "/robots/r0/confirmations",
+            json={"action": "gripper_home"},
+            client_id=holder,
+        )
+        # no confirmation is issued for a robot without a gripper: it is refused the same way
+        assert issued.status_code == 409, issued.text
+        assert error_of(issued)["code"] == "no_end_effector"
+        return
+    server.fakes[0].clear_received()
+    response = request(server, method, path.format(id="r0"), json=body, client_id=holder)
+    assert response.status_code == 409, response.text
+    error = error_of(response)
+    assert (error["code"], error["robot_id"]) == ("no_end_effector", "r0")
     time.sleep(0.05)
     assert {r.name for r in server.fakes[0].received()} <= {"robotmode", "geterrorid"}
 
