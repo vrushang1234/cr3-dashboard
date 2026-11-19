@@ -13,6 +13,10 @@ then the plan's token) and then handed to the core, which decides whether the ro
 API never decides that. Heartbeats and Stop count only from the owner. When the owning
 connection closes, is replaced or loses the lock, every motion it owns is stopped through the core
 at once. ``motion_state`` goes to the owner only.
+
+Phase 4 (M6 section 9.2, ``session.md`` 5): ``take_over`` is refused while the robot is in drag
+mode, and when a robot's lock becomes free while drag mode of ours is on, ``drag_stop`` is
+submitted with origin ``server`` (``gripper.md`` 11.3, rule 3).
 """
 
 import asyncio
@@ -40,15 +44,21 @@ from backend.api.routes_views import lock_info
 from backend.api.ws_telemetry import ConnectionClosing, WsConn, handshake, parse_frame
 from backend.core.drivers import Command, CommandOrigin
 from backend.core.selftest import WebProbeResults
+from backend.core.snapshot import RobotSnapshot
 from backend.core.state_machine import CommandKind, RobotState
 from backend.session.clients import ClientRegistry, ClockOffset
-from backend.session.control_lock import CONTROL_SILENCE_S, LockChange, LockResult
+from backend.session.control_lock import (
+    CONTROL_SILENCE_S,
+    DRAG_TAKE_OVER_MESSAGE,
+    LockChange,
+    LockResult,
+)
 from backend.session.motions import MOTION_START_MAX_AGE_MS, MotionRegistry, effective_ns
 
 if TYPE_CHECKING:
     from backend.api.app import WebContext
 
-__all__ = ["ControlHub", "SelfTestProbes", "control_endpoint"]
+__all__ = ["ControlHub", "SelfTestProbes", "control_endpoint", "drag_on"]
 
 _log = logging.getLogger("cr3.api.control")
 
@@ -86,6 +96,19 @@ _END_REASONS: Final = frozenset(
     }
 )
 _ERROR_CODES: Final[frozenset[str]] = frozenset(get_args(models.ErrorCode))
+_DRAG_MODE: Final = 6  # robot_mode in drag mode (protocol.md 7)
+
+
+def drag_on(snapshot: RobotSnapshot) -> bool:
+    """``session.md`` 5: the robot is in drag mode, ours or not. The snapshot shows
+    ``drag_ours``, or its newest feedback view, fresh or not, shows ``drag_status == 1`` or
+    ``robot_mode == 6``. Whatever the robot's grant."""
+    if snapshot.control.drag_ours:
+        return True
+    view = snapshot.feedback
+    return view is not None and (
+        view.packet.drag_status == 1 or view.packet.robot_mode == _DRAG_MODE
+    )
 
 
 @dataclass(slots=True)
@@ -302,7 +325,9 @@ class ControlHub:
         ctx = self._ctx
         registry = ctx.runtime.registry
         now_ns = time.perf_counter_ns()
-        for change in ctx.locks.tick(now_ns):
+        changes = ctx.locks.tick(now_ns)
+        self._end_drag_when_free()  # before anything is awaited: nobody can take the lock first
+        for change in changes:
             await self._changed(change)
         for robot_id, requester in tuple(self._take_overs.items()):
             snapshot = registry.snapshot(robot_id)
@@ -315,6 +340,7 @@ class ControlHub:
                     at_rest=snapshot.control.at_rest,
                     stream_active=stream_active,
                     now_ns=now_ns,
+                    drag_on=drag_on(snapshot),
                 )
             except RuntimeError:
                 del self._take_overs[robot_id]
@@ -324,6 +350,13 @@ class ControlHub:
             del self._take_overs[robot_id]
             if result.ok and result.change is not None:
                 await self._changed(result.change)
+                continue
+            if result.code == "state_refused":
+                # Drag mode began while the take-over waited (ruling 117(b)): it ends, with no
+                # halt and no Stop; the lock stays where it was.
+                await self._send_to(
+                    requester, robot_id, code=result.code, message=DRAG_TAKE_OVER_MESSAGE
+                )
                 continue
             if result.code == "halt_failed":
                 # The arm did not come to rest in time: Stop for that robot, latched as a fault
@@ -344,12 +377,33 @@ class ControlHub:
                 "Stop was applied. Control stays where it was.",
             )
 
+    def _end_drag_when_free(self) -> None:
+        """``session.md`` 5, ``gripper.md`` 11.3 rule 3: a robot whose control lock is free while
+        its snapshot shows ``drag_ours`` gets ``drag_stop`` with origin ``server`` and reason
+        ``unattended``. Tried again every tick while that holds (a ``busy`` refusal included).
+        Synchronous."""
+        ctx = self._ctx
+        registry = ctx.runtime.registry
+        for robot_id in registry.robot_ids:
+            view = ctx.locks.view(robot_id)
+            if not view.available or view.holder_client_id is not None:
+                continue
+            if not registry.snapshot(robot_id).control.drag_ours:
+                continue
+            self._submit_for(
+                robot_id,
+                CommandKind.DRAG_STOP,
+                {"reason": "unattended"},
+                None,
+                origin="server",
+            )
+
     def _submit_for(
         self,
         robot_id: str,
         kind: CommandKind,
         params: dict[str, Any],
-        client_id: str,
+        client_id: str | None,
         *,
         origin: CommandOrigin = "operator",
     ) -> bool:
@@ -610,8 +664,21 @@ class ControlHub:
             result = locks.request(robot_id, client_id, now_ns)
         elif isinstance(parsed, models.LockRelease):
             result = locks.release(robot_id, client_id, now_ns)
+            if result.ok:
+                self._end_drag_when_free()  # before anything is awaited
         else:
-            result = locks.begin_take_over(robot_id, client_id, now_ns)
+            result = locks.begin_take_over(
+                robot_id,
+                client_id,
+                now_ns,
+                drag_on=drag_on(ctx.runtime.registry.snapshot(robot_id)),
+            )
+            if result.code == "state_refused":
+                # Ruling 117(b): refused at once; no halt, nothing is sent to the robot.
+                await self._send_to(
+                    client_id, robot_id, code=result.code, message=DRAG_TAKE_OVER_MESSAGE
+                )
+                return
             if result.ok:
                 # Halt first; the tick passes the lock on once the arm is at rest.
                 self._submit_for(robot_id, CommandKind.HALT, {}, client_id)
@@ -651,8 +718,10 @@ class ControlHub:
         code: str | None = None,
         end_reason: str | None = None,
         message: str,
+        details: dict[str, Any] | None = None,
     ) -> None:
-        """One ``motion_state``, to ``conn`` only: it never names a client."""
+        """One ``motion_state``, to ``conn`` only: it never names a client. ``details`` is set for
+        a ``plan_void`` refusal only (its ``reason``, M6 section 2)."""
         with contextlib.suppress(ConnectionClosing):
             await conn.send_model(
                 models.MotionState.model_validate(
@@ -664,6 +733,7 @@ class ControlHub:
                         "code": code,
                         "end_reason": end_reason,
                         "message": message,
+                        "details": details,
                     }
                 )
             )
@@ -830,9 +900,9 @@ class ControlHub:
         motion_id = parsed.motion_id
         client_id = holder.conn.client_id
 
-        async def refuse(code: str, message: str) -> None:
+        async def refuse(code: str, message: str, details: dict[str, Any] | None = None) -> None:
             await self._send_motion_state(
-                conn, robot_id, motion_id, "refused", code=code, message=message
+                conn, robot_id, motion_id, "refused", code=code, message=message, details=details
             )
 
         if not parsed.robot_id or not parsed.motion_id:
@@ -919,7 +989,11 @@ class ControlHub:
                     now_ns=time.perf_counter_ns(),
                 )
                 if void is not None:
-                    await refuse("plan_void", motion_refusal_text("plan_void", {"reason": void}))
+                    await refuse(
+                        "plan_void",
+                        motion_refusal_text("plan_void", {"reason": void}),
+                        {"reason": void},
+                    )
                     return
                 result = self._submit_motion(
                     robot_id,
@@ -939,7 +1013,12 @@ class ControlHub:
             if not result.accepted:
                 code = result.code if result.code in _ERROR_CODES else "internal"
                 details = dict(result.data or {})
-                await refuse(code, motion_refusal_text(code, details))
+                void_details = (
+                    {"reason": str(details.get("reason", "unknown"))}
+                    if code == "plan_void"
+                    else None
+                )
+                await refuse(code, motion_refusal_text(code, details), void_details)
                 return
             self._owned[robot_id] = _Owned(motion_id, client_id, holder, time.perf_counter_ns())
             started = True

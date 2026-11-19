@@ -1792,6 +1792,13 @@ export interface components {
         MotionState: {
             /** Code */
             code: ("invalid_request" | "token_missing" | "token_invalid" | "bad_host" | "bad_origin" | "build_mismatch" | "not_found" | "unknown_robot" | "not_implemented" | "shutting_down" | "not_lock_holder" | "lock_held" | "halt_failed" | "phase_locked" | "state_refused" | "busy" | "dashboard_down" | "feedback_not_fresh" | "not_at_rest" | "not_ready" | "not_latched" | "stop_in_progress" | "not_external" | "limits_not_configured" | "calibration_inconsistent" | "no_end_effector" | "end_effector_down" | "not_homed" | "at_limit" | "confirmation_void" | "plan_void" | "late" | "not_synced" | "motion_active" | "bad_message" | "already_recording" | "not_recording" | "disk_low" | "selftest_running" | "storage_error" | "internal") | null;
+            /**
+             * Details
+             * @default null
+             */
+            details: {
+                [key: string]: components["schemas"]["JsonValue"];
+            } | null;
             /** End Reason */
             end_reason: ("released" | "arrived" | "heartbeat_lost" | "connection_closed" | "lock_lost" | "stop" | "fault" | "halted") | null;
             /** Message */
