@@ -14,10 +14,12 @@ failing row is the verdict:
 | R7 | the motion link is up                                     | `motion_link`    | hard       |
 | R8 | the Stop latch is not set                                 | `latched`        | start only |
 | R9 | the view is fresh (core.md 4.3: F1, F2, F3)               | `stale_feedback` | soft       |
+| R10| `drag_status == 0` (Phase 4)                              | `drag`           | hard       |
 
 A pure function; standard library only; no clock reads. A flag counts as true only when it is
 exactly ``True``; a status counts as good only when it equals the value named. R8 is checked
 only when ``starting``, and its failure is reported as hard (it never allows a stream to run).
+R10 is independent of R5: the drag flag is read itself, whatever the mode says (gripper.md 11).
 """
 
 from dataclasses import dataclass
@@ -41,11 +43,12 @@ GATE_FAILURES: Final = (
     "motion_link",
     "latched",
     "stale_feedback",
+    "drag",
 )
-"""The failure names of rows R1 to R9, in row order."""
+"""The failure names of rows R1 to R10, in row order."""
 
-HARD_FAILURES: Final = frozenset(GATE_FAILURES[:7])
-"""The rows classified hard (R1 to R7). ``latched`` (start only) is also reported as hard."""
+HARD_FAILURES: Final = frozenset((*GATE_FAILURES[:7], "drag"))
+"""The rows classified hard (R1 to R7, R10). ``latched`` (start only) is also reported as hard."""
 
 _ROBOT_MODE_ERROR: Final[int] = 9
 _STREAMING_MODES: Final = (5, 7)
@@ -59,11 +62,12 @@ class GateInputs:
     no session reset since the stream started. ``robot_type_ok``: the packet's robot type is the
     model's. ``fresh``: the view is fresh (F1 to F3) at the time of use.
 
-    The last four fields are not read by the gate: they say why the view is not fresh, for the
-    ``stale_feedback`` fault's record (BOARD.md F14, ruling 93). ``stale_rule`` is the rule that
-    failed (``silent``, ``frozen_clock``, ``backlog``), ``None`` when fresh or not known;
-    ``age_ms`` the time since the view was received, ``lag_ms`` and ``controller_dt_ms`` the
-    view's own.
+    ``stale_rule``, ``age_ms``, ``lag_ms`` and ``controller_dt_ms`` are not read by the gate: they
+    say why the view is not fresh, for the ``stale_feedback`` fault's record (BOARD.md F14, ruling
+    93). ``stale_rule`` is the rule that failed (``silent``, ``frozen_clock``, ``backlog``),
+    ``None`` when fresh or not known; ``age_ms`` the time since the view was received, ``lag_ms``
+    and ``controller_dt_ms`` the view's own. ``drag_status`` is the view's drag flag (R10, Phase
+    4); its default 0 passes.
     """
 
     links_up: bool
@@ -80,6 +84,7 @@ class GateInputs:
     age_ms: float | None = None
     lag_ms: float | None = None
     controller_dt_ms: float | None = None
+    drag_status: int = 0  # R10 (Phase 4): the view's drag flag
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,4 +132,6 @@ def check_gate(inputs: GateInputs, *, starting: bool) -> GateVerdict:
         return _fail("latched")
     if inputs.fresh is not True:
         return _fail("stale_feedback")
+    if not _is(inputs.drag_status, 0):
+        return _fail("drag")
     return _READY

@@ -7,7 +7,8 @@ arrives in ``OperationFacts.now_ns`` (the caller's ``time.perf_counter_ns()``).
 
 Failure codes: ``rejected`` (a rejected reply to a command this operation sent, or one of its
 commands dropped unsent while the dashboard link is up), ``timeout`` (at its timeout;
-``clear_error`` reports ``alarm`` instead), ``alarm`` (an alarm during ``power_on`` or ``enable``)
+``clear_error`` reports ``alarm`` instead), ``alarm`` (an alarm during ``power_on``, ``enable`` or
+``drag_start``)
 and ``link_lost`` (the dashboard link dropped, a command this operation sent got no reply, which
 closes that link, or one of its commands was dropped unsent while the link is down). ``disable``
 keeps waiting through the first two, but an unsent ``disable`` fails like any other (BOARD.md,
@@ -20,6 +21,9 @@ answered with ErrorID 0 (a ``disable``'s missing reply to a request that was wri
 answered, protocol.md 4.2; an unsent one never does, ruling 17), and only then is the feedback
 condition looked at (BOARD.md, rulings after the Phase 1 and 2 review, ruling 2). Decisions
 about the arm's state are taken on fresh feedback only.
+
+``drag_start`` and ``drag_stop`` (M6 section 6; gripper.md 11.1): ``StartDrag`` and ``StopDrag``,
+confirmed by fresh feedback showing ``drag_status`` 1 and 0 respectively.
 """
 
 from collections.abc import Mapping
@@ -84,9 +88,12 @@ _DISABLE_ROBOT: Final = "DisableRobot"
 _CLEAR_ERROR: Final = "ClearError"
 _GET_ERROR_ID: Final = "GetErrorID"
 _CONTINUE: Final = "Continue"
+_START_DRAG: Final = "StartDrag"
+_STOP_DRAG: Final = "StopDrag"
 
-_BUILT_LATER: Final[frozenset[OperationKind]] = frozenset(
-    {OperationKind.DRAG_START, OperationKind.DRAG_STOP}
+# The kinds an alarm fails with ``alarm`` (core.md 7.4; M6 section 6 for drag_start).
+_FAILS_ON_ALARM: Final[frozenset[OperationKind]] = frozenset(
+    {OperationKind.POWER_ON, OperationKind.ENABLE, OperationKind.DRAG_START}
 )
 
 ReplyResult = Literal["ok", "rejected", "no_reply", "unsent"]
@@ -134,8 +141,6 @@ class Operation:
     timeout_s: float
 
     def __init__(self, kind: OperationKind, *, operation_id: str, now_ns: int) -> None:
-        if kind in _BUILT_LATER:
-            raise NotImplementedError(f"The {kind.value} operation is built in Milestone 6.")
         self.kind = kind
         self.operation_id = operation_id
         self.t_start_ns = now_ns
@@ -173,6 +178,10 @@ class Operation:
                 return self._send(_DISABLE_ROBOT)
             case OperationKind.CLEAR_ERROR:
                 return self._send(_CLEAR_ERROR, _GET_ERROR_ID)
+            case OperationKind.DRAG_START:
+                return self._send(_START_DRAG)
+            case OperationKind.DRAG_STOP:
+                return self._send(_STOP_DRAG)
             case _:
                 # clear_stop decides on its first fresh feedback in ``advance``: whether the
                 # queue must be resumed depends on facts ``begin`` is not given.
@@ -190,7 +199,7 @@ class Operation:
             return self._finish("failed", failure)
         if not facts.dashboard_up and self.kind is not OperationKind.DISABLE:
             return self._finish("failed", "link_lost")
-        if self.kind in (OperationKind.POWER_ON, OperationKind.ENABLE) and _alarm(facts):
+        if self.kind in _FAILS_ON_ALARM and _alarm(facts):
             return self._finish("failed", "alarm")
 
         match self.kind:
@@ -202,6 +211,10 @@ class Operation:
                 step = self._advance_disable(facts)
             case OperationKind.CLEAR_ERROR:
                 step = self._advance_clear_error(facts)
+            case OperationKind.DRAG_START:
+                step = self._advance_drag(facts, drag_status=1)
+            case OperationKind.DRAG_STOP:
+                step = self._advance_drag(facts, drag_status=0)
             case _:
                 step = self._advance_clear_stop(facts)
         if step.done is not None:
@@ -267,6 +280,11 @@ class Operation:
             and facts.error_status == 0
             and facts.robot_mode != _MODE_ERROR
         ):
+            return self._finish("succeeded", None)
+        return _NOTHING
+
+    def _advance_drag(self, facts: OperationFacts, *, drag_status: int) -> OperationStep:
+        if self._all_answered() and facts.fresh and facts.drag_status == drag_status:
             return self._finish("succeeded", None)
         return _NOTHING
 

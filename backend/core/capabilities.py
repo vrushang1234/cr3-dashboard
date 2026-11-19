@@ -38,7 +38,12 @@ CAPABILITY_PHASE: Final[Mapping[Capability, int]] = MappingProxyType(
 )
 ALL_CAPABILITIES: Final[frozenset[Capability]] = frozenset(Capability)
 
-_NEEDS_LIMITS: Final = frozenset({Capability.JOG, Capability.STEP, Capability.GOTO})
+# The motion capabilities: they need the joint limits, and a refused calibration makes them
+# unavailable (BOARD.md rulings 61 and 69).
+_MOTION: Final = frozenset({Capability.JOG, Capability.STEP, Capability.GOTO})
+# M6: drag needs the limits too, for the limit-margin rule of gripper.md 11.3; it streams nothing,
+# so the motion calibration does not decide it.
+_NEEDS_LIMITS: Final = _MOTION | {Capability.DRAG}
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,7 +95,7 @@ def capability_statuses(
         elif capability in _NEEDS_LIMITS and not limits_configured:
             reason = "limits_not_configured"
             message = "The joint limits are not configured; set joint_limits_deg in config.yaml."
-        elif capability in _NEEDS_LIMITS and motion_refused:
+        elif capability in _MOTION and motion_refused:
             reason = "calibration_inconsistent"
             message = (
                 "The motion calibration does not fit the configured joint speed cap; motion is "
