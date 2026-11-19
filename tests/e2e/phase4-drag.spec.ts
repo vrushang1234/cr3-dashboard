@@ -128,7 +128,9 @@ test('D2 a second tab: Take Over is refused in drag mode with the ruled words, S
   await expect(second.getByTestId('topbar-control')).toHaveAttribute('data-you-hold', 'false');
   await expect(page.getByTestId('topbar-control')).toHaveAttribute('data-you-hold', 'true');
   await expect(stateOf(second)).toHaveAttribute('data-state', 'drag');
-  expect(await names(server)).toEqual([]);
+  // Nothing is sent on the refusal; the server's own read-only polls do not count.
+  const READ_ONLY = new Set(['robotmode', 'geterrorid']);
+  expect((await names(server)).filter((n) => !READ_ONLY.has(n))).toEqual([]);
   // The second tab sees drag mode and cannot toggle it.
   await expect(second.getByTestId('drag-toggle')).toHaveAttribute('data-on', 'true');
   await expect(second.getByTestId('drag-toggle')).toBeDisabled();

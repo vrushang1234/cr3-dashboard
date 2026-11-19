@@ -141,15 +141,21 @@ test('K2 Home with its confirmation, Open, Close, the slider, the force; an obje
   const heldMoves = seen.writes().filter((w) => /end-effector\/move/.test(w)).length - movesBefore;
   const heldWrites = (await writes(server)).length;
   console.log('SLIDER drag', heldS.toFixed(2), 's', heldMoves, 'move requests', heldWrites, 'writes');
+  // The operator's value is read while the slider is still held: after the release the page may
+  // show the gripper's reported target, which trails the coalesced writes for a moment.
+  const released = Number(await page.getByTestId('gripper-slider-value').textContent());
   await page.mouse.up();
   await expect.poll(async () => Number(await page.getByTestId('gripper-target').getAttribute('data-value')), { timeout: slow(10_000) }).toBeGreaterThan(500);
-  const released = Number(await page.getByTestId('gripper-slider-value').textContent());
   const moveRequests = seen.writes().filter((w) => /end-effector\/move/.test(w)).length;
   // Section 11: while dragged at most four moves a second, and the final value once on release.
   expect(heldMoves, 'move requests during the drag').toBeLessThanOrEqual(Math.ceil(heldS * 4) + 1);
   expect(moveRequests - movesBefore - heldMoves, 'the release sends at most the final value').toBeLessThanOrEqual(1);
   expect(heldWrites, 'register writes during the drag').toBeLessThanOrEqual(Math.ceil(heldS * 4) + 1);
-  await expect.poll(opening, { timeout: slow(15_000) }).toBeGreaterThan(released - 25);
+  // The gripper ends at the released value (two-sided: an intermediate target is not the end).
+  await expect
+    .poll(async () => Math.abs((await opening()) - released), { timeout: slow(15_000) })
+    .toBeLessThanOrEqual(25);
+  await page.waitForTimeout(500);
   expect(Math.abs((await opening()) - released)).toBeLessThanOrEqual(25);
 
   // Force: shows the value read; Apply sends it once.
