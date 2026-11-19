@@ -236,13 +236,17 @@ def test_the_owed_reset_is_handed_over_to_the_main_connection_at_rest(
         rig.fake.faults.reply_delay_by_command = {}
 
 
-def test_a_reset_written_whose_reply_never_came_does_not_hold_clear_stop(
+REPLY_TIMEOUT_S = 2.0  # the dashboard client's wait for a reply
+
+
+def test_a_reset_whose_reply_never_comes_holds_clear_stop_only_until_its_reply_timeout(
     core_factory: CoreFactory,
 ) -> None:
-    """Ruling 114(a), (3): the reset reaches the robot on the reserved connection and is never
-    answered (the controller reads it and does nothing). It has been written, so once the
-    sequence is at rest Clear Stop is accepted at once, without waiting for the reply's
-    timeout; the reset is not written again at rest after that connection is given up."""
+    """Rulings 114(a) and 116(f): the reset reaches the robot on the reserved connection and is
+    never answered (the controller reads it and does nothing). A reset counts as written when its
+    exchange has ended: with a reply, or when the wait for the reply ran out. So Clear Stop is
+    held while the answer may still come, is accepted once the reply timeout has passed, and the
+    reset is not written again at rest after that connection is given up."""
     rig, conn = reserved_stop_rig(core_factory)
     faults = rig.fake.faults
     t0 = time.perf_counter_ns()
@@ -263,19 +267,22 @@ def test_a_reset_written_whose_reply_never_came_does_not_hold_clear_stop(
         wait_until(
             lambda: rig.snap().control.stop.phase is StopPhase.AT_REST, 3.0, "the sequence at rest"
         )
-        at_rest_ns = time.perf_counter_ns()
         tries = clear_stop_until_accepted(rig, 4.0)
-        held_ms = ms(tries.accepted_ns - max(at_rest_ns, reset.time_ns))
-        assert not tries.refused, (
-            f"Clear Stop was refused {len(tries.refused)} times "
-            f"({sorted(tries.codes(), key=str)}) for {held_ms:.0f} ms after the sequence was at "
-            f"rest and {ms(tries.accepted_ns - reset.time_ns):.0f} ms after the reset had reached "
-            "the robot: a reset written whose reply never came was still held as owed "
-            "(ruling 114(a))"
+        after_reset_s = ms(tries.accepted_ns - reset.time_ns) / 1000.0
+        # held only for the exchange: never refused for another reason, never longer than the wait
+        assert tries.codes() <= {"stop_in_progress"}, sorted(tries.codes(), key=str)
+        assert after_reset_s <= REPLY_TIMEOUT_S + 0.3, (
+            f"Clear Stop was accepted {after_reset_s:.2f} s after the reset had reached the "
+            f"robot: held beyond the reply timeout of {REPLY_TIMEOUT_S} s"
         )
+        if tries.refused:
+            assert after_reset_s >= REPLY_TIMEOUT_S - 0.3, (
+                f"Clear Stop was held and then accepted {after_reset_s:.2f} s after the reset "
+                "reached the robot, before its reply timeout: what ended the hold?"
+            )
     finally:
         faults.silent_commands = frozenset()
-    time.sleep(2.5)  # the reply timeout gives the reserved connection up
+    time.sleep(REPLY_TIMEOUT_S + 0.5)  # the reserved connection is given up
     resets = _resets(rig, t0)
     assert len(resets) == 1, [(r.connection_id, ms(r.time_ns - reset.time_ns)) for r in resets]
 

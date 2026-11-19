@@ -207,6 +207,7 @@ class FakeRobot:
 
     # connections
     def set_listening(self, port: PortName, listening: bool) -> None: ...  # False: connections are refused
+    def send_unsolicited(self, port: Literal["dashboard", "motion"], data: bytes) -> int: ...  # raw bytes to every open connection of that text port; returns how many got them
     def drop_connections(self, port: PortName) -> None: ...                # close every open connection on it
     def drop_connection(self, port: PortName, connection_id: int) -> None: ... # close one open connection on it (in-process only)
     # state
@@ -507,6 +508,7 @@ every open connection on that port, as a cable pull or a controller restart woul
 | `servoj_reply` | M5 | `ServoJReply.NONE` (the guide) or `OK` (reported): whether `ServoJ` is answered |
 | `servoj_error_after` | M5 | `None` (`int | None`); the n-th `ServoJ` since the value was set, and every later one, is answered `-1,{},<echo>;` (even with `servoj_reply` `NONE`) and has no other effect |
 | `servoj_error_count` | M5 | `None` (`int | None`); how many `ServoJ` in a row get the error of `servoj_error_after`, counted from the first that does; `None` means every later one. After that many, `ServoJ` is accepted again |
+| `servoj_error_reply_delay_s` | M5 | `0.0`; an error reply to a `ServoJ` is sent this long after the command, from a thread of its own, while the port goes on reading: a reply that arrives after its stream has ended |
 | `follower_tau_factor` | M5 | `1.0`; the follower's time constant is this factor times the `t` of the newest accepted `ServoJ` |
 | `follower_delay_s` | M5 | `0.0`; a `ServoJ` takes effect this long after it arrives, in order (it is counted in `servoj_total` when it arrives and in the other counters when it takes effect) |
 | `follower_frozen` | M5 | `False`; the arm holds still: joint speeds are zero, the servo target is kept and nothing is raised |
