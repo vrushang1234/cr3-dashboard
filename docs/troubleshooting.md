@@ -343,7 +343,7 @@ the mouse, and if the arm does not stop at once press the physical E-stop.
 | The robot's orientation quaternion contradicts the angle convention; steps that turn the tool or follow its axes are refused for this run. | Restart the dashboard; if it returns, save diagnostics. If a step was running it ends with `orientation_check`. |
 | The robot raised an alarm when it was asked for a pose it cannot reach. Straight-line motion (Cartesian steps) is switched off for this robot until the dashboard is restarted; set straight_line_motion: false for it in config.yaml. Joint jog still works. | Save diagnostics before pressing Clear Errors. Then as after an alarm (section 8). |
 | The robot's kinematics queries took ... ms each (median) while planning; above ... ms planning is slow. | Save diagnostics; steps may be refused as too slow. |
-| The motion calibration cannot be used (...); the provisional values are in use. | The calibration file of this robot is damaged or out of range, or (from Phase 4) was measured with another payload or tool reach than the configuration has, or does not record them. The assumed values are used. Read the cause in the brackets; section 10 lists the two Phase 4 causes and what to do. Otherwise save diagnostics, then apply a correct calibration again (`characterise apply`). |
+| The motion calibration cannot be used (...); the provisional values are in use. | (`calibration_unusable`) The calibration file of this robot is damaged or out of range, or (from Phase 4) was measured with another payload or tool reach than the configuration has, or does not record them. The assumed values are used. Read the cause in the brackets; section 10 lists the two Phase 4 causes and what to do. Otherwise save diagnostics, then apply a correct calibration again (`characterise apply`). |
 | The motion calibration of robot {id} does not fit the configured joint speed cap of {n} deg/s (...). Motion is unavailable for this robot until the calibration or the cap in config.yaml is changed and the dashboard is started again. | As the greyed-out message above. |
 
 ### Joint limits entry
@@ -614,9 +614,9 @@ set. Press **Check ... path** again.
 
 | Notice in the Log (no Stop is set) | What to do |
 |---|---|
-| Drag mode was turned off because J{n} reached its limit margin. Jog it back inward. | Jog that joint inward. Outward jogs and drag mode are refused until it is inside. |
-| Drag mode was turned off because no browser tab holds control. | Nobody held control (released, closed tab, or no browser for 10 seconds). Take control. |
-| Drag mode was turned off because the connection to the robot was interrupted. Press Enable before moving the arm. | Press Enable. |
+| Drag mode was turned off because J{n} reached its limit margin. Jog it back inward. | (`drag_ended_limit`) Jog that joint inward. Outward jogs and drag mode are refused until it is inside. |
+| Drag mode was turned off because no browser tab holds control. | (`drag_ended_unattended`) Nobody held control (released, closed tab, or no browser for 10 seconds). Take control. |
+| Drag mode was turned off because the connection to the robot was interrupted. Press Enable before moving the arm. | (`drag_ended_session`) Press Enable. |
 
 | The page says | What it means | What to do |
 |---|---|---|
