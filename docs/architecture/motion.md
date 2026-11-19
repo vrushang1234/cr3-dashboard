@@ -65,6 +65,7 @@ feedback view; "pose" is the controller's six numbers.
 | `GUARD_MARGIN_DEG` | 2.0 | deg | *provisional* |
 | `GUARD_LAG_S` | 0.30 | s | *provisional* |
 | `GUARD_CEILING_DEG` | 10.0 | deg | the guard window never exceeds this |
+| `STEP_BOUND_FACTOR` | 1.05 | — | the guard's step bound is the joint speed cap times `TICK_PERIOD_S` times this (section 8.2) |
 | `TRACK_MARGIN_DEG` | 1.0 | deg | *provisional* |
 | `TRACK_LAG_S` | 0.20 | s | *provisional* |
 | `TRACK_TICKS` | 3 | ticks | consecutive ticks needed |
@@ -75,7 +76,7 @@ feedback view; "pose" is the controller's six numbers.
 | `REST_TICKS` | 7 | ticks | 210 ms of stillness means settled |
 | `SETTLE_TIMEOUT_S` | 1.0 | s | *provisional*; holding longer than this without settling is the fault `not_settled` |
 | `HEARTBEAT_TIMEOUT_MS` | 300 | ms | *provisional* (`session.md` 6) |
-| `STOP_PLANNED_TIMEOUT_S` | 1.5 | s | *provisional*; Stop rung 1 |
+| `STOP_PLANNED_TIMEOUT_S` | 1.5 | s | *provisional*; Stop rung 1; also the longest the loop's own planned stop may take before the fault `stop_overrun` (section 4); it bounds the decelerating part of a stop, `SETTLE_TIMEOUT_S` the holding that follows |
 | `STOP_RESET_TIMEOUT_S` | 1.0 | s | Stop rung 2 |
 | `STOP_DISABLE_TIMEOUT_S` | 1.5 | s | Stop rung 3 |
 | `JOINT_SAMPLE_DEG` | 2.0 | deg | sampling of joint paths (largest joint change per sample) |
@@ -130,6 +131,14 @@ from `third_party/dobot/ros-6axis/cr3_robot.urdf`.
   with requests). Counters `sends_total`, `replies_total`, `error_replies_total` are kept; "the
   controller answers `ServoJ`" is true once `replies_total > 0` (the Phase 3 record).
 - The loop calls `drain()` once per tick after sending, and once per second while idle.
+- **The sink and its fence.** The loop does not call `MotionClient.send` itself; it sends through
+  a sink that the core owns. The sink has a lock and a `fenced` flag. A send checks the flag,
+  writes and stamps the time of the write (`perf_counter_ns`, taken right after the write
+  returned) all under the lock, and writes nothing while the flag is set; such a refused send is
+  counted (`fenced_sends`, section 18). A send that raised, or was fenced, leaves no stamp. The
+  core sets the fence before it writes a `ResetRobot()` and lifts it only when the next stream is
+  admitted (section 12; BOARD.md ruling 83). The socket never blocks, so the lock is held for one
+  buffered write at most.
 
 **Motion link** (`core.md` 4.2). It is `off`/`not_needed` unless a motion capability is granted and
 `session_enabled` is true. While both hold the supervisor schedules attempts with the usual
@@ -160,21 +169,27 @@ One tick with a stream active, in this order (`PLAN.md` section 4):
 |---:|---|
 | 1 | Take the tick; read the mailbox (start, heartbeat times, end requests, abort) and the newest feedback sample from the core (a reference read; never blocks). |
 | 2 | **Loop stall:** if more than `MAX_SEND_GAP_S` has passed since the previous send of this stream: fault `loop_stalled`; the profile is frozen at its present position with zero speed and acceleration; state `HOLDING`. |
-| 3 | **Watchdog** (section 11); an end request or a fault from the previous tick: `begin_stop` on the profile, state `STOPPING`. |
+| 3 | **Watchdog** (section 11); an end request or a fault: `begin_stop` on the profile, state `STOPPING`. A planned stop (`STOPPING`) that has lasted more than `STOP_PLANNED_TIMEOUT_S` since the tick it began is the fault `stop_overrun`; the stream is aborted and nothing more is sent. In `HOLDING`, more than `SETTLE_TIMEOUT_S` since holding began is the fault `not_settled`. |
 | 4 | **Readiness gate** (section 7). A hard failure aborts the stream: nothing is sent, now or later. |
 | 5 | **Generator:** advance the profile one period, giving `s`; target `g = q(s)` (section 5). In `HOLDING` the target is the last one. |
-| 6 | **Last-line guard** (section 8) turns `g` into the target that is sent, and may raise `guard_violation`. |
+| 6 | **Last-line guard** (section 8) turns `g` into the target that is sent. It may raise `guard_violation` by clamping, or end the stream with `guard_violation` (detail `step`, among others) and send nothing. |
 | 7 | **Send** `ServoJ(target, t=0.100, lookahead_time=50.0, gain=500.0)`; then `drain()`. A raised error is `motion_link_lost`; an error reply is `servoj_rejected`. |
 | 8 | **Monitors** (section 10) on the generator target and the measured position. |
 | 9 | Append the tick to the tick ring; update the stream state; if it changed, hand the new status to the core (one short state-lock section). |
 
 The loop does no file, JSON, logging-handler or DNS work. It formats one command per tick,
-publishes events through the event bus, and appends to in-memory rings. A fault found at step 6 to
-8 takes effect at step 3 of the next tick, except that the guard's clamp applies at once.
+publishes events through the event bus, and appends to in-memory rings. Every fault is reported to
+the core when the loop finds it. The core latches Stop as a fault and aborts the stream
+(section 12); the loop takes the abort at step 1 of the next tick, and no `ServoJ` is sent on that
+tick or later. A freshness failure at step 4 (section 7) is reported the same way, and the planned
+stop it begins is still sent on that tick. The guard's clamp applies at once.
 
 **Ending.** In `HOLDING` the loop repeats the last target until the arm is **settled**: for
 `REST_TICKS` consecutive ticks the largest joint change between successive measured positions is
-at most `REST_STEP_DEG`, on fresh feedback. Then the stream ends (`IDLE`). Holding the last target
+at most `REST_STEP_DEG`, on fresh feedback. Only a tick that sees a feedback packet the previous
+tick did not see counts (the loop may tick faster than packets arrive): a tick that sees the same
+packet again neither counts as another still tick nor restarts the count (BOARD.md ruling 90). The loop's threshold is
+its own and looser than the core's rest rule (`core.md` 4.3). Then the stream ends (`IDLE`). Holding the last target
 until the arm settles is what prevents the ringing reported for an abrupt end of the stream
 (reported; Phase 3). If `SETTLE_TIMEOUT_S` passes first, the stream ends with the fault
 `not_settled`. Settling uses position differences, not the packet's speed field, which has not
@@ -270,6 +285,7 @@ lock on the calling thread; the stream starts at the motion thread's next tick. 
 | the table and guards of `core.md` 7.3 (includes the gate of section 7) | as there |
 | jog: room in the jog direction is below `JOG_MIN_TRAVEL_DEG` | `at_limit` |
 | plan: its first sample differs from the measured position by more than `START_TOL_DEG` in any joint | `plan_void` (`arm_moved`) |
+| plan: the active tool (index and frame values, as the feedback reports them) is not the one recorded with the plan when it was made | `plan_void` (`tool_changed`) |
 | plan: the orientation verification it relied on is no longer `verified` (section 15) | `plan_void` (`other_action`) |
 
 `at_limit` is a new `ErrorCode` (HTTP 409), listed under "Changes to existing specifications" in
@@ -289,13 +305,34 @@ ends at once with `heartbeat_lost` or `fault` and nothing is sent.
 | the owner lost the control lock | `lock_lost` | no |
 | `halt` (take over, shutdown) | `halted` | no |
 | `stop` | `stop` | yes, cause `operator` |
-| a fault (below) | `fault` | yes, with the fault's name as cause |
-| session reset (link lost, alarm, disable, external control) | `fault` | no new latch; abort: nothing more is sent |
+| a fault (below) | `fault` | yes, with the fault's name as cause, as a fault latch (section 12) |
+| the core ends the stream because of an event around it: the dashboard link lost, the feedback link lost, an alarm or the E-stop, a disable of the arm, a change from elsewhere (below) | the loop's own end reason, or `fault` | yes, as a fault latch, with the event's name as cause; the motion record's `fault` names it |
 
-Faults: `stale_feedback`, `gate_failed`, `guard_violation`, `tracking_error`, `stalled`,
-`tool_speed`, `servoj_rejected`, `motion_link_lost`, `loop_stalled`, `not_settled`,
-`generator_error`, `orientation_check`. Each sets the Stop latch with its name as the cause
-(`core.md` 7.5) and publishes a `stop` event whose message says what was measured.
+Faults the loop finds: `stale_feedback`, `gate_failed`, `guard_violation`, `tracking_error`,
+`stalled`, `tool_speed`, `servoj_rejected`, `motion_link_lost`, `loop_stalled`, `not_settled`,
+`stop_overrun`, `generator_error`, `orientation_check`. Each sets the Stop latch with its name as
+the cause (`core.md` 7.5) and publishes a `stop` event whose message says what was measured.
+A `stale_feedback` fault carries which freshness rule failed and the numbers (`fault_detail`,
+section 18; `StaleFeedbackInfo` in `api.md`).
+
+Every fault latches Stop as a **fault latch** (section 12; BOARD.md rulings 73, 74 and 76): the stream is aborted on the next
+tick and `ResetRobot()` is sent at once, so a motion fault never makes a planned stop first.
+Only the operator's release, an arrival, a lost heartbeat, the operator's Stop and a halt do.
+
+When the core itself ends a stream, the cause is the event that did it, never a bare `aborted`:
+the dashboard link lost: `dashboard_down`; the feedback link lost: `stale_feedback`; an alarm or
+the physical E-stop: `alarm`; external control detected, or a disable of the arm during a
+stream: `gate_failed`. A fault the loop found first is kept as the record's `fault`, except `session`
+(the loop saw the session reset that the core made for the event), which the core's cause
+replaces (ruling 88). The same names are recorded when the event comes during the planned stop that
+followed a release: `end_reason` stays `released`, `fault` says what happened. The core has two
+causes of its own: `internal` (the core's record of a running motion and the loop disagree,
+section 12) and `halt_failed` (a take-over's halt, or the shutdown's halt, did not stop the arm
+in time; only the server asks for it, section 12). Both are fault latches (rulings 89, 100, 101 and 105). `session.md` 5 and 10.1 say when.
+
+A motion running at shutdown ends as `halted` or as `connection_closed`, whichever reaches the
+core first (the web server closing the owner's control socket can come before the halt). Both are
+planned stops with no latch.
 
 A motion that has ended never resumes. Its plan, if any, becomes `done` (arrived) or `void`
 (`used`); continuing a go-to needs a new plan from the new position.
@@ -316,13 +353,17 @@ Evaluated on every tick with a stream active and at admission (`gate_ready`, gua
 | R8 | the Stop latch is not set | `latched` | start only |
 | R9 | the view is fresh (`core.md` 4.3: F1, F2, F3) | `stale_feedback` | soft |
 
-- **Hard failure** during a stream: abort. No further `ServoJ` is sent; the arm follows its last
-  target and comes to rest. R4 leads to `ERROR` (session reset). R1 is a session reset already.
-  R2, R3, R5, R6 set the latch with cause `gate_failed` and the failing name in the event.
-- **Soft failure** (only freshness fails): fault `stale_feedback`. The planned stop still runs,
-  with the guard measured against the last fresh position, so the targets stay within the guard
-  window of the last position known to be true. The stream cannot settle on stale data; it ends at
-  `SETTLE_TIMEOUT_S`, or by abort when the feedback link goes down at 0.25 s of silence.
+- **Hard failure** during a stream: abort. No further `ServoJ` is sent. R4 leads to `ERROR`
+  (session reset, cause `alarm`). R1 is a session reset already; the core's cause names the event
+  (section 6). R2, R3, R5, R6 set the latch with cause `gate_failed` and the failing name in the
+  event; R7 sets it with cause `motion_link_lost`. A latch set for a hard failure is a fault
+  latch: `ResetRobot()` follows at once (section 12; BOARD.md ruling 74).
+- **Soft failure** (only freshness fails): fault `stale_feedback`, with the rule that failed
+  (`silent`, `frozen_clock` or `backlog`) and its figures in `fault_detail` (section 18); no
+  sample at all is the rule `no_sample`, and aborts at once. The planned stop it begins is still
+  sent on this tick, with the guard measured against the last fresh position, so the target stays
+  within the guard window of the last position known to be true; the stream is aborted on the
+  next tick (section 4).
 - At admission all of R1 to R9 must hold; otherwise `not_ready`.
 
 ## 8. Limits, the last-line guard and re-anchoring
@@ -346,11 +387,14 @@ because the limits were narrowed) can always be moved inward and never further o
 ### 8.2 The guard
 
 Independent of the generator: it knows only the measured position, the previous target sent, the
-limits and two numbers per joint fixed when the motion started.
+limits, two numbers per joint fixed when the motion started, and the step bound.
 
 ```
 window[j]   = min(GUARD_CEILING_DEG, GUARD_MARGIN_DEG + GUARD_LAG_S * v_lim[j])
+step_bound  = Vcap * TICK_PERIOD_S * STEP_BOUND_FACTOR                  deg, the same for every joint
 ```
+
+`Vcap` is the configured joint speed cap (section 9).
 
 For each joint, in this order:
 
@@ -364,6 +408,22 @@ measured position (`PLAN.md` item 9), whatever the generator, the planner or a b
 produced. With `t = 0.1 s` the largest joint speed a single command can ask for is
 `GUARD_CEILING_DEG / 0.1 = 100 deg/s`.
 
+**The step bound.** Independently of the clamp, the step from the last target sent to the target
+that would be sent next may not exceed `step_bound` for any joint. A larger step is not sent: the
+stream ends with the fault `guard_violation` (detail `reason` `step`, the `joint` (1-based), the
+`excess_deg` over the bound and the `step_limit_deg` applied), as a fault latch, and nothing is
+sent on that tick. The first target of a stream is compared with the anchor (the measured
+position at the start, section 8.3), and for it the bound is the larger of `step_bound` and
+`START_TOL_DEG`, because a planned path may start that far from the measured position; every
+later step keeps `step_bound`. If a legitimate path can exceed the bound (a Cartesian step near a
+singularity, say), that is a defect of the planner to report, not a reason to loosen the bound
+(BOARD.md rulings 91 and 104).
+
+When no target can be sent at all the guard ends the stream in the same way, with the detail
+`reason`: `step`, `measured_not_finite`, `previous_not_finite` (a measured angle or the previous
+target is not a finite number) or `no_allowed_target` (no angle is both inside the window and
+allowed by the limit rule).
+
 "Measured" is the newest fresh position; while feedback is not fresh it is the last fresh one
 (section 7).
 
@@ -376,7 +436,8 @@ or anything else) always starts from the arm as it is now:
 - a planned path is run only if its first sample is within `START_TOL_DEG` of the measured position
   at that tick, and its token is void once the arm has moved (`session.md` 7);
 - the profile starts at `s = 0` with zero speed, so the first target sent is the measured position
-  within `START_TOL_DEG`;
+  within `START_TOL_DEG` (the guard accepts the first step up to the larger of its step bound
+  and `START_TOL_DEG`, section 8.2);
 - the monitors and the guard's "previous target" are reset to the measured position.
 
 ## 9. Speed caps
@@ -470,6 +531,9 @@ if now_ns - t_alive_ns > HEARTBEAT_TIMEOUT_MS:   planned stop, end_reason heartb
 - The check is made by the motion thread on its own clock. Nothing outside the thread can extend a
   motion except by delivering a heartbeat the tab really sent; heartbeats delivered late in a
   burst carry old effective times and extend nothing.
+- The loop takes a heartbeat's effective time as no later than its own present time, so a time in
+  the future (a tab clock that ran ahead) can never keep a motion alive beyond the timeout. The
+  start's effective time is clamped in the same way (BOARD.md ruling 92).
 - The start counts as the first heartbeat, so a start that reaches the loop older than the timeout
   never moves the arm. This is the deadline of `PLAN.md` item 11; the session layer refuses
   earlier, at 150 ms (`late`).
@@ -484,39 +548,126 @@ if now_ns - t_alive_ns > HEARTBEAT_TIMEOUT_MS:   planned stop, end_reason heartb
 ## 12. The Stop sequence and its escalation
 
 `PLAN.md` item 12; `core.md` 7.4 (`stop`), 5 (`StopView`). The sequence is a pure state machine,
-`StopSequencer` in `backend/safety/stop.py`, advanced by the supervisor every 20 ms. It is built in
-M4, where no stream exists yet, and is unchanged by M5.
+`StopSequencer` in `backend/safety/stop.py`, advanced by the supervisor every 20 ms. It is the
+first thing in each supervisor cycle and runs in a guarded step of its own, so that an exception
+anywhere else in the cycle can never hold back the escalation (ruling 89). It is built in M4,
+where no stream exists yet, and is unchanged by M5 except for the fault latch described below.
 
 Inputs each cycle: the time; `stream_active`; `drag_ours`; and `motionless` (true, false, or
 unknown when feedback is not fresh), which is the reader's rest rule of `core.md` 4.3 without its
 "no stream" clause. Outputs: the phase, and the actions `send_stop_drag`, `abort_stream`,
 `send_reset`, `send_disable`, each issued at most once per sequence.
 
-At the moment the latch is set the sequence is **armed** if a stream was active, drag mode of ours
-was on, or fresh feedback showed the arm not motionless. Otherwise it is **unarmed**.
+**Two kinds of latch.** `latch(cause, inputs, fault=False)` is the Stop the operator pressed, and
+Take Over: the sequence starts in `PLANNED_STOP`. `latch(cause, inputs, fault=True)` is a **fault
+latch**: a motion fault of any kind (section 6), a stream that the core ended because of an event
+around it (section 6), or a `stop` that the server asks for with cause `halt_failed`. It starts
+the sequence at the `RESET_ROBOT` rung, armed, counted from the latch, and the latch call itself
+returns `abort_stream` and `send_reset`, so that the controller's last target is cleared at once
+(after `send_stop_drag` if drag mode of ours is on). The reset of a fault latch is not issued
+again by the escalation. The reason (BOARD.md rulings 73 and 74): a motion fault found while the arm still follows a target
+leaves the controller holding a target the arm has not reached, and the arm moves to it once it
+is freed.
+
+At the moment the latch is set the sequence is **armed** if it is a fault latch, a stream was
+active, drag mode of ours was on, or fresh feedback showed the arm not motionless. Otherwise it is
+**unarmed**.
 
 | Phase | On entry | Leaves to `AT_REST` when | Escalates when |
 |---|---|---|---|
 | `PLANNED_STOP` | the loop makes its planned stop and holds (section 4); `StopDrag()` if drag mode of ours is on | `motionless` is true and no stream is active | armed, and `STOP_PLANNED_TIMEOUT_S` has passed |
-| `RESET_ROBOT` | `abort_stream`; `ResetRobot()` as a `STOP` job | `motionless` is true | `STOP_RESET_TIMEOUT_S` has passed |
+| `RESET_ROBOT` | `abort_stream`; `ResetRobot()` as a `STOP` job; a fault latch enters here at the latch | `motionless` is true | `STOP_RESET_TIMEOUT_S` has passed |
 | `DISABLE_ROBOT` | `DisableRobot()` as a `STOP` job (this is also a session reset) | `motionless` is true | `STOP_DISABLE_TIMEOUT_S` has passed |
 | `ESTOP_REQUIRED` | the UI shows the full-screen instruction (below) | `motionless` is true | never |
 | `AT_REST` | `stop` event `at_rest` | — | — |
 
-- Unknown counts as not motionless. An **unarmed** sequence never escalates: it waits in
-  `PLANNED_STOP` until fresh feedback shows the arm motionless. A robot that is disconnected or
-  powered off when Stop is pressed therefore shows no escalation, and `clear_stop` stays refused
-  (`stop_in_progress`, guard G2) until its state is known.
+- Unknown counts as not motionless. An **unarmed** sequence never escalates while the arm stays
+  still: it waits in `PLANNED_STOP` until fresh feedback shows the arm motionless. If fresh
+  feedback then shows the arm moving, or a stream becomes active, it becomes armed and the first
+  rung is counted from that moment. A robot that is disconnected or powered off when Stop is
+  pressed therefore shows no escalation, and `clear_stop` stays refused (`stop_in_progress`,
+  guard G2) until its state is known.
 - A rung whose command cannot be sent (dashboard link down, or no `power` capability) is entered
   and timed all the same.
+- Each rung's deadline is computed once, from the deadline of the rung before it, so the worst
+  case from the latch to `ESTOP_REQUIRED` is the sum of the rung timeouts passed through however
+  the calls are spaced: for an operator latch 4.0 s (1.5 + 1.0 + 1.5); for a fault latch, whose
+  reset rung is counted from the latch, 2.5 s (1.0 + 1.5). At most one phase change happens per
+  call.
 - Each change of phase publishes a `stop` event (`escalated`, or `at_rest`).
-- A latch set while a sequence is running does not restart it. `clear_stop` discards it.
+- A second operator latch while a sequence is running changes nothing, and the first cause is
+  kept. A **fault** latch while the planned stop of an operator's Stop (or a Take Over's) is
+  running does not restart the sequence but takes it to the `RESET_ROBOT` rung at once, armed:
+  the stream is aborted, `ResetRobot()` is queued, and the disable and E-stop times count from
+  that fault (1.0 s and 2.5 s). The cause shown stays the first one. The fault is named in the
+  `fault` of the `stop` event `escalated` and in the aborted motion's record (ruling 84). In any later phase
+  a latch changes nothing. `clear_stop` discards the sequence.
+- When the arm ignores an operator Stop's planned stop, the loop's own fault `not_settled`
+  (section 4) is such a fault: it sends the reset when it fires, which with the provisional
+  values is earlier than the sequence's own `STOP_PLANNED_TIMEOUT_S`. The escalation times count
+  from whichever came first (ruling 104).
 - Full-screen text for `ESTOP_REQUIRED` (it never covers the Stop region): "The arm has not
   stopped. Press the emergency stop button now. The dashboard's Stop did not stop it."
-- Worst case from latch to that instruction: 4.0 s.
 
-`halt` (take over, shutdown) is the planned stop alone, without a latch; if a stream is still
-active 3.0 s later the caller issues `stop` (`core.md` 7.4, `session.md` 5).
+**Stop commands.** The core carries out the actions as `STOP` jobs of the dashboard worker
+(`core.md` 4.4), on the reserved connection when `reserve_stop_connection` is on and the
+connection is up, otherwise on the main one.
+
+- A `STOP` job is queued whenever the `power` capability is granted, also while the dashboard link
+  is known to be down (BOARD.md ruling 85). Whether it is still written when the link returns is decided there: a job
+  is dropped once the sequence has reached `AT_REST` (`core.md` 4.4). Without `power` nothing is
+  queued.
+- Each job carries the number of the latch that queued it (BOARD.md rulings 86 and 104). Just before the job is written, on
+  whichever connection, the core checks that the sequence still wants it: the latch that queued
+  it is still set (not cleared by Clear Stop, and no later latch since). A job the sequence no
+  longer wants is dropped and a line is logged. Reaching `AT_REST` does not withdraw a job: a
+  fault latch's `ResetRobot()` clears a target the controller may still hold for an arm that is
+  held back, and an arm that is held back reads as at rest within one supervisor cycle. What the
+  check prevents is a reset delayed behind a slow exchange being written into a stream started
+  after Clear Stop, which needs the latch to be clear.
+- A job that failed on the reserved connection is handed to the main worker while the sequence has
+  not reached `AT_REST`. A `ResetRobot()` written on the reserved connection whose reply did not
+  come may therefore be written once more on the main connection while the sequence still wants
+  it. `ResetRobot()` is idempotent and this is accepted.
+
+**The fence** (BOARD.md rulings 77, 78 and 83). `ResetRobot()` must reach the controller after the last `ServoJ`, not before it:
+the two travel on separate connections, and a `ServoJ` that arrives after the reset makes the
+controller hold a target again. Every `ResetRobot()` job is therefore written like this, on the
+thread that writes it and never under the state lock:
+
+1. Under one section of the state lock the core checks that the sequence still wants the job and
+   sets the motion sink's fence (section 3). The sink returns the stamp of the last `ServoJ`
+   written. From this point no `ServoJ` is written, however long the motion thread was stalled
+   between reading its mailbox and sending.
+2. The core sleeps (`time.sleep`, to an absolute `perf_counter_ns` deadline) until one tick period
+   (`TICK_PERIOD_S`) after the stamp; at once if no `ServoJ` was written. The wait is at most one
+   tick period.
+3. The core checks once more that the sequence still wants the job, and writes it.
+
+A `ResetRobot()` job that is not a Stop command waits in the same way, without the checks of
+steps 1 and 3. The fence is lifted when the next stream is admitted, never before. The latch itself, its event
+and everything else are immediate; only the write of the reset waits.
+
+*Known limit* (BOARD.md ruling 87). The fence orders the writes on this PC. It cannot order what the network or the
+controller does afterwards (a retransmitted `ServoJ` segment, the controller reading its two
+ports in another order). A late target is bounded by the guard window, and `DisableRobot()`
+follows 1.0 s after the fault if the arm is not at rest. Aborting the motion socket at every
+fault was considered and rejected for now: it costs a reconnect before every next motion and does
+not help against the controller's own ordering.
+
+**Reconciliation** (BOARD.md rulings 89 and 104). Each supervisor cycle the core compares its record of a running motion with
+the loop. A cycle counts when the core shows a motion, the loop has no stream, and the motion was
+admitted at least two tick periods ago (the loop takes a start at its next tick). After two
+counted cycles in a row the core ends the motion with the fault `internal`: a `motion` event and a
+motion record (`recorded_by` `core`) are made for it, a start still in the loop's mailbox is
+refused, Stop is latched as a fault latch with cause `internal`, and an `error` notice with the
+code `motion_state_mismatch` is published. A late record from the loop for the same motion is kept
+with `superseded_by_core` true and changes nothing else.
+
+`halt` (take over, shutdown) is the planned stop alone, without a latch. If the motion has not
+ended in time (3.0 s for a take-over; the budget of shutdown step 2, 1.5 s, at shutdown), the
+server issues `stop` with cause `halt_failed`, a fault latch (`core.md` 7.4, `session.md` 5 and
+10.1).
 
 ## 13. The planner
 
@@ -580,9 +731,11 @@ the place the arm actually is.
 ### 13.4 Result
 
 A plan that passes is `ready`: its samples, metrics (5.2), frame indices, end pose (`F_{N-1}`, or
-the point's pose without kinematics), whether it relied on the orientation convention, and `q0`.
-Its token is bound to `q0`, the session epoch, the client, and for a go-to the point's revision
-and frames (`session.md` 7); it lives 60 s. The summary's `duration_s` and `tool_speed_mm_s` are
+the point's pose without kinematics), whether it relied on the orientation convention, `q0`, and
+the active tool index and that tool frame's six values as the feedback reported them when the
+plan was made. Its token is bound to `q0`, the session epoch, the client, and for a go-to the
+point's revision and frames (`session.md` 7); it lives 60 s. At `motion_start` a plan whose active
+tool (index or values) no longer matches the recorded one is void with the reason `tool_changed` (BOARD.md ruling 92). The summary's `duration_s` and `tool_speed_mm_s` are
 computed for the speed fraction at that moment; the fraction in force when the motion starts is
 the one used. The core keeps the last `PLANS_KEPT` plans per robot and forgets all of them at a
 session reset.
@@ -694,7 +847,7 @@ The Phase 3 robot test measures it and the result replaces them.
 
 | Field | Definition |
 |---|---|
-| `lag_s` | over the ticks at cruise (`v >= 0.9 v_s`), the 95th percentile of `e[lead] / v_lim[lead]` for the leading joint (the one with the largest `Dj`) |
+| `lag_s` | over the ticks at cruise (`v >= 0.9 v_s`), the 95th percentile of `e[lead] / v_lim[lead]` for the leading joint (the one with the largest `Dj`). It is how long the measured arm trails the commanded target, so it includes the delay of the command and of the measurement (up to one tick and one feedback period) on top of the arm's own response; it is not the follower's bare time constant (ruling 79) |
 | `stop_time_s` | from the tick the planned stop began to the tick the arm was first settled |
 | `stop_distance_deg` | travel of the leading joint's measured angle over that time |
 | `settle_time_s` | from the profile's last moving tick to settled |
@@ -704,16 +857,32 @@ The Phase 3 robot test measures it and the result replaces them.
 fraction 0.05, 0.25, 0.5 and 1.0, hold the jog for at least 2 s and release: 48 motions. Then save
 diagnostics.
 
-**Tool.** `python -m backend.tools.characterise report ZIP --robot ID` reads the motion records
-from a diagnostics zip, checks coverage (every one of the 48 cells has a record with at least 1 s
-at cruise and `end_reason` `released`), prints the table, and writes the calibration document
-beside the zip. `... apply FILE --robot ID` stores it as `data/state/motion-calibration.json`
-(`format_version` 1, atomic, with a backup), after the same refusals as the `phase` tool: no
-server running, a terminal, and the typed confirmation `{id} calibration`. It refuses a document
-whose coverage is incomplete.
+**Which records are used** (BOARD.md ruling 94). A calibration is made only from records that the real robot produced
+in one deliberate session. `characterise report` uses a record only if it is not simulated
+(`simulated` false), its `host` is the configuration's host for that robot, it has no `fault`
+(also when its `end_reason` is `released`), and its joint speed cap, tool reach and payload are
+those of the newest such record. Of those, by default it uses the records of the newest server
+run that has any (`server_instance_id`); with `--since UTC_TIME` it uses every such record made
+at or after that time instead (a run of 48 jogs that a restart interrupted). A record without the
+fields that name the robot, the run and the setup (section 18) is left out. The tool prints which
+run or time span it used, how many records it left out, and why.
+
+**Tool.** `python -m backend.tools.characterise report ZIP --robot ID [--since UTC_TIME]
+[--config PATH]` reads the motion records from a diagnostics zip, selects them as above, checks
+coverage (every one of the 48 cells has a record with at least 1 s at cruise and `end_reason`
+`released`), prints the table, and writes the calibration document beside the zip
+(`{zip name}.motion-calibration.json`). The joint speed cap used in the derivation is the cap of
+the records, which may be lower than the configured one. `... apply FILE --robot ID` stores it
+as `data/state/motion-calibration/{id}.json` (`format_version` 1, atomic, with a backup), after
+the same refusals as the `phase` tool: no server running, a terminal, and the typed confirmation
+`{id} calibration`. While it works it holds the checkout lock and the robot lock, as the server
+does, so a server cannot start meanwhile. It refuses a document whose coverage is incomplete,
+whose values do not follow from its measurements, or that was measured at a joint speed cap lower
+than the configured one: the arm was not measured at the speed now allowed.
 
 **Derived values**, with `tau` the largest `lag_s`, `settle` the largest `settle_time_s`, and
-`d_cap` the largest `stop_distance_deg` among records at fraction 1.0:
+`d_cap` the largest `stop_distance_deg` among records at fraction 1.0, over the records the tool
+selected, and `Vcap` the joint speed cap of those records:
 
 | Parameter | Derived value | Bounds |
 |---|---|---|
@@ -723,11 +892,25 @@ whose coverage is incomplete.
 | `STOP_PLANNED_TIMEOUT_S` | `0.5 + SETTLE_TIMEOUT_S` | 1.0–2.5 |
 | `HEARTBEAT_TIMEOUT_MS` | `1000 * (8.0 - d_cap) / Vcap` | 200–300 |
 
-The heartbeat rule says: with the tab gone at full speed, the leading joint travels at most 8 deg
-before it is at rest. The server loads the file at start and applies a record only if its
-`robot_id` and `host` equal the configuration's; it clamps every value to the bounds; a file it
-cannot use gives the provisional values and an `error` notice. A simulated robot always uses the
-provisional values. `GUARD_CEILING_DEG` and the margins are never calibrated.
+The heartbeat rule **aims** at this: with the tab gone at full speed, the leading joint travels
+at most 8 deg before it is at rest. It is not a guarantee (BOARD.md ruling 95). When the value the rule gives is below
+the lower bound of 200 ms, the bound is used and the 8 deg cannot be met at this cap; `report`
+says so.
+
+When a derived value is clamped to its bound, `report` says so in a line of its own: `Clamped:
+{NAME} ({raw} -> {used})`, and for the heartbeat, in a further line, the distance the arm can
+travel with the shortest timeout.
+
+**Loading.** The server reads the calibration of each real robot once, when it builds the robot's
+core (`core.md` 3.2): only that robot's own file, `data/state/motion-calibration/{id}.json`. It
+applies a document only if its `robot_id` and `host` equal the configuration's and the joint speed
+cap it was measured at is not below the configured cap; it clamps every value to the bounds. A
+file it cannot use gives the provisional values and an `error` notice with the code
+`calibration_unusable`. A usable file whose thresholds are inconsistent at the configured joint
+speed cap (the tracking window must stay below the guard window at every speed up to the cap) is
+refused: motion is unavailable for that robot (`calibration_inconsistent`, `api.md` 2) and an
+`error` notice with that code is published. A simulated robot always uses the provisional values.
+`GUARD_CEILING_DEG` and the margins are never calibrated.
 
 ## 17. When the kinematics commands are not usable
 
@@ -756,10 +939,38 @@ The queue-command fallback (`MovL`, `RelMovLUser`, `RelMovLTool`) is **not built
   `v_lim`, path metrics, start, stop-begin, profile-end and settled times, `end_reason`, fault and
   its measurements, the fields of section 16, peak tracking error per joint, peak measured tool
   speed, tick count, late ticks (woke more than 5 ms after due), skipped ticks, longest send
-  interval, `ServoJ` replies seen.
+  interval, `ServoJ` replies seen, and the fields of the table below.
+
+  | Field | Definition |
+  |---|---|
+  | `fault_detail` | the fault's measurements: for `guard_violation`, section 8.2; for `stale_feedback`, `rule` (`silent`, `frozen_clock`, `backlog` or `no_sample`), `age_ms` (since the newest packet was received), `lag_ms` and `controller_dt_ms` of that packet (`core.md` 4.3), null when there was no sample; when the core ended the stream, the core's figures |
+  | `release_reason` | for `end_reason` `released` by the page, the page's reason for letting go (`api.md` 6.3, `motion_stop`); otherwise null. `end_reason` stays `released` |
+  | `host` | the robot's configured host |
+  | `simulated` | true for a robot the server started a fake robot for |
+  | `server_instance_id` | the id of the server run that made the record |
+  | `joint_speed_cap_deg_s` | the configured joint speed cap in force |
+  | `tool_reach_mm` | the end effector's `reach_mm` in force (0 without an end effector) |
+  | `payload` | `mass_kg` and `center_mm`: the configured payload, the one sent with every Enable |
+  | `recorded_utc`, `robot_id` | when the record was made, and for which robot |
+
+  A motion that the core ended itself (fault `internal`) has a record made by the core
+  (`recorded_by` `core`); a late record from the loop for the same motion is kept with
+  `superseded_by_core` true.
+- **Motion records on disk** (BOARD.md rulings 94 and 101). Each record is also appended, as one JSON line, to
+  `data/state/motion-records/{id}.jsonl`, so that a restart during a characterisation run loses
+  nothing. A simulated robot's file is `data/state/motion-records/sim/{id}.jsonl`: a real robot
+  never reads or writes it, and the other way round. The file is bounded at 4 MiB (about 2,000
+  records): when it passes that, the oldest half of its lines is dropped by an atomic rewrite. Two
+  things never go to disk: a client id (every `*client_id` is blanked) and a raw `perf_counter_ns`
+  value (every `*_ns` is blanked). Records are appended by a thread of their own, never by the
+  motion loop. When the file does not end with a newline (a kill cut the last line short), the
+  next record starts on a new line, so a torn last line costs one record and not two; a line that
+  is not a JSON object is skipped when the file is read.
 - **Motion health:** loop interval statistics since start (count, late fraction, maximum, skips);
   `servoj_replies` (`none_seen` or `seen`); the calibration in use and its source; the verifier's
-  status and counts; kinematics call statistics; `ik_failure_raises_alarm` count.
+  status and counts; kinematics call statistics; `ik_failure_raises_alarm` count; and
+  `motion_port`: `sends_total`, `replies_total`, `error_replies_total` and `fenced_sends` (the
+  `ServoJ` commands that the fence of section 12 kept off the connection).
 - The diagnostics zip (`core.md` 12) gains `robots/<id>/motion_tail.jsonl`,
   `motion_records.jsonl`, `motion_health.json` and `plans.jsonl` (the kept plans without their
   samples, plus the last refused plan with its refusal).
@@ -782,3 +993,5 @@ The property tests of M5 prove these over arbitrary inputs. They are the contrac
 | I7 | A motion in `RUNNING` in hold mode never outlives its newest effective heartbeat time by more than the timeout plus one tick. |
 | I8 | A plan or confirmation token is honoured at most once, and only while everything it was bound to still holds (item 17). |
 | I9 | No code path emits a queue-move command (item 14), and nothing but `MotionLoop` calls `MotionClient.send`. |
+| I10 | No `ServoJ` moves any joint farther from the previous one sent than `step_bound`, except the first of a stream, which may move up to the larger of `step_bound` and `START_TOL_DEG` from the anchor (section 8.2). |
+| I11 | No `ServoJ` is written while the fence is set, and a `ResetRobot()` is written no earlier than one tick period after the last `ServoJ` written (section 12). |

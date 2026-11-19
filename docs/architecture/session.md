@@ -137,7 +137,7 @@ lock: `available` is false and every request for it is refused with the capabili
 | a control connection completes `hello` | for every robot whose lock is free, this client gets it ("the first tab gets control automatically") |
 | `lock_request`, lock free | granted |
 | `lock_request`, held by another client | refused, `lock_held` |
-| `take_over` | **halt first**: the core's `halt` command ends any motion with a planned stop. When the arm is at rest and no stream is active, the lock passes to the requester. If that has not happened within 3.0 s the server issues Stop for that robot (latched) and the take-over fails with `halt_failed`; the lock stays where it was. Drag mode started by the previous holder stays on and passes to the new holder |
+| `take_over` | **halt first**: the core's `halt` command ends any motion with a planned stop. When the arm is at rest and no stream is active, the lock passes to the requester. If that has not happened within 3.0 s the server issues `stop` for that robot with cause `halt_failed` (BOARD.md rulings 100 and 105), which latches Stop as a fault (the stream is aborted and `ResetRobot()` is sent at once, `motion.md` 12), and the take-over fails with `halt_failed`; the lock stays where it was. Drag mode started by the previous holder stays on and passes to the new holder |
 | `lock_release` by the holder | free |
 | the holder's control connection closes | every motion it started ends at once with a planned stop; the lock is kept for 5.0 s (*provisional*) in case the same `client_id` reconnects, then freed |
 | server start | all locks free |
@@ -158,7 +158,7 @@ by one control connection.
 | Parameter | Value | |
 |---|---:|---|
 | heartbeat interval | 100 ms | sent by the tab's main thread while the control is held |
-| heartbeat timeout | 300 ms | *provisional*: derived from the Phase 3 measurements (`PLAN.md` item 10) |
+| heartbeat timeout | per robot, 200 to 300 ms; 300 ms until a calibration is applied | derived from the Phase 3 measurements (`motion.md` 16); the page reads it from the bootstrap and never assumes 300 |
 | greatest age of a `motion_start` | 150 ms | *provisional* |
 
 - The path of a heartbeat: tab, `/ws/control`, the web layer computes `age_ms` (section 4), the
@@ -170,6 +170,8 @@ by one control connection.
   the motion is over with reason `heartbeat_lost`. Because the effective time is when the heartbeat
   was *sent*, heartbeats that a stalled web layer delivers late in a burst cannot keep a motion
   alive, and the web layer has no way to extend a motion other than passing on what the tab sent.
+- The motion loop takes a heartbeat's effective time as no later than its own present time, so a
+  time in the future cannot keep a motion alive beyond the timeout (`motion.md` 11; BOARD.md ruling 92).
 - A `motion_start` whose `age_ms` exceeds the limit is refused with `late`. One from a connection
   that is not time-synced is refused with `not_synced`.
 - A motion ends, with a planned stop and no latch, on the first of: `motion_stop`; heartbeat
@@ -185,7 +187,8 @@ A token is `secrets.token_urlsafe(24)`, held in server memory only, usable once.
 
 It is **bound** when issued to: the robot id; the `client_id`; the action; a SHA-256 digest of the
 action's parameters as canonical JSON; the robot's `session_epoch` (`core.md` 5); the arm's joint
-angles at that moment; and, for a go-to plan, the point's `revision`.
+angles at that moment; for a plan, the active tool index and that tool frame's values as the
+feedback reported them; and, for a go-to plan, the point's `revision`.
 
 Redeeming compares each of these with the present. The token is void, and the request refused with
 `confirmation_void` or `plan_void` carrying the reason, when:
@@ -199,6 +202,7 @@ Redeeming compares each of these with the present. The token is void, and the re
 | `other_action` | the action or the parameters differ |
 | `session_reset` | the robot's `session_epoch` has changed (link lost, alarm, disable, external control) |
 | `arm_moved` | any joint differs from the bound angles by more than the tolerance: 0.5 deg for confirmations, 0.1 deg for plans (*provisional*) |
+| `tool_changed` | a plan's active tool (index or frame values) is no longer the one recorded when the plan was made; checked at `motion_start`, after `arm_moved` |
 | `point_changed` | the point's `revision` differs or the point is gone |
 | `frames_changed` | the active user or tool frame index or definition differs from the point's (`PLAN.md` item 26) |
 
@@ -297,13 +301,13 @@ closed.
 | Step | Budget | From |
 |---|---:|---|
 | 1. Refuse new commands (`503 shutting_down`); publish a `server` event `stopping`; ask the web server to stop | — | M2 |
-| 2. Per robot, in parallel: `halt` (planned stop of any motion) | 1.5 s | M5 |
+| 2. Per robot, in parallel: `halt` (planned stop of any motion). A motion that has not ended within the budget gets Stop latched as a fault with cause `halt_failed` (the stream is aborted and `ResetRobot()` is sent at once, `motion.md` 12) | 1.5 s | M5 |
 | 3. Per robot: if drag mode was started by this server, `StopDrag()` and wait for `drag_status == 0` | 0.5 s | M6 |
-| 4. Per robot: if the state now allows `auto_disable`, submit it with origin `shutdown` and wait for `enable_status == 0` | 1.5 s | M4 |
+| 4. Per robot: if the state now allows `auto_disable`, submit it with origin `shutdown` and wait for `enable_status == 0`. A refusal of `busy` or `stop_in_progress` is tried again every 20 ms; for a robot whose halt overran step 2 a refusal of `state_refused` is tried again too | 1.5 s | M4 |
 | 5. Per robot: release the Modbus master (`ModbusClose`) | 0.3 s | M6 |
 | 6. Stop recordings (`stop_reason` `shutdown`); stop the robot threads and close their sockets; stop simulator children; flush logs; remove `server.json`; release keep-awake | 0.5 s | M2 |
 
-A step that overruns its budget is abandoned and logged, and the sequence goes on. Step 4 never
+A motion that is running at shutdown ends as `halted` or as `connection_closed` (BOARD.md ruling 81), whichever reaches the core first (step 1 asks the web server to stop, and the web server closing the owner's control socket can come before the halt of step 2); both are planned stops with no latch. A step that overruns its budget is abandoned and logged, and the sequence goes on. Step 4 never
 sends `DisableRobot` from `ERROR`, `PAUSED`, `STREAMING` that could not be halted, or
 `EXTERNAL_CONTROL`. Step 3 is a decision: `PLAN.md` item 20 forbids disabling from drag and item 21
 requires exit to disable; leaving drag first satisfies both, and an arm left in drag mode with no

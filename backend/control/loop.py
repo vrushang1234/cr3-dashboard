@@ -895,7 +895,9 @@ class MotionLoop:
             and stream.stop_begin_ns is not None
             and now_ns - stream.stop_begin_ns > self._stop_timeout_ns
         ):
-            latched = sample is not None and sample.gate.stop_latched is True
+            # The host is asked to latch also when Stop is already set (BOARD.md ruling 84): a
+            # stop that overran during an operator's planned stop is a fault, and the Stop
+            # sequence then goes to its reset rung at once instead of waiting out its own time.
             self._fault(
                 stream,
                 "stop_overrun",
@@ -903,7 +905,6 @@ class MotionLoop:
                     "stopping_s": (now_ns - stream.stop_begin_ns) / 1e9,
                     "limit_s": self._stop_timeout_ns / 1e9,
                 },
-                latch=not latched,
                 override=True,
             )
             stream.aborted = True

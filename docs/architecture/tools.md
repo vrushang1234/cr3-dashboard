@@ -4,6 +4,13 @@ Five tools the operator runs on the bench PC, and the server process they manage
 `setup`, `update`, `start`, `doctor`, `phase` (`PLAN.md` section 10, items 35 and 41). All are
 built in M2. The preflight tool is specified in `preflight.md` and is unchanged.
 
+Four more tools belong to the robot test of Phase 3 and are not part of daily use:
+`reset_check` (section 9), `suspend_server` (section 10), `check_speeds` (section 11), and
+`characterise`, which is specified with the measurement it serves in `motion.md` 16. They follow
+the common rules of section 1 and its exit codes: 0 done or passed, 1 failed or refused, 2 invalid
+options, 3 wrong Python, 4 configuration (where they read it), 5 a server is running (where they
+need it stopped), 70 and 130 as for every tool.
+
 Contents: 1 common rules · 2 setup · 3 update · 4 start and the server process · 5 doctor ·
 6 phase · 7 the UI build and its swap · 8 wrappers · 9 reset_check · 10 suspend_server · 11 check_speeds
 
@@ -321,7 +328,7 @@ an error or moves anything, and there is no option that makes it do so.
 |---|---|---:|
 | the robot id is in the configuration | "There is no robot \"{id}\" in config.yaml." | 1 |
 | Phase 2 has passed on this robot (the phase-lock file, read only) | "ResetRobot cannot be checked on {id} before Phase 2 has passed there." | 1 |
-| no server is running; the tool holds the checkout lock while it runs, so no server can start | the running server's pid and port, then "Stop the dashboard first." | 5 |
+| no server is running; the tool holds the checkout lock and the robot lock while it runs (the two locks a server takes), so no server can start | the running server's pid and port, then "Stop the dashboard first." | 5 |
 | standard input is a terminal | "This command must be typed at the PC." | 1 |
 | the dashboard port and the feedback port connect | "Cannot reach the robot at {host}: {reason}. Nothing was sent." | 1 |
 | during 1.0 s of observation: feedback is fresh; the mode is 4 (disabled) or 5 (enabled, idle) throughout; `GetErrorID()` lists no error; the arm is at rest by the product's rest rule (ruling 4, the same code the core uses, not a copy) | "The arm must be at rest, with no alarm, disabled or enabled and idle. Found: {what}. Nothing was sent." | 1 |
@@ -332,15 +339,26 @@ joint angles, and: "This sends ResetRobot() to the robot once. Keep a hand at th
 Nobody is near the arm."
 
 After the confirmation it observes for another 1.0 s with the same rule and the same refusal,
-because the operator may have taken a while to type; the "before" values of the result file come
-from this second observation.
+because the operator may have taken a while to type. The "before" values of the result file are
+those of the newest feedback packet received, taken right before the command is written, so the
+tool's own waiting is never counted as silence.
+
+**The feedback port is read by a thread of the tool** (BOARD.md rulings 96 and 103) that stamps each packet with
+`perf_counter_ns` when it is received and does nothing else: it never waits on the dashboard
+connection and does no file work, and the main thread never reads the port. A slow reply to
+`GetErrorID()` or the time the operator takes to type therefore cannot show up as silence on the
+port. If the reader fails (the connection closes, a socket error), that is reported as a failed
+R05 and, before the command, as a refusal.
 
 **The run.** It writes `ResetRobot()` once on the dashboard connection and waits for the reply
 (the ordinary reply timeout of the dashboard client). It never sends it a second time, whatever
-happens. It then observes for 3.0 s: every feedback packet's mode and joint angles, and one
-`GetErrorID()` at the end. Ctrl+C before the command is written sends nothing (exit 130); after
-it, the observation is cut short, the result file is written with `interrupted` true, and the
-exit code is 130.
+happens. It then observes for 3.0 s: every feedback packet's receive stamp, controller timestamp,
+mode and joint angles, and one `GetErrorID()` at the end. Ctrl+C before the command is written
+sends nothing (exit 130). **From the start of the write to the writing of the result file is one
+guarded block**: a Ctrl+C in it is noted (`interrupted` true) and never skips a step, the
+observation is cut short, the reader thread is stopped, the reply and `GetErrorID()` are still
+collected where they can be, and the result file is written (up to three attempts), so once the
+command has been written the file is, whatever interrupts. The exit code is then 130.
 
 **Checks**, printed in the preflight's style:
 
@@ -348,9 +366,13 @@ exit code is 130.
 |---|---|---|---|
 | R01 | the reply | the reply names `ResetRobot` with ErrorID 0 | FAIL, with the raw reply, or "no reply within {t} s" |
 | R02 | the arm held its position | no joint is more than 0.05 deg from its angle before the command at any time in the 3.0 s | FAIL, with the joint and the largest difference |
-| R03 | the mode | the mode in the last 0.5 s equals the mode before | WARN when it differed in between and returned (the modes seen are listed); FAIL when it ends different |
-| R04 | no alarm | `GetErrorID()` after the run lists no error | FAIL, with the ids |
-| R05 | feedback kept arriving | no gap between feedback packets longer than 100 ms | FAIL, with the longest gap |
+| R03 | the mode | the mode in the last 0.5 s equals the mode before | WARN when it differed in between and returned (the modes seen are listed); FAIL when it ends different, or when no packet arrived in the last 0.5 s |
+| R04 | no alarm | `GetErrorID()` after the run lists no error | FAIL, with the ids, or because it could not be read |
+| R05 | feedback kept arriving | on **both clocks**, no gap longer than 100 ms between the packets' receive stamps (including the silence from the last packet to the end of the observation) and none between the packets' controller timestamps, from the last packet before the write to the end of the observation | FAIL, with the longest gap of each clock and which exceeded the limit: "Feedback stopped: {n} ms between packets received and/or {n} ms between the controller's timestamps (limit 100 ms)."; "Feedback could not be watched: {reason}." when the reader failed |
+
+R05 needs both clocks. A controller that holds its packets and delivers them late, with unbroken
+timestamps, shows as a gap on the receive clock only; a controller whose own clock jumps while the
+packets arrive on time shows as a gap on the controller clock only.
 
 Exit 0 when no check failed, 1 otherwise. A FAIL means the fault paths of Phase 3 cannot be relied
 on as specified on this robot: the operator stops the Phase 3 test and reports the file.
@@ -360,8 +382,9 @@ atomically, `format_version` 1: `robot_id`, `host`, `server_version`, `started_u
 `mode_before`, `enabled_before` (true for mode 5), `angles_before_deg`, `command`, `reply_raw`,
 `reply_error_id`, `reply_time_ms`, `modes_seen` (the distinct modes after the command, in order of
 first appearance, with the time each first appeared in ms after the write), `mode_after`,
-`largest_move_deg` and `largest_move_joint`, `longest_feedback_gap_ms`, `errors_after`,
-`observation_s`, `interrupted`, and `checks` (id, status, text). It is written whenever the command
+`largest_move_deg` and `largest_move_joint`, `longest_feedback_gap_ms` (receive clock),
+`longest_controller_gap_ms` (the controller's timestamps), `errors_after`, `observation_s`,
+`interrupted`, and `checks` (id, status, text). It is written whenever the command
 was written, also when a check failed or the reply never came. The diagnostics bundle includes
 this robot's reset-check files (member `robots/{id}/reset-check/{file name}`), so they arrive with
 the diagnostics the operator saves.
@@ -400,8 +423,11 @@ sleeps to the second deadline, lets the process run again and prints
 
 **The process is always let run again**: after the time, on Ctrl+C (exit 130), and on any error
 after it was frozen. If letting it run again fails, the tool says so in one line that tells the
-operator to close the dashboard's window and start it again, and exits 1. Ctrl+C before the freeze
-changes nothing (exit 130).
+operator to close the dashboard's window and start it again, and exits 1:
+`The server process (pid {pid}) could not be let run again: {reason}. Close the dashboard's window
+and start it again.` Ctrl+C before the freeze changes nothing: it prints `Interrupted. Nothing
+was changed.` (exit 130). Ctrl+C while the server is frozen lets it run again, prints
+`RUNNING AGAIN after {seconds:.2f} s` and `Interrupted.` (exit 130).
 
 **How.** Windows: `NtSuspendProcess` and `NtResumeProcess` of `ntdll` on a handle opened with
 `PROCESS_SUSPEND_RESUME`, through `ctypes`. Other systems: `SIGSTOP` and `SIGCONT`. Both live in
@@ -428,48 +454,61 @@ no server, no lock, and it may run while the dashboard runs.
 
 **Input.** The CSV of a recording (`core.md`, the recorder): the columns `controller_time_ms`,
 `host_time_s`, and for j = 1 to 6 `q_actual_deg_j{j}` and `qd_actual_deg_s_j{j}`. A file that
-cannot be read, lacks a column, has a cell that is not a finite number, or has fewer than two rows
-is refused with one line naming the problem (exit 1). So is a recording in which nothing can be
-measured: one that covers less than 1.0 s by the controller's clock (the sum of the clock's forward
-steps, so that a clock set back in the middle does not count against it), or that has no window
-(below) at all. A check that passed because there was nothing to look at would be a wrong pass.
+cannot be read, is empty, lacks a column, has a cell that is not a finite number, or has fewer than
+two rows is refused with one line naming the problem (exit 1). So is a recording in which nothing
+can be measured: one that covers less than 1.0 s by the controller's clock (the sum of the clock's
+forward steps, so that a clock set back in the middle does not count against it), or that has no
+window (below) at all. A check that passed because there was nothing to look at would be a wrong
+pass.
 
 **Windows**, the same for both modes. Time is the controller's own stamp
 (`controller_time_ms / 1000`); the host's time is not used, because the dashboard reads packets in
-bursts and the packets of one burst share a host time. For every row `i`, the window is the rows
-from the earliest row `s` with `t[i] - t[s] <= 0.2 s` up to `i`; windows shorter than 0.19 s are
-skipped; where the controller's time goes backwards the windows start again at that row. In each
-window, per joint: `speed[i]` is the mean of the reported speeds (signed) and `rate[i]` is
-`(q[i] - q[s]) / (t[i] - t[s])` (signed). A window is a moving window when `|rate[i]| >= 0.3
-deg/s`; a joint with no moving window did not move.
+bursts and the packets of one burst share a host time. Differences of time are compared after
+rounding to the microsecond, so that a window of exactly 0.2 s is never lost to floating point.
+For every row `i`, the window is the rows from the earliest row `s` with `t[i] - t[s] <= 0.2 s` up
+to `i`; windows shorter than 0.19 s are skipped; where the controller's time goes backwards the
+windows start again at that row. In each window, per joint: `speed[i]` is the mean of the reported
+speeds (signed) and `rate[i]` is `(q[i] - q[s]) / (t[i] - t[s])` (signed). A window is a moving
+window when `|rate[i]| >= 0.3 deg/s`; a joint with no moving window did not move.
 
-**Figures per joint**, over all its windows: "reported up to" is the largest `|speed|`; "measured
-up to" is the largest `|rate|`; "typical ratio" is the median of `|speed| / |rate|` over the moving
-windows (for an even count, the mean of the two middle values); "opposite" is the number of moving
-windows in which `speed` and `rate` have opposite signs.
+**Plain figures per joint**, over all its windows: "reported up to" is the largest `|speed|`;
+"measured up to" is the largest `|rate|`.
 
 **How far the reported speed trails**, for a joint that moved. A controller may filter the speed
 it reports, so that it trails the angle by some tens of milliseconds; that is not a disagreement,
-and it is measured on its own. For each shift `k` of whole rows from -25 to +50 (about -0.2 s to
-+0.4 s at the robot's 8 ms), the cost is the mean of `|speed[i + k] - rate[i]|` over the rows `i`
-for which both windows exist in the same stretch of the controller's clock and at least one of
-the two is a moving window. The shift with the smallest cost is taken (of equal costs, the one
-nearest zero). "Trails by" is that shift times the median time between rows, in milliseconds
-(negative when the reported speed leads). "Largest difference" is the largest
-`|speed[i + k] - rate[i]|` at that shift, over the same rows. For a joint that did not move,
-"largest difference" is taken at shift 0 over all windows and "trails by" is not given.
+and it is measured on its own. For each shift `k` of whole rows from -50 to +50 (about 0.4 s
+either way at the robot's 8 ms), the pairs of that shift are the rows `i` for which the windows of
+`i` and of `i + k` both exist in the same stretch of the controller's clock and at least one of the
+two is a moving window; the cost of the shift is the mean of `|speed[i + k] - rate[i]|` over its
+pairs (a shift with no pair is not considered). Of the shifts whose cost is within 1e-6 deg/s of
+the smallest cost, the one nearest zero is taken, and of two equally near, the positive one. So a
+recording in which no shift is better than another (a constant speed with no start or end in it)
+gives shift 0. "Trails by" is the shift times the median forward step of the controller's clock,
+in milliseconds (negative when the reported speed leads). If the shift taken is -50 or +50, the
+edge of the search, the delay could not be found: the line says so and the joint is `DIFFERENT`.
+
+**Figures at that shift**, for a joint that moved, over the pairs of the shift taken: "largest
+difference" is the largest `|speed[i + k] - rate[i]|`; "typical ratio" is the median of
+`|speed[i + k]| / |rate[i]|` over the pairs in which `i` is a moving window (for an even count, the
+mean of the two middle values); "opposite" is the number of pairs in which `i` is a moving window,
+`|speed[i + k]| >= 0.15 deg/s`, and `speed[i + k]` and `rate[i]` have opposite signs. The floor of
+0.15 deg/s keeps the noise of a reported speed that is still near zero from counting as a wrong
+sign. For a joint that did not move, "largest difference" is taken at shift 0 over all windows,
+and the ratio, the count and the delay are not given.
 
 **`still`.** Every joint must have "reported up to" at most 0.25 deg/s and "measured up to" at
 most 0.25 deg/s (the rest rule: no joint changes by more than 0.05 deg in 200 ms). One line per
 joint ending in `ok` or `NOT STILL`.
 
 **`moving --joint N`.** Joint N must have moved, and its line ends in `ok` only if all four hold:
-the typical ratio is from 0.8 to 1.25 (the scale is right); no moving window has the opposite sign;
-the reported speed trails or leads by at most 200 ms (the length of the rest rule's own window);
-and the largest difference is at most 0.25 deg/s plus 10 % of that joint's "measured up to".
+the typical ratio is from 0.8 to 1.25 (the scale is right); "opposite" is 0 (the sign is right);
+the delay was found and the reported speed trails or leads by at most 200 ms (the length of the
+rest rule's own window); and the largest difference is at most 0.25 deg/s plus 25 % of that
+joint's "measured up to" (the 25 % matches the scale that the ratio allows, so that this limit
+catches a reported speed that is wrong in places, not one whose scale is within the allowance).
 Otherwise the line ends in `DIFFERENT`, or in `DID NOT MOVE` if it did not move. Every other joint
 must not have moved: its line ends in `did not move`, otherwise `MOVED`. `--joint` is required and
-is 1 to 6. These limits are the checklist's own (BOARD.md ruling 109).
+is 1 to 6. These limits are the checklist's own (BOARD.md rulings 109 and 111).
 
 **Output.** First line: the number of rows and the length of the recording by the controller's
 clock and by the host's. Then one line per joint with its figures to three decimals (the ratio to

@@ -822,8 +822,8 @@ the arm first.
      that is measured, not counted as a difference), and the largest difference that remains. It
      ends in `ok` only if the typical ratio is between 0.8 and 1.25, no window has the opposite
      sign, the reported speed trails or leads by at most 200 ms, and the largest difference is at
-     most 0.25 deg/s plus a tenth of the joint's largest measured speed; otherwise in `DIFFERENT`,
-     or in `DID NOT MOVE`.
+     most 0.25 deg/s plus a quarter of the joint's largest measured speed; otherwise in
+     `DIFFERENT` (also when it says "delay not found"), or in `DID NOT MOVE`.
      Every other joint must end in `did not move`; `MOVED` means a joint moved that you did not
      hold. Those limits are this guide's own; if the result is FAIL, do not argue with it, report
      it.

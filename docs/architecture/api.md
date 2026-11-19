@@ -30,8 +30,21 @@ Contents: 1 conventions · 2 errors · 3 not available yet · 4 routes · 5 mode
   `[x_mm, y_mm, z_mm, rx_deg, ry_deg, rz_deg]`. A frame definition is a pose.
 - 64-bit masks are strings of 16 lower-case hexadecimal digits (JSON numbers cannot hold them).
 - Enumerations are lower-case strings. Robot states are the names of `core.md` 7.1 in lower case.
-- Requests reject unknown fields. Clients ignore unknown fields in responses and unknown message
-  `type`s and event `kind`s (the version handshake, section 9, makes that a formality).
+- **Requests are parsed strictly**, every request model, REST and WebSocket (BOARD.md rulings 97 and 108).
+  Unknown fields are rejected. A number must be a JSON number of the right kind: no string, no
+  boolean, and an integer field takes no fraction. A boolean must be a boolean and a string a
+  string. `NaN`, `Infinity` and `-Infinity` are not numbers. Each transport answers in its own
+  vocabulary:
+  - REST: `422 invalid_request`, with the field in `details.fields` (`path`, `problem`).
+  - WebSocket: a message that fails parsing is answered with an `error` message (`bad_message`)
+    and otherwise ignored; a `motion_start` that fails parsing but names a robot and a motion is
+    answered with a `motion_state` `refused` (`bad_message`) (section 6.3). A frame that contains
+    `NaN` or `Infinity` is not JSON at all and closes the socket with 4400 (`bad_message`), as any
+    other frame that is not a JSON object does.
+  - `POST /stop` validates nothing in its body: the latch is set whatever the body holds.
+
+  Clients ignore unknown fields in responses and unknown message `type`s and event `kinds` (the
+  version handshake, section 9, makes that a formality).
 - Request headers:
 
 | Header | Sent on | Meaning |
@@ -61,7 +74,7 @@ same codes.
 
 | Code | HTTP | Meaning | `details` |
 |---|---:|---|---|
-| `invalid_request` | 422 | the body, a parameter or a header is malformed or out of range | `fields`: list of `{path, problem}` |
+| `invalid_request` | 422 | the body, a parameter or a header is malformed or out of range, or breaks the strict rules of section 1 (an unknown field, a value of the wrong JSON type, a fraction in an integer field, `NaN`, `Infinity`); `PUT .../config/joint-limits` also answers it for a joint whose soft range is empty (section 5.5) | `fields`: list of `{path, problem}` |
 | `token_missing`, `token_invalid` | 401 | `session.md` 2 | |
 | `bad_host`, `bad_origin` | 403 | `session.md` 2 | |
 | `build_mismatch` | 409 | section 9 | `server_ui_build_id`, `client_build_id` |
@@ -76,7 +89,7 @@ same codes.
 | `busy` | 409 | an operation is pending, or a job queue is full | `operation` |
 | `dashboard_down`, `feedback_not_fresh`, `not_at_rest`, `not_ready`, `not_latched`, `stop_in_progress`, `not_external`, `limits_not_configured`, `calibration_inconsistent`, `at_limit`, `no_end_effector`, `end_effector_down`, `not_homed` | 409 | a guard of `core.md` 7.3; `at_limit` (a jog outward from a soft limit) and `calibration_inconsistent` (the applied motion calibration does not fit the configured speed cap) were added with Phase 3 (BOARD.md rulings 61 and 69) | `state`, `command` |
 | `confirmation_void`, `plan_void` | 409 | `session.md` 7 | `reason` |
-| `late`, `not_synced`, `motion_active`, `bad_message` | 409 | `session.md` 4 and 6 | |
+| `late`, `not_synced`, `motion_active`, `bad_message` | 409 | `session.md` 4 and 6; `bad_message` is also the answer of a WebSocket message that fails strict parsing (section 1) | |
 | `already_recording`, `not_recording`, `disk_low`, `selftest_running` | 409 | | |
 | `storage_error` | 500 | a file could not be read or written | `path` |
 | `internal` | 500 | an unexpected error; the traceback is in the log, never in the response | |
@@ -187,7 +200,7 @@ class ControlSettings(BaseModel):
     ping_interval_ms: int             # 1000
     selftest_ping_interval_ms: int    # 100
     heartbeat_interval_ms: int        # 100
-    heartbeat_timeout_ms: int         # 300
+    heartbeat_timeout_ms: int         # this robot's, 200 to 300 (300 until a calibration is applied)
     lock_grace_s: float               # 5.0
 
 class Bootstrap(BaseModel):
@@ -215,9 +228,9 @@ class CapabilityStatus(BaseModel):
 class JointDescriptor(BaseModel):
     index: int                        # 1-based
     name: str                         # "J1"
-    limit_lower_deg: float            # the configured limit, or the ceiling if not configured
+    limit_lower_deg: float            # the configured limit, or the ceiling if not configured (a display value for travel only)
     limit_upper_deg: float
-    limits_configured: bool
+    limits_configured: bool           # false: the two numbers above are the ceilings and nothing is pre-filled from them
     margin_deg: float                 # the dashboard stops this far inside the limit
     ceiling_lower_deg: float
     ceiling_upper_deg: float
@@ -569,10 +582,10 @@ class Plan(BaseModel):
     expires_in_s: float | None        # while ready
     summary: PlanSummary | None       # when ready
     refusal: PlanRefusal | None       # when refused
-    void_reason: str | None           # session.md 7 reason, when void
+    void_reason: str | None           # session.md 7 reason, when void; `tool_changed`: the active tool is no longer the one the plan was made with
 
 class JointLimitsRequest(BaseModel):
-    joint_limits_deg: list[list[float]]   # joint_count pairs [lower, upper]
+    joint_limits_deg: list[list[float]]   # joint_count pairs [lower, upper]; each must leave room inside the margin
 
 class Point(BaseModel):               # phase 4
     point_id: str
@@ -612,8 +625,10 @@ class GripperForce(BaseModel):
   (`session.md` 2); a refused handshake is an HTTP 403.
 - The client's first message must be `hello`, within 2.0 s. The server answers `welcome`.
 - Messages are discriminated unions on `type`. A frame that is not a JSON object closes the
-  connection with 4400. A well-formed message of unknown `type` or with invalid fields is answered
-  with `error` (`bad_message`) and otherwise ignored.
+  connection with 4400 (also a frame that holds `NaN` or `Infinity`, section 1). A well-formed
+  message of unknown `type` or with invalid fields is answered with `error` (`bad_message`) and
+  otherwise ignored; a `motion_start` that names a robot and a motion is answered with `motion_state`
+  `refused` instead (section 6.3).
 - Before closing deliberately the server sends `bye` with the reason.
 
 | Close code | Meaning | What the client does |
@@ -786,12 +801,16 @@ class MotionHeartbeat(BaseModel):         # phase 3
     n: int
     t_ms: float
 
+ReleaseReason = Literal["pointerup", "pointercancel", "lostpointercapture", "left-window", "blur",
+                        "hidden", "contextmenu", "pagehide", "disabled", "unmount", "aborted",
+                        "stalled", "callback-error"]   # the names the page gives its releases
+
 class MotionStop(BaseModel):              # phase 3
     type: Literal["motion_stop"]
     robot_id: str
     motion_id: str
     t_ms: float
-    reason: str                           # the UI's release reason, for the log
+    reason: ReleaseReason                 # why the page let go
 
 ControlClientMessage = Annotated[
     ControlHello | Ping | SelfTestReport | LockRequest | TakeOver | LockRelease
@@ -846,6 +865,12 @@ ControlServerMessage = Annotated[
   one `ended`.
 - At most one motion exists per robot; a `motion_start` while one exists is refused with
   `motion_active`.
+- **The release reason** (BOARD.md rulings 99 and 103). The server validates `reason` (one of the names above, at most 32 ASCII
+  characters; any other value makes the message malformed, section 1), passes it to the core with
+  the release, and the core records the first one given for a motion as `release_reason` in the
+  `motion` event and in the motion record (`motion.md` 18). It is recorded only when the motion
+  ends with `end_reason` `released`; `end_reason` stays `released`. The reason is a note for the
+  operator and the diagnostics; nothing the server decides depends on it.
 
 ## 7. Events
 
@@ -867,7 +892,7 @@ class EventBase(BaseModel):
 | `kind` | Ph | `data` fields |
 |---|---:|---|
 | `server` | 1 | `what`: `started`, `stopping` |
-| `notice` | 1 | `code`: str; free-standing messages (config problems, storage fallbacks, idle disable) |
+| `notice` | 1 | `code`: str; free-standing messages (config problems, storage fallbacks, idle disable; `calibration_unusable` and `calibration_inconsistent`, `motion.md` 16; `motion_state_mismatch`, `motion.md` 12) |
 | `link` | 1 | `port`: `dashboard`, `feedback`, `motion`; `state`; `reason` |
 | `state` | 1 | `previous`, `current`: `RobotStateName`; `reason` |
 | `alarms` | 1 | `items`: list[`Alarm`] (the full present list); `raised`, `cleared`: lists of `{source, joint, id}` |
@@ -878,13 +903,25 @@ class EventBase(BaseModel):
 | `client` | 1 | `what`: `connected`, `disconnected`; `client_id`; `client_label`; `channel`: `telemetry`, `control` |
 | `control_lock` | 2 | `holder_client_id`, `holder_label`, `previous_client_id` (each or null); `how`: `automatic`, `requested`, `take_over`, `released`, `expired` |
 | `operation` | 2 | `operation_id`; `op` (`OperationInfo.kind`); `what`: `started`, `succeeded`, `failed`; `code`: `ErrorCode` or `timeout`, `rejected`, `link_lost`, `alarm`, or null; `client_id` or null; `origin`: `operator`, `idle_timer`, `shutdown` |
-| `stop` | 2 | `what`: `latched`, `escalated`, `at_rest`, `cleared`; `phase` (`StopInfo.phase`) or null; `cause`; `client_id` or null |
+| `stop` | 2 | `what`: `latched`, `escalated`, `at_rest`, `cleared`; `phase` (`StopInfo.phase`) or null; `cause`; `client_id` or null; `fault`: on `escalated` the fault that took an operator Stop's planned stop to the reset rung at once (`motion.md` 12), else null; `stale_feedback`: `StaleFeedbackInfo` when the cause (or `fault`) is `stale_feedback`, else null |
 | `external` | 2 | `what`: `detected`, `acknowledged`; `reason` |
 | `config` | 2 | `what`: `saved`; `section`: `payload`, `joint_limits`; `backup_path` |
 | `plan` | 3 | `plan`: `Plan` (sent at every change of its `status`) |
-| `motion` | 3 | `motion_id`; `motion_kind` (`MotionInfo.kind`); `what`: `started`, `ended`; `end_reason` or null; `client_id` |
+| `motion` | 3 | `motion_id`; `motion_kind` (`MotionInfo.kind`); `what`: `started`, `ended`; `end_reason` or null; `client_id`; `stale_feedback`: on `ended`, `StaleFeedbackInfo` when the motion's fault is `stale_feedback`, else null; `release_reason`: on `ended` with `end_reason` `released` by the page, a `ReleaseReason` (section 6.3), else null |
 | `point` | 4 | `what`: `saved`, `updated`, `deleted`; `point_id`; `name`; `revision` |
 | `end_effector` | 4 | `what`: `homing`, `homed`, `home_failed`, `moved`, `object_caught`, `object_dropped`, `comms_failed`, `comms_restored`; `state`: `EndEffectorState` |
+
+```python
+class StaleFeedbackInfo(BaseModel):   # why the feedback was not fresh when a `stale_feedback` fault was raised
+    rule: Literal["silent", "frozen_clock", "backlog", "no_sample"]
+    age_ms: float | None              # since the newest packet was received
+    lag_ms: float | None              # of that packet (core.md 4.3)
+    controller_dt_ms: float | None    # the controller's time step of that packet
+```
+
+`rule`: `silent` (no packet for 100 ms, or the feedback link lost), `frozen_clock` (the
+controller's timestamp did not advance), `backlog` (packets delivered late) or `no_sample` (no
+feedback at all; the three figures are then null).
 
 `Event` is the union of all twenty. The log panel shows `utc`, `level` and `message` and may show
 `data`; nothing in the UI's logic may depend on the wording of `message`.
@@ -900,6 +937,7 @@ class EventBase(BaseModel):
 | joint rows, plot series | `joint_count`, `joints` |
 | the Simulator panel | `simulated` |
 | the Gripper panel | `end_effector` is not null |
+| the joint limits form | always with the jog controls: for a joint whose `limits_configured` is false the boxes start empty and every number must be typed (the ceilings are never pre-filled); for a configured joint they show its limits; saving first shows the numbers back and asks for confirmation (BOARD.md ruling 98) |
 | a function's controls | its capability is `implemented` |
 | those controls disabled, with `message` | the capability is implemented but not `available` |
 | nothing at all for a function | its capability is not `implemented` |
