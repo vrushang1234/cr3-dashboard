@@ -273,13 +273,14 @@ class PointStore:
             current_version=POINTS_FORMAT_VERSION,
             data_dir=self._data_dir,
         )
-        entries: list[dict[str, Any]] = []
+        entries: list[Any] = []
         if document is not None:
             raw = document.get("points", [])
             if isinstance(raw, list):
-                entries = [entry for entry in raw if isinstance(entry, dict)]
-        # Every entry is kept in the file untouched, those of other robots and hosts included.
-        self._entries: list[dict[str, Any]] = entries
+                entries = list(raw)
+        # Every entry is kept in the file untouched: those of other robots and hosts, and those
+        # this version cannot use at all, an entry that is not even an object included.
+        self._entries: list[Any] = entries
         if backup_used is not None:
             events.publish(
                 kind="notice",
@@ -319,7 +320,7 @@ class PointStore:
     def _of(self, robot_id: str, host: str) -> tuple[StoredPoint, ...]:
         found: list[StoredPoint] = []
         for entry in self._entries:
-            if entry.get("robot_id") != robot_id or entry.get("host") != host:
+            if not self._is_of(entry, robot_id, host):
                 continue
             point = _parse_entry(entry)
             if point is not None:
@@ -383,7 +384,7 @@ class PointStore:
                 _now_utc(),
             )
             entries = [
-                entry if e.get("point_id") == point_id and self._is_of(e, robot_id, host) else e
+                entry if self._is_of(e, robot_id, host) and e.get("point_id") == point_id else e
                 for e in self._entries
             ]
             self._commit(entries)
@@ -401,7 +402,7 @@ class PointStore:
             entries = [
                 e
                 for e in self._entries
-                if not (e.get("point_id") == point_id and self._is_of(e, robot_id, host))
+                if not (self._is_of(e, robot_id, host) and e.get("point_id") == point_id)
             ]
             self._commit(entries)
             self._publish("deleted", old)
@@ -409,8 +410,13 @@ class PointStore:
     # -- helpers (the lock is held) --------------------------------------------------------
 
     @staticmethod
-    def _is_of(entry: Mapping[str, Any], robot_id: str, host: str) -> bool:
-        return entry.get("robot_id") == robot_id and entry.get("host") == host
+    def _is_of(entry: Any, robot_id: str, host: str) -> bool:
+        """An entry of this robot at this host; an entry that is not an object is nobody's."""
+        return (
+            isinstance(entry, dict)
+            and entry.get("robot_id") == robot_id
+            and entry.get("host") == host
+        )
 
     @staticmethod
     def _require_free(current: Sequence[StoredPoint], name: str, *, except_id: str | None) -> None:
@@ -421,7 +427,7 @@ class PointStore:
                     "name_taken", f"Another point is already called {point.name!r}.", "taken"
                 )
 
-    def _commit(self, entries: list[dict[str, Any]]) -> None:
+    def _commit(self, entries: list[Any]) -> None:
         """Write the file; memory changes only if the write succeeded."""
         document = {"format_version": POINTS_FORMAT_VERSION, "points": entries}
         write_versioned(self._path, document, kind=self._kind, data_dir=self._data_dir, backup=True)

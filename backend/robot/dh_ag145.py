@@ -124,9 +124,10 @@ def decode_status(values: Sequence[int], *, open_at_1000: bool) -> GripperStatus
     if isinstance(values, (str, bytes)) or len(values) != 3:
         raise ValueError("decode_status needs the three values of registers 512 to 514")
     init_state, grip_state, position = values
-    if isinstance(init_state, bool) or init_state not in (0, 1):
+    # Register values are integers: 0.0 is not 0 here, and True is not 1.
+    if type(init_state) is not int or init_state not in (0, 1):
         raise ValueError(f"initialisation state {init_state!r} is not 0 or 1")
-    if isinstance(grip_state, bool) or grip_state not in (0, 1, 2, 3):
+    if type(grip_state) is not int or grip_state not in (0, 1, 2, 3):
         raise ValueError(f"gripper state {grip_state!r} is not 0 to 3")
     opening = register_to_opening(position, open_at_1000=open_at_1000)
     return GripperStatus(
