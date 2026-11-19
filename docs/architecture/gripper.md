@@ -8,12 +8,12 @@ commands), `session.md` 5, 7, 9 and 10 (lock, confirmations, the unattended robo
 `docs/tasks/M6-phase4-points-gripper.md`.
 
 This document was revised after Phase 3 was built (T6.0b). It agrees with the product at commit
-1fab81e and with the rulings of `docs/tasks/BOARD.md` up to 116.
+1fab81e and with the rulings of `docs/tasks/BOARD.md` up to 117.
 
 Every number is a **decision** unless tagged; *provisional* ones are settled by the Phase 4 robot
 test. Nothing here is a safety function: the physical E-stop is the safety device.
 
-Contents: 1 structure · 2 parameters · 3 the Modbus master · 4 exchanges and failures ·
+Contents: 1 structure · 2 parameters · 3 Connect gripper and the Modbus master · 4 exchanges and failures ·
 5 polling and state · 6 verified writes · 7 home and the direction check · 8 move and force ·
 9 what never happens, and what a Stop does to the gripper · 10 payload and reach · 11 drag mode
 
@@ -49,8 +49,7 @@ On a robot whose grant lacks them the client refuses the command before a byte i
 | `POLL_IDLE_S` | 0.5 | s | time from the end of one poll to the start of the next |
 | `POLL_ACTIVE_S` | 0.1 | s | the same while homing, while `grasp` is `moving`, and for 5 s after any write |
 | `FAILURES_TO_DOWN` | 3 | — | consecutive rejected exchanges that mark the gripper `failed` |
-| `REOPEN_AFTER_REJECT_S` | 2, 5, 10, 30, 30 ... | s | waits before opening again after rejections |
-| `REOPEN_AFTER_TIMEOUT_S` | 30, 60, 300, 300 ... | s | waits before opening again after a timeout or a closed connection |
+| `CONNECT_TIMEOUT_S` | 10.0 | s | a Connect that has not ended in `ok` or `failed` by then ends as `failed`, reason `connect_timeout` |
 | `HOME_START_TIMEOUT_S` | 1.5 | s | *provisional*; register 256 must read 1 within this after the write |
 | `HOME_TIMEOUT_S` | 15.0 | s | *provisional*; homing must finish within this (vendor: a full stroke takes 0.7 s) |
 | `END_BAND_PERMILLE` | 50 | per mille | "at an end of travel" means within this of 0 or 1000 |
@@ -64,7 +63,7 @@ Config key added by M6 (optional, so existing files stay valid):
 `robots[].end_effector.open_at_1000` (bool, default `true`): whether register value 1000 is the
 fully open end. `robots[].end_effector.reach_mm` is defined in `motion.md` 2.
 
-## 3. The Modbus master
+## 3. Connect gripper and the Modbus master
 
 The controller keeps at most five masters. A master is released only by `ModbusClose`, so one that
 its maker never closed stays allocated, and a crashed client leaks one of five (vendor: the guide
@@ -72,11 +71,29 @@ describes no automatic release; `PLAN.md` item 23). Whether a master survives th
 connection that made it is *assumed* (the guide ties it to nothing) and recorded by the Phase 4
 robot test.
 
-**A master is wanted** while all hold: `gripper` is available; the dashboard link is up; fresh
-feedback shows the robot powered (`robot_mode` not 1 or 3); the server is not shutting down. When
-one is wanted and none is held, the **open procedure** runs. The first one of a server run starts
-without an operator's click (decision; `PLAN.md` item 7 already requires the master to be made
-again after a reconnect). Each step is one exchange:
+**The dashboard never creates the master by itself** (BOARD.md ruling 117(a)). `ModbusCreate`
+changes the controller's state, and the dashboard changes the robot only when the operator asks.
+Until **Connect gripper** has been pressed in this server run, no Modbus command of any kind is
+sent to the robot, `comms` is `not_connected`, and the panel says so.
+
+**`gripper_connect`** (`POST .../end-effector/connect`; `core.md` 7.3):
+
+| | |
+|---|---|
+| Who | the tab that holds the control lock; capability `gripper` (`phase_locked` without it) |
+| States | `DISABLED` and `ENABLED_UNCLAIMED` only; anywhere else `state_refused`. Decision: what the controller does when the gripper does not answer is not documented, and an exchange that times out costs the dashboard link (section 4); in these two states that costs no enabled session |
+| Guards | an end effector is configured (`no_end_effector`); refused `state_refused` while the Stop latch is set; `busy` while an operation is pending, or while a connect or a home is already in progress |
+| Already connected (`comms` is `ok`) | accepted; nothing is sent |
+| Needs no confirmation | it moves nothing |
+| At acceptance | `connecting` becomes true; the `end_effector` event `connecting`; the open procedure below runs on the manager's thread |
+| Ends | `comms` `ok` (event `comms_restored`, "The gripper is connected."), or `failed` with the reason of the step that failed (event `comms_failed`). `connecting` is then false |
+| Time limit | `CONNECT_TIMEOUT_S` from acceptance: if the procedure has not ended (its exchanges could not start, section 4), it ends as `failed` with reason `connect_timeout`, and a master it had created is closed |
+| The dashboard link is lost during it | the procedure ends as a lost link ends a connection (the table below): `not_connected`, reason `link_lost`, an index already returned is remembered as stale, and nothing is sent after the reconnect. A loss caused by an exchange of the procedure itself that timed out is that exchange's failure instead: `failed`, reason `timeout` (section 4) |
+| Refused while | the server is shutting down (`503 shutting_down`, `api.md` 2) |
+
+It is not an operation of `core.md` 7.4 (those are confirmed from the feedback stream); its
+progress is in `EndEffectorState` (`comms`, `connecting`, `reason`) and in the `end_effector`
+events. The **open procedure**, one exchange per step:
 
 | Step | Exchange | On failure |
 |---:|---|---|
@@ -89,19 +106,22 @@ again after a reconnect). Each step is one exchange:
 After step 5 `comms` is `ok`. Step 3 closes masters this server did not make; that is intended,
 because nothing else may be controlling the robot (`CLAUDE.md` rule 2).
 
-**The master is released** (`ModbusClose`) in shutdown step 5 (`session.md` 10.1) and when it is no
-longer wanted while the dashboard link is still up (the arm was powered off). A release that
-cannot be sent (the link is down at that moment, as it may be right after `DisableRobot()`,
-`protocol.md` 4.2) leaves the master allocated in the controller; a later server run does not know
-its index, and the cleanup of step 3 frees it once all five are taken. The Phase 4 robot test
-writes down the index returned after a restart.
+**How long "connected" lasts.** Once `comms` is `ok` the manager polls by itself (reads only,
+section 5) and the master is reused, until one of these:
 
-**The master becomes stale** when the dashboard link is lost: the index is remembered, `comms` is
-`not_connected`, and the next open procedure closes it first, so reconnects do not leak masters.
-A session reset with the dashboard link still up (an alarm, a disable, external control, a lost
-feedback link) keeps the master (decision; this narrows the wording of the earlier `core.md` 7.5:
-closing and creating a master at every Disable would be four needless commands). If the controller
-itself dropped the master, the next polls are rejected and section 4 opens a new one.
+| Event | Result | To use the gripper again |
+|---|---|---|
+| a session reset with the dashboard link still up (an alarm, a disable, external control, a lost feedback link) | nothing: the master and `comms` are kept (decision 4, confirmed by ruling 117(a); closing and creating a master at every Disable would be needless commands) | nothing to do |
+| the dashboard link is lost | `comms` `not_connected`, reason `link_lost`, event `disconnected`; the index is remembered as stale. Nothing is sent after the reconnect | press Connect gripper; its step 1 closes the stale index first, so reconnects do not leak masters |
+| fresh feedback shows the arm powered off or powering on (`robot_mode` 3 or 1) | the master is released (`ModbusClose`, the server's own master); `comms` `not_connected`, reason `powered_off`, event `disconnected` | press Connect gripper once the arm is powered |
+| a failure of section 4 (`rejected`, `timeout`, `write_not_verified`) | `comms` `failed`; the master is closed if the link is up, and remembered as stale. **Nothing is tried again by the server** | press Connect gripper |
+| the server shuts down | step 5 of `session.md` 10.1: `ModbusClose` | — |
+| the server is started again | `comms` `not_connected`; no Modbus command is sent | press Connect gripper |
+
+A release that cannot be sent (the link is down at that moment, as it may be right after
+`DisableRobot()`, `protocol.md` 4.2), and the master of a server that was killed, stay allocated in
+the controller. A later server run does not know their indices; the cleanup of step 3 frees them
+once all five are taken. The Phase 4 robot test writes down the index returned after a restart.
 
 ## 4. Exchanges and failures
 
@@ -137,36 +157,44 @@ commands from the diagnostics (pass mark, *provisional*: median at most 50 ms, n
 | Outcome | Class | Effect |
 |---|---|---|
 | ErrorID 0 with the expected number of integer values, each in its register's range | success | the failure count returns to 0 |
-| any other ErrorID; a wrong number of values; a value outside its register's range | rejected | counted; at `FAILURES_TO_DOWN` in a row the gripper is `failed` (reason `rejected`), the master is closed and marked stale, and the open procedure runs again after `REOPEN_AFTER_REJECT_S` |
+| any other ErrorID; a wrong number of values; a value outside its register's range | rejected | counted; at `FAILURES_TO_DOWN` in a row the gripper is `failed` (reason `rejected`) and the master is closed and remembered as stale. During the open procedure a rejection ends the procedure at once as its table says |
 | no reply within `MODBUS_REPLY_TIMEOUT_S` | timeout | the dashboard link drops (above); the gripper is `failed` (reason `timeout`) |
 | the connection closed, or a malformed reply, during this exchange | timeout | the same |
 | never written: the link was already down, the queue was full, the wait of `EE_EXCHANGE_WAIT_S` ran out, or the exchange may not start (above) | unsent | not a failure of the gripper; nothing is counted; tried again when it may |
 
-**After a timeout-class failure the open procedure runs again only after `REOPEN_AFTER_TIMEOUT_S`,
-and only while `session_enabled` is false** (decision). What the controller does when the gripper
-does not answer is not documented: if it takes longer than 1 s to say so, every attempt costs the
-dashboard connection, and an attempt must never cost an enabled session twice. The waits are kept
-across link losses and session resets and return to their start after a success.
+**After any failure the server tries nothing again by itself** (ruling 117(a)): the operator
+presses Connect gripper. What the controller does when the gripper does not answer is not
+documented: if it takes longer than 1 s to say so, the attempt costs the dashboard connection.
+Connect is therefore accepted only in `DISABLED` and `ENABLED_UNCLAIMED` (section 3), so an attempt
+never costs an enabled session; a timeout during the polls of an enabled session costs it once.
 
-`comms` in `EndEffectorState`: `not_connected` (no master is wanted, or none has been opened yet),
-`ok`, `failed`. Guard G10's "last transaction succeeded" means `comms == ok`. Changes publish
-`end_effector` events `comms_failed` and `comms_restored`. A gripper failure latches nothing on the
-arm and changes no robot state; it only refuses gripper commands (`end_effector_down`) until
-`comms` is `ok` again.
+`comms` in `EndEffectorState`: `not_connected` (Connect gripper has not been pressed in this
+server run, or the connection was lost, section 3), `ok`, `failed`. Guard G10's "last transaction
+succeeded" means `comms == ok`. Changes publish the `end_effector` events `connecting`,
+`comms_restored`, `comms_failed` and `disconnected`. A gripper failure latches nothing on the arm
+and changes no robot state; it only refuses gripper commands (`end_effector_down`) until Connect
+gripper has made `comms` `ok` again.
 
-| `reason` | Message of the event |
-|---|---|
-| `no_master` | "The robot could not open a connection to the gripper (all its Modbus connections are in use)." |
-| `no_answer`, `rejected` | "The gripper does not answer. Check its cable and that the arm is powered." |
-| `timeout` | "The robot did not answer a gripper request in time. The dashboard reconnected to the robot. The gripper will be tried again while the arm is disabled." |
-| `write_not_verified` | "The gripper did not accept a setting (register {addr}: wrote {v}, read {r})." |
+| `reason` | With `comms` | Message of the event |
+|---|---|---|
+| `no_master` | `failed` | "The robot could not open a connection to the gripper (all its Modbus connections are in use). Press Connect gripper to try again." |
+| `no_answer`, `rejected` | `failed` | "The gripper does not answer. Check its cable and that the arm is powered, then press Connect gripper." |
+| `timeout` | `failed` | "The robot did not answer a gripper request in time, and the dashboard reconnected to the robot. Check the gripper's cable. Connect gripper can be pressed again while the arm is disabled or not yet enabled by this dashboard." |
+| `write_not_verified` | `failed` | "The gripper did not accept a setting (register {addr}: wrote {v}, read {r}). Press Connect gripper to try again." |
+| `connect_timeout` | `failed` | "The gripper was not connected within {n} seconds. Press Connect gripper again." |
+| `link_lost` | `not_connected` | "The connection to the robot was interrupted, so the gripper is no longer connected. Press Connect gripper." |
+| `powered_off` | `not_connected` | "The arm was powered off, so the gripper is no longer connected. Press Connect gripper when the arm is powered." |
+
+Before the first Connect of a server run `reason` is null and the panel reads "The gripper is not
+connected. Nothing is sent to it until Connect gripper is pressed." 
 
 ## 5. Polling and state
 
 While `comms` is `ok` and exchanges may start, the manager makes one poll,
 `GetHoldRegs(<index>,512,3,U16)`, then waits `POLL_IDLE_S` or `POLL_ACTIVE_S`. Polls go on in every
-robot state in which a master is wanted, including `ERROR`, and in `STOP_LATCHED` once the sequence
-is at rest: they only read.
+robot state in which the arm is powered and the links are up, including `ERROR`, and in
+`STOP_LATCHED` once the sequence is at rest: they only read. They begin only after a Connect
+(section 3).
 
 | Register | Value | `EndEffectorState` |
 |---|---|---|
@@ -238,7 +266,8 @@ server; the operator repeats the action.
 ## 7. Home and the direction check
 
 `gripper_home` (`POST .../end-effector/home`; guards G10 and G3: a `gripper_home` confirmation, arm
-at rest, no stream). While a home is in progress every `gripper_*` command is refused `busy`.
+at rest, no stream). While a home or a Connect is in progress every `gripper_*` command is refused
+`busy` (during a Connect `comms` is not `ok`, so G10 refuses the others first).
 
 | Step | Action | Failure (`home_failed`, `reason`, text) |
 |---:|---|---|
@@ -292,7 +321,8 @@ passed. The route answers `202` in both cases.
 
 `gripper_set_force` (guard G10): verified write of register 257. It takes effect at the next move.
 Written with the value already set, it moves nothing: the Phase 4 robot test uses it as the first
-Modbus write this robot receives from the dashboard.
+Modbus write this robot receives from the dashboard (the first Modbus command of all is Connect
+gripper's `ModbusCreate`).
 
 Per `core.md` 7.3 no gripper command is accepted in `STREAMING`, `STOP_LATCHED`, `ERROR`,
 `EXTERNAL_CONTROL`, while powered off or while disconnected.
@@ -331,13 +361,14 @@ Per `core.md` 7.3 no gripper command is accepted in `STREAMING`, `STOP_LATCHED`,
 - When an enable succeeds, the feedback's `load_kg` and `center_*_mm` are compared with what was
   sent (0.01 kg, 0.1 mm). A difference publishes a warning `notice` (`code` `payload_mismatch`)
   and changes nothing else (built in M4).
-- **The motion calibration and the payload** (BOARD.md ruling 94). Every motion record carries the
-  payload and the tool reach in force, and `characterise report` uses only records made with one
-  payload and one reach. The applied calibration document does not carry them, so the server cannot
-  tell that the payload or `reach_mm` was changed after the Phase 3 characterisation run. If either
-  is changed for Phase 4 (for example a measured centre of mass, to cure drift in drag mode), the
-  characterisation run is repeated before the arm is moved above 25 % speed; the Phase 4 checklist
-  says so.
+- **A motion calibration is bound to the payload and the tool reach it was measured with**
+  (BOARD.md rulings 94 and 117(c); `motion.md` 16). Every motion record carries both, the
+  calibration document records those of its records, `characterise apply` refuses a document whose
+  payload or reach differs from the configuration's, and the loader treats such a file as
+  unusable: the provisional values and an `error` notice. So when the payload or `reach_mm` is
+  changed for Phase 4 (for example a measured centre of mass, to cure drift in drag mode), the
+  server says at its next start that the calibration no longer applies, and the characterisation
+  run of Phase 3 is repeated with the new values.
 - The maker's manual gives the AG-145 a weight of 1.2 kg (vendor); the 1.3 kg of decision 25 is
   the user's figure for the AG-105-145. The Phase 4 checklist notes which is right for this
   gripper; the value stays editable.
@@ -430,10 +461,10 @@ Evaluated every supervisor cycle by `DragSupervisor` while drag mode of ours is 
 | **Stop is pressed** | the latch (cause `operator`); `StopDrag()` at once as a `STOP` job (on the reserved connection when it is up); the sequence is armed. For the Stop sequence an arm whose `drag_status` still reads 1 is never "motionless", so the sequence reaches `at_rest` only when drag mode is off and the arm is at rest. Otherwise it escalates on the ordinary schedule: `ResetRobot()` after `STOP_PLANNED_TIMEOUT_S`, `DisableRobot()` after `STOP_RESET_TIMEOUT_S` more, then the E-stop instruction (`motion.md` 12). `clear_stop` is refused `stop_in_progress` until `at_rest` |
 | **Stop is pressed and the arm is in drag mode that is not ours** (`drag_started_elsewhere`: the server was killed and started again, or an alarm was cleared with drag mode still on) | the same: `StopDrag()` is sent whenever the newest feedback shows `drag_status == 1` and `drag` is granted. This is the way out of that state from the dashboard; its message says "Press Stop to turn drag mode off." Without `drag` in the grant nothing is sent (the phase lock) |
 | **the speed rule, or a failed `drag_stop`** | Stop latched with cause `drag_speed` or `drag_stop_failed`. These two latches start at the planned-stop rung like the operator's Stop, not at the reset rung: there is no stream and no `ServoJ` target to clear, and the first thing to send is `StopDrag()` |
-| **a fault latch** (in drag mode only `halt_failed` of a take-over can occur, `session.md` 5) | `StopDrag()`, then the fault latch's `ResetRobot()`, in that order on one connection |
+| **a fault latch** (none is expected in drag mode: there is no stream; the row covers `internal` and whatever a later change adds) | `StopDrag()`, then the fault latch's `ResetRobot()`, in that order on one connection |
 | **an alarm, or the physical E-stop** | an ordinary alarm: `ERROR`, session reset, `drag_ours` false. No `StopDrag()` is sent: it does not work in the error state (vendor). The arm is left to Clear Errors. If feedback still shows drag mode afterwards, the state is `EXTERNAL_CONTROL` (`drag_started_elsewhere`) and Stop ends it (above) |
 | **the dashboard or the feedback link drops** | session reset; `drag_ours` stays true; nothing can be sent or seen while the link is down, and the arm stays compliant in the operator's hand. When both links are up again the state is `DRAG` and rule 4 ends drag mode. The operator presses Enable |
-| **Take Over** | the lock passes only with the arm at rest (`session.md` 5); drag mode stays on and passes to the new holder. If the hand keeps the arm moving for 3.0 s the take-over fails with `halt_failed`, which latches Stop and so ends drag mode |
+| **Take Over** | **refused while drag mode is on**, ours or not, with `state_refused` and the words "drag mode is on: end it in the tab that has control, or press Stop" (BOARD.md ruling 117(b); `session.md` 5): a second tab must not take the arm out of the hands of the person guiding it. Stop stays available to every tab and ends drag mode. A holder that has gone away is covered by rule 3, after which Take Over is possible |
 | **the idle timer** | never disables from `DRAG`; rule 3 ends drag mode first |
 | **the server shuts down** | step 3 of `session.md` 10.1: `drag_stop` with origin `shutdown`, then the disable of step 4. If `drag_status` still reads 1 after `DRAG_STOP_BUDGET_S`, Stop is latched with cause `drag_stop_failed` and its sequence runs for as long as the shutdown budget lasts |
 | **the server is killed, or the PC loses power** | nothing runs. The arm stays in drag mode, held by the controller, until someone acts (known limit, `PLAN.md` item 21). At the next start the state is `EXTERNAL_CONTROL` (`drag_started_elsewhere`) and Stop ends drag mode |

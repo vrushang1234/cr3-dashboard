@@ -971,6 +971,20 @@ does, so a server cannot start meanwhile. It refuses a document whose coverage i
 whose values do not follow from its measurements, or that was measured at a joint speed cap lower
 than the configured one: the arm was not measured at the speed now allowed.
 
+**A calibration is bound to the payload and the tool reach it was measured with** (BOARD.md
+ruling 117(c)). The records `report` selects were all made with one payload and one reach (above),
+and the document records them in `measured`: `payload` (`mass_kg`, `center_mm`) and
+`tool_reach_mm`, beside the joint speed cap. They equal the configuration's when the mass agrees
+within 0.001 kg and each centre coordinate and the reach within 0.01 mm; a robot without an end
+effector has reach 0. `report` prints both and says in a line of its own when they differ from
+the present configuration ("apply will refuse this document"). `apply` refuses a document whose
+payload or reach differs from the configuration's ("measured with payload {..} and tool reach
+{..} mm, but the configuration has {..}: the arm was measured as another setup. Run the
+characterisation again."), and a document without the two fields ("made before calibrations
+recorded the payload and the tool reach. Run `characterise report` again on the diagnostics
+file."). Otherwise a payload edited to cure drift in drag mode would silently keep thresholds
+measured with another payload.
+
 **Derived values**, with `tau` the largest `lag_s`, `settle` the largest `settle_time_s`, and
 `d_cap` the largest `stop_distance_deg` among records at fraction 1.0, over the records the tool
 selected, and `Vcap` the joint speed cap of those records:
@@ -994,8 +1008,11 @@ travel with the shortest timeout.
 
 **Loading.** The server reads the calibration of each real robot once, when it builds the robot's
 core (`core.md` 3.2): only that robot's own file, `data/state/motion-calibration/{id}.json`. It
-applies a document only if its `robot_id` and `host` equal the configuration's and the joint speed
-cap it was measured at is not below the configured cap; it clamps every value to the bounds. A
+applies a document only if its `robot_id` and `host` equal the configuration's, the joint speed
+cap it was measured at is not below the configured cap, and the payload and tool reach it was
+measured with equal the configuration's (ruling 117(c); a document without those two fields is
+unusable, and the notice says to run `characterise report` again); it clamps every value to the
+bounds. A
 file it cannot use gives the provisional values and an `error` notice with the code
 `calibration_unusable`. A usable file whose thresholds are inconsistent at the configured joint
 speed cap (the tracking window must stay below the guard window at every speed up to the cap) is

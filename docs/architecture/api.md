@@ -85,10 +85,10 @@ same codes.
 | `not_implemented` | 501 | section 3 | `phase` |
 | `shutting_down` | 503 | the server is stopping | |
 | `not_lock_holder` | 403 | `session.md` 5 | `holder_client_id`, `holder_label` |
-| `lock_held`, `halt_failed` | 409 | `session.md` 5 | `holder_client_id` |
+| `lock_held`, `halt_failed` | 409 | `session.md` 5. Since M6 a `take_over` while the robot is in drag mode (on every robot, whatever its grant) is answered `state_refused` with the message "drag mode is on: end it in the tab that has control, or press Stop" (BOARD.md ruling 117(b)) | `holder_client_id` |
 | `phase_locked` | 403 | the capability is not unlocked on this robot | `capability`, `passed`, `needs_passed` |
 | `state_refused` | 409 | the state machine does not allow this command in this state | `state`, `command` |
-| `busy` | 409 | an operation is pending, a job queue is full, or (phase 4) a gripper home is in progress | `operation` |
+| `busy` | 409 | an operation is pending, a job queue is full, or (phase 4) a gripper home or a Connect gripper is in progress | `operation` |
 | `dashboard_down`, `feedback_not_fresh`, `not_at_rest`, `not_ready`, `not_latched`, `stop_in_progress`, `not_external`, `limits_not_configured`, `calibration_inconsistent`, `at_limit`, `no_end_effector`, `end_effector_down`, `not_homed` | 409 | a guard of `core.md` 7.3; `at_limit` (a jog outward from a soft limit; from phase 4 also a `drag_start` with a joint outside its soft range; `details` then holds `joint`) and `calibration_inconsistent` (the applied motion calibration does not fit the configured speed cap) were added with Phase 3 (BOARD.md rulings 61 and 69) | `state`, `command` |
 | `confirmation_void`, `plan_void` | 409 | `session.md` 7; for a go-to plan `reason` may be `point_changed` or `frames_changed` | `reason` |
 | `late`, `not_synced`, `motion_active`, `bad_message` | 409 | `session.md` 4 and 6; `bad_message` is also the answer of a WebSocket message that fails strict parsing (section 1) | |
@@ -154,6 +154,7 @@ and its outcome follows as events and state; it does not mean the robot has done
 | 4 | `DELETE /robots/{id}/points/{point_id}` | yes | | `204` |
 | 4 | `POST /robots/{id}/drag/start` | yes | `Confirmed` | `202 OperationAccepted` |
 | 4 | `POST /robots/{id}/drag/stop` | yes | | `202 OperationAccepted` |
+| 4 | `POST /robots/{id}/end-effector/connect` | yes | | `202 Accepted` (added by M6, BOARD.md ruling 117(a)) |
 | 4 | `POST /robots/{id}/end-effector/home` | yes | `Confirmed` | `202 Accepted` |
 | 4 | `POST /robots/{id}/end-effector/move` | yes | `GripperMove` | `202 Accepted` |
 | 4 | `PUT /robots/{id}/end-effector/force` | yes | `GripperForce` | `202 Accepted` |
@@ -165,8 +166,13 @@ Notes:
 - Files are not downloaded through the API (decision). The browser runs on the PC that holds
   them; recordings, diagnostics and self-test results are reported by absolute `path`, which the UI
   shows for the operator to upload by hand.
+- **Connect gripper (phase 4).** The server sends no Modbus command to a robot until
+  `end-effector/connect` has been accepted in this server run; the route starts the open
+  procedure of `gripper.md` 3 (`ModbusCreate` and the first reads) and is accepted only with the
+  arm `disabled` or `enabled_unclaimed`. After a lost dashboard link, a power-off or a gripper
+  failure it must be called again; nothing is retried by the server.
 - Open and Close of the gripper are `end-effector/move` with `opening_permille` 1000 and 0. The
-  three end-effector routes answer `202` when the request was handed to the gripper's manager;
+  four end-effector routes answer `202` when the request was handed to the gripper's manager;
   what the gripper did follows as `end_effector` events and in `RobotState.end_effector`
   (`gripper.md` 7 and 8).
 - **Points (phase 4).** `POST .../points` stores the arm's present position under the name:
@@ -402,10 +408,12 @@ class EndEffectorState(BaseModel):    # phase 4; before it every value is null a
     target_permille: int | None
     force_percent: int | None
     age_ms: float | None              # since the last successful poll; it rises while the arm moves (no poll during a stream)
-    reason: Literal["no_master", "no_answer", "rejected", "timeout", "write_not_verified"] | None = None
-                                      # why comms is failed; null otherwise (M6)
+    reason: Literal["no_master", "no_answer", "rejected", "timeout", "write_not_verified",
+                    "connect_timeout", "link_lost", "powered_off"] | None = None
+                                      # why comms is failed, or (the last two) why it is not_connected again;
+                                      # null before the first Connect of a server run and while ok (M6)
     homing: bool = False              # a Home is in progress (M6)
-    retry_in_s: float | None = None   # while failed: seconds until the next attempt to open; null: none scheduled (M6)
+    connecting: bool = False          # a Connect gripper is in progress (M6)
 
 class RecordingInfo(BaseModel):
     name: str                         # file name of the CSV
@@ -944,7 +952,7 @@ class EventBase(BaseModel):
 | `plan` | 3 | `plan`: `Plan` (sent at every change of its `status`) |
 | `motion` | 3 | `motion_id`; `motion_kind` (`MotionInfo.kind`); `what`: `started`, `ended`; `end_reason` or null; `client_id`; `stale_feedback`: on `ended`, `StaleFeedbackInfo` when the motion's fault is `stale_feedback`, else null; `release_reason`: on `ended` with `end_reason` `released` by the page, a `ReleaseReason` (section 6.3), else null; `arrival_error_deg` (phase 4): on `ended` with `end_reason` `arrived` of a planned motion, the largest joint difference between the settled arm and the path's end (`motion.md` 6), else null |
 | `point` | 4 | `what`: `saved`, `updated`, `deleted`; `point_id`; `name`; `revision` |
-| `end_effector` | 4 | `what`: `homing`, `homed`, `home_failed`, `moved`, `object_caught`, `object_dropped`, `comms_failed`, `comms_restored`; `state`: `EndEffectorState`; `reason`: for `comms_failed` the reason of `gripper.md` 4, for `home_failed` one of `direction_not_open`, `rejected`, `not_started`, `timeout`, `no_end`, `direction_mismatch`, `comms` (`gripper.md` 7), else null |
+| `end_effector` | 4 | `what`: `homing`, `homed`, `home_failed`, `moved`, `object_caught`, `object_dropped`, `comms_failed`, `comms_restored`, and (M6) `connecting`, `disconnected`; `state`: `EndEffectorState`; `reason`: for `comms_failed` and `disconnected` the reason of `gripper.md` 4, for `home_failed` one of `direction_not_open`, `rejected`, `not_started`, `timeout`, `no_end`, `direction_mismatch`, `comms` (`gripper.md` 7), else null |
 
 ```python
 class StaleFeedbackInfo(BaseModel):   # why the feedback was not fresh when a `stale_feedback` fault was raised

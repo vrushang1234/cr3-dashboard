@@ -137,7 +137,8 @@ lock: `available` is false and every request for it is refused with the capabili
 | a control connection completes `hello` | for every robot whose lock is free, this client gets it ("the first tab gets control automatically") |
 | `lock_request`, lock free | granted |
 | `lock_request`, held by another client | refused, `lock_held` |
-| `take_over` | **halt first**: the core's `halt` command ends any motion with a planned stop. When the arm is at rest and no stream is active, the lock passes to the requester. If that has not happened within 3.0 s the server issues `stop` for that robot with cause `halt_failed` (BOARD.md rulings 100 and 105), which latches Stop as a fault (the stream is aborted and `ResetRobot()` is sent at once, `motion.md` 12), and the take-over fails with `halt_failed`; the lock stays where it was. Drag mode started by the previous holder stays on and passes to the new holder when the arm is at rest; while a hand keeps the arm moving the arm is not at rest, so the take-over fails after the 3.0 s in the same way, and its Stop ends drag mode (`gripper.md` 11.4) |
+| `take_over` | **halt first**: the core's `halt` command ends any motion with a planned stop. When the arm is at rest and no stream is active, the lock passes to the requester. If that has not happened within 3.0 s the server issues `stop` for that robot with cause `halt_failed` (BOARD.md rulings 100 and 105), which latches Stop as a fault (the stream is aborted and `ResetRobot()` is sent at once, `motion.md` 12), and the take-over fails with `halt_failed`; the lock stays where it was. |
+| `take_over` while the robot is in drag mode, ours or not (M6; BOARD.md ruling 117(b)) | **refused at once** with `state_refused` and the message "drag mode is on: end it in the tab that has control, or press Stop". No halt is submitted and nothing is sent to the robot. A second tab must not take the arm out of the hands of the person guiding it. "In drag mode" means: the robot's snapshot shows `drag_ours`, or its newest feedback view (fresh or not) shows `drag_status == 1` or `robot_mode == 6`; the rule holds on every robot, whatever its grant (without `drag` granted such drag mode was started outside the dashboard, and Stop sends no `StopDrag()`, `gripper.md` 11.4). A take-over that is already pending when drag mode begins fails in the same way at its next poll, without a Stop. Stop stays available to every tab at all times and ends drag mode (`gripper.md` 11.4); a holder that has gone away is covered by the next row but one, after which Take Over is possible |
 | `lock_release` by the holder | free |
 | the lock becomes free (released, or its grace period expired) while the robot's snapshot shows `drag_ours` (M6) | the web layer submits `drag_stop` with origin `server` and reason `unattended` for that robot: drag mode is never left on with nobody in control (`gripper.md` 11.3, rule 3) |
 | the holder's control connection closes | every motion it started ends at once with a planned stop; the lock is kept for 5.0 s (*provisional*) in case the same `client_id` reconnects, then freed |
@@ -313,7 +314,11 @@ Requested by any of: Ctrl+C; `SIGTERM`; on Windows the console events for close,
 shutdown; the end of the web server's own run; an unexpected error in the main thread. It runs
 once, on its own thread, which exists from server start and does not depend on the event loop.
 The whole sequence has **4.0 s**, because Windows ends a process about 5 s after its window is
-closed.
+closed. **The total is the cap on the steps** (BOARD.md ruling 117(f)): the budgets in the table
+are the most each step may take when the time is there, and they add up to more than 4.0 s; every
+step also ends at the deadline of the whole sequence, 4.0 s after the shutdown was requested, as
+the code does. The one step that may run beyond its own budget is step 4 of a robot whose drag
+mode did not end (below); it too ends at the deadline of the whole sequence.
 
 | Step | Budget | From |
 |---|---:|---|

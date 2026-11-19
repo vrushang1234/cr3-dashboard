@@ -200,7 +200,7 @@ For each robot and capability the registry publishes a `CapabilityStatus`:
 | `power` | builds its dashboard client with the read-only allow-list (`ReadOnlyDashboard`), so nothing else can reach the socket |
 | `jog` and `step` and `goto` | never opens the motion port |
 | `drag` | leaves `StartDrag` and `StopDrag` off the allow-list of every dashboard client, the reserved Stop connection's included; Stop then sends no `StopDrag()` |
-| `gripper` | leaves the Modbus commands off the dashboard allow-list, never starts the end-effector thread, and writes no confirmation file |
+| `gripper` | leaves the Modbus commands off the dashboard allow-list, never starts the end-effector thread, and writes no confirmation file. With it granted, no Modbus command is sent either until the operator has pressed Connect gripper in this server run (`gripper.md` 3; BOARD.md ruling 117(a)) |
 
 In M2 the dashboard client is always `ReadOnlyDashboard` and the motion port is never opened,
 whatever the grant.
@@ -218,7 +218,9 @@ recorder and a diagnostics view. `RobotCore` (section 4) is the Dobot robot unit
 motion capability, it reads that robot's motion calibration, `data/state/motion-calibration/{id}.json`
 (`motion.md` 16, "Loading"); the file of another robot is never read, and a simulated robot always
 uses the provisional values. A file it cannot use gives the provisional values and an `error`
-`notice` with the code `calibration_unusable`. A usable file whose thresholds are inconsistent at
+`notice` with the code `calibration_unusable`; that includes a file measured with another payload
+or tool reach than the configuration's, and a file made before the calibration document recorded
+them (BOARD.md ruling 117(c)). A usable file whose thresholds are inconsistent at
 the configured joint speed cap is refused: the unit's motion capabilities are unavailable with the
 reason `calibration_inconsistent`, its motion commands are answered `calibration_inconsistent`,
 and an `error` `notice` with that code is published. The driver also gives the unit the id of the
@@ -387,7 +389,8 @@ order is first in, first out.
   The `ResetRobot()` of the current fault latch is the exception to both droppings: it is owed
   until it has been written (`motion.md` 12; BOARD.md ruling 114(a)).
 - **Modbus jobs (M6).** Every exchange with the gripper is one job, queued by the core for the
-  end-effector thread, which waits for its outcome (`gripper.md` 1 and 4). The core queues none
+  end-effector thread, which waits for its outcome (`gripper.md` 1 and 4). None exists before the
+  operator has pressed Connect gripper in this server run (`gripper.md` 3). The core queues none
   while a stream is active, while a Stop sequence is in progress, or, for a write, while the Stop
   latch is set; so a `STOP` job waits behind a Modbus exchange only if that exchange was already
   in flight, and then at most 1.0 s. The reserved Stop connection never carries a Modbus command.
@@ -480,7 +483,7 @@ class ControlView:
 @dataclass(frozen=True, slots=True)
 class EndEffectorView:                         # M6; before it: comms "not_connected" and every value None
     comms: Literal["ok", "failed", "not_connected"]
-    reason: str | None                         # why comms is failed (gripper.md 4)
+    reason: str | None                         # why comms is failed or was lost (gripper.md 4)
     homed: bool | None
     homing: bool
     grasp: Literal["moving", "at_target", "holding", "dropped"] | None
@@ -488,7 +491,7 @@ class EndEffectorView:                         # M6; before it: comms "not_conne
     target_permille: int | None
     force_percent: int | None
     t_poll_ns: int | None                      # the last successful poll; the API computes age_ms from it
-    retry_at_ns: int | None                    # while failed: when the next open attempt is due
+    connecting: bool                           # a Connect gripper is in progress (gripper.md 3)
 
 @dataclass(frozen=True, slots=True)
 class HealthCounters:
@@ -691,6 +694,7 @@ other origin (BOARD.md ruling 114(b)).
 | `save_point` † | 4 | points | - | - | - | g | g | g | - | g | g | g | - | - | g | g | g | G9 |
 | `drag_start` | 4 | drag | - | - | - | - | - | - | - | - | - | g | - | - | - | - | - | G3, G12 |
 | `drag_stop` | 4 | drag | - | - | - | - | - | - | - | - | - | - | - | - | Y | - | - | — |
+| `gripper_connect` | 4 | gripper | - | - | - | - | - | - | - | g | g | - | - | - | - | - | - | G13 |
 | `gripper_home` | 4 | gripper | - | - | - | - | - | - | - | g | g | g | - | - | g | g | - | G10, G3 |
 | `gripper_move` | 4 | gripper | - | - | - | - | - | - | - | g | g | g | - | - | g | g | - | G10, G11 |
 | `gripper_set_force` | 4 | gripper | - | - | - | - | - | - | - | g | g | g | - | - | g | g | - | G10 |
@@ -709,14 +713,19 @@ other origin (BOARD.md ruling 114(b)).
 | G10 | an end effector is configured and its last transaction succeeded | `no_end_effector`, `end_effector_down` |
 | G11 | the gripper is homed | `not_homed` |
 | G12 | joint limits configured (M6) | `limits_not_configured` |
+| G13 | an end effector is configured (M6) | `no_end_effector` |
 
 After the table and the guards, three admissions add a refusal of their own, as `jog_start` does
 with `at_limit`: `drag_start` answers `at_limit` (with the joint) when a joint is outside its soft
-range (`gripper.md` 11.1); the `gripper_*` commands answer `busy` while a home is in progress
-(`gripper.md` 7); `plan_goto` answers `invalid_request` for malformed parameters. The
-motion-starting commands and the `gripper_*` commands are refused `state_refused` while the Stop
-latch is set, in every state, checked after the table and before the guards (BOARD.md, rulings on
-M2).
+range (`gripper.md` 11.1); the `gripper_*` commands answer `busy` while a home or a connect is in
+progress (`gripper.md` 3 and 7); `plan_goto` answers `invalid_request` for malformed parameters.
+The motion-starting commands and the `gripper_*` commands, `gripper_connect` included, are refused
+`state_refused` while the Stop latch is set, in every state, checked after the table and before
+the guards (BOARD.md, rulings on M2).
+
+`gripper_connect` is the twenty-fourth command (BOARD.md ruling 117(a)). It is allowed only in
+`DISABLED` and `ENABLED_UNCLAIMED`: an exchange with a gripper that does not answer may cost the
+dashboard link, and in these two states that costs no enabled session.
 
 `motion_heartbeat` and `motion_stop` are always accepted and have an effect only if they name the
 active motion. `auto_disable` is the same command as `disable` with origin `idle_timer` or
@@ -745,6 +754,7 @@ at its timeout, when the link is lost, or when a reply is a rejection. Timeouts 
 | `save_point` | return the admitted view's joints, pose, frame indices and frame definitions in the result's `data`; the caller writes the file (section 9) | — | unchanged | — |
 | `drag_start` | `StartDrag()`; `drag_ours` becomes true | answered, and `drag_status == 1` | `DRAG` | 3 s; on failure `drag_ours` is false unless the newest view shows `drag_status == 1` (`gripper.md` 11.1) |
 | `drag_stop` | `StopDrag()`; with origin `server` or `shutdown` its `reason` names the drag rule, whose notice is published | answered, and `drag_status == 0`; `drag_ours` becomes false; the settle window opens (section 6.2) | `ENABLED_IDLE`, or `ENABLED_UNCLAIMED` after a session reset | 3 s; on failure Stop is latched with cause `drag_stop_failed` |
+| `gripper_connect` | the end-effector manager starts the open procedure: `ModbusCreate` and the first reads (no operation of this section; `gripper.md` 3). With `comms` already `ok` nothing is sent | `EndEffectorView.comms` `ok` or `failed`; `end_effector` events | unchanged | `CONNECT_TIMEOUT_S` (10 s), then `failed` with reason `connect_timeout` |
 | `gripper_home`, `gripper_move`, `gripper_set_force` | the request is handed to the end-effector manager (no operation; `gripper.md` 7 and 8) | `end_effector` events | unchanged | per `gripper.md` 2 |
 
 The server never retries an operation by itself. In particular a failed `enable` after
@@ -775,7 +785,8 @@ survive a session reset. Two things changed with M6 (decisions, `gripper.md` 3 a
 **`drag_ours` survives** a session reset (it ends when feedback shows drag mode off, or at an
 alarm), so that drag mode this server started is still this server's to end; and **the end
 effector's Modbus master is forgotten only when the dashboard link was lost**, not at a session
-reset with that link still up.
+reset with that link still up. After a lost link the server makes no new master by itself: the
+operator presses Connect gripper again (`gripper.md` 3).
 
 ### 7.6 Messages
 
