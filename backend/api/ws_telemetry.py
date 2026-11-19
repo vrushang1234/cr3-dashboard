@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import time
 from typing import TYPE_CHECKING, Any, Final
 
@@ -53,13 +54,22 @@ def _refuse_constant(name: str) -> Any:
     raise ValueError(f"{name} is not a JSON number")
 
 
+def _finite_float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("a number too large for a float is not accepted")
+    return value
+
+
 def parse_frame(text: str | None) -> Any:
     """The JSON of a text frame, or ``None`` if there is none or it is not JSON. ``NaN``,
-    ``Infinity`` and ``-Infinity`` are not JSON numbers and are refused (ruling 97)."""
+    ``Infinity`` and ``-Infinity`` are not JSON numbers and are refused (ruling 97), and neither
+    is a number too large for a float (``1e400``; ruling 115(f)): ``parse_float`` sees every
+    float literal at any depth."""
     if text is None:
         return None
     try:
-        return json.loads(text, parse_constant=_refuse_constant)
+        return json.loads(text, parse_constant=_refuse_constant, parse_float=_finite_float)
     except ValueError:
         return None
 
