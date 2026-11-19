@@ -325,6 +325,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/robots/{id}/end-effector/connect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Connect the gripper
+         * @description Phase 4. Requires the control lock.
+         */
+        post: operations["post_robots_id_end_effector_connect"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/robots/{id}/end-effector/force": {
         parameters: {
             query?: never;
@@ -1200,12 +1220,17 @@ export interface components {
         };
         /** EndEffectorEventData */
         EndEffectorEventData: {
+            /**
+             * Reason
+             * @default null
+             */
+            reason: string | null;
             state: components["schemas"]["EndEffectorState"];
             /**
              * What
              * @enum {string}
              */
-            what: "homing" | "homed" | "home_failed" | "moved" | "object_caught" | "object_dropped" | "comms_failed" | "comms_restored";
+            what: "homing" | "homed" | "home_failed" | "moved" | "object_caught" | "object_dropped" | "comms_failed" | "comms_restored" | "connecting" | "disconnected";
         };
         /** EndEffectorState */
         EndEffectorState: {
@@ -1216,14 +1241,29 @@ export interface components {
              * @enum {string}
              */
             comms: "ok" | "failed" | "not_connected";
+            /**
+             * Connecting
+             * @default false
+             */
+            connecting: boolean;
             /** Force Percent */
             force_percent: number | null;
             /** Grasp */
             grasp: ("moving" | "at_target" | "holding" | "dropped") | null;
             /** Homed */
             homed: boolean | null;
+            /**
+             * Homing
+             * @default false
+             */
+            homing: boolean;
             /** Opening Permille */
             opening_permille: number | null;
+            /**
+             * Reason
+             * @default null
+             */
+            reason: ("no_master" | "no_answer" | "rejected" | "timeout" | "write_not_verified" | "connect_timeout" | "link_lost" | "powered_off") | null;
             /** Target Permille */
             target_permille: number | null;
         };
@@ -1674,6 +1714,11 @@ export interface components {
         };
         /** MotionEventData */
         MotionEventData: {
+            /**
+             * Arrival Error Deg
+             * @default null
+             */
+            arrival_error_deg: number | null;
             /** Client Id */
             client_id: string | null;
             /** End Reason */
@@ -1862,7 +1907,7 @@ export interface components {
              * Origin
              * @enum {string}
              */
-            origin: "operator" | "idle_timer" | "shutdown";
+            origin: "operator" | "idle_timer" | "shutdown" | "server";
             /**
              * What
              * @enum {string}
@@ -2035,6 +2080,11 @@ export interface components {
             created_utc: string;
             /** Frames Match */
             frames_match: boolean | null;
+            /**
+             * Inside Limits
+             * @default null
+             */
+            inside_limits: boolean | null;
             /** Joints Deg */
             joints_deg: number[];
             /** Name */
@@ -3556,6 +3606,54 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OperationAccepted"];
+                };
+            };
+            /** @description An error; the body is an ErrorResponse. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description An error; the body is an ErrorResponse. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    post_robots_id_end_effector_connect: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description The per-start token. */
+                "X-CR3-Token": components["parameters"]["CR3Token"];
+                /** @description The client_id of the tab; required on routes marked lock. */
+                "X-CR3-Client": components["parameters"]["CR3ClientRequired"];
+                /** @description The UI build id; optional for other clients. */
+                "X-CR3-Build"?: components["parameters"]["CR3Build"];
+            };
+            path: {
+                /** @description Robot id. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Accepted"];
                 };
             };
             /** @description An error; the body is an ErrorResponse. */

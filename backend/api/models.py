@@ -538,6 +538,23 @@ class EndEffectorState(BaseModel):  # phase 4; before it every value is null, co
     target_permille: int | None
     force_percent: int | None
     age_ms: float | None
+    # Why comms is failed, or (the last two) why it is not_connected again; null before the first
+    # Connect gripper of a server run and while ok (gripper.md 4).
+    reason: (
+        Literal[
+            "no_master",
+            "no_answer",
+            "rejected",
+            "timeout",
+            "write_not_verified",
+            "connect_timeout",
+            "link_lost",
+            "powered_off",
+        ]
+        | None
+    ) = None
+    homing: bool = False  # a Home is in progress
+    connecting: bool = False  # a Connect gripper is in progress
 
 
 class RecordingInfo(BaseModel):
@@ -813,6 +830,8 @@ class Point(BaseModel):  # phase 4
     created_utc: str
     updated_utc: str
     frames_match: bool | None  # do the active frames equal the point's now; null: not known
+    # Every joint inside the soft range now configured; null: limits not configured.
+    inside_limits: bool | None = None
 
 
 class PointCreate(_Request):
@@ -927,7 +946,7 @@ class OperationEventData(BaseModel):
     what: Literal["started", "succeeded", "failed"]
     code: ErrorCode | Literal["timeout", "rejected", "link_lost", "alarm", "stopped"] | None
     client_id: str | None
-    origin: Literal["operator", "idle_timer", "shutdown"]
+    origin: Literal["operator", "idle_timer", "shutdown", "server"]  # server: a drag rule's stop
 
 
 class StaleFeedbackInfo(BaseModel):
@@ -1013,6 +1032,9 @@ class MotionEventData(BaseModel):
     # Ruling 99: on `ended` with `end_reason` `released` by the page, the page's reason for
     # letting go; otherwise null.
     release_reason: ReleaseReason | None
+    # Phase 4: on `ended` with `end_reason` `arrived` of a planned motion, the largest joint
+    # difference between the settled arm and the path's end (motion.md 6); otherwise null.
+    arrival_error_deg: float | None = None
 
 
 class PointEventData(BaseModel):
@@ -1032,8 +1054,13 @@ class EndEffectorEventData(BaseModel):
         "object_dropped",
         "comms_failed",
         "comms_restored",
+        "connecting",
+        "disconnected",
     ]
     state: EndEffectorState
+    # For `comms_failed` and `disconnected` a reason of gripper.md 4; for `home_failed` one of
+    # direction_not_open, rejected, not_started, timeout, no_end, direction_mismatch, comms.
+    reason: str | None = None
 
 
 class ServerEvent(EventBase):

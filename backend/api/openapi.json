@@ -1592,6 +1592,18 @@
       },
       "EndEffectorEventData": {
         "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
+          },
           "state": {
             "$ref": "#/components/schemas/EndEffectorState"
           },
@@ -1604,7 +1616,9 @@
               "object_caught",
               "object_dropped",
               "comms_failed",
-              "comms_restored"
+              "comms_restored",
+              "connecting",
+              "disconnected"
             ],
             "title": "What",
             "type": "string"
@@ -1638,6 +1652,11 @@
             ],
             "title": "Comms",
             "type": "string"
+          },
+          "connecting": {
+            "default": false,
+            "title": "Connecting",
+            "type": "boolean"
           },
           "force_percent": {
             "anyOf": [
@@ -1678,6 +1697,11 @@
             ],
             "title": "Homed"
           },
+          "homing": {
+            "default": false,
+            "title": "Homing",
+            "type": "boolean"
+          },
           "opening_permille": {
             "anyOf": [
               {
@@ -1688,6 +1712,28 @@
               }
             ],
             "title": "Opening Permille"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "no_master",
+                  "no_answer",
+                  "rejected",
+                  "timeout",
+                  "write_not_verified",
+                  "connect_timeout",
+                  "link_lost",
+                  "powered_off"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
           },
           "target_permille": {
             "anyOf": [
@@ -3179,6 +3225,18 @@
       },
       "MotionEventData": {
         "properties": {
+          "arrival_error_deg": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Arrival Error Deg"
+          },
           "client_id": {
             "anyOf": [
               {
@@ -3827,7 +3885,8 @@
             "enum": [
               "operator",
               "idle_timer",
-              "shutdown"
+              "shutdown",
+              "server"
             ],
             "title": "Origin",
             "type": "string"
@@ -4398,6 +4457,18 @@
               }
             ],
             "title": "Frames Match"
+          },
+          "inside_limits": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Inside Limits"
           },
           "joints_deg": {
             "items": {
@@ -7586,6 +7657,67 @@
         "summary": "Enable",
         "x-lock": true,
         "x-phase": 2
+      }
+    },
+    "/api/v1/robots/{id}/end-effector/connect": {
+      "post": {
+        "description": "Phase 4. Requires the control lock.",
+        "operationId": "post_robots_id_end_effector_connect",
+        "parameters": [
+          {
+            "description": "Robot id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CR3Token"
+          },
+          {
+            "$ref": "#/components/parameters/CR3ClientRequired"
+          },
+          {
+            "$ref": "#/components/parameters/CR3Build"
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Accepted"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "An error; the body is an ErrorResponse."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "An error; the body is an ErrorResponse."
+          }
+        },
+        "summary": "Connect the gripper",
+        "x-lock": true,
+        "x-phase": 4
       }
     },
     "/api/v1/robots/{id}/end-effector/force": {

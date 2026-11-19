@@ -263,6 +263,15 @@ ROUTES: Final[tuple[Route, ...]] = (
     Route(
         4,
         "POST",
+        "/robots/{id}/end-effector/connect",
+        "Connect the gripper",
+        lock=True,
+        status=202,
+        response="Accepted",
+    ),
+    Route(
+        4,
+        "POST",
         "/robots/{id}/end-effector/home",
         "Home the gripper",
         lock=True,
