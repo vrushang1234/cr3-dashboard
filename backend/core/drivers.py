@@ -66,7 +66,7 @@ class CommandResult:
 
     accepted: bool
     code: str | None  # the refusal code; None when accepted
-    state: RobotState  # the robot's state when the command was decided
+    state: RobotState  # the robot's state after the command was handled (an accepted one has taken effect)
     operation_id: str | None  # the operation it started, if any (M4)
     data: Mapping[str, Any] | None = None
 
