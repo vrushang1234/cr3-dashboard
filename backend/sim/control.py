@@ -10,7 +10,7 @@ from enum import Enum
 from typing import Any
 
 from backend.sim.fake_robot import FakeRobot
-from backend.sim.faults import Faults
+from backend.sim.faults import GRIPPER_SILENT_MODES, Faults
 from backend.sim.kinematics import Pose
 
 __all__ = ["ControlError", "handle_line", "handle_request"]
@@ -120,6 +120,10 @@ def _convert_fault(name: str, default: object, value: object) -> object:
         if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
             raise ControlError(f"{name} is an array of strings")
         return frozenset(v.lower() for v in value)
+    if isinstance(default, str):  # gripper_silent
+        if value not in GRIPPER_SILENT_MODES:
+            raise ControlError(f"{name} is one of {', '.join(GRIPPER_SILENT_MODES)}")
+        return value
     if isinstance(default, bytes):
         return _latin1(value)
     if isinstance(default, tuple):
@@ -207,6 +211,11 @@ def handle_request(robot: FakeRobot, op: str, args: Mapping[str, Any]) -> Any:
         )
     elif op == "set_dragging":
         robot.set_dragging(_flag(args.get("dragging"), "dragging"))
+    elif op == "set_gripper_object":
+        width = args.get("width_permille")
+        robot.set_gripper_object(None if width is None else _integer(width, "width_permille"))
+    elif op == "reset_gripper":
+        robot.reset_gripper()
     elif op == "leak_modbus_masters":
         robot.leak_modbus_masters(_integer(args.get("count"), "count"))
     elif op in ("set_listening", "drop_connections"):

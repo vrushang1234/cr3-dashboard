@@ -19,7 +19,6 @@ from backend.sim.state import RobotState
 
 __all__ = ["FakeRobot"]
 
-_LEAKED_SLAVE_ID = 1  # the gripper's slave id (fake-robot.md 9.3)
 _DEFAULT_URDF = Path(__file__).resolve().parents[2] / "third_party/dobot/ros-6axis/cr3_robot.urdf"
 
 
@@ -88,6 +87,7 @@ class FakeRobot:
         # Looks at every socket for a closed peer: system calls, so before the state lock, which
         # the tick thread needs every 8 ms.
         connections_open = self._server.connections_open()
+        gripper = self._server.gripper.view()  # its own lock; also taken before the state lock
         with state.lock:
             state.settle()
             joints = state.joints_deg
@@ -126,6 +126,14 @@ class FakeRobot:
                 modbus_masters=tuple(  # type: ignore[arg-type]
                     held is not None for held in state.modbus_slaves
                 ),
+                gripper_opening_permille=gripper.opening_permille,
+                gripper_initialised=gripper.initialised,
+                gripper_state=gripper.state,
+                gripper_force=gripper.force,
+                gripper_reference=gripper.reference,
+                gripper_object_permille=gripper.object_permille,
+                gripper_writes_total=gripper.writes_total,
+                gripper_forbidden_writes=gripper.forbidden_writes,
             )
 
     def received(self) -> tuple[ReceivedCommand, ...]:
@@ -225,4 +233,12 @@ class FakeRobot:
     def leak_modbus_masters(self, count: int) -> None:
         """Allocate `count` more Modbus masters (0 to 5, lowest free indexes first), as a
         crashed client would have left them. ValueError if more than the free slots."""
-        self._state.leak_modbus_masters(count, _LEAKED_SLAVE_ID)
+        self._state.leak_modbus_masters(count, self._config.gripper_slave_id)
+
+    def set_gripper_object(self, width_permille: int | None) -> None:
+        """An object of that width (0 to 1000 per mille) between the jaws; None removes it."""
+        self._server.gripper.set_object(width_permille)
+
+    def reset_gripper(self) -> None:
+        """As after a power cycle of the gripper: not initialised, nothing held."""
+        self._server.gripper.reset()

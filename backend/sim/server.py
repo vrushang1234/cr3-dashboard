@@ -27,6 +27,7 @@ from backend.sim.commands import (
     split_args,
 )
 from backend.sim.faults import EchoStyle, Faults, MultiClientPolicy, ServoJReply, TcpModeFault
+from backend.sim.gripper import Gripper, NoReply
 from backend.sim.kinematics import ArmModel
 from backend.sim.packet import PACKET_SIZE, build_packet
 from backend.sim.records import FakeRobotConfig, PortName, ReceivedCommand
@@ -174,11 +175,13 @@ class RobotServer:
         self._timestamp_offset_ms = 0
         self._demo_started_k: int | None = None
         self._next_k = 0
+        self.gripper = Gripper(config, faults)
         self._dispatcher = Dispatcher(
             state,
             model,
             faults,
             self._sleep,
+            gripper=self.gripper,
             time_scale=config.time_scale,
             studio_speed_ratio=config.studio_speed_ratio,
             stopped=self._stop.is_set,
@@ -527,6 +530,8 @@ class RobotServer:
                 error_id, body = self._dispatcher.execute(name, split_args(text))
             except CloseConnection:
                 return False
+            except NoReply:
+                return True
         else:
             error_id, body = -10000, ""
             if name in UNMODELLED_DASHBOARD:
@@ -701,6 +706,7 @@ class RobotServer:
     ) -> tuple[tuple[float, ...], bytes]:
         state = self._state
         self._next_k = k + 1
+        self.gripper.settle()
         if self._demo_started_k is not None:
             self._apply_demo_speeds(k, period_s)
         with state.lock:

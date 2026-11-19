@@ -7,9 +7,9 @@ import math
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import NoReturn
 
 from backend.sim.faults import Faults, IkFailureMode
+from backend.sim.gripper import MODBUS_SLOTS, Gripper
 from backend.sim.kinematics import ArmModel, KinematicsError, Pose
 from backend.sim.state import RobotState
 
@@ -236,10 +236,12 @@ class Dispatcher:
         faults: Faults,
         sleep: Callable[[float], None],
         *,
+        gripper: Gripper,
         time_scale: float = 1.0,
         studio_speed_ratio: float = 50.0,
         stopped: Callable[[], bool] = lambda: False,
     ) -> None:
+        self._gripper = gripper
         self._time_scale = time_scale
         self._studio_speed_ratio = studio_speed_ratio
         self._stopped = stopped
@@ -521,43 +523,58 @@ class Dispatcher:
         index = self._state.create_modbus_master(slave_id)
         if index is None:
             raise _Reject(-1)
+        self._gripper.master_created(index)
         return str(index)
 
     def _modbus_close(self, args: list[str]) -> str:
         if len(args) != 1:
             raise _Reject(-20000)
-        self._state.close_modbus_master(_integer(args[0], 1))
+        index = _integer(args[0], 1)
+        self._state.close_modbus_master(index)
+        self._gripper.master_closed(index)
         return ""
+
+    def _master_reaches_gripper(self, index: int, type_arg: str | None) -> bool:
+        """The master exists, holds the gripper's slave id, and the register type is U16."""
+        with self._state.lock:
+            held = self._state.modbus_slaves[index] if 0 <= index < MODBUS_SLOTS else None
+        return held == self._gripper.slave_id and type_arg in (None, "U16")
 
     def _get_hold_regs(self, args: list[str]) -> str:
         if len(args) not in (3, 4):
             raise _Reject(-20000)
-        _integer(args[0], 1)
-        _integer(args[1], 2)
+        index = _integer(args[0], 1)
+        address = _integer(args[1], 2)
         count = _integer(args[2], 3)
         if not 1 <= count <= 4:
             raise _Reject(-40003)
-        self._no_gripper()
+        if not self._master_reaches_gripper(index, args[3] if len(args) == 4 else None):
+            raise _Reject(-1)
+        values = self._gripper.read(index, address, count, self._sleep)
+        if values is None:
+            raise _Reject(-1)
+        return ",".join(str(v) for v in values)
 
     def _set_hold_regs(self, args: list[str]) -> str:
         if len(args) not in (4, 5):
             raise _Reject(-20000)
-        _integer(args[0], 1)
-        _integer(args[1], 2)
+        index = _integer(args[0], 1)
+        address = _integer(args[1], 2)
         count = _integer(args[2], 3)
         text = args[3]
         if not (text.startswith("{") and text.endswith("}")):
             raise _Reject(-30004)
         inner = text[1:-1].strip()
-        values = [part.strip() for part in inner.split(",")] if inner else []
-        if not all(_INT.fullmatch(v) for v in values):
+        parts = [part.strip() for part in inner.split(",")] if inner else []
+        if not all(_INT.fullmatch(v) for v in parts):
             raise _Reject(-30004)
-        if not 1 <= count <= 4 or count != len(values):
+        if not 1 <= count <= 4 or count != len(parts):
             raise _Reject(-40003)
-        self._no_gripper()
-
-    @staticmethod
-    def _no_gripper() -> NoReturn:
-        """Until the gripper exists (T6.4b) no address lies inside one of its register blocks, so
-        every register access fails with -1."""
-        raise _Reject(-1)
+        values = [int(v) for v in parts]
+        if not all(0 <= v <= 65535 for v in values):
+            raise _Reject(-40004)
+        if not self._master_reaches_gripper(index, args[4] if len(args) == 5 else None):
+            raise _Reject(-1)
+        if not self._gripper.write(index, address, values, self._sleep):
+            raise _Reject(-1)
+        return ""
