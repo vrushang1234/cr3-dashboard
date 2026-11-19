@@ -15,6 +15,7 @@ from starlette.responses import Response
 
 from backend.api import (
     routes_control,
+    routes_end_effector,
     routes_motion,
     routes_ops,
     routes_points,
@@ -72,6 +73,10 @@ _IMPLEMENTED: Final[dict[tuple[str, str], Handler]] = {
     ("DELETE", "/robots/{id}/points/{point_id}"): routes_points.delete_point,
     ("POST", "/robots/{id}/drag/start"): routes_control.drag_start,
     ("POST", "/robots/{id}/drag/stop"): routes_control.drag_stop,
+    ("POST", "/robots/{id}/end-effector/connect"): routes_end_effector.connect,
+    ("POST", "/robots/{id}/end-effector/home"): routes_end_effector.home,
+    ("POST", "/robots/{id}/end-effector/move"): routes_end_effector.move,
+    ("PUT", "/robots/{id}/end-effector/force"): routes_end_effector.force,
     ("POST", "/sim/{id}/control"): routes_ops.sim_control,
 }
 
