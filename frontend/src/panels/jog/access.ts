@@ -12,13 +12,23 @@ import {
   stateWords,
 } from './text.ts';
 
-export type MotionCapabilityName = 'jog' | 'step';
+export type MotionCapabilityName = 'jog' | 'step' | 'goto' | 'drag';
 
 export function motionCapability(
   robot: RobotDescriptor,
   name: MotionCapabilityName,
 ): CapabilityStatus | undefined {
   return robot.capabilities.find((c) => c.name === name);
+}
+
+/** The Points panel is shown when `points` is implemented (`api.md` 8). */
+export function hasPoints(robot: RobotDescriptor): boolean {
+  return robot.capabilities.some((c) => c.name === 'points' && c.implemented);
+}
+
+/** Whether a capability is implemented at all (its controls are shown, `api.md` 8). */
+export function isImplemented(robot: RobotDescriptor, name: MotionCapabilityName): boolean {
+  return motionCapability(robot, name)?.implemented === true;
 }
 
 /** The panel is shown when jog or step is implemented (`M5` 8). */
@@ -35,6 +45,7 @@ interface JogSummary {
   sessionEnabled: boolean;
   motion: boolean;
   operation: boolean;
+  atRest: boolean;
 }
 
 function summaryKey(s: RobotState | null): string {
@@ -45,6 +56,7 @@ function summaryKey(s: RobotState | null): string {
     sessionEnabled: s.control.session_enabled,
     motion: s.control.motion !== null,
     operation: s.control.operation !== null,
+    atRest: s.control.at_rest,
   } satisfies JogSummary);
 }
 
@@ -60,10 +72,16 @@ export interface MotionAccess {
   /** The robot state, or null before the first one. */
   state: RobotState['state'] | null;
   youHold: boolean;
+  /** An operation (enable, drag start, ...) is pending. */
+  operation: boolean;
+  /** A motion is running. */
+  motion: boolean;
+  /** The newest state says the arm is at rest. */
+  atRest: boolean;
 }
 
 /**
- * The rules of `M5` 8 for one capability (`jog` or `step`): every control is disabled, with the
+ * The rules of `M5` 8 for one capability (`jog`, `step`, `goto` or `drag`): every control is disabled, with the
  * reason shown, whenever the server would refuse. The server remains the authority.
  */
 export function useMotionAccess(robot: RobotDescriptor, name: MotionCapabilityName): MotionAccess {
@@ -93,5 +111,13 @@ export function useMotionAccess(robot: RobotDescriptor, name: MotionCapabilityNa
       busy = `The robot is ${stateWords(summary.state)}. Moving needs it enabled and idle.`;
     }
   }
-  return { blocked, busy, state: summary?.state ?? null, youHold: access.youHold };
+  return {
+    blocked,
+    busy,
+    state: summary?.state ?? null,
+    youHold: access.youHold,
+    operation: summary?.operation ?? false,
+    motion: summary?.motion ?? false,
+    atRest: summary?.atRest ?? false,
+  };
 }

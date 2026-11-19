@@ -1,0 +1,67 @@
+/* The Points panel: 8 of 12 columns beside the Gripper panel (4), or all 12 without a gripper.
+   Rows wrap, so nothing overlaps or is clipped from 1280 px wide upwards. */
+.points-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.points-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.points-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-2);
+}
+
+.points-row__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.points-row__name {
+  overflow-wrap: anywhere;
+}
+
+.points-row__values {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.points-table {
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.points-table th,
+.points-table td {
+  padding: var(--space-1) var(--space-3);
+  text-align: right;
+}
+
+.points-table th[scope='row'],
+.points-table th:first-child {
+  text-align: left;
+}
+
+.goto-plan {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}

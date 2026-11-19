@@ -1,0 +1,70 @@
+import { useMemo } from 'react';
+import type { RobotDescriptor, RobotState } from '../../api/types.ts';
+import { useConnection, useRobot, useStale } from '../../live/hooks.ts';
+import { useControlAccess } from '../control/access.ts';
+import { HINT_STALE } from '../jog/text.ts';
+import { HINT_NOT_AT_REST } from './text.ts';
+
+/** The part of one robot's newest state the Points panel shows or decides on. */
+export interface PointsView {
+  state: RobotState['state'];
+  reason: string | null;
+  atRest: boolean;
+  fresh: boolean;
+  joints: number[] | null;
+  pose: number[] | null;
+  userIndex: number | null;
+  toolIndex: number | null;
+}
+
+const round = (values: number[], places: number): number[] =>
+  values.map((v) => Math.round(v * 10 ** places) / 10 ** places);
+
+function viewKey(s: RobotState | null): string {
+  if (s === null) return '';
+  const f = s.feedback;
+  return JSON.stringify({
+    state: s.state,
+    reason: s.reason,
+    atRest: s.control.at_rest,
+    fresh: f?.fresh ?? false,
+    joints: f === null ? null : round(f.joints_deg, 3),
+    pose: f === null ? null : round(f.tcp_pose, 3),
+    userIndex: f?.user_index ?? null,
+    toolIndex: f?.tool_index ?? null,
+  } satisfies PointsView);
+}
+
+/** The panel's view of the robot, re-rendered at most 5 times a second and only on change. */
+export function usePointsView(robotId: string): PointsView | null {
+  const key = useRobot(robotId, viewKey, 5);
+  return useMemo(() => (key === '' ? null : (JSON.parse(key) as PointsView)), [key]);
+}
+
+export interface PointsAccess {
+  /**
+   * Why the controls that need the lock and fresh data are disabled (save, rename, re-teach,
+   * delete, check a path): capability, connection, lock, stale data. Null when none applies.
+   */
+  blocked: string | null;
+  /** Why saving or re-teaching is disabled although `blocked` is null: the arm is not at rest. */
+  notAtRest: string | null;
+  youHold: boolean;
+}
+
+/** Saving, renaming, re-teaching and deleting need the lock and fresh data, not an enabled arm. */
+export function usePointsAccess(robot: RobotDescriptor, view: PointsView | null): PointsAccess {
+  const access = useControlAccess(robot);
+  const connection = useConnection();
+  const stale = useStale(robot.id);
+  const capability = robot.capabilities.find((c) => c.name === 'points');
+  let blocked: string | null = null;
+  if (!capability?.available) {
+    blocked = capability?.message ?? '';
+    if (blocked === '') blocked = 'Not available';
+  } else if (connection.control !== 'open') blocked = 'Not connected to the dashboard server';
+  else if (access.hint !== null) blocked = access.hint;
+  else if (view === null || stale || !view.fresh) blocked = HINT_STALE;
+  const notAtRest = blocked === null && view?.atRest !== true ? HINT_NOT_AT_REST : null;
+  return { blocked, notAtRest, youHold: access.youHold };
+}
