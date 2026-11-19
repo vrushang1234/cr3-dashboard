@@ -739,6 +739,7 @@ class _StampedSink:
         "_client",
         "_discarded_for",
         "_fenced",
+        "_lifted_at",
         "_lock",
         "_loop",
         "_on_late_error",
@@ -752,6 +753,8 @@ class _StampedSink:
         self._client = client
         self._lock = threading.Lock()
         self._fenced = False
+        # Under the lock: the loop's stream count when the fence was last lifted (ruling 114(d)).
+        self._lifted_at: int | None = None
         self._loop: MotionLoop | None = None
         self._discarded_for = 0  # the loop's stream count at the last discard (motion thread)
         self._on_late_error = on_late_error
@@ -776,7 +779,8 @@ class _StampedSink:
         return self._fenced
 
     def send(self, command: str) -> None:
-        """Under the lock: nothing if fenced, else ``MotionClient.send`` and the time stamp.
+        """Under the lock: nothing if fenced, or if the loop has not begun a stream since the
+        fence was last lifted (ruling 114(d)); else ``MotionClient.send`` and the time stamp.
 
         At the first send of a stream, before the lock: what is waiting on the port is read and
         discarded (ruling 112(c)). A connection that fails during that read is closed by the
@@ -784,6 +788,7 @@ class _StampedSink:
         """
         late: tuple[Reply, ...] = ()
         loop = self._loop
+        streams: int | None = None
         if loop is not None:
             streams = loop.streams_total
             if streams != self._discarded_for:
@@ -798,7 +803,11 @@ class _StampedSink:
                         ) from exc
         try:
             with self._lock:
-                if self._fenced:
+                lifted = self._lifted_at
+                # ``streams`` is current: only this thread (the motion thread) changes it.
+                if self._fenced or (
+                    lifted is not None and streams is not None and streams <= lifted
+                ):
                     self.fenced_sends += 1
                     return
                 self._client.send(command)
@@ -843,9 +852,17 @@ class _StampedSink:
             return self.last_send_ns
 
     def lift_fence(self) -> None:
-        """Allow sends again: called when the next stream is admitted, never before."""
+        """Allow sends again: called when the next stream is admitted, never before.
+
+        The loop's stream count is noted, and nothing is written until the loop has begun a
+        stream after it (ruling 114(d)): a tick of an old stream that was stalled through a
+        whole Stop and Clear Stop can never write into the new admission. The loop raises its
+        count before the first send of a stream, so that send goes out.
+        """
+        loop = self._loop
         with self._lock:
             self._fenced = False
+            self._lifted_at = None if loop is None else loop.streams_total
 
 
 class _MotionTicker:
