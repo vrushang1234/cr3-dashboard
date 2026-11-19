@@ -66,8 +66,9 @@ def test_bootstrap_lists_every_robot_with_its_descriptor(server: ServerRig) -> N
             assert by_name[name]["unlocked"] is True
             assert by_name[name]["available"] is False
             assert by_name[name]["reason"] == "limits_not_configured"
-        # Phase 4 (M6): points, go-to and drag mode are implemented (T6.8, T6.9); go-to and drag
-        # need the joint limits too (core.md 3.1). The gripper is not yet built into the core.
+        # Phase 4 (M6): points, go-to, drag mode and the gripper are implemented (T6.8, T6.9,
+        # T6.11); go-to and drag need the joint limits too, the gripper an end effector, and
+        # these robots configure neither (core.md 3.1).
         assert by_name["points"]["implemented"] is True
         assert by_name["points"]["available"] is True
         assert by_name["points"]["reason"] is None
@@ -77,8 +78,9 @@ def test_bootstrap_lists_every_robot_with_its_descriptor(server: ServerRig) -> N
             assert by_name[name]["available"] is False
             assert by_name[name]["reason"] == "limits_not_configured"
         assert by_name["gripper"]["available"] is False
-        assert by_name["gripper"]["implemented"] is False
-        assert by_name["gripper"]["reason"] == "not_implemented"
+        assert by_name["gripper"]["implemented"] is True
+        assert by_name["gripper"]["unlocked"] is True
+        assert by_name["gripper"]["reason"] == "no_end_effector"
 
 
 def test_robots_and_one_robot(server: ServerRig) -> None:

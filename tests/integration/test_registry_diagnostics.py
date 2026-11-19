@@ -99,19 +99,9 @@ def test_robot_driver_registry() -> None:
     driver = robot_driver("dobot_cr_v3")
     assert driver.name == "dobot_cr_v3"
     assert dict(driver.models()) == dict(ROBOT_MODELS)
-    # M4: power; M5: jog and step; M6 (T6.8): saved points and go-to. Drag mode and the gripper
-    # arrive with T6.9 and T6.11.
-    assert driver.implemented() == frozenset(
-        {
-            Capability.MONITOR,
-            Capability.RECORD,
-            Capability.POWER,
-            Capability.JOG,
-            Capability.STEP,
-            Capability.POINTS,
-            Capability.GOTO,
-        }
-    )
+    # M4: power; M5: jog and step; M6: saved points and go-to (T6.8), drag mode (T6.9) and the
+    # gripper (T6.11): every capability.
+    assert driver.implemented() == frozenset(Capability)
     with pytest.raises(KeyError):
         robot_driver("other")
     with pytest.raises(KeyError):
@@ -188,7 +178,8 @@ def test_registry_runs_two_robots_independently(
     # Phase 2 is implemented: an enable without the session layer's confirmation is refused by the
     # guard (G3); a Phase 3 command and Phase 4's go-to are implemented (the state refuses them in
     # DISABLED); `save_point` is allowed in DISABLED (core.md 7.3) and leaves the other robot's
-    # capture to that robot; drag mode is not implemented yet (T6.9).
+    # capture to that robot; drag mode (T6.9) is refused by the state in DISABLED; the gripper
+    # (T6.11) is refused for want of an end effector (none is configured in these rigs).
     refused = registry.submit(Command("r0", CommandKind.ENABLE, {}, "operator", "c"))
     assert refused.accepted is False
     assert refused.code != "not_implemented"
@@ -202,8 +193,10 @@ def test_registry_runs_two_robots_independently(
     assert saved.data is not None
     r1_fake = FAKES[id(registry)][1]
     assert tuple(saved.data["joints_deg"]) == tuple(r1_fake.snapshot().joints_deg)
-    later = registry.submit(Command("r0", CommandKind.DRAG_START, {}, "operator", "c"))
-    assert (later.accepted, later.code) == (False, "not_implemented")
+    drag = registry.submit(Command("r0", CommandKind.DRAG_START, {}, "operator", "c"))
+    assert (drag.accepted, drag.code) == (False, "state_refused")
+    gripper = registry.submit(Command("r0", CommandKind.GRIPPER_CONNECT, {}, "operator", "c"))
+    assert (gripper.accepted, gripper.code) == (False, "no_end_effector")
 
 
 def test_unknown_robot(registry_factory: Callable[..., DeviceRegistry]) -> None:
