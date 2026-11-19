@@ -248,9 +248,11 @@ def _select(
     """Keep only the records of one deliberate session of the real robot (ruling 94).
 
     A record is left out when it lacks the fields of ruling 94(a), was simulated, was made at
-    another host than ``host``, or has a ``fault`` (also when it ended ``released``). Of those that
-    remain, only the records with the cap, reach and payload of the newest one are kept; then, by
-    default, only those of the newest server run, or with ``since`` every one made at or after it.
+    another host than ``host``, was ended by the core already (``superseded_by_core``), is of an
+    aborted motion, or has a ``fault`` (also when it ended ``released``).
+    Of those that remain, only the records with the cap, reach and payload of the newest one are
+    kept; then, by default, only those of the newest server run, or with ``since`` every one
+    made at or after it.
     """
     result = _Selection(since=since)
     base: list[_Dated] = []
@@ -265,15 +267,19 @@ def _select(
             result.drop("made on the simulator")
         elif record["host"] != host:
             result.drop("made at another host than the configuration's")
+        elif record.get("superseded_by_core") is True:
+            result.drop("that the core had already ended (the loop's late record)")
+        elif record.get("end_reason") == "aborted" or record.get("aborted") is True:
+            result.drop("of an aborted motion")
         elif record.get("fault") is not None:
             result.drop("that ended in a fault")
         else:
             base.append((_time(record.get("recorded_utc")), record))
     if not base:
         return result
-    earliest = datetime.min.replace(tzinfo=UTC)
-    newest = max(range(len(base)), key=lambda i: (base[i][0] or earliest, i))
-    newest_record = base[newest][1]
+    # The file is appended in order: the newest run is that of the LAST record that remains, not
+    # of the one with the latest clock time (the clock may have been set back).
+    newest_record = base[-1][1]
     setup = _setup(newest_record)
     same: list[_Dated] = []
     for dated in base:

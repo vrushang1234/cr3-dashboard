@@ -38,8 +38,7 @@ OPPOSITE_MIN_SPEED_DEG_S: Final = 0.15  # a reported speed below this cannot cou
 WINDOW_S: Final = 0.2
 WINDOW_MIN_S: Final = 0.19
 MIN_RECORDING_S: Final = 1.0  # a shorter recording is refused
-SHIFT_MIN_ROWS: Final = -50  # the shift search runs from here ...
-SHIFT_MAX_ROWS: Final = 50  # ... to here, in whole rows; a result on either edge is "not found"
+SHIFT_SEARCH_S: Final = 0.4  # the shift search covers this much either way, whatever the row period
 COST_TIE_DEG_S: Final = 1e-6  # costs this close to the smallest count as equal
 DELAY_LIMIT_MS: Final = 200.0  # the length of the rest rule's own window
 _MS_PER_S: Final = 1000.0
@@ -141,11 +140,13 @@ def _best_shift(
     moving: list[bool],
     valid: list[bool],
     stretch: list[int],
+    search_rows: int,
 ) -> tuple[int, list[tuple[int, int]]]:
-    """The shift taken (tools.md 11) and its pairs."""
+    """The shift taken (tools.md 11) and its pairs; the search runs from ``-search_rows`` to
+    ``+search_rows``."""
     rows = [i for i in range(len(speed)) if valid[i]]
     costs: dict[int, float] = {}
-    for k in range(SHIFT_MIN_ROWS, SHIFT_MAX_ROWS + 1):
+    for k in range(-search_rows, search_rows + 1):
         pairs = _pairs(k, rows, moving, stretch, valid)
         if pairs:
             costs[k] = math.fsum(abs(speed[m] - rate[i]) for i, m in pairs) / len(pairs)
@@ -168,6 +169,7 @@ def measure(
     starts, stretch = _window_starts(controller_time_s)
     windows = [i for i in range(count) if starts[i] >= 0]
     interval_s = _median_interval_s(controller_time_s)
+    search_rows = max(1, round(SHIFT_SEARCH_S / interval_s)) if interval_s > 0 else 1
     figures: list[JointFigures] = []
     for j in range(JOINTS):
         prefix = [0.0] * (count + 1)
@@ -195,7 +197,7 @@ def measure(
         shift_rows: int | None = None
         found = False
         if any_moving:
-            shift, pairs = _best_shift(speed, rate, moving, valid, stretch)
+            shift, pairs = _best_shift(speed, rate, moving, valid, stretch, search_rows)
             largest = max(abs(speed[m] - rate[i]) for i, m in pairs)
             ratios = [abs(speed[m]) / abs(rate[i]) for i, m in pairs if moving[i]]
             ratio = statistics.median(ratios)
@@ -208,7 +210,7 @@ def measure(
             )
             delay = shift * interval_s * _MS_PER_S
             shift_rows = shift
-            found = SHIFT_MIN_ROWS < shift < SHIFT_MAX_ROWS
+            found = -search_rows < shift < search_rows
         else:
             largest = max((abs(speed[i] - rate[i]) for i in windows), default=0.0)
         figures.append(
@@ -341,7 +343,11 @@ def _still_verdict(figures: JointFigures) -> str:
 
 def _moving_verdict(figures: JointFigures, is_target: bool) -> str:
     if not is_target:
-        return "MOVED" if figures.moved else "did not move"
+        if figures.moved:
+            return "MOVED"
+        if figures.reported_up_to_deg_s > STILL_LIMIT_DEG_S:
+            return "REPORTS SPEED"
+        return "did not move"
     if not figures.moved:
         return "DID NOT MOVE"
     ratio = figures.typical_ratio

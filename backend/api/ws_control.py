@@ -547,6 +547,7 @@ class ControlHub:
                     was_synced = clock.synced
                     age_ms = clock.age_ms(parsed.t_ms, rx_ns)
                 except ValidationError, ValueError:
+                    self._stop_for_malformed_stop(client, obj)
                     if not await self._refuse_malformed_start(conn, obj):
                         await self._error(conn, "bad_message", "The message is malformed.")
                     continue
@@ -731,20 +732,35 @@ class ControlHub:
     def _motion_stop(self, holder: _ControlClient, parsed: models.MotionStop) -> None:
         """``motion_stop`` from the owner: a planned stop (reason ``released``). Anyone else's is
         ignored. The motion's ``ended`` follows from the core's event."""
-        owned = self._owner_of(parsed.robot_id, parsed.motion_id, holder)
+        # ``parsed.reason`` is the page's release reason, already checked against the fixed list
+        # (rulings 99, 103(c)); the core records it as ``release_reason``.
+        self._stop_by_owner(holder, parsed.robot_id, parsed.motion_id, parsed.reason)
+
+    def _stop_for_malformed_stop(self, holder: _ControlClient, obj: dict[str, Any]) -> None:
+        """A ``motion_stop`` that does not parse (its reason is not in the list, say) is never
+        discarded for that (ruling 115(f)): when it names a robot and a motion that this
+        connection owns, the motion is stopped as a valid stop does, with no release reason. The
+        caller then answers ``bad_message``. A message whose motion cannot be read stops nothing."""
+        robot_id = obj.get("robot_id")
+        motion_id = obj.get("motion_id")
+        if (
+            obj.get("type") == "motion_stop"
+            and isinstance(robot_id, str)
+            and isinstance(motion_id, str)
+        ):
+            self._stop_by_owner(holder, robot_id, motion_id, None)
+
+    def _stop_by_owner(
+        self, holder: _ControlClient, robot_id: str, motion_id: str, release_reason: str | None
+    ) -> None:
+        owned = self._owner_of(robot_id, motion_id, holder)
         if owned is None:
             return
         owned.stop_sent = True
-        # ``parsed.reason`` is the page's release reason, already checked against the fixed list
-        # (rulings 99, 103(c)); the core records it as ``release_reason``.
         self._submit_motion(
-            parsed.robot_id,
+            robot_id,
             CommandKind.MOTION_STOP,
-            {
-                "motion_id": parsed.motion_id,
-                "reason": "released",
-                "release_reason": parsed.reason,
-            },
+            {"motion_id": motion_id, "reason": "released", "release_reason": release_reason},
             owned.client_id,
         )
 

@@ -7,6 +7,7 @@ module needs nothing outside the standard library either).
 
 import http.client
 import io
+import json
 import shutil
 import socket
 import subprocess
@@ -40,6 +41,7 @@ __all__ = [
     "default_data_dir",
     "default_runner",
     "guard",
+    "health_instance_id",
     "health_ok",
     "in_repository_venv",
     "level_text",
@@ -252,6 +254,21 @@ def health_ok(port: int, timeout_s: float) -> bool:
         return False
     except http.client.HTTPException:
         return False
+
+
+def health_instance_id(port: int, timeout_s: float) -> str | None:
+    """The ``instance_id`` that ``GET /api/v1/health`` on ``127.0.0.1:<port>`` answers within
+    ``timeout_s``, or None if it does not answer 200 with one."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(f"http://127.0.0.1:{port}/api/v1/health", timeout=timeout_s) as reply:
+            if reply.status != 200:
+                return None
+            body = json.loads(reply.read(65536).decode("utf-8"))
+    except OSError, ValueError, http.client.HTTPException:
+        return None
+    value = body.get("instance_id") if isinstance(body, dict) else None
+    return value if isinstance(value, str) and value else None
 
 
 def in_repository_venv() -> bool:
