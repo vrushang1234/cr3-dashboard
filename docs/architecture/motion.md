@@ -71,7 +71,7 @@ feedback view; "pose" is the controller's six numbers.
 | `TRACK_MARGIN_DEG` | 1.0 | deg | *provisional* |
 | `TRACK_LAG_S` | 0.20 | s | *provisional* |
 | `TRACK_TICKS` | 3 | ticks | consecutive ticks needed |
-| `STALL_WINDOW_TICKS` | 20 | ticks | 0.6 s |
+| `STALL_WINDOW_TICKS` | 20 | ticks | 0.6 s of commanded travel; the window is this plus the tracking lag in ticks (section 10) |
 | `STALL_MIN_TRAVEL_DEG` | 0.3 | deg | commanded travel in the window that arms the monitor |
 | `STALL_RATIO` | 0.2 | — | measured travel below this share of commanded travel is a stall |
 | `REST_STEP_DEG` | 0.015 | deg | largest joint change between two ticks that counts as still (0.5 deg/s) |
@@ -546,17 +546,31 @@ ticks only, starting at the stream's first tick.
 growing error trips this monitor before the guard clamps; an error that appears at once (a jump)
 is caught by the guard on the same tick.
 
-**Stall.** Over the last `STALL_WINDOW_TICKS` ticks of the stream, for each joint, two path
-lengths are compared: `cmd` is the sum over the window's ticks of `|g[k][j] - g[k-1][j]|` (how far
-the generated target travelled, whatever its direction), and `moved` is the same sum over the
-measured angle. If `cmd >= STALL_MIN_TRAVEL_DEG` and `moved < STALL_RATIO * cmd`: fault `stalled`.
+**Stall.** Let `L = ceil(track_lag_s / TICK_PERIOD_S)` (the robot's tracking lag in ticks: 7 with
+the provisional 0.20 s, 2 to 14 over the allowed range) and `W = STALL_WINDOW_TICKS + L`. Over the
+last `W` ticks of the stream, for each joint, two path lengths are compared: `cmd` is the sum of
+`|g[k][j] - g[k-1][j]|` over the OLDEST `STALL_WINDOW_TICKS` of those ticks (how far the generated
+target travelled, whatever its direction, leaving out the newest `L` ticks), and `moved` is the
+same sum over the measured angle across ALL `W` ticks. If `cmd >= STALL_MIN_TRAVEL_DEG` and
+`moved < STALL_RATIO * cmd`: fault `stalled`. Nothing is decided before `W + 1` updates.
 This is the arm that ignores the stream (reported: motion is ignored unless the queue is running).
+
+Why the newest `L` ticks of the target are left out (BOARD.md ruling 125): the arm trails its
+target, and a healthy arm is by definition one that trails by no more than the tracking lag (the
+tracking monitor above faults one that trails further at speed). Travel the target made in the
+last `L` ticks is travel such an arm may not have begun: when a joint starts briskly, from rest at
+the start of a motion or after resting in the middle of a path, the target can cover
+`STALL_MIN_TRAVEL_DEG` before the arm has moved a fifth of it. For an arm that repeats its target
+`d <= L` ticks late, its travel over the `W` ticks is the target's travel over a span that
+contains the oldest `STALL_WINDOW_TICKS` of them, so `moved >= cmd` and the rule cannot fault it.
+The price is that an arm that stops dead is reported `L` ticks later than it would be without the
+allowance.
+
 Path lengths, not the net change over the window, are compared because a joint may turn back in
 the middle of a path (a straight line of the tool often makes one do so): the arm trails its
 target, so around the turn the two NET changes over a window can differ in size and even in sign
-on a healthy arm, while the two path lengths stay close (BOARD.md ruling 122). For a joint that
-moves one way throughout, the two rules are the same. An arm that moves the wrong way is not this
-monitor's business: the tracking monitor above faults it.
+on a healthy arm, while the two path lengths stay close (BOARD.md ruling 122). An arm that moves
+the wrong way is not this monitor's business: the tracking monitor above faults it.
 
 | Speed of the joint | `track` | `window` |
 |---:|---:|---:|

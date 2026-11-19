@@ -267,7 +267,9 @@ server; the operator repeats the action.
 
 `gripper_home` (`POST .../end-effector/home`; guards G10 and G3: a `gripper_home` confirmation, arm
 at rest, no stream). While a home or a Connect is in progress every `gripper_*` command is refused
-`busy` (during a Connect `comms` is not `ok`, so G10 refuses the others first).
+`busy` (during a Connect `comms` is not `ok`, so G10 refuses the others first; during a home the
+answer is `busy` and never `not_homed`: the core checks for a home in progress before guard G11,
+BOARD.md ruling 125(c)).
 
 | Step | Action | Failure (`home_failed`, `reason`, text) |
 |---:|---|---|
