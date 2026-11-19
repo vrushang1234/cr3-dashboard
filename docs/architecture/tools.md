@@ -4,6 +4,13 @@ Five tools the operator runs on the bench PC, and the server process they manage
 `setup`, `update`, `start`, `doctor`, `phase` (`PLAN.md` section 10, items 35 and 41). All are
 built in M2. The preflight tool is specified in `preflight.md` and is unchanged.
 
+Four more tools belong to the robot test of Phase 3 and are not part of daily use:
+`reset_check` (section 9), `suspend_server` (section 10), `check_speeds` (section 11), and
+`characterise`, which is specified with the measurement it serves in `motion.md` 16. They follow
+the common rules of section 1 and its exit codes: 0 done or passed, 1 failed or refused, 2 invalid
+options, 3 wrong Python, 4 configuration (where they read it), 5 a server is running (where they
+need it stopped), 70 and 130 as for every tool.
+
 Contents: 1 common rules · 2 setup · 3 update · 4 start and the server process · 5 doctor ·
 6 phase · 7 the UI build and its swap · 8 wrappers · 9 reset_check · 10 suspend_server · 11 check_speeds
 

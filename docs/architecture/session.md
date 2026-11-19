@@ -158,7 +158,7 @@ by one control connection.
 | Parameter | Value | |
 |---|---:|---|
 | heartbeat interval | 100 ms | sent by the tab's main thread while the control is held |
-| heartbeat timeout | 300 ms | *provisional*: derived from the Phase 3 measurements (`PLAN.md` item 10) |
+| heartbeat timeout | per robot, 200 to 300 ms; 300 ms until a calibration is applied | derived from the Phase 3 measurements (`motion.md` 16); the page reads it from the bootstrap and never assumes 300 |
 | greatest age of a `motion_start` | 150 ms | *provisional* |
 
 - The path of a heartbeat: tab, `/ws/control`, the web layer computes `age_ms` (section 4), the

@@ -435,7 +435,7 @@ class AlarmView:
 class StopView:
     latched: bool
     phase: StopPhase | None                    # PLANNED_STOP, RESET_ROBOT, DISABLE_ROBOT, ESTOP_REQUIRED, AT_REST
-    cause: str | None                          # "operator", "tracking_error", "stalled", "stale_feedback", ...
+    cause: str | None                          # "operator" or the name of the fault that set it (the full list: motion.md 12)
 
 @dataclass(frozen=True, slots=True)
 class ControlView:

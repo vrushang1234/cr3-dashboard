@@ -200,7 +200,7 @@ class ControlSettings(BaseModel):
     ping_interval_ms: int             # 1000
     selftest_ping_interval_ms: int    # 100
     heartbeat_interval_ms: int        # 100
-    heartbeat_timeout_ms: int         # 300
+    heartbeat_timeout_ms: int         # this robot's, 200 to 300 (300 until a calibration is applied)
     lock_grace_s: float               # 5.0
 
 class Bootstrap(BaseModel):
