@@ -379,21 +379,81 @@ order is first in, first out.
 - A `STOP` job is taken next, ahead of everything queued, but waits for the request in flight to
   finish or time out (at most 2.0 s; 1.0 s for Modbus; 15.0 s for `PowerOn`, during which the arm
   is unpowered). With `reserve_stop_connection` a second connection and worker serve `STOP` jobs
-  only, so they never wait (M4).
+  only, so a `STOP` job waits only while both connections have a request in flight (M4; BOARD.md
+  ruling 127: "they never wait" was wrong for a job behind an unanswered Stop command or behind
+  that connection's own poll).
 - A `STOP` job is queued whenever the `power` capability is granted, also while the dashboard link
   is known to be down (BOARD.md rulings 85 and 86). When the link returns, the jobs kept through the reconnect are dropped if
   the Stop sequence has reached `AT_REST`. Each job carries the number of the latch that queued
   it and is checked once more just before it is written, on either connection; a `ResetRobot()`
-  is also fenced against the motion connection (`motion.md` 12). A job that failed on the
-  reserved connection is handed to the main worker while the sequence has not reached `AT_REST`.
-  The `ResetRobot()` of the current fault latch is the exception to both droppings: it is owed
-  until it has been written (`motion.md` 12; BOARD.md ruling 114(a)).
+  is also fenced against the motion connection (`motion.md` 12). The `ResetRobot()` of the
+  current fault latch is the exception to the dropping at rest: it is owed until it has been
+  written (`motion.md` 12; BOARD.md ruling 114(a)).
+- **Carrying `STOP` jobs (BOARD.md ruling 127; it replaces the hand-over of rulings 3 and 86).**
+  All `STOP` jobs of a robot wait in **one queue**, in the order the Stop sequence issued them
+  (`StopDrag()`, `ResetRobot()`, `DisableRobot()`), with one connection or with two. A connection
+  **claims** the head of that queue when it is up and has no request in flight, before any other
+  job. The claim is one section of the state lock: it makes the check of ruling 86 (a job whose
+  latch is gone is dropped there), removes the job from the queue and records it as claimed, so
+  each job is written by one connection only. Which connection claims:
+
+  | Reserved connection | Main connection | The head `STOP` job is written |
+  |---|---|---|
+  | up, no request in flight | any | on the reserved connection, at once |
+  | up, waiting for a reply (to a Stop command or to its own poll) | up, no request in flight | on the main connection, at once |
+  | up, waiting for a reply | up, waiting for a reply | on whichever of the two is free first |
+  | not up (down, reconnecting, `RobotMode()` not yet answered, or not configured) | up, no request in flight | on the main connection, at once |
+  | not up | up, waiting for a reply | on the main connection when that request has ended, as with one connection |
+  | up, no request in flight | not up | on the reserved connection, at once |
+  | not up | not up | when the main link is up again (rulings 85 and 8) |
+
+  "Up" for the reserved connection is its own state (its `RobotMode()` answered, no failure since),
+  kept under the state lock together with "has a request in flight"; it stays up while the main
+  link is down. The main connection leaves the head to the reserved one only while that one is up
+  and free.
+
+  **Order.** The head is not claimed while an earlier `STOP` job of the same latch is claimed and
+  neither its exchange has ended nor `STOP_ORDER_WAIT_S` (0.1 s) has passed since it was written
+  (a claimed `ResetRobot()` still in its fence wait counts as not yet written). So the commands of
+  one latch are first written in the order issued, and a later one passes an unanswered one after
+  0.1 s, on the other connection, never sooner.
+
+  **What the end of the exchange does to the job**, decided by the transport's outcome alone:
+
+  | The exchange ended | Outcome | The job |
+  |---|---|---|
+  | it was never written | none, or `send_failed` | goes back to the head of the queue at once; not counted as a write |
+  | with a reply of any kind (ErrorID 0, a rejection, a malformed reply) | `reply` | is done |
+  | no reply within the reply timeout (2.0 s), the connection open until then | `timeout` | is done: it is **never written again**, on either connection |
+  | the peer closed or reset the connection after the write and before a reply | `closed` | goes back to the head of the queue once, at once: a job is written at most twice |
+
+  A job that goes back is dropped instead of queued when the sequence has reached `AT_REST` or
+  its latch is gone (rulings 8, 19 and 86), except the owed reset. Nothing else moves a job from
+  one connection to the other. The reserved connection carries nothing but `STOP` jobs and its
+  own `RobotMode()` (the up-check and the poll): never an operator's command, a query or a Modbus
+  command.
+
+  **What this guarantees.** (1) *The reserved connection never makes a Stop command later than
+  the main connection alone would write it* (the proof, the worst-case times and the limits are in
+  `motion.md` 12). (2) *No command of a latch is written after Clear Stop*: a job is claimed only
+  for the latch that queued it, and `clear_stop` is refused with `stop_in_progress` while a job of
+  the current latch is claimed and its exchange has not ended (guard G2). (3) The Stop sequence's
+  rungs are entered and timed from the latch whatever happens to the commands (`motion.md` 12).
+- **Nothing is written once the core has been told to stop (BOARD.md ruling 127).** Each worker
+  reads the stopping flag after `connect()` has returned and immediately before every request:
+  the `RobotMode()` of a new connection, every job, every poll. A connection whose `connect()`
+  returns after the stop was requested is closed without a byte written, on the main and on the
+  reserved connection alike. This covers `STOP` jobs too: the shutdown sequence has given them
+  their time before it stops the cores (`session.md` 10.1). A request whose bytes were written
+  before the flag was set is not withdrawn.
 - **Modbus jobs (M6).** Every exchange with the gripper is one job, queued by the core for the
   end-effector thread, which waits for its outcome (`gripper.md` 1 and 4). None exists before the
   operator has pressed Connect gripper in this server run (`gripper.md` 3). The core queues none
   while a stream is active, while a Stop sequence is in progress, or, for a write, while the Stop
   latch is set; so a `STOP` job waits behind a Modbus exchange only if that exchange was already
-  in flight, and then at most 1.0 s. The reserved Stop connection never carries a Modbus command.
+  in flight, and then at most 1.0 s, and with the reserved connection only if that one is waiting
+  for a reply too (BOARD.md ruling 127). The reserved Stop connection never carries a Modbus
+  command.
 - Bounds: one pending `POLL` job per command (a second is dropped); `QUERY` 64; `COMMAND` 16; a
   full class refuses the new job with `busy`. `STOP` jobs are never refused; a duplicate of a
   pending one is merged.
@@ -702,9 +762,9 @@ other origin (BOARD.md ruling 114(b)).
 | Guard | Condition | Refusal code |
 |---|---|---|
 | G1 | the dashboard link is up | `dashboard_down` |
-| G2 | the latch is set (`not_latched`); the stop sequence has reached `AT_REST` and no `ResetRobot()` of the current fault latch is still owed (`stop_in_progress`; `motion.md` 12, ruling 114(a)); feedback fresh (`feedback_not_fresh`) | as shown |
+| G2 | the latch is set (`not_latched`); the stop sequence has reached `AT_REST`, no `ResetRobot()` of the current fault latch is still owed, no `STOP` job of the current latch is claimed with its exchange not ended, and no `DisableRobot()` of the sequence is outstanding (`stop_in_progress`; `motion.md` 12, rulings 114(a) and 127); feedback fresh (`feedback_not_fresh`) | as shown |
 | G3 | a valid confirmation token for exactly this action (`confirmation_void`); arm at rest and no stream (`not_at_rest`) | as shown |
-| G4 | in `ERR` and `EXT`: `enable_status == 1` (`state_refused`) and at rest (`not_at_rest`); in `LATCH`: the stop sequence has reached `AT_REST` (`stop_in_progress`) | as shown |
+| G4 | in `ERR` and `EXT`: `enable_status == 1` (`state_refused`) and at rest (`not_at_rest`); in `LATCH`: the stop sequence has reached `AT_REST` and no `DisableRobot()` of the sequence is outstanding (`stop_in_progress`; ruling 127) | as shown |
 | G5 | `external_latched` | `not_external` |
 | G6 | joint limits configured (`limits_not_configured`); readiness gate passes (`not_ready`); the command is not late (`late`) | as shown |
 | G7 | joint limits configured; feedback fresh; at rest | `limits_not_configured`, `feedback_not_fresh`, `not_at_rest` |
@@ -714,6 +774,19 @@ other origin (BOARD.md ruling 114(b)).
 | G11 | the gripper is homed | `not_homed` |
 | G12 | joint limits configured (M6) | `limits_not_configured` |
 | G13 | an end effector is configured (M6) | `no_end_effector` |
+
+**An outstanding `DisableRobot()` of the Stop sequence (BOARD.md ruling 127).** The core does not
+send a second `DisableRobot()` while its own first one is on its way or has not had time to show
+its effect. It knows from one record, kept under the state lock: the `DisableRobot()` of the
+current latch is **outstanding** from the moment the sequence issues it (the `STOP` job is queued)
+until the first of: the job is dropped unwritten (rulings 8, 19, 86); a fresh view received after
+its claim shows `enable_status == 0`; `STOP_DISABLE_TIMEOUT_S` (1.5 s) has passed since its last
+claim. While it is outstanding, `disable`, `auto_disable` (the idle timer's and the shutdown's)
+and `clear_stop` are refused with `stop_in_progress`; the idle timer and shutdown step 4 try again
+(`session.md` 9 and 10.1). A second `DisableRobot()` for one latch can therefore reach the
+controller in two cases only, both allowed (the command is idempotent and asks for less, never
+more): the one re-write after a `closed` exchange (section 4.4), and a `disable` or
+`auto_disable` accepted after the 1.5 s while the arm still reads enabled.
 
 After the table and the guards, three admissions add a refusal of their own, as `jog_start` does
 with `at_limit`: `drag_start` answers `at_limit` (with the joint) when a joint is outside its soft
@@ -761,6 +834,15 @@ The server never retries an operation by itself. In particular a failed `enable`
 `clear_error` is reported and left to the operator, because a joint-limit alarm returns on every
 enable (`PLAN.md` section 3).
 
+The commands of `stop` and of its escalation are `STOP` jobs, carried as section 4.4 says
+(BOARD.md ruling 127): a rung's command that was written and not answered within its reply
+timeout is not written again, and the next rung does not wait for it when a second connection is
+free. "Arm at rest" (the phase `AT_REST`) is a statement about the arm, from fresh feedback; an
+unanswered command does not hold the phase back. What it holds back is `clear_stop`
+(`stop_in_progress`, guard G2) until that command's exchange has ended, at most its reply
+timeout (2.0 s) later. It does not hold `disable` or `auto_disable`: beyond the phase those wait
+only for an outstanding `DisableRobot()` (section 7.3).
+
 ### 7.5 Automatic transitions
 
 | Trigger | Effect |
@@ -775,7 +857,7 @@ enable (`PLAN.md` section 3).
 | the motion thread wrote nothing for longer than its limit while a stream is active (`motion.md` 12, ruling 114(e)) | the motion is ended with fault `loop_stalled`; the latch is set as a fault latch |
 | a drag rule applies (M6, `gripper.md` 11.3) | rule 1: the latch is set with cause `drag_speed`, at the planned-stop rung; rules 2 to 4: `drag_stop` is submitted with origin `server` |
 | a `drag_stop` operation fails (M6) | the latch is set with cause `drag_stop_failed`, at the planned-stop rung |
-| the idle timer expires (`session.md` 9) | `auto_disable` is submitted |
+| the idle timer expires (`session.md` 9) | `auto_disable` is submitted; refused `stop_in_progress` while a `DisableRobot()` of the Stop sequence is outstanding (section 7.3, BOARD.md ruling 127), and submitted again in a later cycle while its condition holds |
 
 **Session reset** means, atomically under the state lock: `session_enabled` false;
 `session_epoch` plus one (which voids every confirmation and plan token of the robot); the

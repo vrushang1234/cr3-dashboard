@@ -457,7 +457,8 @@ names; the key `"*"` means every command. Faults marked [M1] are part of the rea
 | `reply_delay_by_command` | `{}` (`dict[str, float]`) | extra wait for named commands |
 | `reply_trickle_interval_s` | `0.0` | above 0, one byte (`x`) per interval is sent in place of a reply, and never a terminator, until the connection ends, the fault is cleared or the fake robot stops |
 | `silent_commands` | `frozenset()` | these commands are read and never answered |
-| `close_on_commands` | `frozenset()` | on receiving one of these the connection is closed without a reply |
+| `close_on_commands` | `frozenset()` | on receiving one of these the connection is closed without a reply; the command is recorded and **not carried out** (a connection that dies with the command on it) |
+| `close_on_commands_count` | `None` (`int | None`) | how many commands in all get the close of `close_on_commands`, counted over every dashboard connection from the moment the value was set; `None` means every one. After that many, the named commands are carried out and answered again. Assigning the attribute restarts the count. With 1, the first `ResetRobot()` closes its connection unexecuted and the same command written again on another connection is carried out (BOARD.md ruling 127; tester, T6.20) |
 | `raw_reply_by_command` | `{}` (`dict[str, bytes]`) | send these bytes instead of the normal reply (for malformed replies) |
 | `error_id_by_command` | `{}` (`dict[str, int]`) | answer `<id>,{},<echo>;` instead of executing |
 | `echo_style` | `EchoStyle.EXACT` | section 4.2 |
@@ -478,7 +479,7 @@ names; the key `"*"` means every command. Faults marked [M1] are part of the rea
 | `quaternion_offset_deg` | `0.0` | both quaternions of the feedback packet are turned about the tool's own z axis by this angle (a quaternion that contradicts the angle convention) |
 
 Order of evaluation for one command: record it; `tcp_mode`; `silent_commands`;
-`close_on_commands`; the delays; `reply_trickle_interval_s`; `raw_reply_by_command`;
+`close_on_commands` (while `close_on_commands_count` has not run out); the delays; `reply_trickle_interval_s`; `raw_reply_by_command`;
 `error_id_by_command`; normal execution.
 
 ### Feedback [M1]

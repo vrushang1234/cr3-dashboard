@@ -234,6 +234,9 @@ Rules the client follows:
 - `DisableRobot` can make the controller close the connection without replying (reported; Phase 2).
   For this one command a `ConnectionClosed` or `ReplyTimeout` is not a failure by itself: the client
   reconnects and decides from feedback (`enable_status` becomes 0 within 5 s) whether it worked.
+  The operator's `disable` is never written a second time for it. The `DisableRobot()` of the
+  Stop sequence follows the rule of all Stop commands (`core.md` 4.4, BOARD.md ruling 127): after
+  a reply timeout it is not written again; after a closed connection it is written once more.
 - The result of every command in this table is confirmed from the feedback stream, never from the
   reply alone.
 
