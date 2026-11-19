@@ -373,6 +373,11 @@ add no rule to this section. Three things are worth stating:
   largest difference over the six joints between the measured position of the newest fresh view
   and the path's last sample (null when that view is not fresh). The server reports the figure and
   judges nothing by it; the tracking monitor has bounded the error throughout the motion.
+  A fault can still come after the profile has reached the last sample, while the arm settles
+  (an arm that stopped short is reported `stalled` there). The motion record then has
+  `end_reason` `arrived` AND a `fault` (ruling 57(c)), and it is a faulted motion: the plan is
+  void (`used`), never `done`; `arrival_error_deg` is null; the `motion` event is a warning; and
+  the `motion_state` sent to its owner says `fault`, not `arrived` (BOARD.md ruling 125(e)).
 - A go-to **from beyond a soft limit** (after drag mode) is planned and run when its path reduces
   the violation monotonically, by the limit rule of 8.1; the planner's check K2 and the guard
   apply that rule sample by sample and target by target (`PLAN.md` item 13).
@@ -565,6 +570,13 @@ the start of a motion or after resting in the middle of a path, the target can c
 contains the oldest `STALL_WINDOW_TICKS` of them, so `moved >= cmd` and the rule cannot fault it.
 The price is that an arm that stops dead is reported `L` ticks later than it would be without the
 allowance.
+
+What the rule is for, and what it is not for: it catches the arm that does not move, or barely
+moves, while its target travels. At a steady speed `moved` spans `W` changes and `cmd` spans
+`STALL_WINDOW_TICKS`, so an arm that makes a constant share `f` of every commanded change is
+reported when `f < STALL_RATIO * STALL_WINDOW_TICKS / W` (0.148 with `L = 7`, 0.118 with
+`L = 14`), not when `f < STALL_RATIO`. An arm that follows at a larger share is the tracking
+monitor's to fault: its error grows with every tick (BOARD.md ruling 125(d)).
 
 Path lengths, not the net change over the window, are compared because a joint may turn back in
 the middle of a path (a straight line of the tool often makes one do so): the arm trails its
