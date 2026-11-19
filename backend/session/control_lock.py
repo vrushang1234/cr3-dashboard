@@ -13,6 +13,7 @@ from typing import Final, Literal
 
 __all__ = [
     "CONTROL_SILENCE_S",
+    "DRAG_TAKE_OVER_MESSAGE",
     "LOCK_GRACE_S",
     "TAKE_OVER_TIMEOUT_S",
     "ControlLocks",
@@ -24,6 +25,8 @@ __all__ = [
 LOCK_GRACE_S: Final = 5.0
 TAKE_OVER_TIMEOUT_S: Final = 3.0
 CONTROL_SILENCE_S: Final = 5.0
+# M6 section 9.2, BOARD.md ruling 117(b): the words of a take-over refused in drag mode.
+DRAG_TAKE_OVER_MESSAGE: Final = "drag mode is on: end it in the tab that has control, or press Stop"
 
 _LOCK_GRACE_NS: Final = round(LOCK_GRACE_S * 1e9)
 _TAKE_OVER_TIMEOUT_NS: Final = round(TAKE_OVER_TIMEOUT_S * 1e9)
@@ -31,6 +34,7 @@ _TAKE_OVER_TIMEOUT_NS: Final = round(TAKE_OVER_TIMEOUT_S * 1e9)
 _LOCK_HELD: Final = "lock_held"
 _HALT_FAILED: Final = "halt_failed"
 _NOT_LOCK_HOLDER: Final = "not_lock_holder"
+_STATE_REFUSED: Final = "state_refused"
 
 LockHow = Literal["automatic", "requested", "take_over", "released", "expired"]
 
@@ -61,7 +65,8 @@ class LockChange:
 @dataclass(frozen=True, slots=True)
 class LockResult:
     """The answer to a lock request. ``code`` is ``lock_held``, ``halt_failed``,
-    ``not_lock_holder`` or the ``power`` capability's reason; ``None`` when ``ok``."""
+    ``not_lock_holder``, ``state_refused`` (a take-over in drag mode) or the ``power``
+    capability's reason; ``None`` when ``ok``."""
 
     ok: bool
     code: str | None
@@ -182,13 +187,18 @@ class ControlLocks:
             return LockResult(False, _NOT_LOCK_HOLDER, None)
         return LockResult(True, None, self._free(robot_id, "released"))
 
-    def begin_take_over(self, robot_id: str, client_id: str, now_ns: int) -> LockResult:
-        """``take_over``: start one. Refused ``lock_held`` for the holder or while another
+    def begin_take_over(
+        self, robot_id: str, client_id: str, now_ns: int, *, drag_on: bool = False
+    ) -> LockResult:
+        """``take_over``: start one. Refused ``state_refused`` while the robot is in drag mode
+        (``drag_on``; ruling 117(b)), then ``lock_held`` for the holder or while another
         take-over is pending. On ``ok`` the caller submits ``halt`` and calls
         ``poll_take_over`` every 50 ms."""
         refused = self._unavailable(robot_id)
         if refused is not None:
             return refused
+        if drag_on is not False:
+            return LockResult(False, _STATE_REFUSED, None)
         lock = self._locks[robot_id]
         if lock.holder == client_id or lock.take_over_by is not None:
             return LockResult(False, _LOCK_HELD, None)
@@ -198,11 +208,19 @@ class ControlLocks:
         return LockResult(True, None, None)
 
     def poll_take_over(
-        self, robot_id: str, *, at_rest: bool, stream_active: bool, now_ns: int
+        self,
+        robot_id: str,
+        *,
+        at_rest: bool,
+        stream_active: bool,
+        now_ns: int,
+        drag_on: bool = False,
     ) -> LockResult | None:
-        """``None`` while waiting. At ``TAKE_OVER_TIMEOUT_S`` or later: ``halt_failed``, and the
-        lock stays where it is (the caller then issues ``stop``). Before that, at rest with no
-        stream: the lock passes to the requester (change ``take_over``).
+        """``None`` while waiting. With the robot in drag mode (``drag_on``; ruling 117(b)) the
+        pending take-over ends ``state_refused`` and the lock stays where it is. At
+        ``TAKE_OVER_TIMEOUT_S`` or later: ``halt_failed``, and the lock stays where it is (the
+        caller then issues ``stop``). Before that, at rest with no stream: the lock passes to the
+        requester (change ``take_over``).
 
         Raises ``RuntimeError`` if no take-over is pending for the robot.
         """
@@ -211,6 +229,9 @@ class ControlLocks:
         started_ns = lock.take_over_from_ns
         if requester is None or started_ns is None:
             raise RuntimeError(f"No take-over is pending for robot {robot_id}.")
+        if drag_on is not False:
+            self._clear_take_over(lock)
+            return LockResult(False, _STATE_REFUSED, None)
         if now_ns - started_ns >= _TAKE_OVER_TIMEOUT_NS:
             self._clear_take_over(lock)
             return LockResult(False, _HALT_FAILED, None)

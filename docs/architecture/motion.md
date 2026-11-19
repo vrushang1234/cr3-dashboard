@@ -546,10 +546,17 @@ ticks only, starting at the stream's first tick.
 growing error trips this monitor before the guard clamps; an error that appears at once (a jump)
 is caught by the guard on the same tick.
 
-**Stall.** Over the last `STALL_WINDOW_TICKS` ticks of the stream, for each joint:
-`cmd = g_now[j] - g_then[j]`, `moved = (measured_now[j] - measured_then[j]) * sign(cmd)`. If
-`|cmd| >= STALL_MIN_TRAVEL_DEG` and `moved < STALL_RATIO * |cmd|`: fault `stalled`. This is the
-arm that ignores the stream (reported: motion is ignored unless the queue is running).
+**Stall.** Over the last `STALL_WINDOW_TICKS` ticks of the stream, for each joint, two path
+lengths are compared: `cmd` is the sum over the window's ticks of `|g[k][j] - g[k-1][j]|` (how far
+the generated target travelled, whatever its direction), and `moved` is the same sum over the
+measured angle. If `cmd >= STALL_MIN_TRAVEL_DEG` and `moved < STALL_RATIO * cmd`: fault `stalled`.
+This is the arm that ignores the stream (reported: motion is ignored unless the queue is running).
+Path lengths, not the net change over the window, are compared because a joint may turn back in
+the middle of a path (a straight line of the tool often makes one do so): the arm trails its
+target, so around the turn the two NET changes over a window can differ in size and even in sign
+on a healthy arm, while the two path lengths stay close (BOARD.md ruling 122). For a joint that
+moves one way throughout, the two rules are the same. An arm that moves the wrong way is not this
+monitor's business: the tracking monitor above faults it.
 
 | Speed of the joint | `track` | `window` |
 |---:|---:|---:|

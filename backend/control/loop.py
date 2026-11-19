@@ -65,7 +65,7 @@ from backend.safety.guard import (
     step_bound_deg,
     track_window_deg,
 )
-from backend.safety.limits import JointLimits
+from backend.safety.limits import JointLimits, step_allowed
 from backend.safety.monitors import (
     SettleDetector,
     StallMonitor,
@@ -716,7 +716,8 @@ class MotionLoop:
 
         A motion that cannot start ends at once and nothing is sent (motion.md 6): too old
         (``heartbeat_lost``), the gate fails, its path cannot be built, a plan that does not
-        start at the measured position, or a path that needs no motion (``arrived``).
+        start at the measured position or starts further beyond a soft limit than the arm is
+        (``arm_moved``, ruling 122(b)), or a path that needs no motion (``arrived``).
         """
         if not isinstance(request, MotionRequest) or not isinstance(request.motion_id, str):
             self._internal_errors += 1
@@ -825,6 +826,23 @@ class MotionLoop:
                     "arm_moved",
                     {"joint": worst + 1, "offset_deg": off[worst], "tolerance_deg": START_TOL_DEG},
                 )
+            # Ruling 122(b): a first sample further beyond a soft limit than the arm now is
+            # would be turned away by the guard's limit rule (the first target follows the
+            # measured position, motion.md 8.1), so the arm moved inward since the plan was
+            # made: refused the same way, with the guard's own rule.
+            for j in range(6):
+                if not step_allowed(self._limits, j, measured[j], first[j]):
+                    return (
+                        "fault",
+                        "arm_moved",
+                        {
+                            "joint": j + 1,
+                            "offset_deg": off[j],
+                            "tolerance_deg": START_TOL_DEG,
+                            "violation_deg": self._limits.violation(j, first[j]),
+                            "measured_violation_deg": self._limits.violation(j, measured[j]),
+                        },
+                    )
             tool_cap = float(request.tool_cap_mm_s)
             factor = PLAN_SPEED_FACTOR
         if not metrics.d_deg >= MIN_PATH_DEG:

@@ -137,6 +137,16 @@ def test_end_effector_defaults(tmp_path: Path) -> None:
     effector = load_config(write(tmp_path, doc)).robots[0].end_effector
     assert effector is not None
     assert (effector.driver, effector.name, effector.slave_id) == ("dh_ag145", "DH AG-105-145", 1)
+    assert effector.open_at_1000 is True  # gripper.md 2 (M6): optional, so old files stay valid
+
+
+def test_end_effector_open_at_1000_may_be_false(tmp_path: Path) -> None:
+    doc = set_path(
+        minimal(), "robots[0].end_effector", {"driver": "dh_ag145", "open_at_1000": False}
+    )
+    effector = load_config(write(tmp_path, doc)).robots[0].end_effector
+    assert effector is not None
+    assert effector.open_at_1000 is False
 
 
 def test_a_full_valid_file_loads(tmp_path: Path) -> None:
@@ -256,6 +266,8 @@ VIOLATIONS: list[tuple[str, Any]] = [
     ("robots[0].end_effector", {"driver": "dh_ag145", "name": "n" * 41}),
     ("robots[0].end_effector", {"driver": "dh_ag145", "slave_id": 0}),
     ("robots[0].end_effector", {"driver": "dh_ag145", "slave_id": 248}),
+    ("robots[0].end_effector", {"driver": "dh_ag145", "open_at_1000": "yes"}),
+    ("robots[0].end_effector", {"driver": "dh_ag145", "open_at_1000": 1}),
     ("simulator.time_scale", 0.09),
     ("simulator.time_scale", 100.1),
     ("simulator.feedback_period_s", 0.0019),

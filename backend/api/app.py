@@ -70,6 +70,8 @@ _IMPLEMENTED: Final[dict[tuple[str, str], Handler]] = {
     ("POST", "/robots/{id}/points"): routes_points.create_point,
     ("PATCH", "/robots/{id}/points/{point_id}"): routes_points.update_point,
     ("DELETE", "/robots/{id}/points/{point_id}"): routes_points.delete_point,
+    ("POST", "/robots/{id}/drag/start"): routes_control.drag_start,
+    ("POST", "/robots/{id}/drag/stop"): routes_control.drag_stop,
     ("POST", "/sim/{id}/control"): routes_ops.sim_control,
 }
 

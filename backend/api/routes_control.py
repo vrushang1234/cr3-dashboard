@@ -1,4 +1,5 @@
-"""Phase 2 routes (``api.md`` 4): Stop, confirmations, power, enable, disable, errors, speed.
+"""Phase 2 routes (``api.md`` 4): Stop, confirmations, power, enable, disable, errors, speed;
+and the Phase 4 drag routes (M6 section 9.2), built as Enable and Disable are.
 
 The order of checks is ``session.md`` 1. Checks 1 to 3 are the middleware's; each handler then
 does 4 (the robot exists), 6 (the control lock), 7 (the confirmation token) and passes the
@@ -49,6 +50,8 @@ __all__ = [
     "clear_stop",
     "confirmations",
     "disable",
+    "drag_start",
+    "drag_stop",
     "enable",
     "power_on",
     "publish_lock_change",
@@ -60,6 +63,14 @@ __all__ = [
 CONFIRMATION_LIFETIME_S: Final = 30.0
 CONFIRMATION_ARM_TOLERANCE_DEG: Final = 0.5
 POWER_PHASE: Final = 2
+PHASE_4: Final = 4
+# What each command of this module is locked behind, when not ``power``: capability and phase.
+_COMMAND_PHASE: Final[dict[str, tuple[str, int]]] = {
+    CommandKind.DRAG_START.value: ("drag", PHASE_4),
+    CommandKind.DRAG_STOP.value: ("drag", PHASE_4),
+}
+# The capability a confirmation action needs (M6 section 9.2); ``enable`` is the Phase 2 one.
+_CONFIRMATION_CAPABILITY: Final[dict[str, str]] = {"drag_start": "drag", "gripper_home": "gripper"}
 _CLIENT_HEADER: Final = "x-cr3-client"
 _EXAMPLE_NAME: Final = "config.example.yaml"
 _NS_PER_MS: Final = 1_000_000.0
@@ -144,15 +155,25 @@ def require_lock(request: Request, robot_id: str) -> str:
 
 
 def _refused(request: Request, robot_id: str, result: CommandResult, command: str) -> ApiError:
-    """The error for a command the core refused (check 8)."""
+    """The error for a command the core refused (check 8). ``phase_locked`` and
+    ``not_implemented`` name the capability and phase of the command that was refused."""
+    capability, phase = _COMMAND_PHASE.get(command, ("power", POWER_PHASE))
     if result.code == "phase_locked":
-        return phase_locked_error(request, robot_id, "power", POWER_PHASE)
+        return phase_locked_error(request, robot_id, capability, phase)
     error = refusal_error(result.code, robot_id=robot_id, state=result.state.value, command=command)
     if result.code == "busy":
         operation = context_of(request).runtime.registry.snapshot(robot_id).control.operation
         error.details["operation"] = None if operation is None else operation.kind
     elif result.code == "not_implemented":
-        error.details = {"phase": POWER_PHASE}
+        error.message = f"This function arrives with Phase {phase}."
+        error.details = {"phase": phase}
+    elif result.code == "at_limit" and command == CommandKind.DRAG_START.value:
+        # gripper.md 11.1: the joint outside its soft range (api.md 2: ``details`` holds it).
+        joint = (result.data or {}).get("joint")
+        error.message = (
+            f"Joint {joint} is outside its limit margin. Jog it inward before turning on drag mode."
+        )
+        error.details["joint"] = joint
     return error
 
 
@@ -266,29 +287,56 @@ async def confirmations(request: Request) -> Response:
     robot_id = require_robot(request)
     client_id = require_lock(request, robot_id)
     body = await parse_body(request, models.ConfirmationRequest, robot_id=robot_id)
-    if body.action != "enable":
-        raise ApiError(
-            "not_implemented",
-            "This function arrives with Phase 4.",
-            robot_id=robot_id,
-            details={"phase": 4},
-        )
+    action = body.action
     ctx = context_of(request)
+    capability = _CONFIRMATION_CAPABILITY.get(action)
+    if capability is not None:
+        _require_capability(request, robot_id, capability, action)
     token = ctx.tokens.issue(
-        _binding(ctx, robot_id, client_id, "enable"),
+        _binding(ctx, robot_id, client_id, action),
         lifetime_s=CONFIRMATION_LIFETIME_S,
         now_ns=time.perf_counter_ns(),
     )
-    message = confirmation_message("enable", payload=_robot_config(ctx, robot_id).payload)
+    message = confirmation_message(action, payload=_robot_config(ctx, robot_id).payload)
     return json_response(
         models.Confirmation(
             token=token,
-            action="enable",
+            action=action,
             message=message,
             expires_in_s=CONFIRMATION_LIFETIME_S,
         ),
         201,
     )
+
+
+def _require_capability(request: Request, robot_id: str, capability: str, action: str) -> None:
+    """Refuse a confirmation with the reason of its capability when that is not available
+    (M6 section 9.2). Phase 4 capabilities only."""
+    ctx = context_of(request)
+    status = next(
+        (
+            item
+            for item in ctx.runtime.descriptors[robot_id].capabilities
+            if item.name == capability
+        ),
+        None,
+    )
+    if status is not None and status.available:
+        return
+    reason = "phase_locked" if status is None or status.reason is None else status.reason
+    if reason == "phase_locked":
+        raise phase_locked_error(request, robot_id, capability, PHASE_4)
+    if reason == "not_implemented":
+        raise ApiError(
+            "not_implemented",
+            f"This function arrives with Phase {PHASE_4}.",
+            robot_id=robot_id,
+            details={"phase": PHASE_4},
+        )
+    state = ctx.runtime.registry.snapshot(robot_id).state.value
+    error = refusal_error(reason, robot_id=robot_id, state=state, command=action)
+    error.message = status.message if status is not None and status.message else error.message
+    raise error
 
 
 # --------------------------------------------------------------------------- operations
@@ -329,6 +377,39 @@ async def enable(request: Request) -> Response:
         )
     result = _submit(request, robot_id, CommandKind.ENABLE, {"confirmation_ok": True}, client_id)
     return _accepted_operation(result, "enable")
+
+
+async def drag_start(request: Request) -> Response:
+    """``POST /robots/{id}/drag/start``: redeem the ``drag_start`` confirmation, then submit."""
+    robot_id = require_robot(request)
+    client_id = require_lock(request, robot_id)
+    body = await parse_body(request, models.Confirmed, robot_id=robot_id)
+    ctx = context_of(request)
+    reason = ctx.tokens.redeem(
+        body.confirm_token,
+        _binding(ctx, robot_id, client_id, "drag_start"),
+        arm_tolerance_deg=CONFIRMATION_ARM_TOLERANCE_DEG,
+        now_ns=time.perf_counter_ns(),
+    )
+    if reason is not None:
+        raise ApiError(
+            "confirmation_void",
+            "The confirmation is no longer valid. Ask for a new one.",
+            robot_id=robot_id,
+            details={"reason": reason},
+        )
+    result = _submit(
+        request, robot_id, CommandKind.DRAG_START, {"confirmation_ok": True}, client_id
+    )
+    return _accepted_operation(result, "drag_start")
+
+
+async def drag_stop(request: Request) -> Response:
+    """``POST /robots/{id}/drag/stop``."""
+    robot_id = require_robot(request)
+    client_id = require_lock(request, robot_id)
+    result = _submit(request, robot_id, CommandKind.DRAG_STOP, {}, client_id)
+    return _accepted_operation(result, "drag_stop")
 
 
 async def disable(request: Request) -> Response:

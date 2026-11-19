@@ -5,9 +5,9 @@ never read a clock; time enters only as the controller's timestamps. Standard li
 
 - **Tracking** (``TrackingMonitor``): ``e[j] = |g[j] - measured[j]|``; a fault when on
   ``ticks`` consecutive updates some joint has ``e[j] > track[j]``.
-- **Stall** (``StallMonitor``): over the last ``window_ticks`` updates, per joint,
-  ``cmd = g_now - g_then`` and ``moved = (measured_now - measured_then) * sign(cmd)``; a fault
-  when ``|cmd| >= min_travel_deg`` and ``moved < ratio * |cmd|``.
+- **Stall** (``StallMonitor``): over the last ``window_ticks`` updates, per joint, two path
+  lengths: ``cmd`` is the sum of ``|g[k] - g[k-1]|`` and ``moved`` the same sum for the measured
+  angle; a fault when ``cmd >= min_travel_deg`` and ``moved < ratio * cmd`` (BOARD.md ruling 122).
 - **Tool speed** (``ToolSpeedMonitor``): ``|xyz_now - xyz_prev| / dt`` from the controller's
   timestamps; a fault when above ``TOOL_SPEED_FAULT_FACTOR * cap_mm_s`` on ``ticks``
   consecutive updates. An update whose timestamp difference is not positive is skipped.
@@ -65,6 +65,15 @@ def _positive(name: str, value: float) -> float:
     return float(value)
 
 
+_EXACT_SHIFT: Final[int] = 1074  # 2**-1074 is the smallest positive double
+
+
+def _exact(value: float) -> int:
+    """A finite, non-negative double as the whole number of units of ``2**-1074`` it is, exactly."""
+    numerator, denominator = value.as_integer_ratio()  # the denominator is a power of two
+    return numerator << (_EXACT_SHIFT + 1 - denominator.bit_length())
+
+
 def _first_non_finite(*vectors: Sequence[float]) -> int | None:
     for joint in range(JOINT_COUNT):
         if not all(math.isfinite(vector[joint]) for vector in vectors):
@@ -113,8 +122,21 @@ class TrackingMonitor:
 class StallMonitor:
     """Fault ``stalled`` (motion.md 10): the arm ignores the stream.
 
-    Compares each update with the one ``window_ticks`` updates earlier, so it decides nothing until
-    ``window_ticks + 1`` updates have been seen. Returns the first stalled joint (0 to 5).
+    Over the last ``window_ticks`` tick-to-tick changes (so it decides nothing until
+    ``window_ticks + 1`` updates have been seen), per joint: ``cmd`` is the path length of the
+    generated target, the sum of ``|g[k] - g[k-1]|``, and ``moved`` the same sum for the measured
+    angle. A joint is stalled when ``cmd >= min_travel_deg`` and ``moved < ratio * cmd``. Path
+    lengths, not net changes, so that a joint turning back inside the window is not taken for a
+    stall (BOARD.md ruling 122); an arm moving the wrong way is the tracking monitor's to fault.
+    Returns the first stalled joint (0 to 5).
+
+    The two sums are running sums, exact and so free of drift however long the motion: every
+    finite double is a whole multiple of ``2**-1074``, so each term ``|a - b|`` (as computed in
+    floats) is held as that whole multiple, a Python integer. Adding the newest term and
+    subtracting the one leaving the window is then exact integer arithmetic, and the comparisons
+    with ``min_travel_deg`` and ``ratio`` are exact as well. A term that is not finite (a value
+    that is not finite, or a difference that overflows) is counted, not summed: while the window
+    holds one for a joint, that joint is reported, as is a non-finite value at once.
     """
 
     def __init__(
@@ -125,32 +147,70 @@ class StallMonitor:
         ratio: float = STALL_RATIO,
     ) -> None:
         self._window_ticks: Final[int] = _count("window_ticks", window_ticks)
-        self._min_travel_deg: Final[float] = _positive("min_travel_deg", min_travel_deg)
-        self._ratio: Final[float] = _positive("ratio", ratio)
-        self._history: deque[tuple[Joints, Joints]] = deque(maxlen=self._window_ticks + 1)
+        self._min_travel: Final[int] = _exact(_positive("min_travel_deg", min_travel_deg))
+        ratio_num, ratio_den = _positive("ratio", ratio).as_integer_ratio()
+        self._ratio_num: Final[int] = ratio_num
+        self._ratio_den: Final[int] = ratio_den
+        self._previous: tuple[Joints, Joints] | None = None
+        # One entry per tick-to-tick change in the window: (cmd terms, moved terms, bad joints).
+        self._terms: deque[tuple[tuple[int, ...], tuple[int, ...], int]] = deque()
+        self._cmd = [0] * JOINT_COUNT
+        self._moved = [0] * JOINT_COUNT
+        self._bad = [0] * JOINT_COUNT  # terms in the window that are not finite, per joint
 
     def update(self, generated_deg: Joints, measured_deg: Joints) -> int | None:
         """One fresh tick; the stalled joint, or ``None``."""
         generated = joints_tuple("generated_deg", generated_deg)
         measured = joints_tuple("measured_deg", measured_deg)
-        self._history.append((generated, measured))
+        previous = self._previous
+        self._previous = (generated, measured)
+        if previous is not None:
+            self._push(previous, generated, measured)
         bad = _first_non_finite(generated, measured)
         if bad is not None:
             return bad
-        if len(self._history) <= self._window_ticks:
+        if len(self._terms) < self._window_ticks:
             return None
-        g_then, m_then = self._history[0]
-        bad = _first_non_finite(g_then, m_then)
-        if bad is not None:
-            return bad
         for joint in range(JOINT_COUNT):
-            cmd = generated[joint] - g_then[joint]
-            if abs(cmd) < self._min_travel_deg:
+            if self._bad[joint]:
+                return joint
+        for joint in range(JOINT_COUNT):
+            cmd = self._cmd[joint]
+            if cmd < self._min_travel:
                 continue
-            moved = (measured[joint] - m_then[joint]) * math.copysign(1.0, cmd)
-            if moved < self._ratio * abs(cmd):
+            if self._moved[joint] * self._ratio_den < self._ratio_num * cmd:
                 return joint
         return None
+
+    def _push(self, previous: tuple[Joints, Joints], generated: Joints, measured: Joints) -> None:
+        """Add the change from ``previous`` to the window; drop the oldest once it is full."""
+        g_then, m_then = previous
+        cmd_terms: list[int] = []
+        moved_terms: list[int] = []
+        bad_mask = 0
+        for joint in range(JOINT_COUNT):
+            d_cmd = abs(generated[joint] - g_then[joint])
+            d_moved = abs(measured[joint] - m_then[joint])
+            if math.isfinite(d_cmd) and math.isfinite(d_moved):
+                cmd_terms.append(_exact(d_cmd))
+                moved_terms.append(_exact(d_moved))
+            else:
+                cmd_terms.append(0)
+                moved_terms.append(0)
+                bad_mask |= 1 << joint
+        if len(self._terms) == self._window_ticks:
+            old_cmd, old_moved, old_bad = self._terms.popleft()
+            for joint in range(JOINT_COUNT):
+                self._cmd[joint] -= old_cmd[joint]
+                self._moved[joint] -= old_moved[joint]
+                if old_bad >> joint & 1:
+                    self._bad[joint] -= 1
+        self._terms.append((tuple(cmd_terms), tuple(moved_terms), bad_mask))
+        for joint in range(JOINT_COUNT):
+            self._cmd[joint] += cmd_terms[joint]
+            self._moved[joint] += moved_terms[joint]
+            if bad_mask >> joint & 1:
+                self._bad[joint] += 1
 
 
 class ToolSpeedMonitor:

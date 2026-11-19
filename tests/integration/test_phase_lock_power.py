@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from backend.core.capabilities import Capability
+from backend.core.registry import DeviceRegistry
 from backend.core.state_machine import CommandKind, RobotState
 from backend.session.phase_lock import grant_for
 from backend.sim import FakeRobot
@@ -88,10 +89,55 @@ def test_with_power_stop_reports_sent_to_robot_true(core_factory: CoreFactory) -
     assert result.data["sent_to_robot"] is True
 
 
-@pytest.mark.parametrize("level", [None, 0, 1])
+# The Phase 4 commands of T6.8 (M6 section 8.1). None may reach the robot while its capability is
+# locked: no kinematics query, no ServoJ, no plan made.
+KINEMATICS = {"positivesolution", "inversesolution"}
+A_POINT = {
+    "joints_deg": [106.0, 2.9, 68.3, 16.7, -96.5, 78.7],
+    "pose": [209.0, -305.0, 376.0, -173.0, 0.8, 117.3],
+    "user_index": 0,
+    "tool_index": 0,
+    "user_frame": [0.0] * 6,
+    "tool_frame": [0.0] * 6,
+}
+
+
+def _phase_4_refused(registry: DeviceRegistry, fake: FakeRobot) -> None:
+    """`plan_goto` (both paths) and `save_point` are refused `phase_locked`; nothing reaches the
+    fake robot but the read-only queries; no plan is made."""
+    fake.clear_received()
+    for path in ("joint", "linear"):
+        planned = registry.submit(
+            command(
+                CommandKind.PLAN_GOTO,
+                "r0",
+                plan_id=f"p-{path}",
+                path=path,
+                point_id="point-1",
+                point_revision=1,
+                point=dict(A_POINT),
+            )
+        )
+        assert (planned.accepted, planned.code) == (False, "phase_locked"), path
+        assert registry.unit("r0").plan(f"p-{path}") is None
+    saved = registry.submit(command(CommandKind.SAVE_POINT, "r0"))
+    assert (saved.accepted, saved.code, saved.data) == (False, "phase_locked", None)
+    time.sleep(0.3)
+    names = {r.name for r in fake.received()}
+    assert not names & KINEMATICS
+    assert names <= READ_ONLY, names
+    assert fake.snapshot().connections_total["motion"] == 0
+    assert fake.snapshot().servoj_total == 0
+
+
+@pytest.mark.parametrize("level", [None, 0, 1, 2])
 def test_registry_with_a_phase_lock_at_each_level(
     tmp_path: Path, fake_robot_factory: FakeRobotFactory, level: int | None
 ) -> None:
+    """Every level below Phase 3 passed keeps `goto` and `points` locked on a real robot.
+
+    Proven by breaking the product: with `Capability.GOTO: 3` in `CAPABILITY_PHASE`
+    (`backend/core/capabilities.py`), this test fails at level 2, as does the next one."""
     fake = fake_robot_factory(FAST)
     grants = {"r0": grant_for(level, simulated=False)}
     registry = make_registry(tmp_path, [fake], grants=grants, simulated=frozenset())
@@ -103,6 +149,16 @@ def test_registry_with_a_phase_lock_at_each_level(
             assert registry.snapshot("r0").reason == "phase_locked"
             return
         wait_until(lambda: registry.snapshot("r0").state is RobotState.DISABLED, 5.0)
+        wait_until(lambda: registry.snapshot("r0").control.at_rest, 5.0)
+        statuses = {s.capability: s for s in registry.unit("r0").capability_statuses()}
+        # Phase 4's go-to and points are implemented, and locked at every level below 3
+        for cap in (Capability.GOTO, Capability.POINTS):
+            assert statuses[cap].implemented is True
+            assert statuses[cap].unlocked is False
+            assert statuses[cap].reason == "phase_locked"
+        _phase_4_refused(registry, fake)
+        if level == 2:
+            return  # what level 2 unlocks: the next test
         result = registry.submit(command(CommandKind.POWER_ON, "r0"))
         statuses = {s.capability: s for s in registry.unit("r0").capability_statuses()}
         if level == 0:
@@ -113,13 +169,12 @@ def test_registry_with_a_phase_lock_at_each_level(
         else:
             assert result.code != "phase_locked"
             assert statuses[Capability.POWER].available is True
-            # with only phases 0 to 2 passed, the motion capabilities are implemented but locked
+            # with only phases 0 and 1 passed, the motion capabilities are implemented but locked
             for cap in (Capability.JOG, Capability.STEP):
                 assert statuses[cap].implemented is True
                 assert statuses[cap].reason == "phase_locked"
             motion = registry.submit(command(CommandKind.JOG_START, "r0"))
             assert (motion.accepted, motion.code) == (False, "phase_locked")
-            assert statuses[Capability.GOTO].reason == "not_implemented"
         assert fake.snapshot().connections_total["motion"] == 0
     finally:
         registry.stop()
@@ -134,14 +189,41 @@ def test_with_phases_0_to_2_passed_the_motion_capabilities_are_unlocked_not_phas
     try:
         registry.start()
         wait_until(lambda: registry.snapshot("r0").state is RobotState.DISABLED, 5.0)
+        wait_until(lambda: registry.snapshot("r0").control.at_rest, 5.0)
         statuses = {s.capability: s for s in registry.unit("r0").capability_statuses()}
         for cap in (Capability.JOG, Capability.STEP):
             assert statuses[cap].unlocked is True
             assert statuses[cap].reason == "limits_not_configured"  # none configured in this rig
         result = registry.submit(command(CommandKind.JOG_START, "r0"))
         assert result.code != "phase_locked"
-        assert registry.submit(command(CommandKind.PLAN_GOTO, "r0")).code != "phase_locked"
-        assert statuses[Capability.GOTO].reason == "not_implemented"
+        # Phase 4's go-to and points stay locked until Phase 3 has passed on this robot
+        for cap in (Capability.GOTO, Capability.POINTS):
+            assert statuses[cap].implemented is True
+            assert statuses[cap].unlocked is False
+            assert statuses[cap].reason == "phase_locked"
+        _phase_4_refused(registry, fake)
+    finally:
+        registry.stop()
+
+
+def test_with_phase_3_passed_goto_and_points_are_unlocked(
+    tmp_path: Path, fake_robot_factory: FakeRobotFactory
+) -> None:
+    fake = fake_robot_factory(FAST)
+    grants = {"r0": grant_for(3, simulated=False)}
+    registry = make_registry(tmp_path, [fake], grants=grants, simulated=frozenset())
+    try:
+        registry.start()
+        wait_until(lambda: registry.snapshot("r0").state is RobotState.DISABLED, 5.0)
+        wait_until(lambda: registry.snapshot("r0").control.at_rest, 5.0)
+        statuses = {s.capability: s for s in registry.unit("r0").capability_statuses()}
+        for cap in (Capability.GOTO, Capability.POINTS):
+            assert statuses[cap].unlocked is True
+            assert statuses[cap].reason != "phase_locked"
+        saved = registry.submit(command(CommandKind.SAVE_POINT, "r0"))
+        assert saved.accepted, saved.code  # allowed while disabled (core.md 7.3)
+        planned = registry.submit(command(CommandKind.PLAN_GOTO, "r0", plan_id="p"))
+        assert planned.code not in ("phase_locked", "not_implemented"), planned.code
     finally:
         registry.stop()
 
