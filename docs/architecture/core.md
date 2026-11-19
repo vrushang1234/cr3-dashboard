@@ -74,7 +74,7 @@ is exactly the text of section 2.3. The file is UTF-8 YAML, read with a safe loa
 | `robots[].address.dashboard_port` | int | `29999` | 1–65535 | |
 | `robots[].address.motion_port` | int | `30003` | 1–65535 | |
 | `robots[].address.feedback_port` | int | `30004` | 1–65535 | the three ports of one robot are distinct |
-| `robots[].joint_limits_deg` | list or null | `null` | six `[lower, upper]` pairs; `lower < upper`; each inside the model's ceiling | the controller's soft limits, read by the user in DobotStudio Pro (decision 12). `null` means not read yet: travel is shown against the ceilings and every motion capability is unavailable (`limits_not_configured`) |
+| `robots[].joint_limits_deg` | list or null | `null` | six `[lower, upper]` pairs; `lower < upper`; each inside the model's ceiling; each must leave a soft range (`motion.md` 8.1): `lower + margin < upper - margin`, that is `upper - lower > 2 * joint_limit_margin_deg`, otherwise the configuration is refused (BOARD.md ruling 92) with a message naming `joint_limits_deg[n]` (n counted from 0), the pair, the margin and what to do | the controller's soft limits, read by the user in DobotStudio Pro (decision 12). `null` means not read yet: travel is shown against the ceilings and every motion capability is unavailable (`limits_not_configured`) |
 | `robots[].joint_limit_margin_deg` | float | `3.0` | 0.5–20.0 | the dashboard stops this far inside each limit |
 | `robots[].payload.mass_kg` | float | `1.3` | 0–the model's maximum | sent with every enable (decision 25) |
 | `robots[].payload.center_mm` | list | `[0.0, 0.0, 60.0]` | three numbers, each within +/-500 | centre of mass |
@@ -210,6 +210,16 @@ use; nothing above the driver names a Dobot type. A driver states its supported 
 capabilities it implements, and builds one **robot unit** per configured robot. A robot unit offers
 exactly: `start`, `stop`, `snapshot`, `submit`, `plot_samples`, its capability statuses, its
 recorder and a diagnostics view. `RobotCore` (section 4) is the Dobot robot unit.
+
+**Calibration** (BOARD.md rulings 62, 94 and 95). When the driver builds the unit of a real robot that is granted and implements a
+motion capability, it reads that robot's motion calibration, `data/state/motion-calibration/{id}.json`
+(`motion.md` 16, "Loading"); the file of another robot is never read, and a simulated robot always
+uses the provisional values. A file it cannot use gives the provisional values and an `error`
+`notice` with the code `calibration_unusable`. A usable file whose thresholds are inconsistent at
+the configured joint speed cap is refused: the unit's motion capabilities are unavailable with the
+reason `calibration_inconsistent`, its motion commands are answered `calibration_inconsistent`,
+and an `error` `notice` with that code is published. The driver also gives the unit the id of the
+server run and the path of the robot's motion-records file (`motion.md` 18).
 
 ### 3.3 End-effector driver
 
@@ -353,6 +363,12 @@ order is first in, first out.
   finish or time out (at most 2.0 s; 1.0 s for Modbus; 15.0 s for `PowerOn`, during which the arm
   is unpowered). With `reserve_stop_connection` a second connection and worker serve `STOP` jobs
   only, so they never wait (M4).
+- A `STOP` job is queued whenever the `power` capability is granted, also while the dashboard link
+  is known to be down (BOARD.md rulings 85 and 86). When the link returns, the jobs kept through the reconnect are dropped if
+  the Stop sequence has reached `AT_REST`. Each job carries the number of the latch that queued
+  it and is checked once more just before it is written, on either connection; a `ResetRobot()`
+  is also fenced against the motion connection (`motion.md` 12). A job that failed on the
+  reserved connection is handed to the main worker while the sequence has not reached `AT_REST`.
 - Bounds: one pending `POLL` job per command (a second is dropped); `QUERY` 64; `COMMAND` 16; a
   full class refuses the new job with `busy`. `STOP` jobs are never refused; a duplicate of a
   pending one is merged.
@@ -372,10 +388,13 @@ order is first in, first out.
 
 ### 4.5 Supervisor
 
-Every 20 ms the supervisor: schedules link attempts (section 4.2); schedules the slow refresh;
-advances the pending operation (M4, section 7.4); runs the idle timer (M4, `session.md` 9); and
-republishes the snapshot if nothing else has in the last 100 ms, so link changes and staleness are
-seen while no packets arrive. It never touches a socket.
+Every 20 ms the supervisor first advances the Stop sequence (`motion.md` 12), in a guarded step of
+its own, so that an exception anywhere else in the cycle never holds back the escalation. Then it:
+schedules link attempts (section 4.2); schedules the slow refresh; advances the pending operation
+(M4, section 7.4); runs the idle timer (M4, `session.md` 9); reconciles the core's record of a
+running motion with the motion loop (`motion.md` 12); and republishes the snapshot if nothing else
+has in the last 100 ms, so link changes and staleness are seen while no packets arrive. It never
+touches a socket.
 
 ### 4.6 Publication and the state lock
 
@@ -563,11 +582,13 @@ The first rule that applies gives the state and the `reason`. `mode` is `packet.
 | D9 | the Stop latch is set | `STOP_LATCHED` | the latch's cause |
 | D10 | `mode == 6` | `DRAG` if `drag_ours`, else `EXTERNAL_CONTROL` | — / `drag_started_elsewhere` |
 | D11 | `mode == 10`, or `session_enabled` and `packet.run_queued_cmd == 0` | `PAUSED` | — |
-| D12 | not `session_enabled` | `ENABLED_UNCLAIMED` if `mode == 5`, else `EXTERNAL_CONTROL` | — / `moved_elsewhere` |
+| D12 | not `session_enabled` | `ENABLED_UNCLAIMED` if `mode == 5` or the mode is a lingering 7 of our own disable (below), else `EXTERNAL_CONTROL` | — / `moved_elsewhere` |
 | D13 | a stream is active | `STREAMING` | — |
 | D14 | a queue move is active | `QUEUE_MOVE` | — |
 | D15 | `mode == 5` | `ENABLED_IDLE` | — |
-| D16 | `mode == 7` (no stream) | `ENABLED_IDLE` within 0.5 s after a stream of ours ended, else `EXTERNAL_CONTROL` | — / `moved_elsewhere` |
+| D16 | `mode == 7` (no stream) | `ENABLED_IDLE` within 0.5 s after a stream of ours ended or for a lingering 7 of our own disable (below), else `EXTERNAL_CONTROL` | — / `moved_elsewhere` |
+
+**A lingering 7 of our own disable** (BOARD.md ruling 93, F15): the controller's mode can still read 7 ("running") for a moment after the server has asked it to disable. It counts as ours when `mode == 7`, a disable of this server (the operator's, the idle timer's or the shutdown's) is pending, and either the settle window of a stream of ours is still open or the arm is at rest by measurement on fresh feedback (`core.md` 4.3). The state is then `ENABLED_UNCLAIMED` (D12) or `ENABLED_IDLE` (D16), and later `DISABLED`; no `external_control` state is derived, published or logged for it. A moving arm outside the settle window is still `EXTERNAL_CONTROL` (`moved_elsewhere`).
 
 Notes: the state does not change merely because feedback is momentarily not fresh; after 0.25 s of
 silence the link goes down and D1 applies. `mode` and `enable_status` disagreeing is counted in
@@ -638,7 +659,7 @@ at its timeout, when the link is lost, or when a reply is a rejection. Timeouts 
 | Command | At acceptance | Confirmed when | State afterwards | Timeout |
 |---|---|---|---|---:|
 | `refresh_alarms` | queue `GetErrorID()` (`QUERY`) | — (no operation) | unchanged | — |
-| `stop` | set the latch, cause `operator`; planned stop of any stream; `StopDrag()` if `drag_ours`; start the escalation of `PLAN.md` item 12 | arm at rest | `STOP_LATCHED` if enabled; any other state keeps its name with the latch set | per rung |
+| `stop` | set the latch, cause `operator`; planned stop of any stream; `StopDrag()` if `drag_ours`; start the escalation of `PLAN.md` item 12. With `cause` `halt_failed` in its parameters, which only the server sets (a take-over's halt or the shutdown's halt that did not stop the arm; BOARD.md rulings 105 and 108), the latch is a fault latch with that cause: the stream is aborted and `ResetRobot()` is sent at once (`motion.md` 12). The REST Stop never carries a cause | arm at rest | `STOP_LATCHED` if enabled; any other state keeps its name with the latch set | per rung |
 | `clear_stop` | clear the latch; `Continue()` if the queue is not running | — | by derivation (`ENABLED_IDLE`, `ENABLED_UNCLAIMED`, `PAUSED`, ...) | 2 s |
 | `power_on` | `PowerOn()` | mode 4 | `POWERED_OFF` to `POWERING_ON` to `DISABLED` | 30 s |
 | `enable` | `EnableRobot(mass, cx, cy, cz)`; then `Continue()` if the queue is not running | `enable_status == 1`, mode 5 and `run_queued_cmd == 1` for 0.2 s; then `session_enabled` becomes true and `speed_scaling` is recorded | `ENABLED_IDLE`, or `STOP_LATCHED` while the latch is set | 10 s |
@@ -646,7 +667,7 @@ at its timeout, when the link is lost, or when a reply is a rejection. Timeouts 
 | `clear_error` | `ClearError()`, then `GetErrorID()` | `error_status == 0` and mode not 9; if alarms remain the operation fails and lists them | by derivation; never `ENABLED_IDLE`, because entering `ERROR` reset the session | 3 s |
 | `set_speed` | store the fraction (0.05–1.0) | — | unchanged | — |
 | `acknowledge_external` | clear `external_latched` | — | by derivation | — |
-| `halt` | planned stop of any stream; no latch | no stream active | `ENABLED_IDLE` | 3 s, then `stop` |
+| `halt` | planned stop of any stream; no latch | no stream active | `ENABLED_IDLE` | 3 s, then `stop` with cause `halt_failed` (issued by the server, `session.md` 5 and 10.1) |
 | `jog_start`, `run_plan` | re-anchor the commanded position to the measured one; start the stream | — | `STREAMING`; back to `ENABLED_IDLE` when the motion has ended and the arm has settled | — |
 | `plan_step`, `plan_goto` | start planning (`QUERY` jobs); nothing moves | — | unchanged | — |
 | `save_point` | store the newest view's joints, pose, frame indices and frame definitions | — | unchanged | — |
@@ -666,7 +687,9 @@ enable (`PLAN.md` section 3).
 | an alarm appears (D3 becomes true) | session reset; alarm fetch; state `ERROR` |
 | a latched external-control observation (section 6.2) | planned stop of any stream; session reset; `external_latched` |
 | the motion's heartbeat is lost, its button is released, or its control connection closes (M5) | planned stop, no latch; the motion is over and never resumes |
-| tracking error, stalled arm, stale feedback during motion, a guard violation, tool speed above 120 % of the cap, an error reply to `ServoJ` (M5) | the latch is set with that cause; same sequence as `stop` |
+| a motion fault of any kind: tracking error, stalled arm, stale feedback during motion, a guard violation (including a step over the guard's bound), tool speed above 120 % of the cap, an error reply to `ServoJ`, a stalled loop, a planned stop that took too long, an arm that did not settle (M5) | the latch is set with that cause, as a fault latch: the stream is aborted and `ResetRobot()` is sent at once (`motion.md` 12) |
+| a stream of ours ends because of an event around it: the dashboard link or the feedback link lost, an alarm or the E-stop, external control detected, a disable of the arm | the latch is set as a fault latch with the event's name as cause (`dashboard_down`, `stale_feedback`, `alarm`, `gate_failed`, `motion.md` 6) |
+| the core's record of a running motion and the motion loop disagree (two supervisor cycles) | the motion is ended with fault `internal`; the latch is set as a fault latch with cause `internal`; an `error` notice `motion_state_mismatch` (`motion.md` 12) |
 | the idle timer expires (`session.md` 9) | `auto_disable` is submitted |
 
 **Session reset** means, atomically under the state lock: `session_enabled` false; `drag_ours`

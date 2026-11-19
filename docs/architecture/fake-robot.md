@@ -50,7 +50,28 @@ starts one instance, prints exactly one line of JSON to standard output,
 {"host": "127.0.0.1", "dashboard_port": 29999, "motion_port": 30003, "feedback_port": 30004}
 ```
 
-and runs until interrupted. Defaults for the standalone command are 29999, 30003 and 30004.
+and runs until interrupted. Defaults for the standalone command are 29999, 30003 and 30004. The
+line also holds `"pid"`, the process id of the instance.
+
+The other options are `--robot-type N` (3), `--time-scale X` (1.0), `--feedback-period-s X`
+(0.008), `--studio-speed-ratio X` (50.0), `--initial-enabled`, `--initial-powered-off` (which
+wins over `--initial-enabled`) and `--demo-motion` (section 2, `set_demo_motion`).
+
+With **`--control-stdin`** the instance is controlled through its standard input, one JSON request
+per line, `{"id": n, "op": "...", "args": {...}}` with an integer `id`, answered by one line
+`{"id": n, "ok": true, "result": ...}` or `{"id": n, "ok": false, "error": "..."}`; nothing is
+changed by a request that fails. End of file on standard input stops the instance and exits 0. The
+operations are the control API of this section, one for one: `snapshot` (the digital masks as 16
+hexadecimal digits), `set_joints` (`joints_deg`), `set_joint_speeds` (`speeds_deg_s`), `set_power`
+(`powered`, `enabled`), `set_alarms` (`controller`, `servo` keyed `"1"` to `"6"`),
+`set_digital_inputs` and `set_digital_outputs` (`mask_hex`), `set_speed_ratio` (`percent`),
+`set_payload` (`load_kg`, `center_x_mm`, `center_y_mm`, `center_z_mm`), `select_frames`
+(`user_index`, `tool_index`), `define_frame` (`kind`, `index`, `pose`), `press_estop`,
+`release_estop`, `set_queue` (`running`, `paused`), `set_listening` (`port`, `listening`),
+`drop_connections` (`port`), `set_fault` (`name`, `value`: any attribute of `Faults`; the value is
+checked against the type of its default, a set or dictionary is given as an array or an object,
+bytes as Latin-1 strings), `reset_faults`, `demo_motion` (`enabled`), `received` and
+`clear_received`. `drop_connection` (one connection) is in-process only.
 
 ## 2. Control API (in-process)
 
@@ -110,6 +131,8 @@ class FakeRobotConfig:
     quaternion_populated: bool = True      # False: both quaternion fields are all zeros
     clock_start_ms: int | None = None      # None: the host's Unix time in ms at start()
     time_scale: float = 1.0                # slow operations take (real duration / time_scale)
+    joint_limits_deg: tuple[tuple[float, float], ...] | None = None   # the controller's soft limits for the ServoJ follower; None: the URDF limits
+    servo_speed_limit_deg_s: float = 180.0   # ServoJ overspeed limit (section 7)
 
 
 @dataclass(frozen=True)
@@ -144,7 +167,14 @@ class FakeRobotSnapshot:
     connections_open: Mapping[str, int]          # keys "dashboard", "motion", "feedback"
     connections_total: Mapping[str, int]         # accepted since start(), including closed ones
     packets_sent_total: int
+    feedback_silences: tuple[tuple[int, float, int, str], ...]   # see below
     unmodelled_commands: tuple[str, ...]         # see section 4.3
+    servo_target_deg: tuple[float, float, float, float, float, float] | None = None   # the target the follower is chasing; None: none
+    servoj_total: int = 0                        # every ServoJ received on the motion port
+    last_servoj_ns: int | None = None            # time_ns of the newest ServoJ (as in received()); None before the first
+    servoj_accepted_total: int = 0               # ServoJ commands the follower took as its target
+    servoj_ignored_total: int = 0                # ServoJ commands that took effect as "ignored" (section 7)
+    last_servoj_outcome: str = ""                # "accepted", "ignored", "overspeed", "rejected", "fault_error", or "" before the first
 
 
 class Faults:
@@ -179,11 +209,6 @@ class FakeRobot:
     def set_listening(self, port: PortName, listening: bool) -> None: ...  # False: connections are refused
     def drop_connections(self, port: PortName) -> None: ...                # close every open connection on it
     def drop_connection(self, port: PortName, connection_id: int) -> None: ... # close one open connection on it (in-process only)
-    # Faults.reply_trickle_interval_s (default 0.0): above 0, one byte per interval is sent in place of a reply, never a terminator
-    # Faults.feedback_first_packet_hold_s (default 0.0): each feedback connection's first write is held until that long after its accept
-    # Snapshot.feedback_silences: (connection, seconds, writes before it, "write" or "close") for every feedback silence of 0.1 s or more; newest last, at most 64
-    # Faults.follower_ignores_stop_hold: the arm keeps its last joint speeds, and moves past the target, once the servo target has been unchanged for 0.1 s while the arm is still moving, whether commands stopped arriving or keep repeating the same target (a hold; an extension of M5 9.1). Ends only on ResetRobot, DisableRobot, EnableRobot, an alarm or press_estop.
-
     # state
     def set_joints(self, joints_deg: Sequence[float]) -> None: ...
     def set_joint_speeds(self, speeds_deg_s: Sequence[float]) -> None: ...
@@ -197,6 +222,10 @@ class FakeRobot:
     def set_payload(self, load_kg: float, center_x_mm: float,
                     center_y_mm: float, center_z_mm: float) -> None: ...
     def set_speed_ratio(self, percent: float) -> None: ...
+    def set_queue(self, *, running: bool, paused: bool) -> None: ...
+    def press_estop(self) -> None: ...
+    def release_estop(self) -> None: ...
+    def set_demo_motion(self, enabled: bool) -> None: ...
 ```
 
 Semantics of the setters:
@@ -215,30 +244,62 @@ Semantics of the setters:
 - `select_frames` sets the active (global) indices reported in feedback.
 - `set_power`, `set_alarms` and `set_speed_ratio` change state directly, as if it had been done from
   DobotStudio Pro. They are how tests set up a scene and how later milestones simulate an outside
-  controller.
+  controller. `set_power` also forgets the servo target (section 7).
+- `set_queue(running=, paused=)` sets the two command-queue flags directly, as if done from
+  DobotStudio Pro (`run_queued_cmd` and `pause_cmd_flag` in feedback; `paused` gives mode 10).
+- `press_estop()` is the physical E-stop: powered off, disabled, not dragging, joint speeds zero,
+  servo target forgotten, and controller alarm 116 added; `ClearError` cannot remove 116 until
+  `release_estop()` has been called. `release_estop()` only clears that hold; the arm stays powered
+  off, and the alarm stays until `ClearError`.
+- `set_demo_motion(enabled)`: while true, joint *j* drifts so that it follows its angle at the time
+  it was switched on plus 5 deg times `sin(2 pi t / T_j)` with `T_j` = 11, 13, 17, 19, 23 and
+  29 s for joints 1 to 6 (the drift speed is set at every feedback tick, so a URDF limit still
+  stops a joint). `False` stops it and zeroes the joint speeds. The standalone option
+  `--demo-motion` switches it on at start.
+- `drop_connection(port, connection_id)` closes only the connection of `port` with that number (as
+  in `received()`); it is in-process only and has no standalone operation.
+- **`feedback_silences`** in the snapshot: one entry `(connection, seconds, writes before it,
+  "write" or "close")` for every silence of at least 0.1 s on a feedback connection, newest last,
+  at most 64. A silence runs from the accept (or the previous write) to the write that ended it,
+  or to the close of the connection by the fake robot, all on the fake robot's own
+  `perf_counter`. `connection` is the connection's number as in `connections_total`.
+- **`snapshot()` never touches a socket under the state lock.** The state lock is the one the
+  feedback tick thread needs every 8 ms, so a snapshot that stalled in a system call under it
+  would freeze the simulated arm and its feedback. The look for connections whose client has
+  closed (`connections_open`, one `select` and then a one-byte `MSG_PEEK`) is therefore made
+  before the state lock is taken. Each connection has a **read lock**, held by the thread that
+  serves it around every `recv`; the look takes that lock without waiting and is made only when it
+  gets it. When it does not (the connection's own thread is reading and notices a closed client by
+  itself), the look reads nothing; if something is waiting on the socket it gives that thread up
+  to 0.05 s to take it, so that a caller asking right after a client hung up still gets the answer
+  the look would have given. (Found by measurement, BOARD.md ruling 82: the peek once waited for
+  the socket's timeout, 0.1 s on the dashboard port, inside `snapshot()` under the state lock, and
+  the product rightly reported stale feedback.)
 
 ## 3. State and how the robot mode is derived
 
 State (one object, one lock): joint angles and speeds; powered, enabled, dragging; queue running
 (initially true), paused (initially false); the two alarm lists; speed ratio (initially
 `studio_speed_ratio`); payload (initially all zero); DI and DO masks (initially zero); ten user and
-ten tool frame definitions and the two active indices (initially 0, 0); the tick counter.
+ten tool frame definitions and the two active indices (initially 0, 0); the tick counter; the
+timed transitions (powering on, enabling, disabling), the E-stop flag, and the servo target of the
+follower (section 7).
 
 `robot_mode` is derived, never stored. The first rule that applies wins (`protocol.md` section 7):
 
 | Order | Condition | Mode | Part |
 |---:|---|---:|---|
 | 1 | any alarm in either list | 9 | M1 |
-| 2 | not powered | 3 | M1 |
-| 3 | powering on | 1 | M4 |
+| 2 | powering on | 1 | M4 |
+| 3 | not powered | 3 | M1 |
 | 4 | dragging | 6 | M6 |
 | 5 | not enabled | 4 | M1 |
 | 6 | paused | 10 | M4 |
 | 7 | enabled and moving | 7 | M1 |
 | 8 | otherwise | 5 | M1 |
 
-"Moving" means any joint speed is non-zero (and, from M5, that the arm has not yet reached its
-`ServoJ` target).
+"Moving" means any joint speed is non-zero; the follower (section 7) sets the speeds to zero once
+every joint is within 0.0001 deg of its target.
 
 ## 4. Dashboard port [M1]
 
@@ -343,7 +404,7 @@ Packet contents. Padding is zero. Fields not listed are zero (a tuple of zeros f
 | `timestamp_ms` | see above |
 | `speed_scaling` | the speed ratio |
 | `v_main`, `v_robot`, `i_robot` | 24.0, 48.0, 1.0 |
-| `q_actual_deg`, `q_target_deg` | the joint angles (identical until M5) |
+| `q_actual_deg`, `q_target_deg` | the joint angles; `q_target_deg` is the follower's servo target while there is one |
 | `qd_actual_deg_s`, `qd_target_deg_s` | the joint speeds |
 | `tool_vector_actual`, `tool_vector_target` | `fk(joints, tool=active tool definition, user=active user definition)` |
 | `tcp_speed_actual`, `tcp_speed_target` | the change of `tool_vector_actual` since the previous tick divided by the period (angles: the wrapped difference); zeros on tick 0 |
@@ -378,6 +439,7 @@ names; the key `"*"` means every command. Faults marked [M1] are part of the rea
 | `tcp_mode` | `TcpModeFault.NONE` | `CLOSE_ON_CONNECT`: every new dashboard connection is accepted and closed within 50 ms without sending a byte; commands already sent are discarded. `ERROR_REPLY`: every command is answered `-2,{not tcp mode or system is starting},<echo>;`. `ERROR_REPLY_BARE`: every command is answered with exactly `-2,{not tcp mode or system is starting}` and the connection stays open. |
 | `reply_delay_s` | `0.0` | wait this long before every reply |
 | `reply_delay_by_command` | `{}` (`dict[str, float]`) | extra wait for named commands |
+| `reply_trickle_interval_s` | `0.0` | above 0, one byte (`x`) per interval is sent in place of a reply, and never a terminator, until the connection ends, the fault is cleared or the fake robot stops |
 | `silent_commands` | `frozenset()` | these commands are read and never answered |
 | `close_on_commands` | `frozenset()` | on receiving one of these the connection is closed without a reply |
 | `raw_reply_by_command` | `{}` (`dict[str, bytes]`) | send these bytes instead of the normal reply (for malformed replies) |
@@ -392,9 +454,16 @@ names; the key `"*"` means every command. Faults marked [M1] are part of the rea
 | `fk_offset_mm` | `(0.0, 0.0, 0.0)` | added to the position `PositiveSolution` returns |
 | `ik_joint_offset_deg` | `0.0` | added to J1 of every `InverseSolution` result |
 | `kinematics_delay_s` | `0.0` | section 4.3 |
+| `ik_other_branch` | `False` | from the second `InverseSolution` on, the solver is first seeded with the elbow-flipped configuration (joint 3 of the seed negated), so it may return the other branch that reaches the same pose |
+| `fk_fail_always` | `False` | every `PositiveSolution` is answered `-1,{},<echo>;` |
+| `ik_jump_after_calls` | `None` (`int | None`) | the n-th `InverseSolution` since the value was set, and every later one, has `ik_jump_deg` added to joint 4 (a configuration flip) |
+| `ik_jump_deg` | `20.0` | the amount `ik_jump_after_calls` adds |
+| `ik_other_alarm` | `None` (`int | None`) | with `IkFailureMode.ERROR_AND_ALARM`, the controller alarm added instead of 17 |
+| `quaternion_offset_deg` | `0.0` | both quaternions of the feedback packet are turned about the tool's own z axis by this angle (a quaternion that contradicts the angle convention) |
 
 Order of evaluation for one command: record it; `tcp_mode`; `silent_commands`;
-`close_on_commands`; the delays; `raw_reply_by_command`; `error_id_by_command`; normal execution.
+`close_on_commands`; the delays; `reply_trickle_interval_s`; `raw_reply_by_command`;
+`error_id_by_command`; normal execution.
 
 ### Feedback [M1]
 
@@ -406,6 +475,12 @@ Order of evaluation for one command: record it; `tcp_mode`; `silent_commands`;
 | `feedback_corrupt_every` | `None` (`int | None`) | on each connection, every k-th packet (counting from 1) has its test value replaced by zero |
 | `feedback_bad_size_every` | `None` (`int | None`) | on each connection, every k-th packet has `message_size` 1441 |
 | `feedback_multi_client` | `MultiClientPolicy.ALLOW` | as for the dashboard |
+| `feedback_pause_s` | `0.0` | when set above 0, packets stop being sent for this long from the next tick; the packets of the pause are then sent at once, in one write (a backlog), and the attribute returns to 0.0 |
+| `feedback_delay_s` | `0.0` | every packet is sent this long after its tick, in order; the ticks keep their schedule and the controller timestamps are unchanged |
+| `feedback_first_packet_hold_s` | `0.0` | each feedback connection's first write is held until that long after its accept; the packets of the time between are sent with it |
+| `feedback_timestamp_frozen` | `False` | every packet carries the `timestamp_ms` the last packet before the fault carried |
+| `feedback_timestamp_jump_ms` | `0` | one-shot: from the next packet on, the controller's timestamps run this many ms ahead for the rest of the instance's life (the packets still arrive on time; only their own clock has a gap); the attribute then returns to 0 |
+| `feedback_field_overrides` | `{}` (`dict[str, object]`) | field name (as in `protocol.md` 6.2) to the value written into every packet instead of the one the state gives |
 
 ### Connections [M1]
 
@@ -417,12 +492,24 @@ every open connection on that port, as a cable pull or a controller restart woul
 
 | Attribute or method | Part | Effect |
 |---|---|---|
-| `power_on_reply_delayed` | M4 | `PowerOn` replies only when powering on has finished, instead of at once |
-| `enable_ignored` | M4 | `EnableRobot` replies 0 but the arm never becomes enabled |
-| `persistent_alarms` | M4 | ids that `ClearError` cannot clear |
-| `press_estop()`, `release_estop()` | M4 | the physical E-stop: power off and controller alarm 116 |
-| `servoj_reply` | M5 | `NONE` (the guide) or `OK` (reported): whether `ServoJ` is answered |
-| `feedback_pause_s` | M5 | stop sending for this long, then send the missed packets at once (a backlog) |
+| `power_on_reply_delayed` | M4 | `False`; `PowerOn` replies only when powering on has finished, instead of at once |
+| `enable_ignored` | M4 | `False`; `EnableRobot` replies 0 but the arm never becomes enabled |
+| `enable_raises_alarms` | M4 | `()` (a tuple of controller alarm ids); `EnableRobot` adds these alarms and replies 0, and the arm does not become enabled |
+| `queue_stopped_after_enable` | M4 | `False`; after `EnableRobot` the command queue is not running (`run_queued_cmd` 0) |
+| `payload_not_reported` | M4 | `False`; the feedback packet's four payload fields are zero whatever the state holds |
+| `disable_ignored` | M4 | `False`; `DisableRobot` replies 0 and nothing happens |
+| `disable_closes_connection` | M4 | `False`; `DisableRobot` takes effect and then the connection is closed without a reply (`protocol.md` 4.2) |
+| `reset_ignored` | M4 | `False`; `ResetRobot` replies 0 and nothing happens |
+| `reset_stops_queue` | M4 | `False`; `ResetRobot` also stops the command queue (`run_queued_cmd` 0) |
+| `persistent_alarms` | M4 | `frozenset()`; alarm ids that `ClearError` cannot clear |
+| `press_estop()`, `release_estop()` | M4 | the physical E-stop: power off and controller alarm 116 (section 2) |
+| `servoj_reply` | M5 | `ServoJReply.NONE` (the guide) or `OK` (reported): whether `ServoJ` is answered |
+| `servoj_error_after` | M5 | `None` (`int | None`); the n-th `ServoJ` since the value was set, and every later one, is answered `-1,{},<echo>;` (even with `servoj_reply` `NONE`) and has no other effect |
+| `follower_tau_factor` | M5 | `1.0`; the follower's time constant is this factor times the `t` of the newest accepted `ServoJ` |
+| `follower_delay_s` | M5 | `0.0`; a `ServoJ` takes effect this long after it arrives, in order (it is counted in `servoj_total` when it arrives and in the other counters when it takes effect) |
+| `follower_frozen` | M5 | `False`; the arm holds still: joint speeds are zero, the servo target is kept and nothing is raised |
+| `follower_ignores_stop_hold` | M5 | `False`; the arm keeps its last joint speeds, and moves past the target, once the servo target has been unchanged for 0.1 s while the arm is still moving, whether commands stopped arriving or keep repeating the same target (a hold; an extension of M5 9.1). It ends only on `ResetRobot`, `DisableRobot`, `EnableRobot`, an alarm or `press_estop` |
+| `motion_no_read` | M5 | `False`; the motion port stops reading, so the client's send buffer fills |
 | `gripper_first_transaction_fails`, `gripper_silent` | M6 | Modbus transactions to the gripper fail once, or always |
 
 ## 7. Motion port
@@ -432,14 +519,34 @@ command is recorded in `received()` with `port="motion"`, nothing is ever sent b
 command's name is added to `unmodelled_commands`. The preflight tool must never connect to this
 port; tests check `connections_total["motion"] == 0`.
 
-**[M5] `ServoJ` follower (outline).** Each `ServoJ` sets a target. On every feedback tick each
-joint moves toward its target following a first-order response whose time constant depends on `t`,
-so the arm lags the target, catches up when the target stops, and **comes to rest by itself when
-targets stop arriving**. A target that would need more than the joint's speed limit raises the
-controller's overspeed alarm for that joint (ids 48–53) and puts the robot in mode 9. Crossing a
-configured soft limit raises the joint limit alarm (ids 64–75). `ServoJ` is ignored unless the
-robot is enabled, has no alarm, has been enabled since the last `ClearError`, and the queue is
-running. Whether it is answered follows `faults.servoj_reply`.
+**[M5] `ServoJ` follower.** `ServoJ` is parsed like a dashboard command: six positional joint
+angles, then `t`, `lookahead_time` and `gain`, each optional and given by name (`t=0.1`) or as
+argument 7, 8 or 9. A wrong count is `-20000`; an argument that does not parse (or a name given
+twice, or an unknown name) is `-(30000 + k)`; a joint angle that is not finite, or `t` outside
+0.02-3600, `lookahead_time` outside 20-100 or `gain` outside 200-1000, is `-(40000 + k)`. Defaults:
+`t` 0.1, `lookahead_time` 50.0, `gain` 500.0. Every `ServoJ` is recorded in `received()` and
+counted in `servoj_total` (the snapshot's counters change together with the record).
+
+A `ServoJ` takes effect as a new target only if the robot is enabled, has no alarm, has been
+enabled since the last `ClearError`, the queue is running and it is not dragging; otherwise it is
+**ignored** (outcome `ignored`). If any joint would need more than `servo_speed_limit_deg_s`
+(the distance to the target divided by `t`) the command raises the controller's overspeed alarm
+for that joint (ids 48-53), forgets the servo target, and the robot is in mode 9 (outcome
+`overspeed`). Otherwise the target is stored (`accepted`).
+
+On every feedback tick each joint moves toward the target following a first-order response whose
+time constant is `follower_tau_factor` times `t`, so the arm lags the target, catches up when the
+target stops changing, and **comes to rest by itself when targets stop arriving** (the last target
+is kept; a joint within 0.0001 deg of it is placed on it). Crossing a soft limit (`joint_limits_deg`
+of the configuration, else the URDF limits) while moving outward stops the joint at the limit,
+raises the joint limit alarm (ids 64-75: 64 + 2*(j-1) for the upper limit of joint j, 65 + 2*(j-1)
+for the lower) and forgets the target. The target is also forgotten, with the speeds set to zero,
+by `ResetRobot`, `DisableRobot`, `EnableRobot`, `set_power`, `press_estop`, and when the robot is
+found disabled, dragging or in alarm. While there is a target the joint drift of `set_joint_speeds`
+is not applied. Whether `ServoJ` is answered follows `faults.servoj_reply` and
+`faults.servoj_error_after`; the reply form is `<ErrorID>,{},<echo>;`. `last_servoj_outcome`
+is `rejected` for a command whose arguments failed, `fault_error` for one answered by
+`servoj_error_after`.
 
 ## 8. Power, enable, alarms and Stop [M4] (outline)
 
@@ -449,8 +556,13 @@ running. Whether it is answered follows `faults.servoj_reply`.
 | `EnableRobot` | 0, 1 or 4 arguments. Refused with `-1` while powered off, powering on, or in alarm. Otherwise: store the payload if given, set the speed ratio back to `studio_speed_ratio`, stop any motion, and become enabled after `1 s / time_scale`. |
 | `DisableRobot` | Becomes disabled after `0.3 s / time_scale`. Motion stops. |
 | `ClearError` | Removes every alarm not in `persistent_alarms`. A joint limit alarm returns on the next tick while that joint is still beyond its limit. Motion commands are ignored until the next `EnableRobot`. |
-| `ResetRobot` | Motion stops where it is; the target becomes the current position. |
+| `ResetRobot` | Motion stops where it is: the joint speeds become zero and the servo target is forgotten (the arm is held where it is). Unless `reset_ignored` (nothing happens) or `reset_stops_queue` (the queue also stops). |
 | `Continue` | Queue running, not paused. |
+
+`EnableRobot` (unless `enable_ignored` or `enable_raises_alarms`) also sets the queue running unless
+`queue_stopped_after_enable`. `DisableRobot` zeroes the joint speeds and forgets the servo target
+at once (unless `disable_ignored`), and closes the connection afterwards with
+`disable_closes_connection`.
 
 `press_estop()` powers the arm off, disables it, and adds controller alarm 116; `ClearError` cannot
 remove it until `release_estop()` has been called.
