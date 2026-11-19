@@ -89,8 +89,10 @@ def constant(rate_deg_s: float, reported_deg_s: float | None = None) -> JointFn:
     return lambda t: (rate_deg_s * t, reported)
 
 
-SHIFT_MIN_ROWS = -25
+SHIFT_MIN_ROWS = -50
 SHIFT_MAX_ROWS = 50
+OPPOSITE_FLOOR_DEG_S = 0.15
+COST_EQUAL_DEG_S = 1e-6
 
 
 @dataclass(frozen=True)
@@ -98,13 +100,14 @@ class Figures:
     reported: float  # the largest |signed window mean of the reported speed|
     measured: float  # the largest |rate|
     diff: float  # the largest difference (at the chosen shift for a joint that moved)
-    ratio: float | None
-    opposite: int
+    ratio: float | None  # at the chosen shift; None for a joint that did not move
+    opposite: int  # at the chosen shift; 0 for a joint that did not move (printed n/a)
     moved: bool
     shift: int | None = None  # rows; positive when the reported speed trails
-    delay_ms: float | None = None  # shift times the median interval between rows
+    delay_ms: float | None = None  # shift times the median forward step
+    found: bool = False  # False when the shift is -50 or +50 (or the joint did not move)
     cost: float | None = None  # the cost at the chosen shift
-    costs: dict[int, float] | None = None  # the cost of every shift that has any rows
+    costs: dict[int, float] | None = None  # the cost of every shift that has any pair
 
 
 def covered_ms(times_ms: Sequence[float]) -> float:
@@ -113,10 +116,33 @@ def covered_ms(times_ms: Sequence[float]) -> float:
 
 
 def median_interval_ms(times_ms: Sequence[float]) -> float:
-    """The median time between rows (forward steps; the spec does not say what a backward step
-    counts as, and the tests do not depend on it)."""
+    """The median forward step of the clock."""
     steps = [b - a for a, b in itertools.pairwise(times_ms) if b > a]
     return statistics.median(steps)
+
+
+def _us(later_ms: float, earlier_ms: float) -> int:
+    """A time difference rounded to the microsecond (the stamps are in ms)."""
+    return round((later_ms - earlier_ms) * 1000.0)
+
+
+def _windows(t: Sequence[float]) -> tuple[list[int | None], list[int]]:
+    """For every row its window's first row (None: no window) and its stretch number."""
+    starts: list[int | None] = [None] * len(t)
+    stretch = [0] * len(t)
+    first_of_run = 0
+    run = 0
+    for i in range(len(t)):
+        if i > 0 and t[i] < t[i - 1]:
+            first_of_run = i
+            run += 1
+        stretch[i] = run
+        s = i
+        while s - 1 >= first_of_run and _us(t[i], t[s - 1]) <= 200_000:
+            s -= 1
+        if _us(t[i], t[s]) >= 190_000:
+            starts[i] = s
+    return starts, stretch
 
 
 def reference(
@@ -126,30 +152,16 @@ def reference(
     pair_across_jumps: bool = False,
     all_rows_in_cost: bool = False,
 ) -> list[Figures]:
-    """tools.md 11 written out plainly, in milliseconds. Every joint is returned; the joints
-    not in `joints` are left at zero (a speed-up for the property tests). The two keyword flags
-    switch the specification's rules OFF (pairing across a jump of the clock; the "at least one of
-    the two is a moving window" condition) so that a test can show that its case would give a
-    different answer without the rule."""
+    """tools.md 11 (ruling 111) written out plainly, in milliseconds. Every joint is returned;
+    the joints not in `joints` are left at zero (a speed-up for the property tests). The two
+    keyword flags switch the specification's rules OFF (pairing across a jump of the clock; the
+    "at least one of the two is a moving window" condition) so that a test can show that its case
+    would give a different answer without the rule."""
     t = [float(r[0]) for r in rows]
     n = len(rows)
-    # the window of every row: its first row s, or None; the stretch of the clock it is in
-    starts: list[int | None] = [None] * n
-    stretch = [0] * n
-    first_of_run = 0
-    run = 0
-    for i in range(n):
-        if i > 0 and t[i] < t[i - 1]:
-            first_of_run = i
-            run += 1
-        stretch[i] = run
-        s = i
-        while s - 1 >= first_of_run and t[i] - t[s - 1] <= 200.0:
-            s -= 1
-        if (t[i] - t[s]) / 1000.0 >= 0.19:
-            starts[i] = s
-    out: list[Figures] = []
+    starts, stretch = _windows(t)
     interval = median_interval_ms(t) if n > 1 else 0.0
+    out: list[Figures] = []
     for j in range(6):
         if (j + 1) not in joints:
             out.append(Figures(0.0, 0.0, 0.0, None, 0, False))
@@ -161,51 +173,53 @@ def reference(
             if s is None:
                 continue
             speed[i] = sum(rows[k][3][j] for k in range(s, i + 1)) / (i - s + 1)
-            rate[i] = (rows[i][2][j] - rows[s][2][j]) / ((t[i] - t[s]) / 1000.0)
+            rate[i] = (rows[i][2][j] - rows[s][2][j]) / (_us(t[i], t[s]) / 1e6)
         moving = {i for i in rate if abs(rate[i]) >= 0.3}
         reported = max((abs(v) for v in speed.values()), default=0.0)
         measured = max((abs(v) for v in rate.values()), default=0.0)
-        ratios = [abs(speed[i]) / abs(rate[i]) for i in sorted(moving)]
-        opposite = sum(1 for i in moving if speed[i] * rate[i] < 0)
         if not moving:
             diff = max((abs(speed[i] - rate[i]) for i in rate), default=0.0)
             out.append(Figures(reported, measured, diff, None, 0, False))
             continue
-        best: tuple[float, int] | None = None
-        costs: dict[int, float] = {}
-        for k in range(SHIFT_MIN_ROWS, SHIFT_MAX_ROWS + 1):
-            terms = [
-                abs(speed[i + k] - rate[i])
+
+        def pairs(k: int, rate: dict[int, float] = rate, moving: set[int] = moving) -> list[int]:
+            return [
+                i
                 for i in rate
                 if i + k in rate
                 and (pair_across_jumps or stretch[i + k] == stretch[i])
                 and (all_rows_in_cost or i in moving or i + k in moving)
             ]
-            if terms:
-                costs[k] = sum(terms) / len(terms)
-                key = (costs[k], abs(k))
-                if best is None or key < best:
-                    best = key
-                    best_k = k
-        assert best is not None
-        diffs = [
-            abs(speed[i + best_k] - rate[i])
-            for i in rate
-            if i + best_k in rate
-            and (pair_across_jumps or stretch[i + best_k] == stretch[i])
-            and (all_rows_in_cost or i in moving or i + best_k in moving)
-        ]
+
+        costs: dict[int, float] = {}
+        for k in range(SHIFT_MIN_ROWS, SHIFT_MAX_ROWS + 1):
+            ps = pairs(k)
+            if ps:
+                costs[k] = sum(abs(speed[i + k] - rate[i]) for i in ps) / len(ps)
+        smallest = min(costs.values())
+        near = [k for k, c in costs.items() if c <= smallest + COST_EQUAL_DEG_S]
+        best = min(near, key=lambda k: (abs(k), -k))  # nearest zero, then the positive one
+        ps = pairs(best)
+        ratios = [abs(speed[i + best]) / abs(rate[i]) for i in ps if i in moving]
+        opposite = sum(
+            1
+            for i in ps
+            if i in moving
+            and abs(speed[i + best]) >= OPPOSITE_FLOOR_DEG_S
+            and speed[i + best] * rate[i] < 0
+        )
         out.append(
             Figures(
                 reported,
                 measured,
-                max(diffs),
-                statistics.median(ratios),
+                max(abs(speed[i + best] - rate[i]) for i in ps),
+                statistics.median(ratios) if ratios else None,
                 opposite,
                 True,
-                best_k,
-                best_k * interval,
-                best[0],
+                best,
+                best * interval,
+                abs(best) < SHIFT_MAX_ROWS,
+                costs[best],
                 costs,
             )
         )
@@ -214,29 +228,20 @@ def reference(
 
 def has_window(times_ms: Sequence[float]) -> bool:
     """Whether any row has a window (tools.md 11: 0.19 s to 0.2 s, in one stretch)."""
-    t = list(times_ms)
-    first = 0
-    for i in range(len(t)):
-        if i > 0 and t[i] < t[i - 1]:
-            first = i
-        s = i
-        while s - 1 >= first and t[i] - t[s - 1] <= 200.0:
-            s -= 1
-        if (t[i] - t[s]) / 1000.0 >= 0.19:
-            return True
-    return False
+    return any(s is not None for s in _windows([float(x) for x in times_ms])[0])
 
 
 def moving_ok(fig: Figures) -> bool:
     """The four conditions of `moving --joint N` for a joint that moved."""
     return bool(
         fig.moved
+        and fig.found
         and fig.ratio is not None
         and 0.8 <= fig.ratio <= 1.25
         and fig.opposite == 0
         and fig.delay_ms is not None
         and abs(fig.delay_ms) <= 200.0
-        and fig.diff <= 0.25 + 0.1 * fig.measured
+        and fig.diff <= 0.25 + 0.25 * fig.measured
     )
 
 
@@ -292,7 +297,7 @@ def run_tool(argv: Sequence[str]) -> tuple[int, str, str]:
 JOINT_LINE = re.compile(
     r"J(\d): reported up to (-?\d+\.\d{3}) deg/s, measured up to (-?\d+\.\d{3}) deg/s, "
     r"largest difference (-?\d+\.\d{3}) deg/s, typical ratio (n/a|-?\d+\.\d{2}), "
-    r"opposite (\d+), (n/a|trails by -?\d+ ms|leads by \d+ ms): (.+)"
+    r"opposite (n/a|\d+), (n/a|delay not found|trails by -?\d+ ms|leads by \d+ ms): (.+)"
 )
 FIRST_LINE = re.compile(r"(\d+) rows, (-?\d+\.\d{3}) s by the controller's clock, (-?\d+\.\d{3}) s")
 
@@ -306,14 +311,15 @@ class Report:
     lines: list[re.Match[str]]
     result: str
 
-    def figures(self, joint: int) -> tuple[float, float, float, str, int]:
+    def figures(self, joint: int) -> tuple[float, float, float, str, int | None]:
+        """reported, measured, largest difference, ratio text, opposite (None for n/a)."""
         m = self.lines[joint - 1]
-        return (float(m[2]), float(m[3]), float(m[4]), m[5], int(m[6]))
+        return (float(m[2]), float(m[3]), float(m[4]), m[5], None if m[6] == "n/a" else int(m[6]))
 
     def delay_ms(self, joint: int) -> int | None:
         """The delay as a signed whole number of ms (positive: trails), None for n/a."""
         word = self.lines[joint - 1][7]
-        if word == "n/a":
+        if word in ("n/a", "delay not found"):
             return None
         number = int(re.search(r"-?\d+", word)[0])  # type: ignore[index]
         return -number if word.startswith("leads") else number

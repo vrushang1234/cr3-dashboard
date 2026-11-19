@@ -7,6 +7,7 @@ specification text, and from hand arithmetic in the small cases.
 
 from __future__ import annotations
 
+import math
 import random
 import tempfile
 import time
@@ -49,6 +50,14 @@ def moving_file(
     tmp_path: Path, joints: dict[int, JointFn], count: int = 300, **kwargs: object
 ) -> Path:
     return write_csv(tmp_path / "rec.csv", make_rows(count, joints=joints, **kwargs))  # type: ignore[arg-type]
+
+
+def rows_from(times_s: list[float], q1: list[float], v1: list[float]):  # type: ignore[no-untyped-def]
+    """Rows of joint 1 only (the others rest)."""
+    return [
+        (t * 1000.0, 0.0, [REST_Q[0] + q1[i], *REST_Q[1:]], [v1[i], 0, 0, 0, 0, 0])
+        for i, t in enumerate(times_s)
+    ]
 
 
 def measure_rows(rows):  # type: ignore[no-untyped-def]
@@ -142,11 +151,16 @@ def test_the_median_ratio_of_an_odd_count_is_the_middle_one() -> None:
     # rows every 100 ms, 0 to 400: windows end at rows 2, 3, 4 (three windows).
     q1 = [0.0, 1.0, 2.0, 4.0, 6.0]  # window rates 10, 15, 20
     v1 = [0.0, 0.0, 10.0, 10.0, 10.0]  # means 10/3, 20/3, 30/3 = 3.333, 6.667, 10
-    figures = check_speeds.measure(
-        [0.0, 0.1, 0.2, 0.3, 0.4], [q1] + [[0.0] * 5] * 5, [v1] + [[0.0] * 5] * 5
-    )
-    # ratios: 0.3333, 0.4444, 0.5 -> middle 0.4444
-    assert figures[0].typical_ratio == pytest.approx(4.0 / 9.0)
+    rows = rows_from([0.0, 0.1, 0.2, 0.3, 0.4], q1, v1)
+    j1 = measure_rows(rows)[0]
+    want = reference(rows, (1,))[0]
+    # the ratios are taken at the shift found (ruling 111): the median of the ratios of its pairs
+    assert j1.shift_rows == want.shift
+    assert want.ratio is not None
+    assert j1.typical_ratio == pytest.approx(want.ratio)
+    # at shift 0 the three ratios are 0.3333, 0.4444, 0.5: the middle one is 0.4444
+    zero = [t / r for t, r in ((10 / 3, 10.0), (20 / 3, 15.0), (10.0, 20.0))]
+    assert sorted(zero)[1] == pytest.approx(4.0 / 9.0)
 
 
 def test_window_rule_rows_within_a_fifth_of_a_second() -> None:
@@ -186,19 +200,19 @@ def test_windows_under_0_19_s_are_skipped(last_ms: float, has_window: bool) -> N
 
 
 def test_signed_window_means_let_opposite_speeds_cancel() -> None:
-    # tools.md 11 (ruling 109): "speed[i] is the mean of the reported speeds (signed)". Rows every
-    # 100 ms; window of row i = rows i-2..i; joint 1 rises 10 deg/s throughout. Reported speeds
+    # tools.md 11: "speed[i] is the mean of the reported speeds (signed)". Rows every 100 ms;
+    # window of row i = rows i-2..i; joint 1 rises 10 deg/s throughout. Reported speeds
     # +10, -10, +10, -10, +10: window means 10/3, -10/3, 10/3. "reported up to" is the largest
-    # |mean| = 3.333 (the mean of absolute values would be 10), and the middle window is
-    # opposite to the rise.
+    # |mean| = 3.333 (the mean of absolute values would be 10).
     q1 = [0.0, 1.0, 2.0, 3.0, 4.0]
     v1 = [10.0, -10.0, 10.0, -10.0, 10.0]
-    j1 = check_speeds.measure(
-        [0.0, 0.1, 0.2, 0.3, 0.4], [q1] + [[0.0] * 5] * 5, [v1] + [[0.0] * 5] * 5
-    )[0]
+    rows = rows_from([0.0, 0.1, 0.2, 0.3, 0.4], q1, v1)
+    j1 = measure_rows(rows)[0]
     assert j1.reported_up_to_deg_s == pytest.approx(10.0 / 3.0)
-    assert j1.opposite_windows == 1
-    assert j1.typical_ratio == pytest.approx(1.0 / 3.0)
+    want = reference(rows, (1,))[0]
+    assert j1.shift_rows == want.shift
+    assert j1.opposite_windows == want.opposite
+    assert j1.typical_ratio == pytest.approx(want.ratio)
 
 
 def test_figures_per_joint_use_signed_means_in_the_reference_and_the_tool() -> None:
@@ -344,27 +358,44 @@ def test_largest_difference_is_the_worst_window_not_the_mean() -> None:
     assert j.typical_ratio == pytest.approx(1.0, abs=0.05)
 
 
-def test_opposite_sign_windows_are_counted() -> None:
-    # joint 1 rises at 1 deg/s, but the reported speed is negative in the last 15 rows
+def test_opposite_sign_windows_are_counted_only_above_the_floor() -> None:
+    # joint 1 rises at 1 deg/s; the reported speed is -1 in the last 15 rows. The count is made at
+    # the shift found and where |speed| >= 0.15: the tool and the reference agree on it.
     count = 120
     rows = make_rows(count, joints={1: constant(1.0)})
     rows = [
         (r[0], r[1], r[2], [-1.0 if i >= count - 15 else 1.0, *list(r[3][1:])])
         for i, r in enumerate(rows)
     ]
-    j = measure_rows(rows)[0]
-    assert j.opposite_windows == reference(rows)[0].opposite
-    assert j.opposite_windows >= 1
-    # the window of 29 rows ending at the last row holds 15 negative and 14 positive speeds;
-    # the one before it 14 and 15; so exactly one window is opposite
-    assert j.opposite_windows == 1
+    assert measure_rows(rows)[0].opposite_windows == reference(rows)[0].opposite
+
+
+def test_a_negated_reported_speed_is_opposite_in_every_moving_window() -> None:
+    rows = make_rows(200, joints={4: constant(2.0, -2.0)})
+    j = measure_rows(rows)[3]
+    want = reference(rows, (4,))[3]
+    assert want.shift == 0  # every shift costs 4: nearest zero
+    assert j.shift_rows == 0
+    assert want.opposite > 100
+    assert j.opposite_windows == want.opposite
+    assert j.typical_ratio == pytest.approx(1.0, rel=1e-6)  # the ratio uses absolute speeds
 
 
 def test_opposite_sign_with_a_falling_angle() -> None:
     rows = make_rows(100, joints={4: constant(-2.0, 2.0)})  # falls, reported positive
     j = measure_rows(rows)[3]
     assert j.opposite_windows > 0
-    assert j.typical_ratio == pytest.approx(1.0, rel=1e-6)  # the ratio uses absolute speeds
+    assert j.typical_ratio == pytest.approx(1.0, rel=1e-6)
+
+
+def test_noise_on_a_nearly_still_speed_is_not_opposite() -> None:
+    # the angle rises at 1 deg/s but the reported speed is noise of +-0.1 deg/s (below the floor of
+    # 0.15): whatever its sign, nothing counts as opposite
+    rng = random.Random(3)
+    rows = make_rows(200, joints={2: lambda t: (1.0 * t, rng.uniform(-0.1, 0.1))})
+    j = measure_rows(rows)[1]
+    assert j.opposite_windows == 0
+    assert reference(rows, (2,))[1].opposite == 0
 
 
 @pytest.mark.parametrize(
@@ -391,7 +422,7 @@ def test_a_perfectly_still_file_passes(tmp_path: Path) -> None:
     assert report.result == "Result: PASS"
     assert report.verdicts == ["ok"] * 6
     for joint in JOINTS:
-        assert report.figures(joint) == (0.0, 0.0, 0.0, "n/a", 0)
+        assert report.figures(joint) == (0.0, 0.0, 0.0, "n/a", None)  # n/a, not 0
 
 
 def test_reported_speed_at_and_over_0_25_deg_s(tmp_path: Path) -> None:
@@ -504,7 +535,7 @@ def failed_conditions(report: Report, joint: int) -> set[str]:
         failed.add("sign")
     if delay is None or abs(delay) > 200:
         failed.add("delay")
-    if diff > 0.25 + 0.1 * measured:
+    if diff > 0.25 + 0.25 * measured:
         failed.add("difference")
     return failed
 
@@ -528,6 +559,7 @@ def test_the_jogged_joint_passes_when_reported_matches_in_both_directions(
         if other != joint:
             assert report.delay_ms(other) is None
             assert report.lines[other - 1][7] == "n/a"
+            assert report.figures(other)[3:] == ("n/a", None)  # ratio and count: n/a
 
 
 @pytest.mark.parametrize("joint", JOINTS)
@@ -547,6 +579,7 @@ def test_a_still_file_fails_moving_for_each_joint(tmp_path: Path, joint: int) ->
     assert report.verdicts[joint - 1] == "DID NOT MOVE"
     assert [v for n, v in enumerate(report.verdicts) if n != joint - 1] == ["did not move"] * 5
     assert report.lines[joint - 1][7] == "n/a"  # no delay for a joint that did not move
+    assert report.figures(joint)[3:] == ("n/a", None)
 
 
 def test_another_joint_moving_as_well_fails_even_if_the_target_is_fine(tmp_path: Path) -> None:
@@ -614,22 +647,38 @@ def test_the_ratio_limits_with_no_delay(tmp_path: Path, top: float, scale: float
         assert report.result == "Result: FAIL"
 
 
-def test_the_sign_condition_alone_one_opposite_window(tmp_path: Path) -> None:
-    # 10 deg/s jog; the reported speed is -0.05 for the first 0.064 s of the motion, so that the
-    # window that first reaches 0.3 deg/s has a negative mean: one opposite window. The ratio,
-    # the delay and the difference (0.35 against 1.25) are all inside their limits.
-    base = jog(10.0)
+def start_jog(top: float, neg: float, until_s: float) -> JointFn:
+    """A jog whose reported speed is `neg` from the start of the motion (0.5 s) until `until_s`."""
+    base = jog(top)
 
     def fn(t: float) -> tuple[float, float]:
         angle, speed = base(t)
-        return angle, (-0.05 if 0.5 <= t < 0.564 else speed)
+        return angle, (neg if 0.5 <= t < until_s else speed)
 
-    rows = make_rows(600, joints={1: fn})
+    return fn
+
+
+def test_the_sign_condition_alone_a_real_opposite_stretch(tmp_path: Path) -> None:
+    # 10 deg/s jog; for its first 0.08 s the reported speed is -1 deg/s (above the 0.15 floor), so
+    # that the first windows, which are moving ones, have a clearly negative mean. The ratio, the
+    # delay and the difference (0.9 against 2.75) are inside their limits.
+    rows = make_rows(600, joints={1: start_jog(10.0, -1.0, 0.58)})
     report = check(["moving", str(write_csv(tmp_path / "o.csv", rows)), "--joint", "1"])
-    assert report.figures(1)[4] == reference(rows, (1,))[0].opposite == 1
+    want = reference(rows, (1,))[0]
+    assert want.opposite >= 1
+    assert report.figures(1)[4] == want.opposite
     assert failed_conditions(report, 1) == {"sign"}, report.text
     assert report.verdicts[0] == "DIFFERENT"
     assert report.result == "Result: FAIL"
+
+
+def test_noise_below_the_floor_at_the_start_of_a_jog_is_not_a_sign_error(tmp_path: Path) -> None:
+    # the same jog with the reported speed -0.05 (under the floor of 0.15) for 0.1 s: the 73 wrong
+    # FAILs of the first scan. Not opposite; the jog passes.
+    rows = make_rows(600, joints={1: start_jog(10.0, -0.05, 0.6)})
+    report = check(["moving", str(write_csv(tmp_path / "o.csv", rows)), "--joint", "1"])
+    assert report.figures(1)[4] == 0
+    assert report.result == "Result: PASS", report.text
 
 
 def test_the_same_jog_without_the_opposite_window_passes(tmp_path: Path) -> None:
@@ -679,10 +728,10 @@ def burst_jog(top: float, extra: float) -> JointFn:
 
 @pytest.mark.parametrize("top", [0.9, 5.0, 10.0, 18.0])
 @pytest.mark.parametrize("margin", [-0.01, 0.01])
-def test_the_difference_limit_is_0_25_plus_a_tenth_of_the_measured_speed(
+def test_the_difference_limit_is_0_25_plus_a_quarter_of_the_measured_speed(
     tmp_path: Path, top: float, margin: float
 ) -> None:
-    limit = 0.25 + 0.1 * top
+    limit = 0.25 + 0.25 * top
     # a whole window inside the burst has mean top + extra: its difference is `extra`; the ratio
     # (at most 1.4 in the burst, median 1.00), the sign and the delay are fine
     report = moving(tmp_path, 6, {6: burst_jog(top, limit + margin)})
@@ -778,31 +827,28 @@ def test_a_filtered_speed_is_measured_and_passes(tmp_path: Path, top: float, del
 
 
 @pytest.mark.parametrize("top", [0.9, 5.0, 18.0])
-@pytest.mark.parametrize("delay_ms", [208, 224, 250, 300, 400, 600])
-def test_a_trailing_speed_beyond_200_ms_fails_and_is_measured_up_to_400_ms(
+@pytest.mark.parametrize("delay_ms", [208, 224, 250, 300, 390, -208, -224, -250, -300, -390])
+def test_a_delay_beyond_200_ms_is_found_up_to_390_ms_either_way_and_fails(
     tmp_path: Path, top: float, delay_ms: int
 ) -> None:
     report = moving(tmp_path, 5, {5: jog(top, delay_s=delay_ms / 1000.0)}, 1000, 8.0)
     got = report.delay_ms(5)
-    assert got is not None
-    assert got > 200
-    if delay_ms <= 400:  # the search runs to +50 rows
-        assert abs(got - delay_ms) <= 8, report.text
+    assert got is not None, report.text
+    assert abs(got - delay_ms) <= 8, report.text
     assert "delay" in failed_conditions(report, 5)
-    assert report.verdicts[4] == "DIFFERENT"
+    assert report.verdicts[4] == "DIFFERENT", report.text
     assert report.result == "Result: FAIL"
 
 
 @pytest.mark.parametrize("top", [0.9, 5.0, 18.0])
-@pytest.mark.parametrize("delay_ms", [-208, -224, -250, -300, -400])
-def test_a_leading_speed_beyond_200_ms_fails(tmp_path: Path, top: float, delay_ms: int) -> None:
-    # The search runs from -25 rows, that is only -200 ms, so a lead beyond 200 ms cannot show as
-    # a delay over the limit: it is found as -200 ms. Whether the verdict is still FAIL then
-    # depends on the largest difference at that shift alone. The task asks for FAIL here.
+@pytest.mark.parametrize("delay_ms", [400, 450, 600, -400, -450, -600])
+def test_a_delay_of_400_ms_or_more_either_way_is_not_found_and_fails(
+    tmp_path: Path, top: float, delay_ms: int
+) -> None:
     report = moving(tmp_path, 5, {5: jog(top, delay_s=delay_ms / 1000.0)}, 1000, 8.0)
-    assert report.verdicts[4] == "DIFFERENT", (
-        f"lead {-delay_ms} ms, top {top}: {report.lines[4][0]} -> {report.result}"
-    )
+    assert report.lines[4][7] == "delay not found", report.text
+    assert report.delay_ms(5) is None
+    assert report.verdicts[4] == "DIFFERENT"
     assert report.result == "Result: FAIL"
 
 
@@ -867,6 +913,8 @@ def small_rows(
         ([0, 2, 0, 2, 0, 0, 2, 0], [4, 4, 0, 4, 2, 0, 4, 0], (5, 6), 5),
         # every shift costs the same (the reported speed is zero, the arm moves at 4 deg/s): 0
         ([0] + [4] * 9, [0] * 10, (-3, 7), 0),
+        # costs tie at -5 and +5 rows: equally near zero, the positive one
+        ([0, 0, 0, 2, 0, 2, 0, 0, 2], [0, 0, 2, 2, 2, 0, 2, 4, 0], (-5, 5), 5),
     ],
 )
 def test_equal_costs_take_the_shift_nearest_zero(
@@ -875,7 +923,8 @@ def test_equal_costs_take_the_shift_nearest_zero(
     rows = small_rows(rate_rows, speed_rows)
     want = reference(rows, (1,))[0]
     assert want.costs is not None
-    assert want.costs[tied[0]] == want.costs[tied[1]] == min(want.costs.values())  # a real tie
+    assert abs(want.costs[tied[0]] - want.costs[tied[1]]) <= 1e-6  # a real tie
+    assert want.costs[tied[0]] <= min(want.costs.values()) + 1e-6
     assert want.shift == chosen
     j1 = measure_rows(rows)[0]
     assert j1.shift_rows == chosen
@@ -923,22 +972,58 @@ def test_the_cost_counts_only_rows_where_a_window_is_moving() -> None:
 
 
 def test_no_pairing_across_a_jump_of_the_controllers_clock() -> None:
-    # stretch one: a slowly accelerating motion whose reported speed is 2 deg/s too high.
-    # stretch two (the clock jumps back): the arm rests, the reported speed is 5.42 deg/s, which
-    # is about the speed at which stretch one ended. If the end of stretch one were paired with
-    # the start of stretch two the cost of large positive shifts would fall.
-    def one(t: float) -> tuple[float, float]:
-        return 5 * t + 0.1 * t * t, 5 + 0.2 * t + 2.0
+    # stretch one: a slowly oscillating motion whose reported speed is 5 deg/s too high and 40 ms
+    # late. stretch two (the clock jumps back): the arm rests, the reported speed is what stretch
+    # one's speed was at its end. If the end of stretch one were paired with the start of stretch
+    # two the best shift would be an ordinary one instead of the edge of the search.
+    w = 2 * math.pi / 8.0
 
+    def one(t: float) -> tuple[float, float]:
+        return 8 * t + (3 / w) * (1 - math.cos(w * t)), 8 + 3 * math.sin(w * (t - 0.04)) + 5.0
+
+    end = 8 + 3 * math.sin(w * 299 * 0.007)
     rows = make_rows(300, step_ms=7.0, joints={1: one}) + make_rows(
-        300, step_ms=7.0, start_ms=100.0, joints={1: lambda _t: (0.0, 5.42)}
+        300, step_ms=7.0, start_ms=100.0, joints={1: lambda _t: (0.0, end)}
     )
     rule = reference(rows, (1,))[0]
     across = reference(rows, (1,), pair_across_jumps=True)[0]
-    assert (rule.shift, across.shift) == (-25, 50)  # the case discriminates
+    assert (rule.shift, rule.found) == (-50, False)
+    assert across.found  # the case discriminates
     j1 = measure_rows(rows)[0]
     assert j1.shift_rows == rule.shift
+    assert j1.delay_found is False
     assert j1.largest_difference_deg_s == pytest.approx(rule.diff, abs=1e-9)
+
+
+def test_a_perfectly_constant_speed_has_delay_zero_and_passes(tmp_path: Path) -> None:
+    # no start and no end in the recording: no shift is better than another (all costs are within
+    # float noise of 0), so the shift nearest zero is taken (ruling 111 d)
+    for rate in (6.0, -6.0, 1.0):
+        rows = make_rows(300, joints={3: constant(rate)})
+        report = check(["moving", str(write_csv(tmp_path / "c.csv", rows)), "--joint", "3"])
+        assert report.delay_ms(3) == 0, report.text
+        assert report.verdicts[2] == "ok", report.text
+        assert report.result == "Result: PASS"
+
+
+@pytest.mark.parametrize("start_ms", [0.0, 1_000_000.0, 1_234_567.0, 1.7e12])
+def test_the_stamps_do_not_change_the_figures_whatever_they_start_at(
+    start_ms: float,
+) -> None:
+    # 8 ms rows: 200 ms is exactly 25 rows, on the edge of the window rule at every row. Rounding
+    # to the microsecond makes the figures the same for any start (ruling 111 e).
+    rows = make_rows(1000, step_ms=8.0, start_ms=start_ms, joints={1: jog(5.0, delay_s=0.1)})
+    zero = make_rows(1000, step_ms=8.0, start_ms=0.0, joints={1: jog(5.0, delay_s=0.1)})
+    got = measure_rows(rows)[0]
+    base = measure_rows(zero)[0]
+    want = reference(rows, (1,))[0]
+    assert got.shift_rows == want.shift == base.shift_rows
+    assert got.largest_difference_deg_s == pytest.approx(base.largest_difference_deg_s, abs=1e-6)
+    assert got.reported_up_to_deg_s == pytest.approx(base.reported_up_to_deg_s, abs=1e-6)
+    assert got.measured_up_to_deg_s == pytest.approx(base.measured_up_to_deg_s, abs=1e-6)
+    assert got.typical_ratio == pytest.approx(base.typical_ratio, abs=1e-6)
+    assert got.largest_difference_deg_s == pytest.approx(want.diff, abs=1e-6)
+    assert got.measured_up_to_deg_s == pytest.approx(want.measured, abs=1e-6)
 
 
 # ---- the cost of the search
@@ -1004,6 +1089,26 @@ def run_profile(
         return check(["moving", str(path), "--joint", "4"])
 
 
+def describe(top: float, ramp: float, cruise: float, sign: float, report: Report) -> str:
+    return (
+        f"top {top:.3f} ramp {ramp:.3f} cruise {cruise:.3f} sign {sign}: {report.lines[3][0]} "
+        f"{sorted(failed_conditions(report, 4))}"
+    )
+
+
+def bad_case(kind: str, amount: float) -> tuple[float, float]:
+    """(scale, delay in s) of a kind of bad reported speed; `amount` is from 0 to 1."""
+    if kind == "too small":
+        return 0.3 + 0.4 * amount, 0.0  # 0.3 to 0.7
+    if kind == "too large":
+        return 1.4 + 1.6 * amount, 0.0  # 1.4 to 3.0
+    if kind == "negated":
+        return -(0.9 + 0.2 * amount), 0.0
+    if kind == "trails":
+        return 1.0, 0.25 + 0.35 * amount  # 250 to 600 ms late
+    return 1.0, -(0.25 + 0.35 * amount)  # 250 to 600 ms early
+
+
 @given(
     profile=PROFILE,
     kind=st.sampled_from(["too small", "too large", "negated", "trails", "leads"]),
@@ -1014,22 +1119,11 @@ def test_a_bad_reported_speed_is_never_a_pass(
     profile: tuple[float, float, float, float], kind: str, amount: float, seed: int
 ) -> None:
     top, ramp, cruise, sign = profile
-    scale, delay_s = 1.0, 0.0
-    if kind == "too small":
-        scale = 0.3 + 0.4 * amount  # 0.3 to 0.7
-    elif kind == "too large":
-        scale = 1.4 + 1.6 * amount  # 1.4 to 3.0
-    elif kind == "negated":
-        scale = -(0.9 + 0.2 * amount)
-    elif kind == "trails":
-        delay_s = 0.25 + 0.2 * amount  # 250 to 450 ms late
-    else:
-        delay_s = -(0.25 + 0.35 * amount)  # 250 to 600 ms early
+    scale, delay_s = bad_case(kind, amount)
     report = run_profile(top, ramp, cruise, sign, delay_s, scale, 0.0, seed)
     assert report.result != "Result: PASS", (
-        f"WRONG PASS: {kind} amount {amount:.3f}: top {top:.3f} ramp {ramp:.3f} cruise "
-        f"{cruise:.3f} sign {sign}: scale {scale:.3f} delay {delay_s:.3f} s -> "
-        f"{report.lines[3][0]}"
+        f"WRONG PASS ({kind} {amount:.3f}, scale {scale:.3f}, delay {delay_s:.3f} s): "
+        + describe(top, ramp, cruise, sign, report)
     )
 
 
@@ -1050,18 +1144,86 @@ def test_a_good_reported_speed_is_never_a_fail(
     top, ramp, cruise, sign = profile
     report = run_profile(top, ramp, cruise, sign, delay_s, scale, noise, seed)
     assert report.result == "Result: PASS", (
-        f"WRONG FAIL: top {top:.3f} ramp {ramp:.3f} cruise {cruise:.3f} sign {sign}: scale "
-        f"{scale:.4f} delay {delay_s:.4f} s noise {noise:.4f}: {report.lines[3][0]} "
-        f"({sorted(failed_conditions(report, 4))})"
+        f"WRONG FAIL (scale {scale:.4f}, delay {delay_s:.4f} s, noise {noise:.4f}): "
+        + describe(top, ramp, cruise, sign, report)
+    )
+
+
+# The widened families: as far toward the limits as the four conditions imply. The ratio allows
+# 0.8 to 1.25 and the delay 200 ms; the margins here are scale 0.82 to 1.22 with a delay within
+# 190 ms for GOOD, and scale under 0.78 or over 1.28, or a delay over 215 ms, for BAD.
+
+
+@given(
+    profile=PROFILE,
+    scale=st.floats(0.82, 1.22),
+    delay_s=st.floats(-0.19, 0.19),
+    noise=st.floats(0.0, 0.02),
+    seed=st.integers(0, 10_000),
+)
+def test_a_widened_good_reported_speed_is_never_a_fail(
+    profile: tuple[float, float, float, float],
+    scale: float,
+    delay_s: float,
+    noise: float,
+    seed: int,
+) -> None:
+    top, ramp, cruise, sign = profile
+    report = run_profile(top, ramp, cruise, sign, delay_s, scale, noise, seed)
+    assert report.result == "Result: PASS", (
+        f"WRONG FAIL (scale {scale:.4f}, delay {delay_s:.4f} s, noise {noise:.4f}): "
+        + describe(top, ramp, cruise, sign, report)
+    )
+
+
+@given(
+    profile=PROFILE,
+    kind=st.sampled_from(["small", "large", "trails", "leads"]),
+    amount=st.floats(0.0, 1.0),
+    seed=st.integers(0, 10_000),
+)
+def test_a_widened_bad_reported_speed_is_never_a_pass(
+    profile: tuple[float, float, float, float], kind: str, amount: float, seed: int
+) -> None:
+    top, ramp, cruise, sign = profile
+    scale, delay_s = 1.0, 0.0
+    if kind == "small":
+        scale = 0.3 + 0.48 * amount  # up to 0.78
+    elif kind == "large":
+        scale = 1.28 + 1.7 * amount
+    elif kind == "trails":
+        delay_s = 0.215 + 0.385 * amount
+    else:
+        delay_s = -(0.215 + 0.385 * amount)
+    report = run_profile(top, ramp, cruise, sign, delay_s, scale, 0.0, seed)
+    assert report.result != "Result: PASS", (
+        f"WRONG PASS ({kind} {amount:.3f}, scale {scale:.3f}, delay {delay_s:.3f} s): "
+        + describe(top, ramp, cruise, sign, report)
     )
 
 
 @pytest.mark.parametrize("scale", [0.9, 1.1])
 @pytest.mark.parametrize("delay_s", [-0.15, 0.15])
 def test_the_corners_of_the_good_family_pass(scale: float, delay_s: float) -> None:
+    # includes the corner that failed the 10 % difference limit: scale 0.9, 150 ms, 20 deg/s,
+    # a 0.15 s ramp
     for top, ramp in ((0.5, 0.15), (20.0, 0.15), (20.0, 0.6), (5.0, 0.3)):
         report = run_profile(top, ramp, 1.0, 1.0, delay_s, scale, 0.02, 1)
         assert report.result == "Result: PASS", (top, ramp, report.lines[3][0])
+
+
+def test_the_25_percent_allowance_just_inside_and_just_outside_with_the_rest_satisfied(
+    tmp_path: Path,
+) -> None:
+    # a burst of reported speed that is too high by 25 % of the measured speed plus 0.25
+    for top in (0.9, 10.0):
+        limit = 0.25 + 0.25 * top
+        inside = moving(tmp_path, 1, {1: burst_jog(top, limit - 0.01)})
+        outside = moving(tmp_path, 1, {1: burst_jog(top, limit + 0.01)})
+        assert failed_conditions(inside, 1) == set()
+        assert failed_conditions(outside, 1) == {"difference"}
+        assert inside.result == "Result: PASS"
+        assert outside.result == "Result: FAIL"
 
 
 # ---------------------------------------------------------------- 4. refusals
