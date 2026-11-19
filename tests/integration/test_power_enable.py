@@ -365,18 +365,20 @@ def test_the_core_verdict_follows_the_command_table_in_every_reachable_state(
         wait_no_operation(rig, 8.0)
 
 
-def test_phase_4_commands_are_refused_by_the_state_when_disabled_and_the_gripper_is_not_built(
+def test_phase_4_commands_are_refused_by_the_state_or_the_missing_end_effector_when_disabled(
     rigs: list[CoreRig],
 ) -> None:
-    # M6: go-to and drag mode are implemented (T6.8, T6.9) and refused by the state table in a
-    # disabled arm; the gripper commands are not built into the core yet (T6.11).
+    # M6: go-to and drag mode (T6.8, T6.9) are refused by the state table in a disabled arm; the
+    # gripper commands (T6.11), allowed in DISABLED, are refused by guard G10 (G13 for Connect)
+    # because these rigs configure no end effector (core.md 7.3).
     rig = rigs[0]
     wait_for_state(rig, RobotState.DISABLED)
     for kind, code in (
         (CommandKind.PLAN_GOTO, "state_refused"),
         (CommandKind.DRAG_START, "state_refused"),
         (CommandKind.DRAG_STOP, "state_refused"),
-        (CommandKind.GRIPPER_HOME, "not_implemented"),
+        (CommandKind.GRIPPER_CONNECT, "no_end_effector"),
+        (CommandKind.GRIPPER_HOME, "no_end_effector"),
     ):
         result = submit(rig, kind)
         assert (result.accepted, result.code) == (False, code), kind

@@ -313,7 +313,7 @@ def test_one_alarms_event_per_change_and_polls_do_not_flood_the_log(
 # -- criterion 10 ---------------------------------------------------------------------------------
 
 # Phases 2 (M4) and 3 (M5) implemented `power`, `jog` and `step`; M6 implements `points`, `goto`
-# (T6.8) and `drag` (T6.9) in the core. What is left are the gripper commands (T6.11).
+# (T6.8), `drag` (T6.9) and the gripper (T6.11) in the core: every command is implemented now.
 IMPLEMENTED = (
     None,
     Capability.MONITOR,
@@ -323,8 +323,9 @@ IMPLEMENTED = (
     Capability.POINTS,
     Capability.GOTO,
     Capability.DRAG,
+    Capability.GRIPPER,
 )
-NOT_YET = [k for k in CommandKind if COMMAND_CAPABILITY[k] not in IMPLEMENTED]
+GRIPPER_KINDS = [k for k in CommandKind if COMMAND_CAPABILITY[k] is Capability.GRIPPER]
 PHASE_4 = [
     k
     for k in CommandKind
@@ -335,18 +336,29 @@ PHASE_3_MOTION = [
 ]
 
 
-def test_the_gripper_commands_are_not_implemented_and_change_nothing(
+def test_every_command_is_implemented() -> None:
+    assert [k for k in CommandKind if COMMAND_CAPABILITY[k] not in IMPLEMENTED] == []
+
+
+def test_the_gripper_commands_without_an_end_effector_are_refused_and_change_nothing(
     rigs: list[CoreRig],
 ) -> None:
+    """M6 section 8.3 and core.md 7.3 (guards G10 and G13): on a robot with no end effector
+    configured every gripper command is refused `no_end_effector`, changes nothing and sends
+    nothing to the robot."""
     rig = rigs[0]
     wait_for_state(rig, RobotState.DISABLED)
     rig.fake.clear_received()
     before = rig.core.snapshot().control
-    assert NOT_YET, "the gripper commands are still to be built (M6 T6.11)"
-    for kind in NOT_YET:
-        assert COMMAND_CAPABILITY[kind] is Capability.GRIPPER, kind
-        result = rig.core.submit(command(kind, "r0"))
-        assert (result.accepted, result.code) == (False, "not_implemented"), kind
+    assert len(GRIPPER_KINDS) == 4
+    params = {
+        CommandKind.GRIPPER_HOME: {"confirmation_ok": True},
+        CommandKind.GRIPPER_MOVE: {"opening_permille": 500, "force_percent": None},
+        CommandKind.GRIPPER_SET_FORCE: {"force_percent": 50},
+    }
+    for kind in GRIPPER_KINDS:
+        result = rig.core.submit(command(kind, "r0", **params.get(kind, {})))
+        assert (result.accepted, result.code) == (False, "no_end_effector"), kind
         assert result.operation_id is None
     time.sleep(0.2)
     after = rig.core.snapshot().control
@@ -362,6 +374,7 @@ def test_the_gripper_commands_are_not_implemented_and_change_nothing(
         assert getattr(after, field) == getattr(before, field), field
     assert {r.name for r in rig.fake.received()} <= READ_ONLY
     assert rig.core.snapshot().state is RobotState.DISABLED
+    assert rig.core.snapshot().end_effector is None
 
 
 def test_in_a_disabled_arm_only_save_point_of_the_phase_4_commands_is_accepted_and_nothing_is_sent(
@@ -529,11 +542,11 @@ def test_capability_statuses_of_a_simulated_core_in_m6(core_factory: CoreFactory
     assert statuses[Capability.POINTS].available is True  # points need no limits
     assert statuses[Capability.POINTS].reason is None
     for cap in Capability:
-        if cap not in (*IMPLEMENTED[1:], Capability.RECORD):
-            assert cap is Capability.GRIPPER, cap
-            assert statuses[cap].implemented is False
-            assert statuses[cap].reason == "not_implemented"
-            assert statuses[cap].unlocked is True  # a simulated robot has everything unlocked
+        assert statuses[cap].implemented is True, cap
+        assert statuses[cap].unlocked is True, cap  # a simulated robot has everything unlocked
+    # no end effector configured in this rig (core.md 3.1: `no_end_effector`)
+    assert statuses[Capability.GRIPPER].available is False
+    assert statuses[Capability.GRIPPER].reason == "no_end_effector"
 
 
 # -- criterion 11 ---------------------------------------------------------------------------------
