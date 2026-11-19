@@ -1337,7 +1337,12 @@ def test_if_setting_aside_fails_nothing_is_written(
     rig.run_until(lambda: not rig.view().homing, within_s=5.0)
     assert [p.name for p in target.parent.iterdir()] == ["cr3.json"]
     assert target.read_bytes() == content
-    assert rig.notices() == []
+    # ruling 123(e): the gripper is homed for this run, and the operator is told that the
+    # confirmation was not stored (no notice claims that a file was set aside)
+    assert rig.view().homed is True
+    notices = rig.notices()
+    assert [n.data.get("code") for n in notices] == ["end_effector_confirmation_not_stored"]
+    assert notices[0].level == "warning"
 
 
 # == criterion 7: moves =========================================================================
