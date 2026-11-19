@@ -38,8 +38,10 @@ Contents: 1 conventions · 2 errors · 3 not available yet · 4 routes · 5 mode
   - REST: `422 invalid_request`, with the field in `details.fields` (`path`, `problem`).
   - WebSocket: a message that fails parsing is answered with an `error` message (`bad_message`)
     and otherwise ignored; a `motion_start` that fails parsing but names a robot and a motion is
-    answered with a `motion_state` `refused` (`bad_message`) (section 6.3). A frame that contains
-    `NaN` or `Infinity` is not JSON at all and closes the socket with 4400 (`bad_message`), as any
+    answered with a `motion_state` `refused` (`bad_message`) (section 6.3). A `motion_stop` that
+    fails parsing still stops the motion when its sender owns it (section 6.3; BOARD.md rulings
+    115(f) and 116(e)). A frame that contains `NaN` or `Infinity`, or a number too large for a
+    float (`1e400`), is not JSON at all and closes the socket with 4400 (`bad_message`), as any
     other frame that is not a JSON object does.
   - `POST /stop` validates nothing in its body: the latch is set whatever the body holds.
 
@@ -86,9 +88,9 @@ same codes.
 | `lock_held`, `halt_failed` | 409 | `session.md` 5 | `holder_client_id` |
 | `phase_locked` | 403 | the capability is not unlocked on this robot | `capability`, `passed`, `needs_passed` |
 | `state_refused` | 409 | the state machine does not allow this command in this state | `state`, `command` |
-| `busy` | 409 | an operation is pending, or a job queue is full | `operation` |
-| `dashboard_down`, `feedback_not_fresh`, `not_at_rest`, `not_ready`, `not_latched`, `stop_in_progress`, `not_external`, `limits_not_configured`, `calibration_inconsistent`, `at_limit`, `no_end_effector`, `end_effector_down`, `not_homed` | 409 | a guard of `core.md` 7.3; `at_limit` (a jog outward from a soft limit) and `calibration_inconsistent` (the applied motion calibration does not fit the configured speed cap) were added with Phase 3 (BOARD.md rulings 61 and 69) | `state`, `command` |
-| `confirmation_void`, `plan_void` | 409 | `session.md` 7 | `reason` |
+| `busy` | 409 | an operation is pending, a job queue is full, or (phase 4) a gripper home is in progress | `operation` |
+| `dashboard_down`, `feedback_not_fresh`, `not_at_rest`, `not_ready`, `not_latched`, `stop_in_progress`, `not_external`, `limits_not_configured`, `calibration_inconsistent`, `at_limit`, `no_end_effector`, `end_effector_down`, `not_homed` | 409 | a guard of `core.md` 7.3; `at_limit` (a jog outward from a soft limit; from phase 4 also a `drag_start` with a joint outside its soft range; `details` then holds `joint`) and `calibration_inconsistent` (the applied motion calibration does not fit the configured speed cap) were added with Phase 3 (BOARD.md rulings 61 and 69) | `state`, `command` |
+| `confirmation_void`, `plan_void` | 409 | `session.md` 7; for a go-to plan `reason` may be `point_changed` or `frames_changed` | `reason` |
 | `late`, `not_synced`, `motion_active`, `bad_message` | 409 | `session.md` 4 and 6; `bad_message` is also the answer of a WebSocket message that fails strict parsing (section 1) | |
 | `already_recording`, `not_recording`, `disk_low`, `selftest_running` | 409 | | |
 | `storage_error` | 500 | a file could not be read or written | `path` |
@@ -163,7 +165,23 @@ Notes:
 - Files are not downloaded through the API (decision). The browser runs on the PC that holds
   them; recordings, diagnostics and self-test results are reported by absolute `path`, which the UI
   shows for the operator to upload by hand.
-- Open and Close of the gripper are `end-effector/move` with `opening_permille` 1000 and 0.
+- Open and Close of the gripper are `end-effector/move` with `opening_permille` 1000 and 0. The
+  three end-effector routes answer `202` when the request was handed to the gripper's manager;
+  what the gripper did follows as `end_effector` events and in `RobotState.end_effector`
+  (`gripper.md` 7 and 8).
+- **Points (phase 4).** `POST .../points` stores the arm's present position under the name:
+  the server asks the core for the position (`save_point`: fresh feedback, at rest) and writes the
+  points file. `PATCH` renames, and with `reteach` replaces the position; a body that changes
+  nothing is `invalid_request`. A point's `revision` rises at every change. Name problems are
+  `422 invalid_request` with `fields` `[{path: "name", problem}]`, `problem` one of `empty`,
+  `too_long`, `control_character`, `taken`; the 501st point of a robot is `invalid_request` with
+  path `points` and problem `too_many`. Points of a simulated robot and of a real robot are kept
+  apart and never mixed.
+- **Go-to (phase 4).** A `goto_point` plan request names a stored point and a path; an unknown
+  point is `404 not_found`. The plan is run like a step's, by `motion_start` on `/ws/control`, but
+  its `run_mode` is `hold`: it moves only while heartbeats arrive.
+- **Drag mode (phase 4).** `drag/start` needs a `drag_start` confirmation; both drag routes start
+  an operation and answer `202 OperationAccepted`.
 - `PUT .../config/*` stores the value in `config.yaml` (`core.md` 2.4); it takes effect at the
   next server start, and the response says so.
 - Recording, diagnostics, self-test and alarm refresh change nothing on the robot and need no lock.
@@ -360,7 +378,7 @@ class MotionInfo(BaseModel):          # phase 3
     motion_id: str
     kind: Literal["joint_jog", "cartesian_step", "goto_joint", "goto_linear"]
     status: Literal["running", "stopping"]
-    owner_client_id: str
+    owner_client_id: str | None       # always null: a client id is never sent to another client (ruling 5)
 
 class ControlInfo(BaseModel):
     lock: LockInfo
@@ -372,15 +390,22 @@ class ControlInfo(BaseModel):
     operation: OperationInfo | None
     motion: MotionInfo | None
     at_rest: bool
+    jog_caps_deg_s: list[float] | None    # each joint's jog cap at the present tool frame; null before the first packet (ruling 71)
+    tool_reach_mm: float              # the end effector's reach in force (ruling 71)
+    calibration_applied: bool         # false: the provisional motion calibration is in use (ruling 71)
 
 class EndEffectorState(BaseModel):    # phase 4; before it every value is null and comms "not_connected"
     comms: Literal["ok", "failed", "not_connected"]
-    homed: bool | None
+    homed: bool | None                # initialised, and the direction confirmed (gripper.md 5)
     grasp: Literal["moving", "at_target", "holding", "dropped"] | None
     opening_permille: int | None      # 0 closed .. 1000 open
     target_permille: int | None
     force_percent: int | None
-    age_ms: float | None
+    age_ms: float | None              # since the last successful poll; it rises while the arm moves (no poll during a stream)
+    reason: Literal["no_master", "no_answer", "rejected", "timeout", "write_not_verified"] | None = None
+                                      # why comms is failed; null otherwise (M6)
+    homing: bool = False              # a Home is in progress (M6)
+    retry_in_s: float | None = None   # while failed: seconds until the next attempt to open; null: none scheduled (M6)
 
 class RecordingInfo(BaseModel):
     name: str                         # file name of the CSV
@@ -601,6 +626,7 @@ class Point(BaseModel):               # phase 4
     created_utc: str
     updated_utc: str
     frames_match: bool | None         # do the active frames equal the point's now; null: not known
+    inside_limits: bool | None = None # every joint inside the soft range now configured; null: limits not configured (M6)
 
 class PointCreate(BaseModel):
     name: str                         # the arm's present position is stored
@@ -871,6 +897,15 @@ ControlServerMessage = Annotated[
   `motion` event and in the motion record (`motion.md` 18). It is recorded only when the motion
   ends with `end_reason` `released`; `end_reason` stays `released`. The reason is a note for the
   operator and the diagnostics; nothing the server decides depends on it.
+- **A `motion_stop` is never discarded for its form** (BOARD.md rulings 115(f) and 116(e); this
+  amends ruling 99). A stop from the owner of the motion is honoured first: any `motion_stop`,
+  well-formed or not, whose `robot_id` and `motion_id` can be read and whose sender owns that
+  motion ends it. A reason that is not in the list is recorded as null, and the message is then
+  answered with `error` (`bad_message`).
+- **Go-to (phase 4)** uses these messages unchanged: `motion_start` with `RunPlan` for a plan
+  whose `run_mode` is `hold`, `motion_heartbeat` while the button is held, one `motion_stop` on
+  release. A `motion_start` for a go-to plan is refused `plan_void` with the reasons of
+  `session.md` 7, among them `point_changed` and `frames_changed`.
 
 ## 7. Events
 
@@ -892,7 +927,7 @@ class EventBase(BaseModel):
 | `kind` | Ph | `data` fields |
 |---|---:|---|
 | `server` | 1 | `what`: `started`, `stopping` |
-| `notice` | 1 | `code`: str; free-standing messages (config problems, storage fallbacks, idle disable; `calibration_unusable` and `calibration_inconsistent`, `motion.md` 16; `motion_state_mismatch`, `motion.md` 12) |
+| `notice` | 1 | `code`: str; free-standing messages (config problems, storage fallbacks, idle disable; `calibration_unusable` and `calibration_inconsistent`, `motion.md` 16; `motion_state_mismatch`, `motion.md` 12; `motion_late_reply`, `motion.md` 3; from phase 4 `drag_ended_limit`, `drag_ended_unattended`, `drag_ended_session`, `gripper.md` 11.3) |
 | `link` | 1 | `port`: `dashboard`, `feedback`, `motion`; `state`; `reason` |
 | `state` | 1 | `previous`, `current`: `RobotStateName`; `reason` |
 | `alarms` | 1 | `items`: list[`Alarm`] (the full present list); `raised`, `cleared`: lists of `{source, joint, id}` |
@@ -902,14 +937,14 @@ class EventBase(BaseModel):
 | `selftest` | 1 | `what`: `started`, `finished`; `test_id`; `verdict` or null |
 | `client` | 1 | `what`: `connected`, `disconnected`; `client_id`; `client_label`; `channel`: `telemetry`, `control` |
 | `control_lock` | 2 | `holder_client_id`, `holder_label`, `previous_client_id` (each or null); `how`: `automatic`, `requested`, `take_over`, `released`, `expired` |
-| `operation` | 2 | `operation_id`; `op` (`OperationInfo.kind`); `what`: `started`, `succeeded`, `failed`; `code`: `ErrorCode` or `timeout`, `rejected`, `link_lost`, `alarm`, or null; `client_id` or null; `origin`: `operator`, `idle_timer`, `shutdown` |
-| `stop` | 2 | `what`: `latched`, `escalated`, `at_rest`, `cleared`; `phase` (`StopInfo.phase`) or null; `cause`; `client_id` or null; `fault`: on `escalated` the fault that took an operator Stop's planned stop to the reset rung at once (`motion.md` 12), else null; `stale_feedback`: `StaleFeedbackInfo` when the cause (or `fault`) is `stale_feedback`, else null |
+| `operation` | 2 | `operation_id`; `op` (`OperationInfo.kind`); `what`: `started`, `succeeded`, `failed`; `code`: `ErrorCode` or `timeout`, `rejected`, `link_lost`, `alarm`, or null; `client_id` or null; `origin`: `operator`, `idle_timer`, `shutdown`, and from phase 4 `server` (a `drag_stop` of a drag rule) |
+| `stop` | 2 | `what`: `latched`, `escalated`, `at_rest`, `cleared`; `phase` (`StopInfo.phase`) or null; `cause` (`operator`, a fault's name, or from phase 4 `drag_speed`, `drag_stop_failed`); `client_id` or null; `fault`: on `escalated` the fault that took an operator Stop's planned stop to the reset rung at once (`motion.md` 12), else null; `stale_feedback`: `StaleFeedbackInfo` when the cause (or `fault`) is `stale_feedback`, else null |
 | `external` | 2 | `what`: `detected`, `acknowledged`; `reason` |
 | `config` | 2 | `what`: `saved`; `section`: `payload`, `joint_limits`; `backup_path` |
 | `plan` | 3 | `plan`: `Plan` (sent at every change of its `status`) |
-| `motion` | 3 | `motion_id`; `motion_kind` (`MotionInfo.kind`); `what`: `started`, `ended`; `end_reason` or null; `client_id`; `stale_feedback`: on `ended`, `StaleFeedbackInfo` when the motion's fault is `stale_feedback`, else null; `release_reason`: on `ended` with `end_reason` `released` by the page, a `ReleaseReason` (section 6.3), else null |
+| `motion` | 3 | `motion_id`; `motion_kind` (`MotionInfo.kind`); `what`: `started`, `ended`; `end_reason` or null; `client_id`; `stale_feedback`: on `ended`, `StaleFeedbackInfo` when the motion's fault is `stale_feedback`, else null; `release_reason`: on `ended` with `end_reason` `released` by the page, a `ReleaseReason` (section 6.3), else null; `arrival_error_deg` (phase 4): on `ended` with `end_reason` `arrived` of a planned motion, the largest joint difference between the settled arm and the path's end (`motion.md` 6), else null |
 | `point` | 4 | `what`: `saved`, `updated`, `deleted`; `point_id`; `name`; `revision` |
-| `end_effector` | 4 | `what`: `homing`, `homed`, `home_failed`, `moved`, `object_caught`, `object_dropped`, `comms_failed`, `comms_restored`; `state`: `EndEffectorState` |
+| `end_effector` | 4 | `what`: `homing`, `homed`, `home_failed`, `moved`, `object_caught`, `object_dropped`, `comms_failed`, `comms_restored`; `state`: `EndEffectorState`; `reason`: for `comms_failed` the reason of `gripper.md` 4, for `home_failed` one of `direction_not_open`, `rejected`, `not_started`, `timeout`, `no_end`, `direction_mismatch`, `comms` (`gripper.md` 7), else null |
 
 ```python
 class StaleFeedbackInfo(BaseModel):   # why the feedback was not fresh when a `stale_feedback` fault was raised
@@ -923,7 +958,7 @@ class StaleFeedbackInfo(BaseModel):   # why the feedback was not fresh when a `s
 controller's timestamp did not advance), `backlog` (packets delivered late) or `no_sample` (no
 feedback at all; the three figures are then null).
 
-`Event` is the union of all twenty. The log panel shows `utc`, `level` and `message` and may show
+`Event` is the union of all nineteen (the table has nineteen rows; BOARD.md, rulings on M2). The log panel shows `utc`, `level` and `message` and may show
 `data`; nothing in the UI's logic may depend on the wording of `message`.
 
 ## 8. Capability descriptors drive the UI
@@ -937,6 +972,7 @@ feedback at all; the three figures are then null).
 | joint rows, plot series | `joint_count`, `joints` |
 | the Simulator panel | `simulated` |
 | the Gripper panel | `end_effector` is not null |
+| the Points panel | `points` is implemented; its path and run controls need `goto`, its drag toggle `drag` |
 | the joint limits form | always with the jog controls: for a joint whose `limits_configured` is false the boxes start empty and every number must be typed (the ceilings are never pre-filled); for a configured joint they show its limits; saving first shows the numbers back and asks for confirmation (BOARD.md ruling 98) |
 | a function's controls | its capability is `implemented` |
 | those controls disabled, with `message` | the capability is implemented but not `available` |

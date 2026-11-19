@@ -4,37 +4,104 @@ Saved points; hold-to-run go-to by joint and by linear path; the drag-mode toggl
 and its simulator. With it the dashboard covers a normal work session without DobotStudio Pro
 after the mode switch. Tag when the gate is green: `phase-4`.
 
-Specifications: `motion.md` 13 and 14 (the go-to plans, built and unit-tested in M5), `gripper.md`
-(all of it), `core.md` 3.3, 7 (commands `plan_goto`, `save_point`, `drag_*`, `gripper_*`), 9
-(storage), `session.md` 7 and 10.1, `api.md` 4 to 7 (the Phase 4 rows), `protocol.md` 4.3, 4.4, 10,
-`fake-robot.md` 9. Where documents seem to disagree, stop and report it.
+**This file was rewritten (T6.0b) after Phase 3 was built.** It is written against the product at
+commit 1fab81e and the rulings of `docs/tasks/BOARD.md` up to 116. Where it names a ruling, the
+ruling is unchanged. The package numbers of the earlier version of this file are no longer used.
 
-**What M6 must never do:** write gripper register 768, 769 or 1026, or 165 to register 256; send a
-gripper write from Stop, `halt`, disable, the idle timer or shutdown; move the arm by any path but
-the M5 stream; put `StartDrag`, `StopDrag` or a Modbus command on the allow-list of a robot whose
-grant lacks `drag` or `gripper`.
+Specifications: `gripper.md` (all of it: the gripper and drag mode), `motion.md` 6, 7, 12, 13, 14
+and 18 (go-to as a stream of the existing loop), `core.md` 3, 4.4, 5, 6.2, 7 and 9 (commands
+`plan_goto`, `save_point`, `drag_*`, `gripper_*`; storage), `session.md` 5, 7, 9 and 10.1,
+`api.md` 4 to 8, `protocol.md` 4.3, 4.4 and 10, `fake-robot.md` 9, `tools.md` 12. Where documents
+seem to disagree, stop and report it. Where a document and the code on `main` disagree about
+something built before M6, the code and the latest ruling win; report the disagreement.
+
+**What M6 must never do:**
+
+- move the arm by any path but the M5 stream: no new sender of `ServoJ`, no queue move, no change
+  to the loop, the guard, the monitors or the fence to make a go-to pass;
+- start a motion from a key, or without a pointer held on `goto-run` (ruling 48);
+- write any gripper register but 256 (with 1), 257 and 259; send a gripper write from Stop, `halt`,
+  disable, the idle timer or shutdown; start a Modbus exchange during a stream or a Stop sequence;
+- put `StartDrag`, `StopDrag` or a Modbus command on the allow-list of a robot whose grant lacks
+  `drag` or `gripper`, or weaken the phase lock in any other way;
+- describe the software Stop, the limits, the speed caps, hold-to-run or the drag rules as a safety
+  function. The physical E-stop is the safety device.
 
 ## 1. Work packages
 
 **safety-critical**: anything that starts arm motion, changes the robot's state, or runs at exit.
-**standard**: the rest. Packages in one wave share no file.
+**standard**: the rest. Packages in one wave share no file. **`backend/core/robot_core.py` is
+edited by one package per wave** (T6.8, then T6.9, then T6.11), and each of them only wires in
+behaviour that lives in another module.
 
-| Task | Owner | Difficulty | Wave | Files (nobody else edits these) | Needs |
+| Task | Owner | Difficulty | Wave | Files (nobody else edits these in that wave) | Needs |
 |---|---|---|---|---|---|
-| T6.1 Modbus commands and the gripper's register rules | implementer | standard | A | `backend/robot/wire.py`, `dashboard.py` (additions), `backend/robot/modbus.py`, `dh_ag145.py` | `gripper.md` 3 to 8 |
-| T6.2 Points store | implementer | standard | A | `backend/core/points.py` | section 3 |
-| T6.3 Fake robot: drag mode, Modbus, gripper simulator | tester | standard | A | `backend/sim/**` | section 8 |
-| T6.4 Points and Gripper panels | implementer | standard | A | `frontend/src/panels/points/**`, `panels/gripper/**`, `panels/simulator/**`, `frontend/src/app/**`, `frontend/src/live/**`, their unit tests | `api.md`, section 7 |
-| T6.5 End-effector manager | implementer | standard | B | `backend/core/end_effector.py` | T6.1 |
-| T6.6 Core integration: go-to, drag mode, gripper, save point | implementer | safety-critical | C | `backend/core/robot_core.py`, `registry.py`, `drivers.py`, `config.py`, `operations.py`, `plans.py`, `snapshot.py`, `capabilities.py`, `diagnostics.py` | T6.1, T6.2, T6.5 |
-| T6.7 API: points, go-to plans, drag, end effector | implementer | standard | D | `backend/api/routes_points.py`, `routes_end_effector.py`, `routes_motion.py`, `routes_control.py`, `ws_control.py`, `app.py` | T6.6 |
-| T6.8 Shutdown steps 3 and 5 | implementer | safety-critical | D | `backend/api/runtime.py` | T6.6 |
-| T6.9 Guides and robot-day Phase 4 | implementer | standard | D | `docs/operator-guide.md`, `docs/troubleshooting.md`, the Phase 4 section of `docs/robot-day.md` | section 9.3 |
-| T6.10 Tests | tester | safety-critical for `property/`, `faults/`; standard otherwise | A–D | `tests/**` | this file to write; merged packages to run |
+| T6.1 Wire and client: drag and Modbus commands; the gripper's register rules | implementer | standard | A | `backend/robot/wire.py`, `dashboard.py` (additions), `backend/robot/dh_ag145.py` (new) | section 3 |
+| T6.2 Points store | implementer | standard | A | `backend/core/points.py` (new) | section 4 |
+| T6.3 API models and schema (additions) | implementer | standard | A | `backend/api/models.py`, `backend/api/openapi.json`, `frontend/src/api/generated/**` (regenerated), `frontend/tests/unit/live/fixtures.ts` (only what the new types require) | section 5 |
+| T6.4a Fake robot: drag mode and Modbus masters | tester | standard | A | `backend/sim/**` | section 12 |
+| T6.5 Drag rules: operations, `DragSupervisor`, state derivation, external-control rows, gate | implementer | safety-critical | A | `backend/core/operations.py`, `backend/core/drag.py` (new), `backend/core/state_machine.py`, `backend/core/external.py`, `backend/core/capabilities.py`, `backend/safety/gate.py` | section 6 |
+| T6.6 `check_path` tool | implementer | standard | A | `backend/tools/check_path.py` (new), `scripts/check_path.bat`, `scripts/check_path.sh` | `tools.md` 12 |
+| T6.8 Core I: `save_point` and go-to plans | implementer | safety-critical | A | `backend/core/robot_core.py`, `backend/core/plans.py` | section 8.1 |
+| T6.4b Fake robot: the gripper simulator | tester | standard | B | `backend/sim/**` | T6.4a, section 12 |
+| T6.7 End-effector manager and driver | implementer | safety-critical | B | `backend/core/end_effector.py` (new), `backend/core/drivers.py`, `backend/core/config.py`, `backend/core/snapshot.py`, `backend/api/routes_views.py` (the end-effector mapping only) | T6.1, section 7 |
+| T6.9 Core II: drag mode | implementer | safety-critical | B | `backend/core/robot_core.py` | T6.1, T6.5, T6.8, section 8.2 |
+| T6.10 API I: points and go-to plans | implementer | standard | B | `backend/api/routes_points.py` (new), `routes_motion.py`, `ws_control.py`, `app.py` | T6.2, T6.3, T6.8, section 9.1 |
+| T6.13 Points panel, go-to and the drag toggle | implementer | standard | B | `frontend/src/panels/points/**` (new), `frontend/src/panels/jog/access.ts`, `frontend/src/panels/control/text.ts`, `frontend/src/app/**`, their unit tests | T6.3, section 10 |
+| T6.11 Core III: the gripper | implementer | safety-critical | C | `backend/core/robot_core.py`, `backend/core/diagnostics.py`, `backend/core/registry.py`, `backend/core/snapshot.py` (removes `EndEffectorView.age_ms`) | T6.7, T6.9, section 8.3 |
+| T6.12 API II: drag routes, confirmations, the lock-free rule | implementer | standard | C | `backend/api/routes_control.py`, `ws_control.py`, `app.py` | T6.9, T6.10, section 9.2 |
+| T6.14 Gripper panel and Simulator additions | implementer | standard | C | `frontend/src/panels/gripper/**` (new), `frontend/src/panels/simulator/**`, `frontend/src/app/**`, their unit tests | T6.3, T6.13, section 11 |
+| T6.15 API III: end-effector routes | implementer | standard | D | `backend/api/routes_end_effector.py` (new), `app.py` | T6.11, T6.12, section 9.3 |
+| T6.16 Shutdown steps 3 and 5 | implementer | safety-critical | D | `backend/api/runtime.py` | T6.9, T6.11, section 9.4 |
+| T6.17 Guides and robot-day Phase 4 | implementer | standard | D | `docs/operator-guide.md`, `docs/troubleshooting.md`, the Phase 4 section of `docs/robot-day.md` | sections 2 and 14 |
+| T6.18 Tests | tester | safety-critical for `property/`, `faults/` and everything named in section 13.1; standard otherwise | A–D | `tests/**` | this file to write; merged packages to run |
 
-The M2, M4 and M5 rules stand.
+The M2, M4 and M5 rules stand. Sizes: each package is a few hundred lines of product code. What
+goes into `robot_core.py`: T6.8 about 150 lines (one admission function each for `plan_goto` and
+`save_point`, the planning thread's second branch, one field in the motion record); T6.9 about 250
+(the two admissions, the call of `DragSupervisor` in the supervisor, the settle window after drag,
+the Stop inputs, the allow-lists); T6.11 about 200 (the register link, the manager's thread, three
+admissions, the view and the guard facts). If a package finds it needs more than twice that in
+`robot_core.py`, it stops and reports.
 
-## 2. T6.1 Modbus commands and register rules
+`Joints` and `Pose6` are `tuple[float, float, float, float, float, float]`; joint indices in Python
+are 0 to 5, in the API 1 to 6.
+
+## 2. Every way Phase 4 ends, refuses or faults
+
+Each row names its code, what causes it, what it latches and the words the page shows. The page
+takes the words from its own tables; tests compare the tables' keys with the server's names
+(section 13). Nothing in this table is new for a go-to motion itself: a go-to is a stream, and
+every end reason and fault of `motion.md` 6 applies to it unchanged, with the same latch kinds
+(rulings 73 to 78, 83 to 86, 114).
+
+| Where | Code | Cause | Latch | Words on the page |
+|---|---|---|---|---|
+| go-to, `end_reason` | `released`, `arrived`, `heartbeat_lost`, `connection_closed`, `lock_lost`, `halted`, `stop`, `fault` | `motion.md` 6 | as there | `END_REASON_WORDS` (existing) |
+| plan refusal (`PlanRefusal.code`) | `frames_changed` | the active user or tool frame is not the one the point was taught in | none | the server's `message`; `data-code` |
+| plan refusal | `joint_limit` | the point, or a sample of the path, is outside the soft limits (a point saved beyond a limit can be saved, shown and re-taught, never moved to) | none | the same |
+| plan refusal | `orientation_unverified`, `kinematics_mismatch`, `no_solution`, `singularity`, `controller_error`, `cancelled` | `motion.md` 13, 14, 17 | none | the same |
+| `plan_void` at `motion_start` (`details.reason`) | `point_changed` | the point was renamed, re-taught or deleted after the plan was made | none | "the point was changed after this path was checked" |
+| `plan_void` | `frames_changed` | the active frames changed after the plan was made | none | "the robot's active user or tool frame changed" |
+| `plan_void` | `arm_moved`, `tool_changed`, `expired`, `session_reset`, `used`, `other_client`, `other_action`, `unknown` | `session.md` 7 | none | `VOID_REASON_WORDS` (new table, section 10) |
+| Stop cause | `drag_speed` | drag rule 1 (`gripper.md` 11.3) | Stop, planned-stop rung: `StopDrag()` first | "the arm was moved by hand faster than drag mode allows" |
+| Stop cause | `drag_stop_failed` | a `drag_stop` did not turn drag mode off | Stop, planned-stop rung | "drag mode did not turn off when the dashboard asked" |
+| Stop cause | `halt_failed` (existing) | a take-over while the hand keeps the arm moving | Stop, fault latch | existing words |
+| Stop cause | `not_settled` (existing) | the arm still moves `SETTLE_TIMEOUT_S` after drag mode ended | Stop, fault latch | existing words |
+| gate failure detail | `drag` under cause `gate_failed` | feedback shows drag mode during a stream (R10) | Stop, fault latch | existing words of `gate_failed` |
+| notice | `drag_ended_limit`, `drag_ended_unattended`, `drag_ended_session` | drag rules 2 to 4 | none | the notice's message (`gripper.md` 11.3) |
+| `drag_start` refusal | `confirmation_void`, `not_at_rest`, `limits_not_configured`, `at_limit`, `state_refused`, `busy`, `phase_locked` | `gripper.md` 11.1; `core.md` 7.3 | none | `codeWords` (extended) |
+| operation failure (`drag_start`, `drag_stop`) | `timeout`, `rejected`, `link_lost`, `alarm`, `stopped`, `busy` | `core.md` 7.4 | a failed `drag_stop`: `drag_stop_failed`; else none | `codeWords` (existing) |
+| `end_effector` event `comms_failed` (`reason`) | `no_master`, `no_answer`, `rejected`, `timeout`, `write_not_verified` | `gripper.md` 4, 6 | none on the arm; gripper commands are refused `end_effector_down` | `GRIPPER_COMMS_WORDS` (new) |
+| `end_effector` event `home_failed` (`reason`) | `direction_not_open`, `rejected`, `not_started`, `timeout`, `no_end`, `direction_mismatch`, `comms` | `gripper.md` 7; `comms`: the gripper stopped answering during the home | none; `homed` stays false | `HOME_FAILED_WORDS` (new) |
+| gripper command refusal | `no_end_effector`, `end_effector_down`, `not_homed`, `busy` (a home is in progress), `state_refused` (also: Stop is set), `confirmation_void`, `not_at_rest` | `core.md` 7.3 | none | `codeWords` (extended) |
+| point routes | `not_found`; `invalid_request` (`fields`: `name` with problem `empty`, `too_long`, `control_character` or `taken`; `points` with problem `too_many`); `storage_error`; `feedback_not_fresh`, `not_at_rest`, `state_refused` | section 4, 9.1 | none | the server's `message` |
+
+A Modbus error is always one of the `comms_failed` reasons. A gripper failure never latches Stop
+and never changes the arm's state; the one way it reaches the arm is a timeout, which costs the
+dashboard link (`gripper.md` 4).
+
+## 3. T6.1 Wire, client and register rules
 
 ```python
 # backend/robot/wire.py  (additions)
@@ -42,11 +109,11 @@ def start_drag_command() -> str: ...                 # "StartDrag()"
 def stop_drag_command() -> str: ...                  # "StopDrag()"
 def modbus_create_command(slave_id: int) -> str: ... # "ModbusCreate(127.0.0.1,60000,1,1)"; slave 1 to 247
 def modbus_close_command(index: int) -> str: ...     # "ModbusClose(0)"; index 0 to 4
-def get_hold_regs_command(index: int, address: int, count: int) -> str: ...            # "GetHoldRegs(0,512,3,U16)"; count 1 to 4
+def get_hold_regs_command(index: int, address: int, count: int) -> str: ...            # "GetHoldRegs(0,512,3,U16)"; count 1 to 4; address 0 to 65535
 def set_hold_regs_command(index: int, address: int, values: Sequence[int]) -> str: ... # "SetHoldRegs(0,259,1,{500},U16)"; 1 to 4 values, each 0 to 65535
-def parse_integers(body: str, count: int) -> tuple[int, ...]: ...                      # MalformedReply otherwise
+def parse_integers(body: str, count: int) -> tuple[int, ...]: ...                      # MalformedReply unless exactly `count` integers
 
-# backend/robot/dashboard.py  (additions to ControlDashboard)
+# backend/robot/dashboard.py  (additions to ControlDashboard; DRAG_COMMANDS and MODBUS_COMMANDS exist)
     def start_drag(self) -> None: ...
     def stop_drag(self) -> None: ...
     def modbus_create(self, slave_id: int) -> int: ...          # the index; MalformedReply unless 0 to 4
@@ -54,18 +121,13 @@ def parse_integers(body: str, count: int) -> tuple[int, ...]: ...               
     def get_hold_regs(self, index: int, address: int, count: int) -> tuple[int, ...]: ...
     def set_hold_regs(self, index: int, address: int, values: Sequence[int]) -> None: ...
 
-# backend/robot/modbus.py
-class RegisterPort(Protocol):
-    def read(self, address: int, count: int) -> tuple[int, ...]: ...
-    def write(self, address: int, value: int) -> None: ...
-class ModbusPort:                                    # a RegisterPort on one master of one ControlDashboard
-    def __init__(self, dashboard: ControlDashboard, index: int) -> None: ...
-
-# backend/robot/dh_ag145.py   (pure)
+# backend/robot/dh_ag145.py   (pure; standard library only)
 REG_INITIALISE: Final = 256;  REG_FORCE: Final = 257;       REG_POSITION: Final = 259
 REG_INIT_STATE: Final = 512;  REG_GRIP_STATE: Final = 513;  REG_ACTUAL_POSITION: Final = 514
 REG_INIT_DIRECTION: Final = 769
+READABLE: Final[frozenset[int]]                      # {256, 257, 259, 512, 513, 514, 769}
 WRITABLE: Final[Mapping[int, range]]                 # 256: range(1, 2); 257: range(20, 101); 259: range(0, 1001)
+GRASP_NAMES: Final = ("moving", "at_target", "holding", "dropped")      # register 513 values 0 to 3
 
 @dataclass(frozen=True, slots=True)
 class GripperStatus:
@@ -76,33 +138,45 @@ class GripperStatus:
 
 def opening_to_register(opening_permille: int, *, open_at_1000: bool) -> int: ...
 def register_to_opening(register: int, *, open_at_1000: bool) -> int: ...
+def check_read(address: int, count: int) -> None: ...           # ValueError unless every register read is in READABLE
 def check_write(address: int, value: int) -> None: ...          # ValueError unless WRITABLE allows it
 def decode_status(values: Sequence[int], *, open_at_1000: bool) -> GripperStatus: ...   # the three values of 512..514; ValueError out of range
-def direction_finding(direction: int, register_position: int, *, end_band: int = 50
-                      ) -> Literal["open_at_1000", "open_at_0", "no_end"]: ...          # gripper.md 7
-def verified_write(port: RegisterPort, address: int, value: int) -> None: ...
-        # check_write, write, read back; raises WriteNotVerified(address, wrote, read)
+def direction_finding(register_position: int, *, end_band: int = 50
+                      ) -> Literal["open_at_1000", "open_at_0", "no_end"]: ...          # gripper.md 7, after a home that opens
 ```
 
 The two conversion functions are the only place that knows which way the register runs; a test
-scans the code for any other use of `open_at_1000`.
+scans the code for any other use of `open_at_1000`. The builders add no optional argument beyond
+what is shown: `ModbusCreate` always has `isRTU` 1, the register commands always `U16` (vendor:
+both are optional parameters; this project always sends them).
 
-Acceptance: (1) each builder's exact text and its range errors; (2) the dashboard methods use the
-1.0 s timeout and the M1 echo and ErrorID rules; (3) `check_write` refuses every address but the
-three and every value outside its range, including 165 for register 256 and anything for 768, 769,
-1026; (4) the conversion round-trips for both settings; `decode_status` for every value and every
-out-of-range value; `direction_finding` for the six cells of `gripper.md` 7; (5) `verified_write`
-against a scripted port: success, mismatch, and no second write ever; (6) `backend/robot` imports
-only the standard library.
+Acceptance:
 
-## 3. T6.2 Points store
+1. Each builder's exact text, and `ValueError` for every argument outside its range, a boolean, a
+   float or a non-finite number.
+2. The six dashboard methods use the 1.0 s Modbus timeout (2.0 s for the two drag commands) and
+   the M1 echo and ErrorID rules; `modbus_create` raises `MalformedReply` for a body that is not
+   one integer from 0 to 4; a client built without the command set refuses each with
+   `CommandNotAllowed` and writes nothing.
+3. `check_write` refuses every address but the three and every value outside its range, including
+   165 for register 256 and anything for 768 to 773, 1024, 1026 and 1029 to 1040; `check_read`
+   refuses every register outside `READABLE`.
+4. The conversion round-trips for both settings and refuses values outside 0 to 1000;
+   `decode_status` for every valid value and for each out-of-range value; `direction_finding` at
+   0, 50, 51, 949, 950 and 1000.
+5. `backend/robot` still imports only the standard library.
 
-`data/points.json`, format version 1, written through `core.md` 9 (atomic, with a backup):
+## 4. T6.2 Points store
+
+Two files, format version 1, written through `core.md` 9 (atomic, with a backup): `data/points.json`
+for real robots and `data/sim/points.json` for simulated robots (decision, after ruling 94(b): a
+position taught on the simulator must never be offered for the real arm).
 
 ```json
 {"format_version": 1,
  "points": [
-   {"point_id": "6f1c0f0e-...", "robot_id": "cr3", "name": "above the tray", "revision": 3,
+   {"point_id": "6f1c0f0e-...", "robot_id": "cr3", "host": "192.168.5.11", "name": "above the tray",
+    "revision": 3,
     "joints_deg": [106.0751, 2.8792, 68.3261, 16.6514, -96.5459, 78.7070],
     "pose": [209.4410, -304.9003, 382.4431, -172.8071, 0.7216, 117.3231],
     "user_index": 0, "tool_index": 0,
@@ -116,347 +190,951 @@ Numbers are stored as the controller reported them, unrounded.
 ```python
 # backend/core/points.py
 MAX_POINTS_PER_ROBOT: Final = 500
+POINT_NAME_MAX: Final = 40
 
 @dataclass(frozen=True, slots=True)
-class PointCapture:                      # what save_point returns in CommandResult.data
+class PointCapture:                      # what save_point returns in CommandResult.data, as a record
     joints_deg: Joints; pose: Pose6; user_index: int; tool_index: int
     user_frame: Pose6; tool_frame: Pose6
 @dataclass(frozen=True, slots=True)
 class StoredPoint:                       # the fields of the JSON above
     ...
 class PointError(CoreError):
-    code: Literal["not_found", "name_taken", "name_invalid", "too_many"]
+    code: Literal["not_found", "name_invalid", "name_taken", "too_many"]
+    problem: str                         # for name_invalid: "empty", "too_long", "control_character"
 
-class PointStore:                        # thread-safe; called only from worker threads of the web layer
-    def __init__(self, data_dir: Path) -> None: ...            # loads by the rules of core.md 9
-    def list(self, robot_id: str) -> tuple[StoredPoint, ...]: ...   # in order of creation
-    def get(self, robot_id: str, point_id: str) -> StoredPoint: ...
-    def create(self, robot_id: str, name: str, capture: PointCapture) -> StoredPoint: ...
-    def update(self, robot_id: str, point_id: str, *, name: str | None = None,
-               capture: PointCapture | None = None) -> StoredPoint: ...   # revision + 1
-    def delete(self, robot_id: str, point_id: str) -> None: ...
+def points_path(data_dir: Path, *, simulated: bool) -> Path: ...
+def check_name(name: str) -> str: ...    # the stripped name; PointError("name_invalid", ...) otherwise
+def capture_from(data: Mapping[str, Any]) -> PointCapture: ...   # from CommandResult.data; ValueError if malformed
+
+class PointStore:                        # one per file; thread-safe
+    def __init__(self, path: Path, *, events: EventBus) -> None: ...       # loads by the rules of core.md 9
+    def list(self, robot_id: str, host: str) -> tuple[StoredPoint, ...]: ...   # in order of creation
+    def get(self, robot_id: str, host: str, point_id: str) -> StoredPoint: ...
+    def create(self, robot_id: str, host: str, name: str, capture: PointCapture) -> StoredPoint: ...
+    def update(self, robot_id: str, host: str, point_id: str, *, name: str | None = None,
+               capture: PointCapture | None = None) -> StoredPoint: ...    # revision + 1
+    def delete(self, robot_id: str, host: str, point_id: str) -> None: ...
 def frames_match(point: StoredPoint, *, user_index: int, tool_index: int,
                  user_frame: Sequence[float], tool_frame: Sequence[float]) -> bool: ...   # FRAME_TOL of motion.md 2
 ```
 
 - A name is 1 to 40 characters after stripping, with no control characters, unique per robot
-  ignoring case. `point_id` is a UUID version 4. `revision` starts at 1.
-- Points of a robot id that is no longer configured are kept in the file untouched.
+  ignoring case. `point_id` is a UUID version 4. `revision` starts at 1 and rises by one at every
+  change, a rename included.
+- **A point belongs to a robot id at a host**, as a phase-lock record does (`session.md` 8.1):
+  pointing an id at another address shows none of the old points. Points that match no configured
+  robot are kept in the file untouched.
+- `list` and `get` read memory only and may be called from the event loop. `create`, `update` and
+  `delete` write the file and are called from worker threads of the web layer only. Each of the
+  three publishes its own `point` event (`saved`, `updated`, `deleted`) after the file is written;
+  the web layer does not publish it again (as the recorder does, rulings on M2).
 - API mapping: `not_found` is `404 not_found`; the other three are `422 invalid_request` with
-  `fields` naming `name` (or `points` for `too_many`).
+  `fields` as in section 2.
 
-Acceptance: (1) create, rename, re-teach, delete with revisions and timestamps; every write leaves
-a valid file and a backup; a failed write leaves the previous file and raises `StorageError`;
-(2) the name rules; (3) a corrupt file is set aside and the newest valid backup loaded, with the
-warning of `core.md` 9; a newer `format_version` is refused and never overwritten; (4) two threads
-creating points at once lose none; (5) `frames_match` at the tolerance.
+Acceptance:
 
-## 4. T6.5 End-effector manager
+1. Create, rename, re-teach, delete with revisions and timestamps; every write leaves a valid file
+   and a backup; a failed write leaves the previous file, changes nothing in memory, publishes no
+   event and raises `StorageError`.
+2. The name rules, each problem; `too_many` at 501.
+3. A corrupt file is set aside and the newest valid backup loaded, with the warning of `core.md`
+   9; a newer `format_version` is refused and never overwritten.
+4. Two threads creating points at once lose none and never produce two points of one name.
+5. `frames_match` at the tolerance (0.4 times and 2 times `FRAME_TOL`, ruling 52).
+6. A point of another host or another robot id is never listed, never changed and still in the
+   file after every operation; the two paths of `points_path` differ.
+
+## 5. T6.3 API models and schema
+
+No route and no WebSocket message is added. These fields are added (`api.md` 5 and 7 show the
+models in full); the schema and the generated types are regenerated in the same package. Every
+new field has a default (null; false for `homing`), so that the packages of one wave can be merged
+in any order:
+
+| Model | Addition |
+|---|---|
+| `EndEffectorState` | `reason` (the `comms_failed` reason while `comms` is `failed`, else null); `homing: bool`; `retry_in_s: float \| None` (while `failed`: seconds until the next attempt to open; null when none is scheduled) |
+| `EndEffectorEventData` | `reason: str \| None` (for `comms_failed` and `home_failed`) |
+| `Point` | `inside_limits: bool \| None` (every joint of the point is inside the soft range now configured; null without configured limits) |
+| `OperationEventData.origin` | the value `server` (a `drag_stop` of a drag rule) |
+| `MotionEventData` | `arrival_error_deg: float \| None` (section 8.1) |
+
+Acceptance: (1) `export_schema --check` and `npm run gen:api -- --check` pass after regeneration;
+(2) every request model of Phase 4 (`PointCreate`, `PointUpdate`, `GotoPointRequest`, `Confirmed`,
+`GripperMove`, `GripperForce`) refuses, by the strict rules of `api.md` 1 (rulings 97, 103(d)), a
+string or boolean for a number, a fraction for an integer, an unknown field, `NaN` and `Infinity`;
+(3) the frontend's type check and unit tests pass with the regenerated types.
+
+## 6. T6.5 Drag rules
 
 ```python
-# backend/core/drivers.py   EndEffectorDriver gains (dh_ag145 implements them with T6.1's functions)
-    def read_status(self, port: RegisterPort, config: EndEffectorConfig) -> GripperStatus: ...
-    def read_settings(self, port: RegisterPort, config: EndEffectorConfig) -> tuple[int, int, int]: ...
-            # force percent, target opening per mille, initialisation direction
-    def start_home(self, port: RegisterPort) -> None: ...
-    def homing(self, port: RegisterPort) -> bool: ...          # register 256 reads 1
-    def move(self, port: RegisterPort, config: EndEffectorConfig, opening_permille: int) -> None: ...
-    def set_force(self, port: RegisterPort, force_percent: int) -> None: ...
-    def direction_after_home(self, port: RegisterPort) -> Literal["open_at_1000", "open_at_0", "no_end"]: ...
+# backend/core/operations.py   (the two kinds leave _BUILT_LATER)
+#   drag_start: begin sends "StartDrag"; succeeds when it was answered and fresh feedback shows
+#               drag_status == 1; an alarm fails it with "alarm" (as power_on and enable); 3 s.
+#   drag_stop:  begin sends "StopDrag"; succeeds when it was answered and fresh feedback shows
+#               drag_status == 0; 3 s.
+
+# backend/core/drag.py    (pure: no clock, no I/O; one owner, the core's state lock)
+DRAG_SPEED_LIMIT_FACTOR: Final = 1.20
+DRAG_SPEED_SPAN_MS: Final = 40
+DRAG_SPEED_EVALUATIONS: Final = 2
+DRAG_UNATTENDED_S: Final = 10.0
+DRAG_STOP_CAUSES: Final = ("drag_speed", "drag_stop_failed")
+DRAG_END_REASONS: Final = ("limit", "unattended", "session", "shutdown")
+DRAG_NOTICE_CODES: Final = ("drag_ended_limit", "drag_ended_unattended", "drag_ended_session")
+
+@dataclass(frozen=True, slots=True)
+class DragFacts:
+    now_ns: int
+    fresh: bool                      # the newest view is fresh and the feedback link is up
+    drag_status: int                 # of the newest view, fresh or not
+    alarm: bool                      # error_status == 1 or robot_mode == 9 on the newest view
+    links_up: bool                   # the dashboard and the feedback link are up
+    session_enabled: bool
+    drag_stop_pending: bool          # a drag_stop operation is pending
+    tool_xyz_mm: tuple[float, float, float]
+    timestamp_ms: int                # the controller's, of the newest view
+    limit_joint: int | None          # 1 to 6: the lowest joint at or beyond a soft limit; None: none
+    unattended_s: float              # since the last attendance touch
+    tool_speed_cap_mm_s: float
+
+@dataclass(frozen=True, slots=True)
+class DragDecision:
+    ours: bool                                                  # drag_ours after this update
+    ended: bool                                                 # drag mode of ours ended on this update
+    end: Literal["limit", "unattended", "session"] | None       # submit drag_stop with origin server
+    latch: Literal["drag_speed"] | None
+    joint: int | None                                           # with "limit"
+    speed_mm_s: float | None                                    # with "drag_speed"
+
+class DragSupervisor:
+    @property
+    def ours(self) -> bool: ...
+    def started(self) -> None: ...                              # a drag_start was accepted
+    def start_failed(self, drag_status: int | None) -> None: ...   # ours stays true only if drag_status == 1
+    def update(self, facts: DragFacts) -> DragDecision: ...     # every supervisor cycle
+```
+
+Rules of `update`, in this order (`gripper.md` 11.1 and 11.3):
+
+1. `alarm`: `ours` false.
+2. `fresh` and `drag_status == 0` after `drag_status == 1` had been seen since `started`: `ours`
+   false, `ended` true. Before `drag_status == 1` has been seen nothing ends (the start is still
+   pending).
+3. While `ours`, drag mode has been seen on, and `drag_stop_pending` is false, the first that
+   applies: the speed rule (`latch`); `limit_joint` is not None (`end` `limit`);
+   `unattended_s >= DRAG_UNATTENDED_S` (`end` `unattended`); `links_up` and not `session_enabled`
+   (`end` `session`). The speed rule uses fresh views only and forgets its count when a view is not
+   fresh.
+
+```python
+# backend/core/state_machine.py
+#   StateInputs gains  drag_status: int = 0
+#   D10 becomes: mode == 6 or drag_status == 1  ->  DRAG if drag_ours else EXTERNAL_CONTROL (drag_started_elsewhere)
+#   the guards of drag_start become (G3, G12); G12: limits configured, else "limits_not_configured"
+#   state_message: the derived reason drag_started_elsewhere gets the text of core.md 7.6
+# backend/core/external.py
+#   while ExternalFacts.drag_ours is true the rows disabled_elsewhere, speed_ratio_changed and
+#   moved_during_session neither start nor hold; the mode row (ruling 7) is unchanged
+# backend/core/capabilities.py
+#   drag joins jog, step and goto: available only with the joint limits configured
+# backend/safety/gate.py
+#   GateInputs gains  drag_status: int = 0;  R10: drag_status == 0, failure name "drag", hard
+```
+
+The defaults keep every caller of wave A unchanged; T6.9 passes the real values.
+
+Acceptance:
+
+1. `drag_start` and `drag_stop` as operations: success only after the reply and the feedback
+   condition; each failure code (`rejected`, `timeout`, `link_lost`, `alarm`, unsent by ruling 18);
+   nothing is sent after the end; `Operation` no longer raises `NotImplementedError`.
+2. `DragSupervisor`: each rule alone and in the order above; the speed rule at 0.9 and 1.1 times
+   the limit, one evaluation over and then under (no latch), views closer than
+   `DRAG_SPEED_SPAN_MS` (no evaluation), a timestamp that does not advance (skipped);
+   `start_failed` with 0, 1 and None; nothing is decided before drag mode was seen on; `ours`
+   survives `session_enabled` false.
+3. Derivation: with `drag_status == 1` and `robot_mode` 5, 6 and 7 the state is `DRAG` when
+   `drag_ours` and `EXTERNAL_CONTROL` (`drag_started_elsewhere`) when not; D1 to D9 still come
+   first; every earlier state-table test passes unchanged with the default.
+4. The gate: R10 fails with `drag` during a stream (hard) and at admission (`not_ready`); with the
+   default nothing changes.
+5. Capabilities: `drag` is unavailable with reason `limits_not_configured` when the limits are
+   null; unchanged otherwise.
+6. External control: with `drag_ours` true, a fall of `enable_status`, a changed speed ratio and
+   measured motion in mode 7 latch nothing however long they last; modes 2, 8 and 11 still latch;
+   with `drag_ours` false every earlier test of the detector passes unchanged.
+
+## 7. T6.7 End-effector manager and driver
+
+```python
+# backend/core/config.py     EndEffectorConfig gains  open_at_1000: bool = True
+# backend/core/snapshot.py   EndEffectorView becomes:
+@dataclass(frozen=True, slots=True)
+class EndEffectorView:
+    comms: Literal["ok", "failed", "not_connected"]
+    reason: str | None               # a COMMS_REASONS value while failed
+    homed: bool | None
+    homing: bool
+    grasp: Literal["moving", "at_target", "holding", "dropped"] | None
+    opening_permille: int | None     # 0 closed .. 1000 open
+    target_permille: int | None
+    force_percent: int | None
+    t_poll_ns: int | None            # perf_counter_ns of the last successful poll (replaces age_ms)
+    retry_at_ns: int | None          # while failed: when the next open attempt is due
+# T6.7 adds reason, homing, t_poll_ns and retry_at_ns with defaults (None, False, None, None) and leaves the
+# unused field age_ms in place, because robot_core.py still builds the view until T6.11, which removes it.
+# backend/api/routes_views.py computes age_ms and retry_in_s from the two times when it builds a message.
+
+# backend/core/drivers.py    DhAg145Driver.implemented() returns True; the driver gains pure helpers that
+#                            build the exchanges of gripper.md 3 to 8 from backend.robot.dh_ag145 and wire.
 
 # backend/core/end_effector.py
+COMMS_REASONS: Final = ("no_master", "no_answer", "rejected", "timeout", "write_not_verified")
+HOME_FAILURE_REASONS: Final = ("direction_not_open", "rejected", "not_started", "timeout", "no_end",
+                               "direction_mismatch", "comms")
+
 @dataclass(frozen=True, slots=True)
-class EndEffectorView:                   # RobotSnapshot.end_effector; the fields of api.md EndEffectorState
-    comms: Literal["ok", "failed", "not_connected"]; reason: str | None
-    homed: bool | None; grasp: str | None; opening_permille: int | None
-    target_permille: int | None; force_percent: int | None; t_poll_ns: int | None
-    homing: bool; master_index: int | None
+class ExchangeOutcome:
+    kind: Literal["ok", "rejected", "timeout", "closed", "unsent"]
+    body: str = ""                   # the reply body when ok
+    error_id: int | None = None      # when rejected
+
+class RegisterLink(Protocol):        # implemented by the core (T6.11); a scripted one in unit tests
+    def exchange(self, command: str, *, write: bool,
+                 origin: Literal["operator", "server", "poll"]) -> ExchangeOutcome: ...
+        # one dashboard job; blocks at most EE_EXCHANGE_WAIT_S; never raises
+
+@dataclass(frozen=True, slots=True)
+class EndEffectorFacts:              # read by the manager at the start of every cycle
+    wanted: bool                     # gripper.md 3
+    may_exchange: bool               # gripper.md 4: no stream, no Stop sequence in progress
+    stop_latched: bool
+    session_enabled: bool
+    dashboard_connection: int        # the dashboard connection number; a change means the link was lost
+
+def confirmation_path(data_dir: Path, robot_id: str, *, simulated: bool) -> Path: ...
 
 class EndEffectorManager:
     def __init__(self, driver: EndEffectorDriver, config: EndEffectorConfig, *, robot_id: str,
-                 events: EventBus) -> None: ...
-    def view(self) -> EndEffectorView: ...
-    def advance(self, now_ns: int, *, wanted: bool, session_enabled: bool) -> tuple[Job, ...]: ...
-            # called by the supervisor; returns the jobs to queue now (open procedure, polls, pending move)
-    def on_result(self, job: Job, result: JobResult, now_ns: int) -> None: ...   # called when a job has run
-    def home(self, now_ns: int) -> str | None: ...             # None accepted; else "busy", "end_effector_down"
-    def move(self, opening_permille: int, force_percent: int | None, now_ns: int) -> str | None: ...
-    def set_force(self, force_percent: int, now_ns: int) -> str | None: ...
-    def mark_stale(self) -> None: ...                           # session reset, link loss
-    def release_job(self) -> Job | None: ...                    # ModbusClose for shutdown
+                 host: str, simulated: bool, data_dir: Path, link: RegisterLink,
+                 facts: Callable[[], EndEffectorFacts], publish: Callable[[EndEffectorView], None],
+                 events: EventBus, clock_ns: Callable[[], int] = time.perf_counter_ns,
+                 sleep: Callable[[float], None] = time.sleep) -> None: ...
+    def view(self) -> EndEffectorView: ...                        # a reference read
+    def home(self) -> str | None: ...                             # None: accepted; else "busy", "end_effector_down"
+    def move(self, opening_permille: int, force_percent: int | None) -> str | None: ...   # also "not_homed"
+    def set_force(self, force_percent: int) -> str | None: ...
+    def run(self, stopping: threading.Event) -> None: ...         # the body of cr3-ee-<id>
+    def cycle(self) -> int: ...       # the work that is due now; returns the perf_counter_ns at which it wants to run again
+    def release(self, timeout_s: float) -> bool: ...              # shutdown step 5; True when no master is held afterwards
+    def diagnostics(self) -> Mapping[str, Any]: ...
 ```
 
-`Job` and `JobResult` are the core's dashboard-worker job types; a job's callable receives the
-`ControlDashboard` and runs on the worker thread. The manager holds no socket and blocks on
-nothing.
+`home`, `move` and `set_force` are called under the core's state lock: they take the manager's own
+lock for a few microseconds, put the request in the mailbox and never wait. `run` calls `cycle`
+and sleeps to the time it returns, in steps of at most `EE_WAKE_SLICE_S`, waking early for the
+mailbox. The manager publishes its own `end_effector` events and calls `publish` whenever its view
+changes. It writes the confirmation file from its own thread (`gripper.md` 5).
 
-Acceptance, with a scripted worker and clock: (1) the open procedure of `gripper.md` 3 step by
-step, including stale indices closed first, the cleanup of all five after a rejected create, and
-both failure reasons; (2) the failure classes and both back-off series of `gripper.md` 4; after a
-timeout-class failure no job is returned while `session_enabled` is true; (3) the polling periods
-and "one poll outstanding"; `grasp` transitions publish `object_caught` and `object_dropped`
-once each; (4) the home procedure: every row and every failure text of `gripper.md` 7, `busy`
-while homing, `homed` only after a passed direction check, false again when register 512 reads 0;
-(5) moves: verified writes, force first when it differs, the 0.25 s spacing with latest-wins, no
-repeat after a failed verification; (6) `mark_stale` then `advance` closes the stale index before
-creating; (7) no method blocks; no job is created for a register or value `check_write` refuses.
+Acceptance, with a scripted `RegisterLink`, an injected clock and `cycle` called directly:
 
-## 5. T6.6 Core integration
+1. The open procedure of `gripper.md` 3 step by step: stale indices closed first; the cleanup of
+   all five after a rejected create, once; both failure reasons; nothing is sent while `wanted` is
+   false; a master is released when `wanted` turns false with the link up.
+2. The outcome classes of `gripper.md` 4 and both back-off series; after a timeout-class failure
+   no exchange is made while `session_enabled` is true, and one is made after the wait once it is
+   false; `unsent` counts nothing.
+3. No exchange is started while `may_exchange` is false, and polling resumes when it is true
+   again; a write is never started while `stop_latched`; the waiting move is discarded at the
+   latch and is not written after Clear Stop.
+4. Polling: the period is counted from the end of a poll; one poll at a time; `grasp` transitions
+   publish `object_caught` and `object_dropped` once each; `t_poll_ns` moves only on success.
+5. Home: every row and every failure reason of `gripper.md` 7, `busy` while homing; the
+   confirmation file is written only after a passed check, with the fields of `gripper.md` 5, and
+   removed on `direction_mismatch`.
+6. `homed`: true with register 512 at 1 and a matching file (a manager built anew over the same
+   data directory needs no Home); false when 512 reads 0, when any of the five bound fields
+   differs, when the file is unreadable or newer; a simulated robot's file never counts for a
+   real one.
+7. Moves: verified writes, force first when it differs, the 0.25 s spacing with latest-wins, no
+   repeat after a failed verification (`write_not_verified`).
+8. A changed `dashboard_connection` makes the held index stale: the next open procedure closes it
+   before creating.
+9. `release` sends one `ModbusClose` and returns within its timeout also when the link never
+   answers. No method called by the core blocks. No exchange is ever built for a register or a
+   value that `check_read` or `check_write` refuses.
+
+## 8. Core integration
+
+### 8.1 T6.8 Core I: `save_point` and go-to plans
 
 `Command.params`:
 
 | Kind | `params` |
 |---|---|
-| `plan_goto` | `plan_id`, `client_id`, `path` (`joint` or `linear`), `point` (the stored point's fields), `point_revision` |
-| `save_point` | — ; the result's `data` is a `PointCapture` as plain values |
-| `drag_start` | `confirmation_ok` |
-| `gripper_home` | `confirmation_ok` |
-| `gripper_move` | `opening_permille`, `force_percent` or null |
-| `gripper_set_force` | `force_percent` |
+| `save_point` | none; the result's `data` is the `PointCapture` as plain values |
+| `plan_goto` | `plan_id`, `client_id`, `path` (`joint` or `linear`), `point_id`, `point_revision`, `point` (a mapping with `joints_deg`, `pose`, `user_index`, `tool_index`, `user_frame`, `tool_frame`) |
+
+**A go-to is a stream of the existing motion loop.** What it adds and what it reuses:
+
+| Part | A go-to adds | Reused unchanged |
+|---|---|---|
+| planner (`backend/control/planner.py`) | nothing: `plan_goto_joint`, `plan_goto_linear` and `PointTarget` were built and unit-tested in M5 | all of it |
+| planning thread | a second branch: a `plan_goto` job calls the planner method for its path | the thread, the kinematics port, cancellation, progress events, `PLAN_TIMEOUT_S`, the slow-call notice, the alarm watch after a rejected `ik` |
+| plan record (`plans.py`) | `point_id`, `point_revision` (for the diagnostics); `request` is `{"kind": "goto_point", "point_id", "path"}`; `kind` `goto_joint` or `goto_linear`; `run_mode` `hold` | status, expiry (60 s), the recorded tool (`tool_changed`), the recorded convention, `PLANS_KEPT`, forgetting at a session reset |
+| admission of the run (`run_plan`) | nothing: the plan's capability is `goto` | the table and G6, G8; `arm_moved` at `START_TOL_DEG`; `tool_changed`; the convention check; the speed fraction read at the start; the fence lifted |
+| the loop (`backend/control/loop.py`) | nothing | the profile at `PLAN_SPEED_FACTOR`, hold mode with the watchdog, the planned stop, the guard with its window, limit rule and step bound (rulings 41, 91, 104(a), 112(a)), the monitors, settling, the record |
+| thresholds | nothing | checked at the configured joint speed cap (ruling 61); the calibration of Phase 3 |
+| ending | `arrival_error_deg` in the record and the `motion` event (below) | every end reason, cause and latch kind of `motion.md` 6 and 12 |
+| registry (`MotionRegistry`), heartbeats, release reasons | nothing | one motion per robot; refusal order (ruling 35); `hold` from the plan's `run_mode`; rulings 65, 99, 103(c), 115(f) |
 
 The core:
 
-- reports `points`, `goto`, `drag` and `gripper` `implemented`; adds `DRAG_COMMANDS` to the
-  dashboard allow-list when `drag` is granted, and `MODBUS_COMMANDS` when `gripper` is granted and
-  an end effector is configured (`core.md` 3.1);
-- `plan_goto`: plans with `Planner.plan_goto_joint` or `plan_goto_linear` on the planning thread,
-  exactly like `plan_step`; the plan record carries the point id, its revision and the frames it
-  was planned in; `run_mode` is `hold`;
-- `save_point`: under the state lock, with guard G9, copies the admitted view's joints, pose, frame
-  indices and frame definitions into `CommandResult.data`. The file is written by the caller, never
-  by the core's threads;
-- drag mode: the two operations (`operations.py` gains their rows: `StartDrag` then
-  `drag_status == 1`; `StopDrag` then `drag_status == 0`; 3 s each), `drag_ours`, and the three
-  rules of `gripper.md` 11 in the supervisor; `SEND_STOP_DRAG` of the Stop sequencer is a `STOP`
-  job;
-- the gripper: one `EndEffectorManager` per robot with an end effector, advanced by the
-  supervisor; `gripper_*` commands pass the table and guards of `core.md` 7.3 and then call the
-  manager; a session reset and a dashboard link loss call `mark_stale`;
-- `RobotConfig.end_effector` gains `open_at_1000: bool = True` (`gripper.md` 2);
-- diagnostics gain `robots/<id>/end_effector.json` (the view, master index, stale indices, failure
-  counts, the last 100 gripper transactions) and `points.json` (a copy of the store's file).
+- reports `points` and `goto` `implemented`;
+- `save_point`: under the state lock, after the table and guard G9, copies the admitted view's
+  joints, pose, frame indices and frame definitions into `CommandResult.data`. The file is written
+  by the caller, never by a thread of the core;
+- `plan_goto`: validates its parameters (`invalid_request` for a malformed one), builds a
+  `PointTarget`, cancels a plan still being made, records the plan and wakes the planning thread,
+  exactly as `plan_step` does;
+- **arrival**: a go-to has `arrived` when its profile reached the last sample of the path and the
+  arm settled (the loop's rule, `motion.md` 4); the plan is then `done`. When the core ends such a
+  motion it sets `arrival_error_deg`: the largest difference, over the six joints, between the
+  measured position of the newest fresh view and the path's last sample; null when the view is not
+  fresh and for every other end reason. For a joint path the last sample is the point's joints;
+  for a linear path it is the controller's inverse solution for the point's pose. A motion that
+  ends short of the point for any reason leaves the arm where the planned stop put it; its plan is
+  `void` (`used`), and going on needs a new plan from there (`motion.md` 6).
 
 Acceptance (against the fake robot, through `RobotCore`):
 
-1. **Joint go-to** between two saved points, both ways: the arm arrives within 0.02 deg per joint;
-   every joint covers the same fraction of its travel at every recorded instant within 2 % (they
-   start and arrive together); speeds stay inside both caps.
-2. **Linear go-to** both ways: the tool arrives within 0.05 mm and 0.02 deg; every recorded tool
-   position is within 0.2 mm of the straight line between the ends; tool speed never above
-   `fraction * 250 mm/s`.
+1. **Joint go-to** between two saved points, both ways: `end_reason` `arrived`,
+   `arrival_error_deg` at most 0.02; every joint covers the same fraction of its travel at every
+   recorded instant within 2 % (they start and arrive together); joint and tool speeds stay inside
+   both caps times the speed fraction; at joint speed caps of 1.0 and 36.0 deg/s no
+   `guard_violation` occurs.
+2. **Linear go-to** both ways: the tool arrives within 0.05 mm and 0.02 deg of the point's pose;
+   every recorded tool position is within 0.2 mm of the straight line between the ends; the tool
+   speed is never above `fraction * 250 mm/s`.
 3. **Hold-to-run:** `motion_stop` mid-move stops the arm as in M5 (T5.10 criterion 2); the plan
-   becomes `void` (`used`); a new plan from where the arm stopped completes the move; heartbeats
-   stopped mid-move give `heartbeat_lost` and a stopped arm.
-4. A go-to plan is refused `frames_changed` when the active frame index or definition differs from
-   the point's; `orientation_unverified` for a linear path that turns the tool before the verifier
-   is satisfied, while the joint path to the same point is planned; `joint_limit` for a point
-   outside the soft limits; `kinematics_mismatch` for a linear path with
-   `straight_line_motion: false`, while the joint path is planned with no kinematics call.
-5. `save_point` is refused `not_at_rest` while the arm moves and `feedback_not_fresh` on stale
-   feedback; the capture equals the fake robot's joints, pose and frames exactly.
-6. **Drag mode:** start needs the confirmation and `ENABLED_IDLE`; the state becomes `DRAG`;
-   `jog_start` and `run_plan` are refused there and the fake robot receives no `ServoJ`; stop
-   returns to `ENABLED_IDLE`; the next jog starts from where the "hand" (the fake's setters) left
-   the arm with a first target within 0.1 deg of it.
-7. The three drag rules: tool speed above 300 mm/s on two evaluations latches Stop with cause
-   `drag_speed` and sends `StopDrag()` as a `STOP` job; a joint dragged to its soft limit ends drag
-   mode without a latch, and a jog inward is then accepted; with the attendance clock untouched
-   for 10 s drag mode ends. Each publishes its notice.
-8. Stop in drag mode: `StopDrag()`, latch, armed sequence. An alarm in drag mode: `ERROR`,
-   `drag_ours` false, no `StopDrag` sent. `auto_disable` is never submitted from `DRAG`.
-9. **Gripper:** with 0, 3 and 5 leaked masters on the fake controller the gripper reaches `ok`
-   (with 5, through the cleanup); home with its confirmation ends `homed`; Open, Close and a
-   position move the simulated jaws to the value; closing on an object gives `holding` and
-   `object_caught`; removing it gives `dropped`.
-10. `gripper_move` is refused `not_homed` before Home, `end_effector_down` while `failed`,
-    `state_refused` in `STREAMING`, `STOP_LATCHED` and `ERROR`, `busy` while homing.
-11. **Stop, `halt`, disable, idle disable and shutdown send no `SetHoldRegs`:** with the jaws
-    holding an object, after each of them the object is still held and the fake recorded no
-    gripper write.
-12. A fake gripper inverted relative to the configuration fails Home with the direction message
-    and Open and Close stay refused; with the configuration changed to match, Home passes and
-    Open really opens the simulated jaws.
-13. `gripper_silent` in mode `error`: `failed` after three polls, re-opened with the back-off, and
-    recovered when the fault clears; the session is not reset. In mode `timeout`: the dashboard
-    link drops once and recovers, the gripper is `failed` with reason `timeout`, no further
-    attempt is made while the arm is enabled, and one is made 30 s (scaled in the test) after it
-    is disabled.
-14. A session reset and a dashboard reconnect each close the old master before creating a new one:
-    after 20 reconnects the fake controller has exactly one master allocated.
-15. Without `drag` or `gripper` in the grant the fake robot never receives `StartDrag`, `StopDrag`
-    or a Modbus command, and the commands are refused `phase_locked`.
+   becomes `void` (`used`); the arm stays where it stopped (no joint moves more than 0.05 deg in
+   the next 2 s); a new plan from there completes the move; heartbeats stopped mid-move give
+   `heartbeat_lost` and a stopped arm; a `stop` mid-move latches with cause `operator` and makes
+   the planned stop first; a fault injected mid-move (`follower_frozen`) latches as a fault with
+   `ResetRobot()` sent at once.
+4. Refusals of a plan: `frames_changed` when the active frame index or definition differs from
+   the point's (0.4 and 2 times `FRAME_TOL`); `orientation_unverified` for a linear path that
+   turns the tool before the verifier is satisfied, while the joint path to the same point is
+   planned; `joint_limit` for a point outside the soft limits; `kinematics_mismatch` for a linear
+   path with `straight_line_motion: false`, while the joint path is planned with no kinematics
+   call; `no_solution` beyond reach.
+5. Refusals of a run: `plan_void` with `arm_moved` after the fake arm was displaced 0.2 deg,
+   `tool_changed` after the active tool changed, `expired` after 60 s (scaled), `session_reset`
+   after a link drop, `used` for a second start.
+6. `save_point`: refused `not_at_rest` while the arm moves and `feedback_not_fresh` on stale
+   feedback; allowed in every state of its table row, drag mode included once T6.9 is merged; the
+   capture equals the fake robot's joints, pose and frames exactly.
+7. From a position beyond a soft limit (set with the fake's setters), a joint go-to to a point
+   inside the limits is planned and runs, and one to a point further outside is refused
+   `joint_limit` (`PLAN.md` item 13).
+8. Without `goto` or `points` in the grant, `plan_goto`, `save_point` and the run of a go-to plan
+   are refused `phase_locked`, and the fake robot receives no kinematics query for them.
 
-## 6. T6.7 API · T6.8 Shutdown
+### 8.2 T6.9 Core II: drag mode
 
-**T6.7.** The Phase 4 rows of `api.md` 4, `goto_point` plan requests, the confirmations
-`drag_start` and `gripper_home`, and the `point` and `end_effector` events.
+`Command.params`: `drag_start`: `confirmation_ok`. `drag_stop`: `reason`, read only when the
+command's origin is `server` or `shutdown` (a `DRAG_END_REASONS` value; as `cause` of `stop`,
+ruling 114(b)); from any other origin it is ignored.
 
-- `POST .../points`: submit `save_point`; on acceptance `PointStore.create` on a worker thread;
-  `201 Point`; `point` event. `PATCH` renames and, with `reteach`, submits `save_point` and
-  replaces the position. `GET` computes `frames_match` against the newest fresh view (null without
-  one).
-- `POST .../plans` with `goto_point`: load the point (`404`), submit `plan_goto`. The token issued
-  at `ready` is also bound to the point's revision and the frames; at `motion_start` the handler
-  compares both with the present ones (`point_changed`, `frames_changed`) before the core is asked.
-- `POST .../drag/start` and `.../end-effector/home` redeem their confirmations first.
-- When a robot's control lock becomes free (released or expired) while its snapshot shows
-  `drag_ours`, the handler submits `drag_stop` with origin `server` (`gripper.md` 11).
+The core:
 
-Acceptance: (1) every Phase 4 route as `api.md`, with the error mapping of section 3; no route
-answers `501` any more; `openapi.json` unchanged; (2) point CRUD from two tabs: only the lock
-holder changes points, both see `point` events; (3) a re-taught or deleted point voids its ready
-plans (`point_changed`); (4) the lock-free rule ends drag mode within 0.5 s of the lock expiring;
-(5) the slider path: 20 `end-effector/move` requests in one second produce at most five position
-writes on the fake gripper and end at the last value.
+- reports `drag` `implemented`; builds its dashboard clients, the reserved Stop connection's
+  included, with `DRAG_COMMANDS` on the allow-list only when `drag` is granted;
+- `drag_start` (after the table, G3 and G12): refuses `at_limit` with `data` `{"joint": n}` when a
+  joint is outside its soft range; else starts the operation and calls
+  `DragSupervisor.started()`; when the operation fails, `start_failed` with the newest
+  `drag_status`;
+- `drag_stop`: starts the operation; with a `reason` of a drag rule it publishes that rule's
+  notice. **A `drag_stop` operation that fails latches Stop with cause `drag_stop_failed`**, at
+  the planned-stop rung (`_latch_locked(..., fault=False)`);
+- each supervisor cycle, after the Stop sequence and before external-control detection, gives
+  `DragSupervisor.update` its facts and carries out the decision: `end` submits `drag_stop` with
+  origin `server` (a `busy` refusal is tried again next cycle); `latch` latches Stop with cause
+  `drag_speed` at the planned-stop rung; `ended` opens the settle window (`gripper.md` 11.2);
+- `drag_ours` in the control record is `DragSupervisor.ours`; **a session reset no longer clears
+  it**;
+- the Stop sequencer's `drag_ours` input is true when drag mode of ours is on, or when the newest
+  view shows `drag_status == 1` and `drag` is granted, so that `SEND_STOP_DRAG` is issued for
+  both; `SEND_STOP_DRAG` is carried out as a `STOP` job (`stop_drag_command()`), under the rules
+  of every other Stop command (rulings 85, 86, 104(b)); the sequencer's `motionless` input is
+  false while a `StopDrag()` of the current latch has been issued and fresh feedback still shows
+  `drag_status == 1`;
+- `ExternalFacts.drag_ours`, `StateInputs.drag_status` and `GateInputs.drag_status` carry the
+  real values, so that the rules of T6.5 take effect (`gripper.md` 11.2).
 
-**T6.8.** Shutdown steps 3 (`StopDrag()`, wait for `drag_status == 0`, 0.5 s) and 5 (`ModbusClose`
-of the held master, 0.3 s). Acceptance: (1) a server stopped while in drag mode sends `StopDrag()`
-then `DisableRobot()`, in that order, and exits within 4.0 s; (2) after any orderly exit the fake
-controller has no master allocated; (3) neither step delays the exit beyond its budget when the
-fake robot is silent; (4) no gripper write is sent at exit.
+`backend/safety/stop.py` is not edited.
 
-## 7. T6.4 Points and Gripper panels
+Acceptance (against the fake robot, through `RobotCore`):
 
-Built against `api.md`. Shown per capability (`api.md` 8).
+1. Start needs the confirmation, `ENABLED_IDLE`, the arm at rest, configured limits and every
+   joint inside its soft range (each refusal code, `at_limit` naming the joint); the state becomes
+   `DRAG`; `jog_start`, `plan_step`, `plan_goto` and `run_plan` are refused there and the fake
+   robot receives no `ServoJ`; `drag_stop` returns to `ENABLED_IDLE`; the next jog starts from
+   where the "hand" (the fake's setters) left the arm, with a first target within `START_TOL_DEG`
+   plus one step bound of it.
+2. While the hand moves the fake arm in drag mode for 5 s (one joint at 5 deg/s), nothing is
+   latched and no state but `DRAG` is published; after `drag_stop` with the fake arm still drifting for 0.3 s and
+   then still, the state is `ENABLED_IDLE` throughout (the settle window); with the arm drifting
+   beyond `SETTLE_TIMEOUT_S`, Stop latches with `not_settled` as a fault.
+3. The speed rule: tool speed above 300 mm/s on two evaluations latches Stop with cause
+   `drag_speed`; the fake receives `StopDrag()` and, with drag mode then off and the arm still,
+   no `ResetRobot()`; the sequence reaches `at_rest`.
+4. The limit rule: a joint dragged to its soft limit ends drag mode with the notice
+   `drag_ended_limit`, without a latch; a jog inward is then accepted and a jog outward and a new
+   `drag_start` are refused `at_limit`.
+5. The unattended rule: with the attendance clock untouched for 10 s (scaled) drag mode ends with
+   `drag_ended_unattended`; `auto_disable` is never submitted from `DRAG`.
+6. The session rule: the dashboard connection dropped during drag mode; the state is
+   `DISCONNECTED`, then `DRAG`; the server sends `StopDrag()` once; the state is then
+   `ENABLED_UNCLAIMED` and the notice `drag_ended_session` was published. The same for a dropped
+   feedback link.
+7. Stop in drag mode: `StopDrag()` is the first command the fake receives after the latch; with
+   `stop_drag_ignored` the sequence does not reach `at_rest` while the arm is still, the fake
+   receives `ResetRobot()` after `STOP_PLANNED_TIMEOUT_S` and `DisableRobot()` after
+   `STOP_RESET_TIMEOUT_S` more, and `clear_stop` answers `stop_in_progress` meanwhile.
+8. A failed `drag_stop` (`stop_drag_ignored`) latches `drag_stop_failed`, from the operator's
+   toggle and from each rule; a failed `drag_start` (`start_drag_ignored`) leaves `ENABLED_IDLE`
+   with `drag_ours` false and sends no `StopDrag()`.
+9. An alarm, and `press_estop`, in drag mode: `ERROR`, `drag_ours` false, no `StopDrag()` sent.
+10. Drag mode that is not ours (set on the fake directly with `set_dragging`): with the session
+    not enabled, `EXTERNAL_CONTROL` (`drag_started_elsewhere`) with the message of `core.md` 7.6;
+    with the session enabled, the latched `drag_started_during_session` as built in M4. In both,
+    Stop sends `StopDrag()`, and after Clear Stop the state follows the derivation. Without `drag`
+    in the grant Stop sends no `StopDrag()` and the fake robot receives neither drag command in
+    any test of this list (`phase_locked`).
+11. With `drag_mode_not_reported` on the fake (mode 5 while `drag_status` is 1): the state is
+    still `DRAG`, a jog is refused, and no `ServoJ` is sent.
+
+### 8.3 T6.11 Core III: the gripper
+
+`Command.params`: `gripper_home`: `confirmation_ok`. `gripper_move`: `opening_permille`,
+`force_percent` or null. `gripper_set_force`: `force_percent`.
+
+The core:
+
+- reports `gripper` `implemented` when the end-effector driver is; adds `MODBUS_COMMANDS` to the
+  main dashboard client's allow-list only when `gripper` is granted and an end effector is
+  configured (never to the reserved Stop connection's);
+- builds one `EndEffectorManager` per robot with an end effector and, when `gripper` is granted,
+  starts its thread `cr3-ee-<id>` with the other threads and stops it with them;
+- implements `RegisterLink.exchange`: under the state lock it refuses (`unsent`) when the link is
+  down, a stream is active, a Stop sequence is in progress, the unit is stopping, or, for a write,
+  the latch is set; otherwise it queues one job (`COMMAND` for a write, `ModbusCreate` and
+  `ModbusClose`; `QUERY` for a read) and waits for its outcome outside the lock. A reply timeout
+  maps to `timeout`; a connection that closed or a malformed reply during the exchange to
+  `closed`; a job dropped before it was written to `unsent`;
+- `gripper_*` commands pass the table and guards of `core.md` 7.3 (G10 from the view's `comms`,
+  G11 from `homed`) and then call the manager; its refusal string is the refusal code;
+- publishes the manager's view as `RobotSnapshot.end_effector`;
+- `RobotUnit` gains `release_end_effector(timeout_s: float) -> bool` (shutdown step 5);
+- diagnostics gain `robots/<id>/end_effector.json` (the view, the master index, the stale indices,
+  failure counts, the back-off, the stored confirmation, the last 100 gripper exchanges with their
+  durations) and the top-level member `points.json` (a copy of the points file in use).
+
+Acceptance (against the fake robot, through `RobotCore`):
+
+1. With 0, 3 and 5 leaked masters on the fake controller the gripper reaches `ok` (with 5, through
+   the cleanup); Home with its confirmation ends `homed`; Open, Close and a position move the
+   simulated jaws to the value; closing on an object gives `holding` and `object_caught`; removing
+   it gives `dropped` and `object_dropped`.
+2. `gripper_move` is refused `not_homed` before Home, `end_effector_down` while `failed`,
+   `state_refused` in `STREAMING`, `STOP_LATCHED`, `ERROR` and `EXTERNAL_CONTROL`, `busy` while
+   homing; it is accepted in `DISABLED`, `ENABLED_IDLE`, `DRAG` and `PAUSED`.
+3. **Stop, `halt`, disable, idle disable and shutdown send no `SetHoldRegs`:** with the jaws
+   holding an object, after each of them the object is still held and the fake recorded no gripper
+   write. A move waiting in the slot when Stop is pressed is never written.
+4. **No Modbus exchange during a stream or a Stop sequence:** during a 5 s jog and during a Stop
+   sequence held open by `follower_ignores_stop_hold`, the fake receives no Modbus command; polls
+   resume within 1 s after each.
+5. A restart of the core over the same data directory with the fake gripper still initialised
+   shows `homed` without a Home and sends no write; with `reset_gripper()` in between it shows
+   not homed.
+6. A fake gripper inverted relative to the configuration fails Home with `direction_mismatch` and
+   Open and Close stay refused; with the configuration changed to match, Home passes and Open
+   really opens the simulated jaws. A fake gripper with initialisation direction 1 fails Home with
+   `direction_not_open` and receives no write.
+7. `gripper_silent` in mode `error`: `failed` after three polls, re-opened with the back-off, and
+   recovered when the fault clears; the session is not reset. In mode `timeout`: the dashboard
+   link drops once and recovers, the gripper is `failed` with reason `timeout`, no further attempt
+   is made while the arm is enabled, and one is made 30 s (scaled in the test) after it is
+   disabled.
+8. A dashboard reconnect closes the old master before creating a new one: after 20 reconnects the
+   fake controller has exactly one master allocated. A session reset with the link up (an alarm, a
+   disable) sends no `ModbusClose` and no `ModbusCreate`.
+9. A `STOP` job queued while a Modbus exchange is in flight (`gripper_silent` `timeout`) is
+   written within 1.1 s; with `reserve_stop_connection`, within 0.1 s.
+10. Without `gripper` in the grant the fake robot never receives a Modbus command, no manager
+    thread runs, no confirmation file is written, and the commands are refused `phase_locked`.
+
+## 9. API and shutdown
+
+Every route parses strictly (`api.md` 1); new handlers use the existing helpers (`require_robot`,
+`require_lock`, `parse_body`, `refusal_error`). No route answers `501` after T6.15.
+
+### 9.1 T6.10 API I: points and go-to plans
+
+- The runtime builds one `PointStore` per points file its robots use
+  (`points_path(data_dir, simulated=...)`; one in every ordinary run, since `--sim` makes every
+  robot simulated).
+- `GET .../points`: the robot's points, each with `frames_match` against the newest fresh view
+  (null without one) and `inside_limits` against the configured soft limits.
+- `POST .../points` (lock): `check_name` first; then submit `save_point`; on acceptance
+  `PointStore.create` on a worker thread; `201 Point`. `PATCH` (lock) renames and, with `reteach`,
+  submits `save_point` and replaces the position; a body that changes nothing is
+  `422 invalid_request`. `DELETE` (lock): `204`.
+- `POST .../plans` with `goto_point`: load the point (`404 not_found`); submit `plan_goto`. The
+  token issued at `ready` is bound, beside what a step's token is bound to, to the point's
+  revision and to the active frame indices and definitions of that moment (`Binding.point_revision`
+  and `.frames`, which exist). At `motion_start` the handler builds the present binding from the
+  store and the newest view, so that the token answers `point_changed` or `frames_changed` before
+  the core is asked. The order of refusals of a `motion_start` is unchanged (ruling 35).
+- `routes_motion.py` no longer answers `not_implemented` for a `goto_point` request, and its
+  `phase_locked` error names the capability of the request (`goto`, phase 4).
+
+Acceptance: (1) every route above as `api.md`, with the error mapping of section 2; (2) point
+changes from two tabs: only the lock holder changes points, both see the `point` events; (3) a
+renamed, re-taught or deleted point voids its ready plans at `motion_start` (`point_changed`), and
+a frame changed on the fake robot voids them with `frames_changed`; (4) a go-to run over
+`/ws/control`: `motion_start` with the plan, heartbeats, `motion_stop` with each release reason
+recorded as `release_reason`; a malformed `motion_stop` from the owner still stops it (rulings
+115(f), 116(e)); (5) `openapi.json` is unchanged by this package.
+
+### 9.2 T6.12 API II: drag, confirmations, the lock-free rule
+
+- `POST .../confirmations` issues tokens for `drag_start` and `gripper_home` (texts: `session.md`
+  7), refusing with the capability's reason when it is not available.
+- `POST .../drag/start` redeems its confirmation (arm tolerance 0.5 deg) and submits `drag_start`;
+  `POST .../drag/stop` submits `drag_stop`. Both answer `202 OperationAccepted`.
+- **When a robot's control lock becomes free** (released or expired) while its snapshot shows
+  `drag_ours`, the control-socket tick submits `drag_stop` with origin `server` and reason
+  `unattended` (`gripper.md` 11.3, rule 3).
+
+Acceptance: (1) the three routes with every refusal; a confirmation of one action or robot is
+void for another (`other_action`), after 30 s (`expired`) and after the arm moved 0.6 deg
+(`arm_moved`); (2) the lock-free rule ends drag mode within 0.5 s of the lock becoming free, for a
+release and for an expiry; (3) a take-over with the fake arm at rest in drag mode passes the lock
+and leaves drag mode on; with the arm kept moving it fails with `halt_failed` after 3.0 s and Stop
+is latched.
+
+### 9.3 T6.15 API III: end-effector routes
+
+`POST .../end-effector/home` (redeems `gripper_home`), `.../end-effector/move`,
+`PUT .../end-effector/force`: submit and answer `202 Accepted`.
+
+Acceptance: (1) each route with every refusal of section 2; (2) the slider path: 20
+`end-effector/move` requests in one second produce at most five position writes on the fake
+gripper and end at the last value; (3) `GET .../state` and the `state` messages carry
+`end_effector` with `age_ms` rising between polls and `retry_in_s` counting down while `failed`.
+
+### 9.4 T6.16 Shutdown steps 3 and 5
+
+`session.md` 10.1. Step 3 is started together with step 2 (a robot is streaming or in drag mode,
+never both): `drag_stop` with origin `shutdown` for every robot whose snapshot shows `drag_ours`,
+then a wait for `drag_status == 0` of `DRAG_STOP_BUDGET_S`. A robot whose drag mode is still on
+gets `stop` with cause `drag_stop_failed` (origin `server`); in step 4 it is treated like a robot
+whose halt failed, and its step 4 lasts until 3.5 s after the shutdown was requested instead of
+1.5 s, so that the Stop sequence's own `DisableRobot()` (3.0 s after the request with the
+provisional times) is carried out. Other robots are not delayed by it. Step 5 calls
+`release_end_effector(0.3)` for every robot, in parallel.
+
+Acceptance: (1) a server stopped while in drag mode sends `StopDrag()` then `DisableRobot()`, in
+that order, and exits within 4.0 s; (2) with `stop_drag_ignored` Stop is latched with
+`drag_stop_failed`, the fake receives `ResetRobot()` and then `DisableRobot()` from the Stop
+sequence, and the exit ends within 4.5 s; a second robot that was idle is disabled within its own
+1.5 s; (3) after
+an orderly exit the fake controller has no master allocated; with `disable_closes_connection` at
+most one stays allocated, and the next start still reaches `comms` `ok`; (4) neither step delays the exit
+beyond its budget when the fake robot is silent; (5) no gripper write is sent at exit, and an
+object held before the exit is still held after it.
+
+## 10. T6.13 Points panel, go-to and the drag toggle
+
+There is no page specification document (follow-up F17); this section and section 11 are the
+specification of the two panels. Built against `api.md`; shown per capability (`api.md` 8).
+
+**Layout.** One row directly below the jog and viewer row (ruling 100), above the status panel:
+the Points panel in 8 of the 12 columns, the Gripper panel in 4. Without an end effector the
+Points panel takes all 12. At 1280 px nothing overlaps and nothing is cut off.
+
+**Access.** The panel uses the rules of the jog panel (`useMotionAccess`, extended to the
+capability `goto`): every control that the server would refuse is disabled with the reason shown.
+Saving, renaming, re-teaching and deleting need the lock and fresh data, not an enabled arm.
 
 | Element | `data-testid` | Behaviour |
 |---|---|---|
-| points panel | `panel-points` | |
-| save | `point-name`, `point-save` | stores the arm's present position under the name |
-| list | `point-list`, rows `point-item` with `data-point-id`, `data-revision` | name, joints, pose, a `Badge` "frames differ" when `frames_match` is false |
-| row actions | `point-rename`, `point-reteach`, `point-delete` | re-teach and delete behind a `ConfirmDialog` |
-| plan | `point-plan-joint`, `point-plan-linear` | `POST .../plans`; the result in `goto-plan`: `data-status`, duration, tool travel, tool speed, or the refusal's message and `data-code` |
-| run | `goto-run` | `HoldButton`, enabled only for a `ready` plan: press sends `motion_start` for the plan, heartbeats while held, one `motion_stop` on release |
-| continue | `goto-plan` | after a release short of the point the panel asks for a new plan for the same point and path once the arm is at rest, and the button reads "Hold to continue". A plan request is not a motion command; the motion still needs a new press |
-| drag | `drag-toggle`, `confirm-drag` | on: `POST .../confirmations`, the server's text in a `ConfirmDialog`, then `POST .../drag/start`; off: `POST .../drag/stop`. `data-on` |
-| gripper panel | `panel-gripper` | only with an end effector |
-| status | `gripper-comms`, `gripper-homed`, `gripper-grasp`, `gripper-opening` | from `end_effector`; `data-*` hold the raw values; stale style when `age_ms` is above 2,000 |
-| home | `gripper-home`, `confirm-gripper-home` | confirmation, then `POST .../end-effector/home` |
-| open, close | `gripper-open`, `gripper-close` | `end-effector/move` with 1000 and 0 |
-| position | `gripper-slider` | sends at most four moves a second while dragged, and the final value on release |
-| force | `gripper-force` | 20 to 100 %; `PUT .../end-effector/force` on release |
-| Simulator additions | `sim-gripper-object`, `sim-gripper-remove`, `sim-gripper-silent`, `sim-hand-move`, `sim-frame-change` | the fake-robot operations of section 8 |
+| panel | `panel-points` | shown when `points` is implemented; `points-hint` gives the reason when controls are disabled |
+| save | `point-name`, `point-save`, `confirm-point-save` | the name box starts empty and nothing is pre-filled (ruling 98). Save opens a `ConfirmDialog` that shows the name and the position that will be stored (the six joint angles and the pose as reported now, to two decimals, and the active user and tool index). Confirm sends `POST .../points`; the row then shows the stored values from the response |
+| list | `point-list`; rows `point-item` with `data-point-id`, `data-revision` | name, joints, pose; `point-here` (`Badge` "arm is here") when every measured joint is within 0.1 deg of the point's on fresh data; `point-frames` ("frames differ") when `frames_match` is false; `point-limits` ("outside the joint limits") when `inside_limits` is false. The list is loaded at start and after every `point` event of the robot |
+| row actions | `point-rename`, `point-reteach`, `point-delete`, `confirm-point-rename`, `confirm-point-reteach`, `confirm-point-delete` | rename: a box that starts with the present name; re-teach: a dialog showing the stored and the present joints side by side; delete: a dialog naming the point. Each sends one request |
+| check a path | `point-plan-joint`, `point-plan-linear` | one `POST .../plans` (`goto_point`). Disabled, with the reason, when `goto` is not available, `frames_match` is false, `inside_limits` is false, or the access rules block. The result is the plan card |
+| plan card | `goto-plan` with `data-status`, `data-point-id`, `data-path`; `goto-progress`; `goto-refusal` with `data-code` | while `planning`: the progress from the `plan` events and one `GET .../plans/{id}` every 250 ms; no deadline of the page's own (the server refuses at `PLAN_TIMEOUT_S`). When `ready`: duration, tool travel, tool speed, the largest joint travel, and "valid for {n} s". When `refused`: the server's message. When `void`: the words of `VOID_REASON_WORDS`. One card: a new request replaces it and deletes the plan it showed |
+| run | `goto-run` | `HoldButton`, enabled only for a `ready` plan: a pointer press sends one `motion_start` for the plan; heartbeats while held; one `motion_stop` with the release reason on release. The stall limit is the midpoint rule of the jog buttons (ruling 103(b)); with a heartbeat timeout not above the interval the button is disabled with the jog panel's words. A `motion_state` `refused` or `ended` aborts the hold |
+| status | `goto-status` with `data-status`, `data-end-reason` | "Moving."; then the `END_REASON_WORDS` of the end. After `arrived`: "Arrived (within {x} deg)." from `arrival_error_deg` of the `motion` event |
+| continue | `goto-plan`, `goto-run` | after a go-to ended short of the point with `released`, `heartbeat_lost` or `connection_closed`, and once the arm is at rest and the tab still holds the lock, the panel asks once for a new plan for the same point and path, and the button then reads "Hold to continue". It asks once per ended motion and never again by itself; a refusal is shown and left. A plan request moves nothing; the motion still needs a new press. After `stop`, `fault`, `halted` or `lock_lost` nothing is asked |
+| drag | `drag-toggle` with `data-on`, `confirm-drag`, `drag-note` | shown when `drag` is implemented. On: `POST .../confirmations` (`drag_start`), the server's text in a `ConfirmDialog` (warning tone), then `POST .../drag/start`. Off: `POST .../drag/stop`. `data-on` is true while the state is `drag`. While on, `drag-note` reads "Drag mode is on: the arm moves freely under your hand. Stop turns it off." Disabled, with the reason, as `drag_start` would be refused |
+| drag not ours | `drag-foreign` | when the state is `external_control` with reason `drag_started_elsewhere`: "The arm is in drag mode that this dashboard session did not start. Press Stop to turn drag mode off." |
 
-Acceptance: every element and rule against a fake store; `goto-run` obeys every T3.0 release
-reason; nothing is retried; no control reacts to a key; earlier UI tests still pass.
+Rules:
 
-## 8. T6.3 Fake robot additions (tester)
+- **No key starts a motion or changes the robot** (ruling 48, `PLAN.md` decision 24): `goto-run`,
+  `drag-toggle` and the confirm button of `confirm-drag` react to a real pointer press only.
+  Enter, Space, any other key, and a click with no pointer press behind it do nothing there. The
+  save, rename, re-teach, delete and path-check controls move nothing and keep normal keyboard
+  behaviour.
+- The page never retries and never queues a request or a motion message. Opening any dialog
+  aborts a held `goto-run` (`ConfirmDialog` already does this).
+- When the state becomes `drag`, `stop_latched`, `error` or `disconnected`, the plan card is
+  cleared.
+- New wording tables in `frontend/src/panels/points/text.ts`: `VOID_REASON_WORDS` (keys: the ten
+  void reasons of `session.md` 7); `frontend/src/panels/control/text.ts` gains the two Stop causes
+  and the refusal codes of section 2 that it lacks (`at_limit`, `limits_not_configured`,
+  `plan_void`, `no_end_effector`, `end_effector_down`, `not_homed`). Logic never depends on a
+  message's wording.
 
-`fake-robot.md` 9, with these rules. `StartDrag`, `StopDrag` and the four Modbus commands leave
-`unmodelled_commands`.
+Acceptance (vitest, against a fake store): every element and rule above; `goto-run` sends exactly
+one `motion_stop` per press for each release reason of the hold controller and none without a
+`motion_start`; nothing is retried; the pointer-only controls ignore keys and untrusted clicks; the
+save form starts empty and sends nothing before its confirmation; the automatic plan request
+happens once and only for the three end reasons; earlier UI tests still pass.
 
-**Drag mode.** `StartDrag()`: `-1` in alarm or when not enabled; otherwise dragging (mode 6,
-`drag_status` 1), and any servo target is discarded. `StopDrag()`: `-1` in alarm; otherwise not
-dragging. While dragging, `set_joints` and `set_joint_speeds` are the hand. Faults
-`start_drag_ignored`, `stop_drag_ignored` (reply 0, nothing changes).
+## 11. T6.14 Gripper panel and Simulator additions
 
-**Modbus masters.** Five slots that belong to the controller and survive every disconnect.
-
-| Command | Behaviour |
-|---|---|
-| `ModbusCreate(ip,port,slave_id[,isRTU])` | the lowest free index; `-1` when all five are taken or with `modbus_create_fails`. The slot remembers `slave_id` |
-| `ModbusClose(index)` | frees the slot; a free or out-of-range index answers 0 and changes nothing |
-| `GetHoldRegs(index,addr,count[,type])` | `-1` for a free slot, a slave id other than `gripper_slave_id` (config, default 1), a type other than `U16`, or an address the gripper does not have; `count` outside 1 to 4 is `-40003`; else the values |
-| `SetHoldRegs(index,addr,count,{values}[,type])` | the same failures; else writes |
-
-**The gripper** (`FakeRobotConfig`: `gripper_open_at_1000 = True`, `gripper_init_direction = 0`,
-`gripper_slave_id = 1`). Its physical opening `o` runs from 0 (closed) to 1000 (open); the
-position registers hold `o` or `1000 - o` according to `gripper_open_at_1000`.
-
-| Register | Behaviour |
-|---|---|
-| 256 | writing 1 starts initialising: for `1.5 / time_scale` s it reads 1 and the jaws travel to the open end (direction 0) or the closed end (direction 1); then it reads 0 and register 512 reads 1. Writing 165 does the same over 3.0 s and is counted in `gripper_forbidden_writes` |
-| 257 | force, 20 to 100, initially 50; any other value is `-1` |
-| 259 | reference position, 0 to 1000; stored always, obeyed only when initialised |
-| 512, 513, 514 | initialised; state 0 to 3; actual position |
-| 768, 769, 1026 | 769 reads the direction; any write to the three is counted in `gripper_forbidden_writes` (and after a write to 768 the gripper answers nothing for 1.5 s) |
-
-The jaws move toward the reference at `(400 + 8 * force) * time_scale` per mille per second; state
-0 while moving, 1 on arrival. With an object of width `w` set, jaws closing through `o == w` stop
-there in state 2; if the object is then removed they go on to the reference and report state 3.
-
-New API (also on the control line): `set_gripper_object(width_permille: int | None)`,
-`reset_gripper()` (as after a power cycle: not initialised), `leak_modbus_masters(count: int)`.
-`FakeRobotSnapshot` gains `modbus_masters` (five booleans), `gripper_opening_permille`,
-`gripper_initialised`, `gripper_state`, `gripper_force`, `gripper_reference`,
-`gripper_writes_total`, `gripper_forbidden_writes`.
-
-| Fault | Default | Effect |
+| Element | `data-testid` | Behaviour |
 |---|---|---|
-| `gripper_first_transaction_fails` | `False` | the first register command after each `ModbusCreate` answers `-1` |
-| `gripper_silent` | `"off"` | `"error"`: every register command answers `-1` after 0.2 s. `"timeout"`: register commands are never answered |
-| `gripper_write_ignored` | `False` | writes answer 0 and change nothing |
-| `modbus_create_fails` | `False` | as above |
-| `gripper_home_stops_at` | `None` | initialising ends with the jaws at this opening instead of an end |
-| `gripper_home_never_finishes` | `False` | register 256 stays 1 |
+| panel | `panel-gripper` | shown only with an end effector; disabled with the capability's message when `gripper` is not available |
+| status | `gripper-comms` (`data-comms`, `data-reason`), `gripper-homed`, `gripper-grasp`, `gripper-opening`, `gripper-target`, `gripper-force-now` | from `end_effector`; the raw values in `data-*`. While `failed`: the words of `GRIPPER_COMMS_WORDS` and, with `retry_in_s`, "Trying again in {n} s."; with reason `timeout` and no retry scheduled, "It will be tried again while the arm is disabled." Stale style when `age_ms` is above 2,000. While a motion runs: `gripper-paused`, "The gripper is not read while the arm moves." |
+| home | `gripper-home`, `confirm-gripper-home` | `POST .../confirmations` (`gripper_home`), the server's text in a `ConfirmDialog` (warning tone), then `POST .../end-effector/home`. While `homing`: "Homing." and every gripper control disabled. A `home_failed` event shows the words of `HOME_FAILED_WORDS` in `gripper-home-result` (`data-reason`) |
+| open, close | `gripper-open`, `gripper-close` | `end-effector/move` with 1000 and 0. Disabled unless `homed` |
+| position | `gripper-slider` | 0 to 1000; while a pointer drags it, at most four moves a second, and the final value once on release |
+| force | `gripper-force`, `gripper-force-apply` | a number box, 20 to 100 %, that shows the value read from the gripper and starts empty when none has been read (ruling 98); Apply sends `PUT .../end-effector/force` |
+| note | `gripper-stop-note` | "Stop does not open or stop the gripper. Jaws that are moving finish their stroke." |
+| Simulator additions | `sim-gripper-object`, `sim-gripper-remove`, `sim-gripper-reset`, `sim-gripper-silent`, `sim-hand-move`, `sim-hand-fast`, `sim-frame-change` | the fake-robot operations of section 12: place an object of a given width, remove it, power-cycle the gripper, switch `gripper_silent`, drift the arm slowly or fast while in drag mode, change the active tool frame |
 
-Acceptance: each rule with raw sockets; masters survive a dropped connection; earlier fake-robot
-tests still pass.
+Rules: `gripper-home`, the confirm button of `confirm-gripper-home`, `gripper-open`,
+`gripper-close`, `gripper-slider` and `gripper-force-apply` react to a real pointer press only; a
+key on the focused slider changes nothing and sends nothing. Every gripper control is disabled,
+with the reason, without the lock, while Stop is set, while a motion or an operation is active,
+and in every state in which `core.md` 7.3 refuses the command. New tables in
+`frontend/src/panels/gripper/text.ts`: `GRIPPER_COMMS_WORDS` (keys: `COMMS_REASONS`),
+`HOME_FAILED_WORDS` (keys: `HOME_FAILURE_REASONS`), `GRASP_WORDS` (`moving`: "moving",
+`at_target`: "at its target, holding nothing", `holding`: "holding an object", `dropped`: "the
+object was lost").
 
-## 9. T6.10 Tests
+Acceptance (vitest, against a fake store): every element and rule; the slider's rate limit and
+final value; nothing is retried; no control reacts to a key; the force box starts empty without a
+value; earlier UI tests still pass.
 
-### 9.1 Files
+## 12. T6.4a, T6.4b Fake robot additions (tester)
+
+`fake-robot.md` 9 is the specification; it lists every command, register, control, fault and
+snapshot field. T6.4a builds drag mode and the Modbus masters (the register commands then answer
+`-1` for every address); T6.4b builds the gripper behind them. After T6.4b, `StartDrag`,
+`StopDrag` and the four Modbus commands have left `unmodelled_commands`. New controls a tester
+adds beyond that section are reported to the orchestrator, who has them written into
+`fake-robot.md` (the practice of rulings 46 and 116(g)).
+
+Acceptance: each rule of `fake-robot.md` 9 with raw sockets; masters survive a dropped
+connection; a `ServoJ` is ignored while dragging; every earlier fake-robot test still passes; the
+standalone control line accepts each new operation.
+
+## 13. T6.18 Tests
+
+### 13.1 Rules every test of M6 follows
+
+- **Black-box against the fake robot.** A test drives the product through `RobotCore`, the API or
+  the page, and observes the fake robot (`received()`, `snapshot()`). It does not read or replace
+  the product's internals. The pure modules (`dh_ag145`, `points`, `drag`, `operations`, the
+  manager with a scripted `RegisterLink`) are tested as units through their public signatures in
+  this file.
+- **Reaching inside the core** is allowed only where ruling 112(d) allows it. M6 adds no case. A
+  test that believes it needs one stops and reports it.
+- **Every safety-relevant test is proven by breaking the product** (rulings 112(d), 114): for each
+  test of the list below the tester shows, once, that it fails when the rule it proves is removed
+  from the product (the change is made in a scratch copy and not committed), and says in the
+  test's docstring which change made it fail. The list: section 8.1 criteria 3, 5 and 8; 8.2
+  criteria 1, 3, 4, 6, 7, 8, 10 and 11; 8.3 criteria 3, 4, 6, 8, 9 and 10; 9.2 criterion 2; 9.4
+  criteria 1, 2 and 5; the two property tests on writes and masters; `test_phase_lock_phase4.py`.
+- **Timing tests are `serial`**: every test with a bound in seconds on the product's reaction
+  (8.2 criteria 5 to 7, 8.3 criteria 4 and 9, 9.2 criterion 2, 9.4).
+- **An intermittent failure is never called load** unless the stall section of the failing test's
+  report shows the stall (ruling 82).
+- **The gate is the suite on the development machine** (`python scripts/run_tests.py`, the frontend
+  checks, the browser tests in `tests/e2e`), with one and with two fake robots. GitHub Actions is
+  started only before the tag (ruling 70).
+- Tests never open a connection outside localhost; no `TestClient`; warnings are errors.
+- `tests/unit/test_robot_day_structure.py` expects Phases 0 to 3 today; T6.17 adds Phase 4 and
+  the tester changes that expectation in the same merge, with the rule that Phase 4 never has a
+  tool send a robot command.
+
+### 13.2 Files
 
 | File | Proves |
 |---|---|
 | `unit/robot/test_modbus_wire.py`, `test_dh_ag145.py` | T6.1 |
 | `unit/core/test_points.py` | T6.2 |
-| `unit/core/test_end_effector.py` | T6.5 |
-| `unit/test_forbidden_commands.py`, `test_layering.py` | extended: the Modbus and drag names appear only in `backend/robot`; no literal 768, 769, 1026 or 165 is passed to a write anywhere; `open_at_1000` is read only in `dh_ag145.py` and the config model |
-| `property/test_gripper_writes.py` | for any sequence of gripper commands, faults and robot states: every `SetHoldRegs` the fake receives targets 256, 257 or 259 with an allowed value; every one is followed by its read-back; none is sent while the Stop latch is set or from a Stop-class path |
-| `property/test_modbus_masters.py` | for any sequence of link drops, session resets, failures and restarts of the manager: at most one master is held by the server, and after an orderly shutdown none |
-| `property/test_point_tokens.py` | a go-to plan runs at most once and only for the point revision, frames, position, epoch and client it was planned for (`PLAN.md` items 17, 26) |
-| `property/test_goto_paths.py` | for random pairs of reachable points: the joint plan's joints stay proportional; the linear plan's samples lie on the line; both keep every cap when simulated |
-| `integration/test_goto.py` **x2** | T6.6 criteria 1 to 4 |
-| `integration/test_points_api.py` | T6.6 criterion 5; T6.7 criteria 1 to 3 |
-| `integration/test_drag.py` | T6.6 criteria 6 to 8; T6.7 criterion 4 |
-| `integration/test_gripper.py` **x2** | T6.6 criteria 9 to 12; T6.7 criterion 5 |
-| `integration/test_shutdown_phase4.py` | T6.8 |
-| `faults/test_gripper_faults.py` | T6.6 criteria 13, 14 and every fault of section 8 during open, poll, home and move: the gripper ends `ok` or `failed` with the documented reason, nothing hangs, a Stop issued meanwhile is sent within 1.1 s |
-| `faults/test_drag_faults.py` | each drag fault; a link drop, an alarm and the E-stop in drag mode |
-| `integration/test_phase_lock_phase4.py` | T6.6 criterion 15 at levels 2 and 3 |
-| `sim/` | section 8 |
+| `unit/api/test_models.py`, `test_strict_requests.py` (extended) | T6.3 |
+| `unit/core/test_drag.py`, `test_operations.py` (extended), `test_state_table.py` (extended), `unit/safety/test_gate.py` (extended), `unit/core/test_capabilities.py` (extended) | T6.5 |
+| `unit/core/test_end_effector.py` | T6.7 |
+| `unit/tools/test_check_path.py`, `integration/test_check_path_recording.py` | T6.6: the pure function on built rows, and on recordings made from the fake robot (a straight go-to passes; a path bent 2 mm fails; a drifting drag recording fails) |
+| `unit/test_forbidden_commands.py`, `test_layering.py` | extended: the Modbus and drag command names appear as command text only in `backend/robot`; no literal 768 to 773, 1024, 1026 or 165 reaches a write; `open_at_1000` is read only in `dh_ag145.py`, the config model and the manager's confirmation; `backend/core/drag.py` imports no clock and no I/O |
+| `unit/test_page_words.py` | the keys of the page's tables equal the server's names: `VOID_REASON_WORDS` against `VOID_REASONS` plus `tool_changed`; `GRIPPER_COMMS_WORDS` against `COMMS_REASONS`; `HOME_FAILED_WORDS` against `HOME_FAILURE_REASONS`; `STOP_CAUSE_WORDS` contains `DRAG_STOP_CAUSES`; `GRASP_WORDS` against `GRASP_NAMES` |
+| `property/test_gripper_writes.py` | for any sequence of gripper commands, faults and robot states: every `SetHoldRegs` the fake receives targets 256, 257 or 259 with an allowed value; every one is followed by its read-back before the next write; none is sent while the Stop latch is set, during a stream or from a Stop-class path |
+| `property/test_modbus_masters.py` | for any sequence of link drops, session resets, failures and restarts: at most one master is held by the server; after an orderly shutdown with the dashboard link up, none; and whatever was leaked, a later start reaches `comms` `ok` |
+| `property/test_point_tokens.py` | a go-to plan runs at most once and only for the point revision, frames, position, epoch and client it was planned for (`PLAN.md` items 17, 26; invariant I8) |
+| `property/test_goto_paths.py` | for random pairs of reachable points and random speed fractions and caps: the joint plan's joints stay proportional; the linear plan's samples lie on the line; a simulated run keeps every cap, never trips the guard's step bound, and starts within `START_TOL_DEG` plus one step bound (invariants I1, I3, I5, I10 for go-to) |
+| `property/test_drag_never_streams.py` | for any interleaving of drag, jog, plan and Stop commands: no `ServoJ` is received while the fake reports `drag_status == 1` |
+| `integration/test_goto.py` **x2** | 8.1 criteria 1 to 5, 7 |
+| `integration/test_points_api.py` | 8.1 criterion 6; 9.1 |
+| `integration/test_drag.py` | 8.2 criteria 1 to 5, 8, 10, 11; 9.2 |
+| `integration/test_gripper.py` **x2** | 8.3 criteria 1 to 6; 9.3 |
+| `integration/test_shutdown_phase4.py` | 9.4 |
+| `integration/test_phase_lock_phase4.py` | 8.1 criterion 8, 8.2 criterion 10, 8.3 criterion 10, at `passed` 2 and 3 on a robot that is not simulated (the fake robot on localhost, passed to the runtime as a real one, as the Phase 2 and 3 lock tests do) |
+| `faults/test_gripper_faults.py` | 8.3 criteria 7 to 9 and every gripper fault of `fake-robot.md` 9 during open, poll, home and move: the gripper ends `ok` or `failed` with the documented reason, nothing hangs, a Stop issued meanwhile is written within 1.1 s |
+| `faults/test_drag_faults.py` | 8.2 criteria 6, 7, 9; each drag fault; a link drop, an alarm and the E-stop in drag mode; the server process killed in drag mode and started again (the state, then Stop) |
+| `faults/test_goto_faults.py` | each motion fault of `motion.md` 6 provoked during a go-to gives the same cause, latch kind and record as during a jog (a table-driven reuse of the M5 fault cases) |
+| `sim/` | section 12 |
 | `e2e/` | below |
 
-### 9.2 Browser tests (added to `tests/e2e/`)
+### 13.3 Browser tests (added to `tests/e2e/`)
 
 | Id | Scenario | Expected |
 |---|---|---|
-| E41 | save two points; plan and hold a joint go-to from one to the other | the plan shows its duration and speeds; the arm arrives; `motion-status` `arrived` |
-| E42 | hold a linear go-to, release half way, hold again | stops; "Hold to continue" with a new plan; arrives; the `tcp-*` readouts stayed on the line within 0.2 mm |
-| E43 | re-teach a point while its plan is ready | `goto-run` refuses with the point-changed message |
-| E44 | change the active tool frame in the simulator | the point shows "frames differ"; its plan is refused `frames_changed` |
+| E41 | save two points; check a joint path and hold `goto-run` from one to the other | the save dialog shows the position; the card shows duration and speeds; the arm arrives; `goto-status` `arrived` with its error; `point-here` on the target row |
+| E42 | hold a linear go-to, release half way, hold again | stops; a new plan appears once; "Hold to continue"; arrives; the `tcp-*` readouts stayed on the line within 0.2 mm |
+| E43 | re-teach a point while its plan is ready | `goto-run` is refused with the point-changed words |
+| E44 | change the active tool frame in the simulator | the point shows "frames differ" and its path buttons are disabled; a plan made before the change is refused `frames_changed` |
 | E45 | drag toggle | the confirmation text; `topbar-state` `drag`; jog and go-to disabled; the simulated hand moves the arm; toggle off; a jog then starts from the new position |
 | E46 | drag on, close the holding tab | within 6 s the other tab shows drag mode off and the notice |
-| E47 | gripper | "not homed"; Home with its confirmation; Open, Close, slider; an object gives "holding"; removing it gives "dropped" |
-| E48 | Stop while holding an object | `stop_latched`; `gripper-grasp` still `holding`; gripper controls disabled until Clear Stop |
-| E49 | gripper silent (`error`) | `gripper-comms` `failed` with the cable message; recovers by itself |
-| E50 | a whole session without the Simulator panel's robot controls: power on, enable, jog, save two points, go-to both ways by both paths, drag, re-teach, home, grasp, disable | completes; every command the fake robot received is on the allow-lists; `unmodelled_commands` is empty |
+| E47 | Stop while drag mode is on | `stop_latched`; the toggle shows off; Clear Stop returns to `enabled_idle` |
+| E48 | gripper | "not homed"; Home with its confirmation; Open, Close, slider; an object gives "holding an object"; removing it gives "the object was lost" |
+| E49 | Stop while holding an object | `stop_latched`; `gripper-grasp` still `holding`; gripper controls disabled until Clear Stop |
+| E50 | gripper silent (`error`) | `gripper-comms` `failed` with the cable words and the countdown; recovers by itself |
+| E51 | keys | with the Phase 4 panels present no key starts a go-to, toggles drag mode or moves the gripper; Space and Enter on the focused controls of section 10 and 11 do nothing; E15 still holds |
+| E52 | layout at 1280 and 1920 px | the Points and Gripper panels sit in one row below jog and viewer; nothing overlaps; Stop stays on top of every Phase 4 dialog |
+| E53 | a whole session without the Simulator panel's robot controls: power on, enable, jog, save two points, go-to both ways by both paths, drag, re-teach, home, grasp, move with the object, release, disable | completes; every command the fake robot received is on the allow-lists; `unmodelled_commands` is empty |
 
-### 9.3 Robot checklist walked against the fake robot
+### 13.4 The checklist walked against the fake robot
 
-The orchestrator walks the Phase 4 robot test of `PLAN.md` section 6 in a real browser with
-`--sim`, and T6.9 writes it into `docs/robot-day.md` with every command the robot will receive
-listed first: move between two saved points both ways by joint and by linear path; release
-mid-move; record a linear move and check its straightness from the CSV (gate: within 1 mm);
-drag mode with hands near the arm, then the 10 s hands-off drift check of `gripper.md` 11 from a
-recording; home the gripper and **check by eye that the jaws are open** before anything else;
-Open and Close without an object; grasp an object; Stop while holding it; note what the
-controller does when the gripper is unplugged (only if the user chooses to test it); a normal
-work session start to finish; save diagnostics.
+The orchestrator walks the checks of section 14 in a real browser with `--sim` before the phase is
+called ready, using the Simulator panel for the hand, the object and the faults.
 
-## 10. Changes to existing specifications
+## 14. T6.17 Guides, and the Phase 4 section of `docs/robot-day.md`
 
-- `core.md` 2.1: optional key `robots[].end_effector.open_at_1000`. `core.md` 12: diagnostics
-  members `end_effector.json` and `points.json`. `EndEffectorDriver` gains the methods of section 4.
-- `gripper.md` 11 adds three rules that end drag mode by the server's own action; `core.md` 7.5
-  does not list them.
-- No route, model or message of `api.md` changes.
+T6.17 writes the Phase 4 section in the form of the Phase 3 section: the rules for the whole
+phase, the table of every command the robot receives, Prepare, Run, the numbered checks, the
+results sheet, and marking the phase as passed. **Nothing the operator runs is pasted code**
+(rulings 106, 107): every figure that decides a check comes from the page or from a tested tool
+(`check_path`, `check_speeds`). The operator guide and the troubleshooting tables gain every
+message, cause and code of section 2.
 
-## 11. Definition of done
+**Rules of the phase** (beside those of Phase 3): every go-to starts at 5 % Dashboard move speed;
+for every drag check a second person stands at the physical E-stop, because the operator has one
+hand on the arm and one on the mouse; nobody's fingers are between the jaws when Home, Open or
+Close is pressed; the first object grasped is soft and worthless.
+
+**Commands the robot receives in this phase,** beside those of Phase 3: `StartDrag()` and
+`StopDrag()` (the toggle, the drag rules, Stop, exit); `ModbusCreate(127.0.0.1,60000,1,1)`,
+`ModbusClose(n)`, `GetHoldRegs(...)` (**sent without a click**, from the first start of the
+dashboard after Phase 3 was marked as passed, at every reconnect and about twice a second
+afterwards); `SetHoldRegs(n,256,1,{1},U16)` (Home), `SetHoldRegs(n,257,1,{f},U16)` (force),
+`SetHoldRegs(n,259,1,{p},U16)` (position). `PositiveSolution` and `InverseSolution` now also when
+a path to a point is checked. Anything else in the Log is a failure.
+
+**The checks, in this order.** Each names what must be seen; "write down" items go to the results
+sheet and are the measurements of section 17.
+
+| # | Check | What must be seen |
+|---:|---|---|
+| 1 | Start with the arm disabled; read-only | The Points and Gripper panels appear. The Log shows the open procedure. `gripper-comms` reads `ok`, or `failed` with a reason (then stop: check 2 cannot pass). The arm state is unchanged. Write down: the index returned, whether a cleanup was needed |
+| 2 | Gripper exchange times, from a saved diagnostics file | In `end_effector.json`: median at most 50 ms, none above 200 ms. Write down both figures |
+| 3 | The first Modbus write, moving nothing: Apply the force already shown | The Log shows one `SetHoldRegs(n,257,...)` and its read-back. The jaws do not move. `gripper-force-now` is unchanged |
+| 4 | Save two points with the arm disabled, rename one, delete and save it again | The dialog shows the position; the list shows it; a restart of the dashboard shows the same points. No command to the robot beside the read-only ones |
+| 5 | Enable; jog to a first place, save A; jog 20 to 30 deg on two joints, save B | Two rows; "arm is here" on B |
+| 6 | Check the joint path to A; read the card | Duration and tool speed are plausible for 5 %. No motion yet |
+| 7 | Hold `goto-run` to A at 5 %; release after about 2 s; hold again to the end | The arm stops within the stop distance of Phase 3 and stays; a new plan appears; the second hold arrives; "Arrived (within x deg)". Write down x (pass mark, *provisional*: at most 0.1) |
+| 8 | The same back to B; then both ways at 25 % | As check 7. No fault, no `ResetRobot()` in the Log |
+| 9 | Every other way a go-to ends: the pointer leaves the window, the window loses focus, Stop during a go-to (a second person presses it) | Each stops the arm; after Stop the planned stop is seen first and the Log shows no `ResetRobot()` |
+| 10 | Linear path B to A at 5 %, with a recording running from before the press to after "Arrived" | The path is refused with its reason, or runs. If the orientation is not verified yet, the page says how many poses are missing: do check 14 first, then return here |
+| 11 | `check_path line` on that recording | `Result: PASS`: deviation at most 1.0 mm (`PLAN.md` section 6). Write down the figure. Repeat at 25 % |
+| 12 | Home the gripper: nothing between the jaws, hands away | The dialog text; the jaws open fully; `gripper-homed`. **Check by eye that the jaws are open** before anything else. Write down: how long it took, the position shown |
+| 13 | Open, Close, the slider, without an object | The jaws follow; the opening shown matches what is seen (closed at 0, open at 1000) |
+| 14 | The first drag mode: second person at the E-stop; a hand on the arm; a recording running; toggle on, hold the arm still for 5 s, move it slowly by 10 cm, hold still, toggle off | `topbar-state` reads `drag` from the toggle to the toggle and nothing else; the arm does not jump at either toggle; after the toggle it holds. If anything else is shown: press Stop, let go when the arm holds, and report. Save diagnostics. Write down from the recording and the status panel: the robot mode, `drag_status`, `enable_status`, the queue flag and the robot speed ratio before, during (still and moving) and after |
+| 15 | Drift: drag mode on, the arm brought to rest, hands off but close, start a recording, wait 12 s, stop the recording, then take the arm again | `check_path drift` on the recording: `Result: PASS` (at most 2 mm and 0.2 deg in 10 s). If it fails: toggle off, and see the payload note below |
+| 16 | The drag rules, one at a time: move a joint by hand towards its limit margin; release control in the top bar while drag mode is on | Drag mode turns off with its notice each time; after the first, a jog inward works |
+| 17 | Stop while drag mode is on (the second person presses it) | The arm holds at once; the Log shows `StopDrag()` and no `ResetRobot()`; Clear Stop returns to "Ready." |
+| 18 | Save a point in drag mode; toggle off; check a joint path to it from elsewhere and run it | The point is stored where the hand put the arm; the go-to arrives |
+| 19 | Grasp an object: Close on it at the lowest force | `gripper-grasp` reads "holding an object"; write down the opening shown |
+| 20 | With the object held: a go-to at 5 %; then Stop; Clear Stop; Disable; Enable | The object stays held through all of it; the gripper status is not read during the motion and returns after it; no `SetHoldRegs` in the Log |
+| 21 | With the object held: close the dashboard (the window), start it again | The object stays held; the Log of the exit shows `ModbusClose`; after the start `gripper-homed` is shown without a new Home |
+| 22 | Open; the object is released | "the object was lost" or "at its target", as the gripper reports; write down which |
+| 23 | A normal work session from start to finish without DobotStudio Pro after the mode switch (`PLAN.md` section 6) | Completes. Save diagnostics |
+| 24 | Only with the go-ahead of the person leading the test: the server process killed while drag mode is on (a hand on the arm, second person at the E-stop), then started again | The arm stays compliant and held by the controller; after the start the page says the arm is in drag mode this session did not start; Stop turns it off; write down what the arm did meanwhile |
+| 25 | Only with the go-ahead, and only if the user chooses: the gripper's cable unplugged with the arm disabled | Write down what the Log shows for the Modbus commands and how long each takes; `gripper-comms` `failed` with its reason; plugged in again it recovers |
+
+**Payload note for check 15.** Drift means the payload's centre of mass or mass is wrong for this
+gripper (`PLAN.md` open question 2). The payload is edited in the control panel and takes effect
+at the next start. A changed payload or reach makes the Phase 3 calibration a calibration of
+another setup: the characterisation run of Phase 3 is repeated before the arm is moved above 25 %
+(`gripper.md` 10).
+
+**Passing.** Checks 1 to 23 all pass, or are marked "not done" with a reason the reviewer accepts;
+checks 24 and 25 may be left out. Then `phase pass 4`.
+
+## 15. Changes to existing specifications
+
+Made by T6.0b in the documents named; listed here so that each package knows what moved.
+
+- `gripper.md`: rewritten. The manager runs on a thread of its own and makes one exchange per
+  dashboard job; no exchange during a stream or a Stop sequence; the master is kept across a
+  session reset with the link up; the direction confirmation is stored (rulings on M4-M6); Home
+  only for a gripper that opens to home; drag mode's ownership survives a session reset; the
+  session rule; `drag_stop_failed`; what Stop does in drag mode.
+- `core.md`: 3.1 (`drag` needs limits), 3.3, 4.1 (threads as built, plus `cr3-ee`), 4.3 (the rest
+  rule of ruling 4), 4.4 (Modbus jobs; the owed reset), 4.5, 5 (views as built), 6.2 (rulings 7,
+  59, 68; drag), 7.2 (D10, D16), 7.3 (G12), 7.4, 7.5 (session reset), 7.6, 9, 12; config key
+  `open_at_1000`.
+- `motion.md`: 3 (rulings 33, 114(d), 114(f)), 6 (go-to), 7 (R10), 12 (rulings 114(a) to (e),
+  116(d), (f); the drag latches), 13 and 14 (go-to as built; rulings 39 and 66), 16 (rulings
+  114(g), 115(e)), 18, 19 (I12).
+- `session.md`: 5, 7, 9, 10.1. `api.md`: 1, 2, 5, 6.3 (rulings 115(f), 116(e)), 7, 8.
+  `protocol.md`: 4.3, 4.4, 10. `fake-robot.md`: 2, 6, 9. `tools.md`: 10 (ruling 116(a)) and 12
+  (`check_path`). `README.md` of the architecture: the index names `gripper.md`.
+- Not changed, because the orchestrator owns them: `PLAN.md` (section 3 still says the mass is
+  the datasheet weight, and section 4 says "Confirmations: enabling, gripper homing, drag mode",
+  which stands) and `BOARD.md`.
+
+## 16. Definition of done
 
 The commands of M4 section 11. Milestone 6 is done when: every criterion above is met and has a
-test; the suite and the browser tests pass here and in CI on Windows and Linux, with one and two
-fake robots; the walk of 9.3 is complete; the Phase 4 section of `docs/robot-day.md` exists; the
-reviewer's findings are resolved. On a real robot the server refuses every Phase 4 command until
-`phase pass 3` has been typed at the PC.
+test; every test of the list in 13.1 was shown to fail on a broken product; the suite, the
+frontend checks and the browser tests pass on the development machine with one and two fake
+robots, and `scripts\test.bat` on the bench PC; the walk of 13.4 is complete; the Phase 4 section
+of `docs/robot-day.md` exists with every check of section 14; the reviewer's findings are
+resolved. On a real robot the server refuses every Phase 4 command, and sends no drag and no
+Modbus command, until `phase pass 3` has been typed at the PC.
+
+## 17. What the Phase 4 robot test must find out
+
+Facts that are in neither the vendor documents nor `PLAN.md`. Each is written down in the check
+named and decides whether a *provisional* value or an assumption of `gripper.md` stands.
+
+| # | Unknown | Check | If it differs from the assumption |
+|---:|---|---:|---|
+| 1 | Does `ModbusCreate(127.0.0.1,60000,1,1)` reach the gripper on this controller; which index; were masters left by other software | 1 | the open procedure's cleanup already covers leaked masters; a refused create stops the phase |
+| 2 | How long a Modbus exchange takes | 2 | the polling periods are revised |
+| 3 | What the controller answers, and after how long, when the gripper does not respond | 25 | decides whether the timeout class ever occurs and whether its back-off is right |
+| 4 | Whether a master, the gripper's initialisation and its grip survive: a dashboard reconnect, Disable, the server's exit (`ModbusClose`), a restart | 20, 21 | `gripper.md` 3 and 5 |
+| 5 | How register 256 reads during homing and for how long; where the position register ends | 12 | `HOME_START_TIMEOUT_S`, `HOME_TIMEOUT_S`, step 3 of the home; `open_at_1000` |
+| 6 | Whether 1000 is open (by eye) | 12, 13 | `open_at_1000: false`, then Home again |
+| 7 | What the gripper reports after an object is released by opening, and at which opening it reports `holding` | 19, 22 | wording only |
+| 8 | What the feedback reports in drag mode: `robot_mode`, `drag_status`, `enable_status`, the queue flag, the speed ratio, at rest and while moved | 14 | `gripper.md` 11 assumes mode 6, flag 1, enabled 1, nothing else changed; D10 and R10 already hold for another mode; a changed `enable_status` or speed ratio needs a revision before drag mode is used further |
+| 9 | Whether `StartDrag()` needs an enabled arm and how long both commands take to show in the feedback; whether the arm jumps at either | 14 | the 3 s of the operations |
+| 10 | Drift in drag mode with the configured payload | 15 | the payload; `PLAN.md` open question 2 |
+| 11 | What the arm does in drag mode with no server | 24 | the known limit of `session.md` 10.1 |
+| 12 | The arrival error and the straightness of a linear path on the real arm; the planning time of a long line | 7, 8, 10, 11 | the provisional pass marks; `PLAN_TIMEOUT_S` |
+| 13 | Whether hand-guided poses verify the orientation convention (the quaternion is populated) | 10, 14 | without it linear paths that turn the tool stay refused (rulings on M4-M6) |
+| 14 | Which mass is right for this gripper: the 1.3 kg of decision 25 or the 1.2 kg of the maker's AG-145 manual | results sheet | the payload |
+
+Not provoked at the robot, and therefore unknown until they happen: what `ResetRobot()` and
+`DisableRobot()` do to an arm in drag mode (the escalation of a Stop whose `StopDrag()` was
+ignored), what the controller does on an alarm in drag mode, and whether the reserved Stop
+connection is answered while a Modbus exchange is in flight. Each ends, by the rules above, at the
+next rung of the Stop sequence or in `ERROR`; the physical E-stop is the safety device.
+
+## 18. Decisions for the orchestrator
+
+Choices made in this revision where the documents, the code and the vendor material left more
+than one design open, and questions that could not be settled. Each can be overruled without
+touching the others.
+
+**Choices.**
+
+1. **The gripper manager runs on a thread of its own and makes one exchange per dashboard job.**
+   The earlier text had a manager advanced by the supervisor and jobs carrying a callable; a `Job`
+   as built carries one command string. A thread like the planning thread keeps the open, home
+   and write procedures sequential and adds about 200 lines to `robot_core.py` instead of a
+   reply-routing mechanism.
+2. **No Modbus exchange during a stream or a Stop sequence.** Polls stop while the arm moves. The
+   price: the grasp status is not updated during a go-to (a drop is reported when the motion
+   ends). The gain: a gripper cable that fails while the wrist moves cannot delay a Stop command
+   or cost the dashboard link mid-motion. Alternative: keep polling during motion once the robot
+   test has shown the exchange times.
+3. **The first `ModbusCreate` is sent without a click**, at the first start after Phase 3 has
+   passed, as `PLAN.md` item 7 implies for every reconnect. It moves nothing, and the checklist
+   says so before that start. Alternative: a Connect button in the Gripper panel (one new command
+   and route), if the automatic exchange is judged to be a command that "changes the robot"
+   without the operator's action.
+4. **The master is kept across a session reset while the dashboard link stays up**; it is made
+   again only after the link was lost. `core.md` 7.5 said every session reset forgets it.
+5. **Home is refused for a gripper set to home by closing** (register 769 = 1). The earlier text
+   supported both directions. Closing to home drives the jaws shut on whatever is between them,
+   and the maker's default is opening.
+6. **Home needs register 256 to read 1 at least once.** It guards against a write that changed
+   nothing, at the risk of a wrong failure if the real gripper homes faster than one poll. The
+   first Home on the robot decides (section 17, row 5).
+7. **Drag mode of ours survives a session reset; the server then ends it itself** (rule 4) once
+   the links are up. `core.md` 7.5 cleared `drag_ours`, which left a compliant arm shown as
+   "external control" with no control to end it.
+8. **A `drag_stop` that fails latches Stop (`drag_stop_failed`)**, and the two drag latches start
+   at the planned-stop rung, not as fault latches: there is no `ServoJ` target to clear, and
+   `StopDrag()` is the first thing to send. The ladder then goes on to `ResetRobot()` and
+   `DisableRobot()` if drag mode stays on.
+9. **For the Stop sequence an arm still in drag mode is never "at rest".** Otherwise a Stop whose
+   `StopDrag()` was ignored would read "at rest" with a compliant arm.
+10. **Stop sends `StopDrag()` also for drag mode this session did not start**, when `drag` is
+    granted. It is the only way out of that state from the dashboard (a killed server, an alarm
+    cleared with drag mode still on).
+11. **`DRAG` is derived from `drag_status` as well as from mode 6, and the gate gains R10.** The
+    vendor documents do not say what the mode reads while a hand moves the arm.
+12. **`drag_start` needs configured limits and every joint inside its soft range**; the limit rule
+    then needs no "has been inside since" clause.
+13. **No tool for the first `StartDrag()` or the first gripper write.** The dashboard can do both
+    with its Stop, its drag rules and its exit path in place; a tool that sent `StartDrag()` with
+    no server would leave a compliant arm if it died. The first write is a force write that moves
+    nothing (check 3). One new tool, `check_path`, replaces what would have been two pasted
+    calculations (straightness and drift).
+14. **Points of simulated robots live in a file of their own, and a point belongs to a robot id at
+    a host.** Otherwise a position taught with `--sim` would be offered for the real arm.
+15. **`arrival_error_deg`** in the motion record and event says what "arrived" achieved; the
+    server does not judge it.
+16. **After a release short of the point the page asks once for a new plan by itself.** It moves
+    nothing and saves a click per release. If ruling 48 ("a click with no pointer press behind it
+    ... requests no plan") is read as covering this, the fallback is one line: the operator clicks
+    the path button again.
+17. **Gripper controls, the drag toggle and their confirm buttons are pointer-only**, extending
+    ruling 48 from arm motion to everything that changes the robot's state.
+18. **Shutdown step 3 runs together with step 2**, and a robot whose drag mode did not end is
+    handled in step 4 like one whose halt failed.
+19. **API packages are graded standard**, as T4.8 and T5.11 were; the decisions that start motion
+    or change the robot are in the core packages, which are safety-critical.
+
+**Questions.**
+
+1. The applied motion calibration does not record the payload or the tool reach it was measured
+   with (the motion records do, ruling 94). A payload edited to cure drag drift therefore keeps
+   the old calibration silently. This revision puts the rule in the checklist; should the
+   calibration document carry the setup and the loader refuse a mismatch?
+2. A take-over while a hand keeps the arm moving in drag mode ends, after 3.0 s, in `halt_failed`:
+   a fault latch, so `StopDrag()` and then `ResetRobot()`. That is the rule as built (ruling
+   112(e)). Refusing the take-over at once with `not_at_rest` would be gentler; it needs a change
+   in `backend/session/control_lock.py`.
+3. `PLAN.md` gives the gripper's mass as 1.3 kg and calls it the datasheet weight; the maker's
+   AG-145 manual in `.vendor_docs/` says 1.2 kg. The gripper on the arm is an AG-105-145. Which
+   document describes it?
+4. Whether the controller's Modbus masters survive the dashboard connection that made them is
+   assumed (the guide ties them to nothing) and was written as a vendor fact in the earlier text.
+   It is recorded in check 21.
+5. The page still has no specification document (F17). Sections 10 and 11 specify the two panels
+   in full; they should move into `ui.md` when it is written.

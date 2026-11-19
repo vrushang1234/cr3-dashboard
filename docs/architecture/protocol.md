@@ -241,10 +241,23 @@ Rules the client follows:
 
 | Request | Reply body | Type | Semantics | Tag |
 |---|---|---|---|---|
-| `StartDrag()` | empty | immediate | Enters drag mode. Refused while there is an alarm. | vendor |
-| `StopDrag()` | empty | immediate | Leaves drag mode. Refused while there is an alarm. | vendor |
+| `StartDrag()` | empty | immediate | Enters drag mode. Refused while there is an alarm. Needs controller 3.5.2. | vendor |
+| `StopDrag()` | empty | immediate | Leaves drag mode. Refused while there is an alarm. Needs controller 3.5.2. | vendor |
 
-Drag state is confirmed from feedback (`drag_status`, robot mode 6).
+Drag state is confirmed from feedback: the `drag_status` byte (offset 1027) and robot mode 6
+(vendor: mode 6 is "drag mode").
+
+What the guide does not say, and the first drag check of Phase 4 records (`gripper.md` 11):
+
+- whether `StartDrag()` needs an enabled arm (assumed: yes) and what it answers otherwise;
+- what `robot_mode`, `enable_status`, `running_status`, the queue flag and the speed ratio read in
+  drag mode, at rest and while a hand moves the arm (assumed: mode 6, enabled 1, the rest
+  unchanged);
+- how long after each command the feedback changes, and whether the arm moves at either;
+- what `ResetRobot()`, `DisableRobot()` and an alarm do to an arm in drag mode (not provoked).
+
+`SetCollideDrag(status)` forces drag mode on or off even in the error state (vendor). This project
+never sends it (section 4.6).
 
 ### 4.4 Modbus (Phase 4, gripper)
 
@@ -253,16 +266,25 @@ commands are sent on 29999 like any other. Addresses and values are decimal on t
 
 | Request | Reply body | Type | Semantics | Tag |
 |---|---|---|---|---|
-| `ModbusCreate(127.0.0.1,60000,1,1)` | one integer: the master index, 0–4 | immediate | Creates an RTU master on the local port for slave 1. This exact text is the guide's own example. ErrorID `-1` if it cannot be created. At most five masters exist. | vendor |
-| `ModbusClose(<index>)` | empty | immediate | Releases a master. | vendor |
-| `GetHoldRegs(<index>,<addr>,<count>,U16)` | `<count>` integers | immediate | Reads 1–4 holding registers as unsigned 16-bit. | vendor |
-| `SetHoldRegs(<index>,<addr>,<count>,{<v1>,...},U16)` | empty | immediate | Writes 1–4 holding registers. The value list is in braces. | vendor |
+| `ModbusCreate(127.0.0.1,60000,<slave_id>,1)` | one integer: the master index, 0–4 | immediate | `ModbusCreate(ip,port,slave_id,isRTU)`: creates a master and connects it to a slave. An `ip` of `127.0.0.1` means the controller's local Modbus slave; `isRTU` 1 means Modbus RTU. `ModbusCreate(127.0.0.1,60000,1,1)` is the guide's own example ("port: 60000, slave ID: 1"). ErrorID `-1` if the master cannot be created. At most five masters exist. Needs controller 3.5.2. | vendor |
+| `ModbusClose(<index>)` | empty | immediate | "Disconnect with Modbus slave and release the master." | vendor |
+| `GetHoldRegs(<index>,<addr>,<count>,U16)` | `<count>` integers | immediate | Reads 1–4 holding registers. The fourth parameter is optional in the guide (absent or `U16`: unsigned 16-bit; also `U32`, `F32`, `F64`). | vendor |
+| `SetHoldRegs(<index>,<addr>,<count>,{<v1>,...},U16)` | empty | immediate | Writes 1–4 holding registers. The value list is in braces; the type is optional as above. | vendor |
 
-- The first argument of `ModbusCreate` is sent as the literal text `127.0.0.1`.
+- The first argument of `ModbusCreate` is sent as the literal text `127.0.0.1`. **This project
+  always sends the four-parameter form with `isRTU` 1, and always sends `U16`** (decision), and
+  uses none of the controller's other Modbus commands (`GetInBits`, `GetInRegs`, `GetCoils`,
+  `SetCoils`).
 - A master that is never closed stays allocated in the controller (the guide describes no automatic
-  release). A crashed client therefore leaks one of five.
-- What the controller returns when the gripper does not answer is not documented (decision: any
-  non-zero ErrorID or a reply timeout is a failed transaction; Phase 4).
+  release). A crashed client therefore leaks one of five. That a master outlives the dashboard
+  connection that made it is assumed, not stated by the guide (Phase 4 records it).
+- The guide does not say that the local port 60000 is the flange RS485 port, nor whether the
+  flange's 24 V supply needs switching on; the user has seen this gripper operate on this arm
+  (`PLAN.md` section 2). Phase 0 reads the port's settings with `GetTerminal485()`; this project
+  never sends `SetTerminal485`.
+- What the controller returns when the gripper does not answer, and after how long, is not
+  documented (decision: any non-zero ErrorID is a rejected exchange and a reply timeout a timeout,
+  `gripper.md` 4; Phase 4 records it).
 
 ### 4.5 Commands used only by the fake robot's control API
 
@@ -582,17 +604,29 @@ Source: `.vendor_docs/ag145.txt`, the maker's *AG-145 Short Manual v2.1 (Modbus-
 
 | Register | Hex | Decimal | Access | Meaning |
 |---|---|---:|---|---|
-| Initialise | `0x0100` | 256 | write, read | Write 1 to initialise in the configured direction; write 165 (`0xA5`) for a full initialise that finds both ends. Reads 1 while initialising, otherwise 0. |
+| Initialise | `0x0100` | 256 | write, read | Write 1 to initialise in the configured direction (the fingers move to the minimal or the maximum position); write 165 (`0xA5`) for a full initialise that finds both ends. Reads 1 while initialising; reads 0 both before and after ("if gripper need to be initialized or have initialized, this register value is 0"). |
 | Force | `0x0101` | 257 | write, read | Closing force, 20–100 (percent). |
 | Position | `0x0103` | 259 | write, read | Reference position, 0–1000 (per mille). The jaws start moving at once. |
 | Initialisation state | `0x0200` | 512 | read | 0 = not initialised, 1 = initialised. |
-| Gripper state | `0x0201` | 513 | read | 0 = in motion; 1 = at the reference position; 2 = stopped on an object (object caught); 3 = had an object and lost it (object dropped). |
+| Gripper state | `0x0201` | 513 | read | 0 = in motion; 1 = at the reference position (no object detected, or it was dropped); 2 = stopped on an object (object caught); 3 = at the reference position because a caught object was lost (object dropped). |
 | Current position | `0x0202` | 514 | read | Actual position, 0–1000 (per mille). |
 | Save parameters | `0x0300` | 768 | write | Writing 1 saves to flash; takes 1–2 s during which the gripper answers nothing. **Never written by this project.** |
-| Initialisation direction | `0x0301` | 769 | write, read | 0 = open to find the maximum (default), 1 = close. Never written by this project. |
-| I/O mode switch | `0x0402` | 1026 | write, read | 0 = off, 1 = on. Never written by this project. |
+| Initialisation direction | `0x0301` | 769 | write, read | 0 = open to find the maximum (default), 1 = close to find the minimum. Never written by this project. |
+| Slave address, baud rate, stop bits, parity | `0x0302`–`0x0305` | 770–773 | write, read | The gripper's Modbus settings. Never written and never read by this project. |
+| Test I/O parameters | `0x0400` | 1024 | write, read | Writing 1 to 4 makes the gripper act with that group of I/O parameters. Never written by this project. |
+| I/O mode switch | `0x0402` | 1026 | write, read | 0 = off, 1 = on ("I/O has priority"). Never written by this project. |
+| I/O parameters | `0x0405`–`0x0410` | 1029–1040 | write, read | Four groups of position and force for I/O mode. Never written by this project. |
 
+- **This project reads registers 256, 257, 259, 512 to 514 and 769 and writes 256 (with 1 only),
+  257 and 259. Nothing else is read or written** (decision; `gripper.md` 6 gives the reason for
+  each register left out). The manual forbids none of the writes; it warns only that saving
+  (register 768) makes the gripper silent for 1 to 2 s.
 - Registers 512, 513 and 514 are adjacent, so one `GetHoldRegs(<index>,512,3,U16)` reads all three.
+- The gripper supports function codes 03, 04, 06 and 10 (hex). Which one the controller uses for
+  `SetHoldRegs` with one value is not stated by either document.
+- Opening and closing take 0.7 s each over the whole stroke; the gripping force is 35 to 105 N per
+  jaw; the weight is 1.2 kg (vendor, AG-145 specifications; `PLAN.md` decision 25 uses the
+  user's 1.3 kg for the AG-105-145).
 - Speed is not a separate register in this manual: "the greater the clamping force is, the faster
   the running speed is".
 - **Direction.** With the default initialisation direction the jaws open "and find the maximum

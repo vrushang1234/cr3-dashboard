@@ -7,7 +7,9 @@ commands, snapshot), `session.md` (lock, heartbeats, tokens), `api.md` (routes a
 it adds one error code) and `protocol.md` section 5 (the `ServoJ` wire format).
 
 Python signatures, file ownership and tests are in `docs/tasks/M5-phase3-motion.md`; the Stop
-sequence is built in M4 (`docs/tasks/M4-phase2-control.md`) and used unchanged in M5.
+sequence is built in M4 (`docs/tasks/M4-phase2-control.md`) and used unchanged in M5. Phase 4
+(`docs/tasks/M6-phase4-points-gripper.md`) adds the go-to motions of sections 6, 13 and 14 as
+streams of the same loop and changes nothing else in it.
 
 Every number here is a **decision** unless tagged otherwise. Numbers marked *provisional* are
 replaced by the characterisation run (section 16) on the real robot; changing any other number is
@@ -118,8 +120,11 @@ from `third_party/dobot/ros-6axis/cr3_robot.urdf`.
 - `send(command)` accepts only a command whose name is `servoj` (`CommandNotAllowed` otherwise,
   nothing sent). It makes one non-blocking `send` call. If the socket does not take **the whole
   command in that one call** (it would block, takes part of it, or fails), the client closes the
-  connection and raises `ConnectionClosed`. A send therefore never blocks and never leaves half a
-  command on the wire.
+  connection at once and raises `ConnectionClosed` (with `sent` true after a partial send). A send
+  therefore never blocks, and after a partial send no further byte is ever written on that
+  connection: what the controller has received is whole commands followed by at most one
+  incomplete command without its closing parenthesis, which the controller does not execute
+  (vendor: a request is complete at `)`; BOARD.md ruling 33).
 - `drain()` makes non-blocking `recv` calls until nothing is waiting (at most 16 calls of 4,096
   bytes), splits what has arrived into frames at `;` (`protocol.md` 3.2), keeps an unfinished
   frame for the next call, and returns the parsed replies. It never waits. End of stream or a
@@ -140,14 +145,24 @@ from `third_party/dobot/ros-6axis/cr3_robot.urdf`.
   reply's text (cut at 120 characters): the robot refused a command of a motion that has already
   ended. A late reply never faults or refuses the stream being admitted and never sets Stop
   (BOARD.md ruling 112(c)). A reply read during a stream, after its first send, is that stream's.
+  *Known limit* (BOARD.md ruling 114(f)): replies carry no number, so a reply of the previous
+  stream that arrives after the next stream's first send is taken for that stream's, and an error
+  reply then faults it (`servoj_rejected`). The discard at admission covers what is waiting then,
+  which is the common case. Pairing replies by their echo is follow-up F18, to be decided when the
+  Phase 3 robot test has shown whether this controller answers `ServoJ` at all. The notice for
+  late error replies that follow a motion ended by `servoj_rejected` does not say that no motion
+  was stopped.
 - **The sink and its fence.** The loop does not call `MotionClient.send` itself; it sends through
   a sink that the core owns. The sink has a lock and a `fenced` flag. A send checks the flag,
   writes and stamps the time of the write (`perf_counter_ns`, taken right after the write
   returned) all under the lock, and writes nothing while the flag is set; such a refused send is
   counted (`fenced_sends`, section 18). A send that raised, or was fenced, leaves no stamp. The
   core sets the fence before it writes a `ResetRobot()` and lifts it only when the next stream is
-  admitted (section 12; BOARD.md ruling 83). The socket never blocks, so the lock is held for one
-  buffered write at most.
+  admitted (section 12; BOARD.md ruling 83). When the fence is lifted the loop's count of streams
+  is noted, and the sink writes nothing until the loop has begun a stream after that count; such
+  a refused send is counted like a fenced one. A tick of an old stream that was stalled through a
+  whole Stop and Clear Stop can therefore never write into the new admission (BOARD.md ruling
+  114(d)). The socket never blocks, so the lock is held for one buffered write at most.
 
 **Motion link** (`core.md` 4.2). It is `off`/`not_needed` unless a motion capability is granted and
 `session_enabled` is true. While both hold the supervisor schedules attempts with the usual
@@ -346,6 +361,22 @@ planned stops with no latch.
 A motion that has ended never resumes. Its plan, if any, becomes `done` (arrived) or `void`
 (`used`); continuing a go-to needs a new plan from the new position.
 
+**Go-to (Phase 4).** `goto_joint` and `goto_linear` are streams like any other: the same
+admission, the same tick, the same guard, monitors, watchdog, ends, causes and latch kinds. They
+add no rule to this section. Three things are worth stating:
+
+- A go-to runs **only while its button is held**: it is a hold-mode motion, so the watchdog of
+  section 11 applies, and a release is a planned stop along the path. The arm then stays where the
+  stop left it, on the path, short of the point.
+- **Arrived** means: the profile reached the last sample of the path and the arm settled
+  (section 4). The motion record and the `motion` event then carry `arrival_error_deg`, the
+  largest difference over the six joints between the measured position of the newest fresh view
+  and the path's last sample (null when that view is not fresh). The server reports the figure and
+  judges nothing by it; the tracking monitor has bounded the error throughout the motion.
+- A go-to **from beyond a soft limit** (after drag mode) is planned and run when its path reduces
+  the violation monotonically, by the limit rule of 8.1; the planner's check K2 and the guard
+  apply that rule sample by sample and target by target (`PLAN.md` item 13).
+
 ## 7. Readiness gate
 
 Evaluated on every tick with a stream active and at admission (`gate_ready`, guard G6).
@@ -361,11 +392,12 @@ Evaluated on every tick with a stream active and at admission (`gate_ready`, gua
 | R7 | the motion link is up | `motion_link` | hard |
 | R8 | the Stop latch is not set | `latched` | start only |
 | R9 | the view is fresh (`core.md` 4.3: F1, F2, F3) | `stale_feedback` | soft |
+| R10 | `drag_status == 0` (Phase 4) | `drag` | hard |
 
 - **Hard failure** during a stream: abort. No further `ServoJ` is sent. R4 leads to `ERROR`
   (session reset, cause `alarm`). R1 is a session reset already; the core's cause names the event
-  (section 6). R2, R3, R5, R6 set the latch with cause `gate_failed` and the failing name in the
-  event; R7 sets it with cause `motion_link_lost`. A latch set for a hard failure is a fault
+  (section 6). R2, R3, R5, R6 and R10 set the latch with cause `gate_failed` and the failing name
+  in the event; R7 sets it with cause `motion_link_lost`. A latch set for a hard failure is a fault
   latch: `ResetRobot()` follows at once (section 12; BOARD.md ruling 74).
 - **Soft failure** (only freshness fails): fault `stale_feedback`, with the rule that failed
   (`silent`, `frozen_clock` or `backlog`) and its figures in `fault_detail` (section 18); no
@@ -373,7 +405,10 @@ Evaluated on every tick with a stream active and at admission (`gate_ready`, gua
   sent on this tick, with the guard measured against the last fresh position, so the target stays
   within the guard window of the last position known to be true; the stream is aborted on the
   next tick (section 4).
-- At admission all of R1 to R9 must hold; otherwise `not_ready`.
+- At admission all of R1 to R10 must hold; otherwise `not_ready`.
+- R10 is independent of R5: the vendor documents give mode 6 for drag mode but do not say what the
+  mode reads while a hand moves the arm, so the gate also reads the drag flag itself
+  (`gripper.md` 11).
 
 ## 8. Limits, the last-line guard and re-anchoring
 
@@ -568,7 +603,10 @@ unknown when feedback is not fresh), which is the reader's rest rule of `core.md
 `send_reset`, `send_disable`, each issued at most once per sequence.
 
 **Two kinds of latch.** `latch(cause, inputs, fault=False)` is the Stop the operator pressed, and
-Take Over: the sequence starts in `PLANNED_STOP`. `latch(cause, inputs, fault=True)` is a **fault
+Take Over: the sequence starts in `PLANNED_STOP`. The two drag-mode causes of Phase 4,
+`drag_speed` and `drag_stop_failed` (`gripper.md` 11), are latched in the same way, at the
+planned-stop rung, by the server itself: there is no stream and no target to clear, and the first
+thing to send is `StopDrag()`. `latch(cause, inputs, fault=True)` is a **fault
 latch**: a motion fault of any kind (section 6), a stream that the core ended because of an event
 around it (section 6), or a `stop` that the server asks for with cause `halt_failed`. It starts
 the sequence at the `RESET_ROBOT` rung, armed, counted from the latch, and the latch call itself
@@ -590,6 +628,12 @@ active, drag mode of ours was on, or fresh feedback showed the arm not motionles
 | `ESTOP_REQUIRED` | the UI shows the full-screen instruction (below) | `motionless` is true | never |
 | `AT_REST` | `stop` event `at_rest` | — | — |
 
+- **Drag mode (Phase 4).** The core gives the sequencer `drag_ours` true when drag mode of ours
+  is on, or when the newest view shows `drag_status == 1` and `drag` is granted, so that
+  `StopDrag()` is issued for both. While a `StopDrag()` of the current latch has been issued and
+  fresh feedback still shows `drag_status == 1`, the core gives `motionless` false: an arm still in
+  drag mode is never at rest for this sequence, however still it is, so a Stop whose `StopDrag()`
+  was ignored escalates to `ResetRobot()` and `DisableRobot()` (`gripper.md` 11.4).
 - Unknown counts as not motionless. An **unarmed** sequence never escalates while the arm stays
   still: it waits in `PLANNED_STOP` until fresh feedback shows the arm motionless. If fresh
   feedback then shows the arm moving, or a stream becomes active, it becomes armed and the first
@@ -638,6 +682,21 @@ connection is up, otherwise on the main one.
   not reached `AT_REST`. A `ResetRobot()` written on the reserved connection whose reply did not
   come may therefore be written once more on the main connection while the sequence still wants
   it. `ResetRobot()` is idempotent and this is accepted.
+- **The reset of a fault latch is owed until it has been written** (BOARD.md rulings 114(a) and
+  116(d), (f)). A held-back arm reads at rest at once while the controller still holds its target,
+  so two paths must not drop that reset. While the `ResetRobot()` queued for the current fault
+  latch has not been written: `clear_stop` is refused with `stop_in_progress`; and the job is kept
+  across a reconnect and across a hand-over from the reserved connection, at rest or not, for as
+  long as its latch is the current one. The same holds for the reset that a fault during an
+  operator's or a Take Over's planned stop queues; the reset of an operator Stop's own escalation
+  is not owed. A reset counts as written when its exchange has ended: with a reply, or when the
+  wait for the reply (2 s) has run out; one that was never written (no exchange, or the write
+  failed) stays owed. A reset that the controller never answers therefore holds Clear Stop for up
+  to 2 s more. Rulings 8 and 19 are unchanged for an operator's Stop and for `DisableRobot()`.
+  Without `power` nothing is queued and nothing is owed.
+- **Only the server gives a `stop` a cause** (BOARD.md ruling 114(b)). A `stop` command carries a
+  `cause` (`halt_failed`, `drag_stop_failed`) only when its origin is `server`; the core ignores a
+  `cause` from any other origin, and the REST Stop never sends one.
 
 **The fence** (BOARD.md rulings 77, 78 and 83). `ResetRobot()` must reach the controller after the last `ServoJ`, not before it:
 the two travel on separate connections, and a `ServoJ` that arrives after the reset makes the
@@ -671,7 +730,18 @@ counted cycles in a row the core ends the motion with the fault `internal`: a `m
 motion record (`recorded_by` `core`) are made for it, a start still in the loop's mailbox is
 refused, Stop is latched as a fault latch with cause `internal`, and an `error` notice with the
 code `motion_state_mismatch` is published. A late record from the loop for the same motion is kept
-with `superseded_by_core` true and changes nothing else.
+with `superseded_by_core` true and changes nothing else. The record of a motion that the core
+ended is kept also when a later step of the same supervisor cycle raises (BOARD.md ruling 114(c)).
+
+**The motion thread is watched from outside** (BOARD.md rulings 114(e) and 116(d)). The loop finds
+its own lateness only when it runs again. Each supervisor cycle, if the loop has an active stream,
+the sink is not fenced, the core shows a motion, and nothing was written to the motion connection
+for longer than `MAX_SEND_GAP_S` plus two supervisor cycles (190 ms), measured from the sink's
+stamp of the last `ServoJ` or, before the first, from the admission, the core ends the motion as
+the reconciliation does (a record made by the core) with the fault `loop_stalled` and latches Stop
+as a fault latch with that cause: the fence, then `ResetRobot()`. It publishes no notice of its
+own; the `stop` event says it. The loop's own report, when it runs again, is the late record of
+that motion (`superseded_by_core`).
 
 `halt` (take over, shutdown) is the planned stop alone, without a latch. If the motion has not
 ended in time (3.0 s for a take-over; the budget of shutdown step 2, 1.5 s, at shutdown), the
@@ -704,9 +774,11 @@ ik(pose, user, tool, seed) -> joints    InverseSolution(x,y,z,rx,ry,rz,user,tool
 
 Planning stops at the first failed call, so at most one impossible pose is ever asked for per
 plan. If an alarm appears within 0.5 s after a rejected `ik`, the core publishes a `notice`
-(`code` `ik_failure_raises_alarm`) and counts it in the motion health record (`PLAN.md` open
-question 5). The alarm itself is handled like any alarm; straight-line motion stays available
-(decision; the lead may rule otherwise after Phase 3).
+(`code` `ik_failure_raises_alarm`), counts it in the motion health record (`PLAN.md` open
+question 5), and **switches straight-line motion off for that robot until the server is
+restarted** (BOARD.md, rulings on M4-M6, and ruling 66): from then on plans are made as with
+`straight_line_motion: false` (section 17), so a linear go-to is refused `kinematics_mismatch`
+and a joint go-to is still planned. The alarm itself is handled like any alarm.
 
 ### 13.2 Checks applied to every sample
 
@@ -742,8 +814,9 @@ the place the arm actually is.
 A plan that passes is `ready`: its samples, metrics (5.2), frame indices, end pose (`F_{N-1}`, or
 the point's pose without kinematics), whether it relied on the orientation convention, `q0`, and
 the active tool index and that tool frame's six values as the feedback reported them when the
-plan was made. Its token is bound to `q0`, the session epoch, the client, and for a go-to the
-point's revision and frames (`session.md` 7); it lives 60 s. At `motion_start` a plan whose active
+plan was made. A go-to plan also records the point's id and revision. Its token is bound to
+`q0`, the session epoch, the client, and for a go-to the point's revision and the active frame
+indices and definitions (`session.md` 7); it lives 60 s. At `motion_start` a plan whose active
 tool (index or values) no longer matches the recorded one is void with the reason `tool_changed` (BOARD.md ruling 92). The summary's `duration_s` and `tool_speed_mm_s` are
 computed for the speed fraction at that moment; the fraction in force when the motion starts is
 the one used. The core keeps the last `PLANS_KEPT` plans per robot and forgets all of them at a
@@ -757,10 +830,14 @@ Rotation matrices and the two angle conventions are those of `preflight.md` C13:
 `xyz_fixed` is `R = Rz(rz) Ry(ry) Rx(rx)`, `zyx_fixed` is `R = Rx(rx) Ry(ry) Rz(rz)`. Angles from
 a matrix (`R[row][column]`, rows and columns from 0):
 
-| Convention | `ry` | `rx` | `rz` | When `abs(sin ry) > 1 - 1e-9` |
+| Convention | `ry` | `rx` | `rz` | When `abs(sin ry) > 1 - 1e-12` |
 |---|---|---|---|---|
 | `xyz_fixed` | `asin(-R[2][0])` | `atan2(R[2][1], R[2][2])` | `atan2(R[1][0], R[0][0])` | `rx = 0`, `rz = atan2(-R[0][1], R[1][1])` |
 | `zyx_fixed` | `asin(R[0][2])` | `atan2(-R[1][2], R[2][2])` | `atan2(-R[0][1], R[0][0])` | `rz = 0`, `rx = atan2(R[2][1], R[1][1])` |
+
+The gimbal-lock threshold is `1 - 1e-12` (BOARD.md ruling 39; a band about 0.00008 deg wide).
+Near the lock one orientation has more than one angle triple, so orientations are always compared
+as rotations (the angle between them), never angle by angle.
 
 `Rot(axis, a)` is `Rx(a)`, `Ry(a)` or `Rz(a)`. `Log` and `Exp` are the usual maps between a
 rotation matrix and its rotation vector; the angle between `A` and `B` is the length of
@@ -869,10 +946,15 @@ diagnostics.
 **Which records are used** (BOARD.md ruling 94). A calibration is made only from records that the real robot produced
 in one deliberate session. `characterise report` uses a record only if it is not simulated
 (`simulated` false), its `host` is the configuration's host for that robot, it has no `fault`
-(also when its `end_reason` is `released`), and its joint speed cap, tool reach and payload are
-those of the newest such record. Of those, by default it uses the records of the newest server
-run that has any (`server_instance_id`); with `--since UTC_TIME` it uses every such record made
-at or after that time instead (a run of 48 jogs that a restart interrupted). A record without the
+(also when its `end_reason` is `released`), it is not marked `superseded_by_core` and is not the
+record of an aborted motion (BOARD.md rulings 114(g) and 115(e); each is left out with its own
+reason in the account), and its joint speed cap, tool reach and payload are those of the newest
+such record. Of those, by default it uses the records of the newest server run that has any
+(`server_instance_id`); the newest run is the run of the last record in the file, which is
+appended in order, not the one with the latest clock time. With `--since UTC_TIME` it uses every
+such record made at or after that time instead (a run of 48 jogs that a restart interrupted).
+Only `joint_jog` records that ended `released` enter the measurements; a step or a go-to never
+does. A record without the
 fields that name the robot, the run and the setup (section 18) is left out. The tool prints which
 run or time span it used, how many records it left out, and why.
 
@@ -954,6 +1036,7 @@ The queue-command fallback (`MovL`, `RelMovLUser`, `RelMovLTool`) is **not built
   |---|---|
   | `fault_detail` | the fault's measurements: for `guard_violation`, section 8.2; for `stale_feedback`, `rule` (`silent`, `frozen_clock`, `backlog` or `no_sample`), `age_ms` (since the newest packet was received), `lag_ms` and `controller_dt_ms` of that packet (`core.md` 4.3), null when there was no sample; when the core ended the stream, the core's figures |
   | `release_reason` | for `end_reason` `released` by the page, the page's reason for letting go (`api.md` 6.3, `motion_stop`); otherwise null. `end_reason` stays `released` |
+  | `arrival_error_deg` | for a planned motion that ended `arrived`: the largest joint difference between the measured position of the newest fresh view and the path's last sample (section 6); otherwise null (Phase 4) |
   | `host` | the robot's configured host |
   | `simulated` | true for a robot the server started a fake robot for |
   | `server_instance_id` | the id of the server run that made the record |
@@ -991,6 +1074,7 @@ The queue-command fallback (`MovL`, `RelMovLUser`, `RelMovLTool`) is **not built
 ## 19. Invariants
 
 The property tests of M5 prove these over arbitrary inputs. They are the contract of this document.
+The property tests of M6 prove I1, I3, I5, I8 and I10 again for go-to paths, and I12.
 
 | # | Invariant |
 |---|---|
@@ -1005,3 +1089,4 @@ The property tests of M5 prove these over arbitrary inputs. They are the contrac
 | I9 | No code path emits a queue-move command (item 14), and nothing but `MotionLoop` calls `MotionClient.send`. |
 | I10 | No `ServoJ` moves any joint farther from the previous one sent than `step_bound`, except the first of a stream, which may move up to `START_TOL_DEG` plus `step_bound` from the anchor (section 8.2). |
 | I11 | No `ServoJ` is written while the fence is set, and a `ResetRobot()` is written no earlier than one tick period after the last `ServoJ` written (section 12). |
+| I12 | No `ServoJ` is sent while the feedback reports drag mode (`drag_status == 1` or mode 6): the table refuses the start, and the gate (R5, R10) ends a stream (Phase 4). |

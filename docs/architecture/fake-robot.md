@@ -175,6 +175,16 @@ class FakeRobotSnapshot:
     servoj_accepted_total: int = 0               # ServoJ commands the follower took as its target
     servoj_ignored_total: int = 0                # ServoJ commands that took effect as "ignored" (section 7)
     last_servoj_outcome: str = ""                # "accepted", "ignored", "overspeed", "rejected", "fault_error", or "" before the first
+    # [M6] section 9
+    modbus_masters: tuple[bool, bool, bool, bool, bool] = (False, False, False, False, False)   # allocated, by index
+    gripper_opening_permille: int = 0            # the jaws' physical opening: 0 closed .. 1000 open
+    gripper_initialised: bool = False
+    gripper_state: int = 1                       # register 513: 0 moving, 1 at reference, 2 caught, 3 dropped
+    gripper_force: int = 50
+    gripper_reference: int = 0                   # register 259 as last written
+    gripper_object_permille: int | None = None   # the width of the object between the jaws; None: none
+    gripper_writes_total: int = 0                # SetHoldRegs received for the gripper
+    gripper_forbidden_writes: int = 0            # writes to any register but 256 (with 1), 257, 259
 
 
 class Faults:
@@ -227,6 +237,11 @@ class FakeRobot:
     def press_estop(self) -> None: ...
     def release_estop(self) -> None: ...
     def set_demo_motion(self, enabled: bool) -> None: ...
+    # [M6] section 9
+    def set_dragging(self, dragging: bool) -> None: ...              # as if drag mode were switched from elsewhere
+    def set_gripper_object(self, width_permille: int | None) -> None: ...   # an object of that width between the jaws; None removes it
+    def reset_gripper(self) -> None: ...                             # as after a power cycle of the gripper: not initialised
+    def leak_modbus_masters(self, count: int) -> None: ...           # allocate `count` masters (0 to 5) as a crashed client would have
 ```
 
 Semantics of the setters:
@@ -514,7 +529,8 @@ every open connection on that port, as a cable pull or a controller restart woul
 | `follower_frozen` | M5 | `False`; the arm holds still: joint speeds are zero, the servo target is kept and nothing is raised |
 | `follower_ignores_stop_hold` | M5 | `False`; the arm keeps its last joint speeds, and moves past the target, once the servo target has been unchanged for 0.1 s while the arm is still moving, whether commands stopped arriving or keep repeating the same target (a hold; an extension of M5 9.1). It ends only on `ResetRobot`, `DisableRobot`, `EnableRobot`, an alarm or `press_estop` |
 | `motion_no_read` | M5 | `False`; the motion port stops reading, so the client's send buffer fills |
-| `gripper_first_transaction_fails`, `gripper_silent` | M6 | Modbus transactions to the gripper fail once, or always |
+| `start_drag_ignored`, `stop_drag_ignored`, `start_drag_delay_s`, `drag_mode_not_reported` | M6 | section 9 |
+| `modbus_create_fails`, `gripper_first_transaction_fails`, `gripper_silent`, `gripper_write_ignored`, `gripper_home_stops_at`, `gripper_home_never_finishes`, `gripper_home_instant` | M6 | section 9 |
 
 ## 7. Motion port
 
@@ -571,16 +587,85 @@ at once (unless `disable_ignored`), and closes the connection afterwards with
 `press_estop()` powers the arm off, disables it, and adds controller alarm 116; `ClearError` cannot
 remove it until `release_estop()` has been called.
 
-## 9. Drag mode, Modbus and the gripper [M6] (outline)
+## 9. Drag mode, Modbus and the gripper [M6]
 
-- `StartDrag` / `StopDrag`: refused with `-1` in alarm or when not enabled; otherwise toggle
-  dragging (mode 6). While dragging, `set_joints` and `set_joint_speeds` stand for a hand moving the
-  arm.
-- `ModbusCreate`: hands out the lowest free index 0–4, or `-1` when all five are taken. Masters
-  belong to the controller, not to the connection: they survive the client disconnecting.
-  `ModbusClose` frees one.
-- `GetHoldRegs` / `SetHoldRegs` on a master address the simulated gripper's registers
-  (`protocol.md` section 10): initialisation takes about 1.5 s scaled by `time_scale`; position
-  commands are ignored until initialised; the jaws move at a speed that rises with force; a
-  configurable object width makes them stop early and report state 2; removing the object afterwards
-  reports state 3.
+Built by the tester in two packages (`docs/tasks/M6-phase4-points-gripper.md`, T6.4a and T6.4b).
+Where the real controller's behaviour is not known (`protocol.md` 4.3, 4.4), the fake robot does
+what is written here and can be switched to the other plausible behaviour by a fault, so that the
+product is tested against both. `StartDrag`, `StopDrag` and the four Modbus commands leave
+`unmodelled_commands`.
+
+### 9.1 Drag mode
+
+| Command | Behaviour |
+|---|---|
+| `StartDrag()` | `-1` while there is an alarm, while powered off or powering on, and while not enabled. Otherwise, after `start_drag_delay_s`: dragging (mode 6 by the derivation of section 3, `drag_status` 1), the servo target is forgotten and the joint speeds are zero. The reply is sent at once |
+| `StopDrag()` | `-1` while there is an alarm. Otherwise not dragging; the joint drift of `set_joint_speeds` is stopped (the arm holds where it is). Not dragging already: reply 0, nothing changes |
+
+- While dragging, `set_joints` and `set_joint_speeds` are the hand moving the arm; `enable_status`
+  stays 1 and `brake_status` reads `0x3F` (section 5); a `ServoJ` is ignored (section 7).
+- `ResetRobot()` while dragging changes nothing about drag mode (the case the product must
+  escalate through). `DisableRobot()` ends drag mode and disables. `EnableRobot` while dragging
+  answers `-1`. `press_estop()` ends drag mode. An alarm raised while dragging leaves the drag flag
+  as it is: mode 9 wins the derivation, and `drag_status` still reads 1 until `StopDrag()` succeeds
+  after `ClearError`, or the arm is disabled.
+- `set_dragging(True)` switches drag mode on directly, as something else would; `False` off.
+
+| Fault | Default | Effect |
+|---|---|---|
+| `start_drag_ignored` | `False` | `StartDrag()` answers 0 and nothing changes |
+| `stop_drag_ignored` | `False` | `StopDrag()` answers 0 and nothing changes |
+| `start_drag_delay_s` | `0.0` | drag mode begins this long after the command (scaled by `time_scale`) |
+| `drag_mode_not_reported` | `False` | while dragging, `robot_mode` is derived as if not dragging (5, or 7 while the hand moves the arm); `drag_status` still reads 1 |
+
+### 9.2 Modbus masters
+
+Five slots that belong to the controller, not to a connection: they survive every disconnect and
+are freed only by `ModbusClose`.
+
+| Command | Behaviour |
+|---|---|
+| `ModbusCreate(ip,port,slave_id[,isRTU])` | 3 or 4 arguments (else `-20000`). The lowest free index as the body; `-1` when all five are taken or with `modbus_create_fails`. The slot remembers `slave_id` |
+| `ModbusClose(index)` | frees the slot; a free or out-of-range index answers 0 and changes nothing |
+| `GetHoldRegs(index,addr,count[,type])` | `-1` for a free slot, for a slave id other than `gripper_slave_id`, for a type other than `U16` (or absent), and for an address range that is not wholly inside one of the gripper's register blocks (9.3); `count` outside 1 to 4 is `-40003`; else `count` integers |
+| `SetHoldRegs(index,addr,count,{values}[,type])` | the same failures (`count` outside 1 to 4, or not the number of values, is `-40003`); else writes and answers 0 |
+
+### 9.3 The gripper
+
+`FakeRobotConfig` gains `gripper_open_at_1000: bool = True`, `gripper_init_direction: int = 0`,
+`gripper_slave_id: int = 1` and `gripper_initialised: bool = False` (its state at start). The
+jaws' physical opening `o` runs from 0 (closed) to 1000 (open); the position registers hold `o`
+when `gripper_open_at_1000` is true and `1000 - o` when it is false.
+
+| Register | Behaviour |
+|---|---|
+| 256 | writing 1 starts initialising: for `1.5 / time_scale` s it reads 1, register 512 reads 0, register 513 reads 0, and the jaws travel to the open end (direction 0) or the closed end (direction 1), dropping any object; then it reads 0, register 512 reads 1 and register 513 reads 1. Writing 165 does the same over `3.0 / time_scale` s through both ends and is counted in `gripper_forbidden_writes`. Any other value answers `-1` |
+| 257 | force, 20 to 100, initially 50; any other value answers `-1` |
+| 259 | reference position, 0 to 1000 (else `-1`); stored always, obeyed only when initialised |
+| 512, 513, 514 | initialised (0 or 1); state (0 to 3); actual position. Read only: a write answers `-1` |
+| 768 to 773, 1024, 1026, 1029 to 1040 | readable (769 reads `gripper_init_direction`; the others 0); any write is counted in `gripper_forbidden_writes` and answers 0; after a write of 1 to 768 the gripper answers nothing (every register command `-1` after 0.2 s) for `1.5 / time_scale` s |
+| any other address | `-1` |
+
+The register blocks are 256 to 259, 512 to 514, 768 to 773 and 1024 to 1040; register 258 reads 0.
+
+The jaws move toward the reference at `(400 + 8 * force) * time_scale` per mille per second, on the
+feedback tick: state 0 while moving, 1 on arrival. With an object of width `w` set, jaws closing
+through `o == w` stop there in state 2 and stay; if the object is then removed
+(`set_gripper_object(None)`) they go on to the reference and report state 3 there. An object set
+while the jaws are already narrower than `w` has no effect. A new reference clears state 2 or 3.
+The gripper keeps its state when the arm is disabled or powered off (decision: whether the real
+flange supply is cut is not known); `reset_gripper()` stands for a power cycle of the gripper.
+
+| Fault | Default | Effect |
+|---|---|---|
+| `modbus_create_fails` | `False` | `ModbusCreate` answers `-1` |
+| `gripper_first_transaction_fails` | `False` | the first register command after each `ModbusCreate` answers `-1` |
+| `gripper_silent` | `"off"` | `"error"`: every register command answers `-1` after `0.2 / time_scale` s. `"timeout"`: register commands are never answered |
+| `gripper_write_ignored` | `False` | writes answer 0 and change nothing |
+| `gripper_home_stops_at` | `None` (`int | None`) | initialising ends with the jaws at this opening instead of an end |
+| `gripper_home_never_finishes` | `False` | register 256 stays 1 |
+| `gripper_home_instant` | `False` | initialising finishes at once: register 256 never reads 1 |
+
+The standalone control line (section 1) gains, one for one: `set_dragging` (`dragging`),
+`set_gripper_object` (`width_permille`, null to remove), `reset_gripper`, `leak_modbus_masters`
+(`count`). The snapshot's new fields are in section 2.

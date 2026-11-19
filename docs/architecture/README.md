@@ -23,7 +23,8 @@ independent readings of a specification agree. That only works if the specificat
 | `../tasks/kinematics-interface.md` | Interface of `backend/sim/kinematics.py` (fixed by the orchestrator) | M1 |
 | `../tasks/M1-phase0.md` | Milestone 1 work packages, file ownership, acceptance criteria, test list | M1 |
 | `core.md`, `api.md`, `session.md`, `motion.md`, `tools.md` | Server core and state machine, API contract, sessions and locks, motion, command-line tools | written for M2 onward |
-| (no file yet) | The web page and the test strategy have no document of their own: the page is specified in the task files (`docs/tasks/T3.0-frontend-foundation.md`, `M3-phase1-ui.md`, and the UI sections of `M4` and `M5`) and by the rulings in `docs/tasks/BOARD.md`; a `ui.md` that gathers them is follow-up F17 | M7 |
+| `gripper.md` | The gripper over the controller's Modbus commands, the payload, and drag mode | M6 |
+| (no file yet) | The web page and the test strategy have no document of their own: the page is specified in the task files (`docs/tasks/T3.0-frontend-foundation.md`, `M3-phase1-ui.md`, and the UI sections of `M4`, `M5` and `M6`) and by the rulings in `docs/tasks/BOARD.md`; a `ui.md` that gathers them is follow-up F17 | M7 |
 
 ## 2. Sources and evidence tags
 

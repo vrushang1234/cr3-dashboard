@@ -137,8 +137,9 @@ lock: `available` is false and every request for it is refused with the capabili
 | a control connection completes `hello` | for every robot whose lock is free, this client gets it ("the first tab gets control automatically") |
 | `lock_request`, lock free | granted |
 | `lock_request`, held by another client | refused, `lock_held` |
-| `take_over` | **halt first**: the core's `halt` command ends any motion with a planned stop. When the arm is at rest and no stream is active, the lock passes to the requester. If that has not happened within 3.0 s the server issues `stop` for that robot with cause `halt_failed` (BOARD.md rulings 100 and 105), which latches Stop as a fault (the stream is aborted and `ResetRobot()` is sent at once, `motion.md` 12), and the take-over fails with `halt_failed`; the lock stays where it was. Drag mode started by the previous holder stays on and passes to the new holder |
+| `take_over` | **halt first**: the core's `halt` command ends any motion with a planned stop. When the arm is at rest and no stream is active, the lock passes to the requester. If that has not happened within 3.0 s the server issues `stop` for that robot with cause `halt_failed` (BOARD.md rulings 100 and 105), which latches Stop as a fault (the stream is aborted and `ResetRobot()` is sent at once, `motion.md` 12), and the take-over fails with `halt_failed`; the lock stays where it was. Drag mode started by the previous holder stays on and passes to the new holder when the arm is at rest; while a hand keeps the arm moving the arm is not at rest, so the take-over fails after the 3.0 s in the same way, and its Stop ends drag mode (`gripper.md` 11.4) |
 | `lock_release` by the holder | free |
+| the lock becomes free (released, or its grace period expired) while the robot's snapshot shows `drag_ours` (M6) | the web layer submits `drag_stop` with origin `server` and reason `unattended` for that robot: drag mode is never left on with nobody in control (`gripper.md` 11.3, rule 3) |
 | the holder's control connection closes | every motion it started ends at once with a planned stop; the lock is kept for 5.0 s (*provisional*) in case the same `client_id` reconnects, then freed |
 | server start | all locks free |
 | the robot's links drop and return | the lock is unchanged |
@@ -187,8 +188,10 @@ A token is `secrets.token_urlsafe(24)`, held in server memory only, usable once.
 
 It is **bound** when issued to: the robot id; the `client_id`; the action; a SHA-256 digest of the
 action's parameters as canonical JSON; the robot's `session_epoch` (`core.md` 5); the arm's joint
-angles at that moment; for a plan, the active tool index and that tool frame's values as the
-feedback reported them; and, for a go-to plan, the point's `revision`.
+angles at that moment; and, for a go-to plan, the point's `revision` and the active user and tool
+frame indices and definitions as the feedback reported them when the plan became ready. A plan
+also carries, in the core's own record of it, the active tool index and that tool frame's values
+(`motion.md` 13.4), which the core compares at `motion_start`.
 
 Redeeming compares each of these with the present. The token is void, and the request refused with
 `confirmation_void` or `plan_void` carrying the reason, when:
@@ -202,9 +205,14 @@ Redeeming compares each of these with the present. The token is void, and the re
 | `other_action` | the action or the parameters differ |
 | `session_reset` | the robot's `session_epoch` has changed (link lost, alarm, disable, external control) |
 | `arm_moved` | any joint differs from the bound angles by more than the tolerance: 0.5 deg for confirmations, 0.1 deg for plans (*provisional*) |
-| `tool_changed` | a plan's active tool (index or frame values) is no longer the one recorded when the plan was made; checked at `motion_start`, after `arm_moved` |
-| `point_changed` | the point's `revision` differs or the point is gone |
-| `frames_changed` | the active user or tool frame index or definition differs from the point's (`PLAN.md` item 26) |
+| `tool_changed` | a plan's active tool (index or frame values) is no longer the one recorded when the plan was made; checked by the core at `motion_start`, after its own `arm_moved` check |
+| `point_changed` | the point's `revision` differs (it was renamed or re-taught) or the point is gone |
+| `frames_changed` | the active user or tool frame index or definition differs from the one bound (`PLAN.md` item 26). The planner refuses a plan whose active frames differ from the point's with the plan refusal of the same name |
+
+The session layer checks the reasons from `unknown` to `arm_moved`, then `point_changed` and
+`frames_changed`, in that order, before the core is asked; the core then checks `expired`,
+`session_reset`, `arm_moved` (at `START_TOL_DEG`), `tool_changed` and `other_action` (the
+orientation convention) for its own record of the plan (`motion.md` 6).
 
 Confirmations are needed for exactly `enable`, `drag_start` and `gripper_home`. Moves need none;
 they are guarded by the plan (`PLAN.md` decision 33). The dialog text is supplied by the server
@@ -215,6 +223,10 @@ with the token so that what the operator confirms is what the server bound:
 | `enable` | "Enable the arm? It will hold its position under power. Payload {mass} kg at ({x}, {y}, {z}) mm will be set. Keep clear of the arm and keep the E-stop within reach." |
 | `drag_start` | "Turn on drag mode? The arm will move freely under your hand. Keep a hand on the arm before you confirm." |
 | `gripper_home` | "Home the gripper? The jaws will open fully. Anything it is holding will be released." |
+
+The confirmation tolerance of 0.5 deg applies to `drag_start` and `gripper_home` as to `enable`.
+The `gripper_home` text describes a gripper that homes by opening; one set to home by closing is
+refused by the home itself (`gripper.md` 7).
 
 A plan token is the plan's id. It is issued only for a plan that passed its checks, and redeemed by
 the `motion_start` that runs it.
@@ -284,6 +296,11 @@ does nothing and checks again every cycle, so the arm is disabled as soon as its
 It is never disabled from drag, running, paused or error (`PLAN.md` item 20). A robot without the
 `power` capability is never sent anything.
 
+**Drag mode [M6].** An arm in drag mode is not left unattended: when its control lock becomes
+free the web layer ends drag mode (section 5), and as a backstop the supervisor does the same when
+`unattended_s` reaches `DRAG_UNATTENDED_S` (10 s), which also covers a stalled web layer
+(`gripper.md` 11.3). The idle timer then finds the arm in `ENABLED_IDLE` and does its work.
+
 Closing the browser by itself only ends motion (section 5, 6).
 
 **Exit.** Section 10.
@@ -302,16 +319,23 @@ closed.
 |---|---:|---|
 | 1. Refuse new commands (`503 shutting_down`); publish a `server` event `stopping`; ask the web server to stop | — | M2 |
 | 2. Per robot, in parallel: `halt` (planned stop of any motion). A motion that has not ended within the budget gets Stop latched as a fault with cause `halt_failed` (the stream is aborted and `ResetRobot()` is sent at once, `motion.md` 12) | 1.5 s | M5 |
-| 3. Per robot: if drag mode was started by this server, `StopDrag()` and wait for `drag_status == 0` | 0.5 s | M6 |
-| 4. Per robot: if the state now allows `auto_disable`, submit it with origin `shutdown` and wait for `enable_status == 0`. A refusal of `busy` or `stop_in_progress` is tried again every 20 ms; for a robot whose halt overran step 2 a refusal of `state_refused` is tried again too | 1.5 s | M4 |
-| 5. Per robot: release the Modbus master (`ModbusClose`) | 0.3 s | M6 |
+| 3. Per robot whose snapshot shows `drag_ours`: `drag_stop` with origin `shutdown` (`StopDrag()`), and wait for `drag_status == 0`. Started together with step 2 (a robot is streaming or in drag mode, never both). A robot whose drag mode is still on at the end of the budget gets `stop` with cause `drag_stop_failed`, origin `server` (`gripper.md` 11.4) | 0.5 s | M6 |
+| 4. Per robot: if the state now allows `auto_disable`, submit it with origin `shutdown` and wait for `enable_status == 0`. A refusal of `busy` or `stop_in_progress` is tried again every 20 ms; for a robot whose halt overran step 2, or whose drag mode did not end in step 3, a refusal of `state_refused` is tried again too | 1.5 s | M4 |
+| 5. Per robot, in parallel: release the Modbus master (`ModbusClose` of the index held; nothing when none is held). No gripper register is written: a held object stays held (`gripper.md` 9) | 0.3 s | M6 |
 | 6. Stop recordings (`stop_reason` `shutdown`); stop the robot threads and close their sockets; stop simulator children; flush logs; remove `server.json`; release keep-awake | 0.5 s | M2 |
 
 A motion that is running at shutdown ends as `halted` or as `connection_closed` (BOARD.md ruling 81), whichever reaches the core first (step 1 asks the web server to stop, and the web server closing the owner's control socket can come before the halt of step 2); both are planned stops with no latch. A step that overruns its budget is abandoned and logged, and the sequence goes on. Step 4 never
 sends `DisableRobot` from `ERROR`, `PAUSED`, `STREAMING` that could not be halted, or
 `EXTERNAL_CONTROL`. Step 3 is a decision: `PLAN.md` item 20 forbids disabling from drag and item 21
 requires exit to disable; leaving drag first satisfies both, and an arm left in drag mode with no
-server could drift.
+server could drift. If `StopDrag()` does not end drag mode, the Stop latched for it runs its
+sequence: `ResetRobot()` `STOP_PLANNED_TIMEOUT_S` after the latch and `DisableRobot()`
+`STOP_RESET_TIMEOUT_S` later, which with the provisional times is 2.0 s and 3.0 s after the
+shutdown was requested. For such a robot step 4 therefore lasts until 3.5 s after the request
+instead of its usual 1.5 s, so that the disable rung is carried out; the other robots are not
+delayed. With a longer calibrated `STOP_PLANNED_TIMEOUT_S` the disable may not be reached before
+the process ends. That is a known limit: the arm may then be left in drag mode, and the log says
+so at `ERROR`.
 
 Known limit (`PLAN.md` item 21): a killed process, a crash of the interpreter or a power cut runs
 none of this, and the arm stays as it was until someone acts.

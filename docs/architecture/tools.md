@@ -11,8 +11,12 @@ the common rules of section 1 and its exit codes: 0 done or passed, 1 failed or 
 options, 3 wrong Python, 4 configuration (where they read it), 5 a server is running (where they
 need it stopped), 70 and 130 as for every tool.
 
+One tool belongs to the robot test of Phase 4: `check_path` (section 12). Like `check_speeds` it
+reads a recording and nothing else.
+
 Contents: 1 common rules · 2 setup · 3 update · 4 start and the server process · 5 doctor ·
-6 phase · 7 the UI build and its swap · 8 wrappers · 9 reset_check · 10 suspend_server · 11 check_speeds
+6 phase · 7 the UI build and its swap · 8 wrappers · 9 reset_check · 10 suspend_server ·
+11 check_speeds · 12 check_path
 
 ## 1. Common rules
 
@@ -436,7 +440,10 @@ with an enabled arm is the one state this tool must never leave behind, so:
   waits for it.
 - From the freeze until the release has been made, Ctrl+C does not interrupt the tool: it asks for
   the release at once (the release thread's time is brought forward to now), and the tool then
-  ends with exit 130. A second Ctrl+C changes nothing.
+  ends with exit 130. A second Ctrl+C changes nothing. The tool's own handling of interrupts stays
+  in place until its last line has been printed, and when the tool is the whole process an
+  interrupt stays ignored until it has exited, so that a second Ctrl+C can neither cut off
+  `RUNNING AGAIN` nor print a traceback (BOARD.md ruling 116(a)).
 - The same is done when the tool is asked to end by other means while the server is frozen:
   `SIGTERM` and `SIGHUP` on POSIX; on Windows a console control handler for the close, log-off
   and shutdown events (`SetConsoleCtrlHandler`, as `platform_support` already installs for the
@@ -550,3 +557,60 @@ The figures are computed by one pure function of the rows (no I/O), which the te
 every limit and constant above is a named constant in the module.
 
 Wrappers `scripts/check_speeds.bat` and `scripts/check_speeds.sh` (section 8).
+
+## 12. `check_path`
+
+```
+python -m backend.tools.check_path line RECORDING.csv [--max-mm X]
+python -m backend.tools.check_path drift RECORDING.csv [--max-mm X] [--max-deg X]
+```
+
+Phase 4 (`docs/tasks/M6-phase4-points-gripper.md` section 14). Two checks of the Phase 4 robot
+test are figures taken from a recording: that a linear go-to is straight (`PLAN.md` section 6:
+within 1 mm) and that the arm holds still in drag mode with the hands off (`gripper.md` 11.5). By
+BOARD.md rulings 106 and 107 nothing that decides a robot check is code pasted from the checklist,
+so both are one tested tool. It reads one file and nothing else: no robot, no server, no lock, and
+it may run while the dashboard runs. It sends nothing anywhere.
+
+**Input.** The CSV of a recording (`core.md` 10.1): the columns `controller_time_ms`, `tcp_x_mm`,
+`tcp_y_mm`, `tcp_z_mm`, `drag_status`, and for j = 1 to 6 `q_actual_deg_j{j}`. A file that cannot
+be read, is empty, lacks a column, has a cell that is not a finite number, or has fewer than two
+rows is refused with one line naming the problem (exit 1). Time is the controller's own stamp;
+where it goes backwards the recording is refused ("the controller's clock went back at row {n}").
+
+**What the positions are.** The `tcp_*` columns are the controller's own pose of the active tool
+frame, computed by the controller from its measured joints. The tool therefore measures the path
+as the controller reports it. It is not an independent measurement of the tool in space; the
+checklist says so.
+
+**`line`.** The recording must hold one move, from rest to rest:
+
+| Step | Rule | Refusal (exit 1) |
+|---|---|---|
+| 1 | the first 0.2 s and the last 0.2 s are at rest: in each, no `tcp` coordinate changes by more than 0.05 mm | "The recording must start before the move and end after it (the arm was moving at its {start or end})." |
+| 2 | the start point `A` is the mean position of the first 0.2 s, the end point `B` that of the last 0.2 s; `|B - A|` is at least 20.0 mm | "The move is shorter than 20 mm ({d} mm); nothing can be measured." |
+| 3 | for every row with position `P`: `u = clamp(((P - A) . (B - A)) / |B - A|^2, 0, 1)` and the deviation is `|P - (A + u (B - A))|` | |
+
+It prints the number of rows, the length of the move in mm, the largest deviation in mm to three
+decimals, and where it occurred (the row's `u` as a percentage of the way from start to end).
+`Result: PASS` when the largest deviation is at most `--max-mm` (default 1.0, range 0.1 to 10.0),
+else `Result: FAIL`.
+
+**`drift`.** The recording must hold only hands-off time in drag mode:
+
+| Step | Rule | Refusal (exit 1) |
+|---|---|---|
+| 1 | every row has `drag_status` 1 | "Drag mode was not on for the whole recording (row {n})." |
+| 2 | the recording covers at least 10.0 s by the controller's clock | "The recording covers {t} s; 10 s are needed." |
+| 3 | over the first 10.0 s: the largest distance of the tool position from its first row, and for each joint the largest change of its angle from its first row | |
+
+It prints both figures (mm to three decimals, deg to four, with the joint). `Result: PASS` when the
+tool moved at most `--max-mm` (default 2.0, range 0.1 to 50.0) and no joint more than `--max-deg`
+(default 0.2, range 0.01 to 5.0), else `Result: FAIL`.
+
+**Output and exit codes** as `check_speeds`: ASCII, one line per figure, the last line the result;
+exit 0 on PASS, 1 on FAIL or a refused file, 2 for invalid options, 3 for the wrong Python, 70 and
+130 as every tool. The figures of each mode are computed by one pure function of the rows (no
+I/O), which the tests call directly; every limit above is a named constant in the module.
+
+Wrappers `scripts/check_path.bat` and `scripts/check_path.sh` (section 8).

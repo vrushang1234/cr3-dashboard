@@ -82,6 +82,8 @@ is exactly the text of section 2.3. The file is UTF-8 YAML, read with a safe loa
 | `robots[].end_effector.driver` | str | required | `dh_ag145` | end-effector driver |
 | `robots[].end_effector.name` | str | `DH AG-105-145` | 1–40 printable ASCII | |
 | `robots[].end_effector.slave_id` | int | `1` | 1–247 | Modbus slave address |
+| `robots[].end_effector.reach_mm` | float | `200.0` | 0–500 | `motion.md` 2 (added by M5) |
+| `robots[].end_effector.open_at_1000` | bool | `true` | | whether the gripper's position register reads 1000 at the fully open end (`gripper.md` 2 and 7; added by M6) |
 | `robots[].alarm_refresh_s` | float | `2.0` | 0.5–30.0 | slow refresh of `GetErrorID()` (section 4.4) |
 | `robots[].reserve_stop_connection` | bool | `false` | | keep a second dashboard connection for Stop-class commands; set only after Phase 0 check C10 reports `multi.dashboard.both_work` |
 | `simulator.time_scale` | float | `1.0` | 0.1–100 | passed to the fake robot |
@@ -187,8 +189,8 @@ For each robot and capability the registry publishes a `CapabilityStatus`:
 |---|---|
 | `implemented` | the robot's driver (for `gripper`: the end-effector driver) implements it in this build |
 | `unlocked` | the capability is in the robot's grant (`session.md` 8); always true for a simulated robot |
-| `available` | `implemented and unlocked`, and for `gripper` an end effector is configured, and for `jog`, `step`, `goto` the joint limits are configured |
-| `reason` | when not available, the first that applies: `not_implemented`, `phase_locked`, `no_end_effector`, `limits_not_configured` |
+| `available` | `implemented and unlocked`, and for `gripper` an end effector is configured, and for `jog`, `step`, `goto` and `drag` the joint limits are configured (`drag` from M6: without limits the limit-margin rule of `gripper.md` 11.3 cannot work) |
+| `reason` | when not available, the first that applies: `not_implemented`, `phase_locked`, `no_end_effector`, `limits_not_configured`; for a motion capability also `calibration_inconsistent` (section 3.2) |
 
 **The grant is enforced at the lowest layer**, not only checked on the way in:
 
@@ -197,7 +199,8 @@ For each robot and capability the registry publishes a `CapabilityStatus`:
 | `monitor` | never starts the robot's threads and never opens a socket to it |
 | `power` | builds its dashboard client with the read-only allow-list (`ReadOnlyDashboard`), so nothing else can reach the socket |
 | `jog` and `step` and `goto` | never opens the motion port |
-| `drag`, `gripper` | leaves `StartDrag`, `StopDrag` and the Modbus commands off the dashboard allow-list |
+| `drag` | leaves `StartDrag` and `StopDrag` off the allow-list of every dashboard client, the reserved Stop connection's included; Stop then sends no `StopDrag()` |
+| `gripper` | leaves the Modbus commands off the dashboard allow-list, never starts the end-effector thread, and writes no confirmation file |
 
 In M2 the dashboard client is always `ReadOnlyDashboard` and the motion port is never opened,
 whatever the grant.
@@ -225,9 +228,12 @@ server run and the path of the robot's motion-records file (`motion.md` 18).
 
 Registered under a name; `dh_ag145` is the only one. In M2 a driver provides only its descriptor
 (kind `gripper`, features, opening range 0–1000 per mille where **1000 is fully open**, force range
-20–100 %) and reports `implemented = false`. From M6 it also provides `poll`, `home`, `move` and
-`set_force`, each running on the dashboard worker thread against a register port the robot driver
-supplies (Modbus through the controller). The open/closed conversion lives in this driver only.
+20–100 %) and reports `implemented = false`. From M6 it reports `implemented = true` and builds
+the exchanges of `gripper.md` 3 to 8 (which registers to read and write, with which values) from
+the register rules in `backend/robot/dh_ag145.py`. The exchanges are carried out by the
+`EndEffectorManager` (`backend/core/end_effector.py`) on its own thread, one dashboard job each,
+through a register link the robot core supplies (section 4.4). The open/closed conversion lives in
+`dh_ag145.py` only.
 
 ### 3.4 Device registry
 
@@ -262,9 +268,15 @@ imports `backend.sim`; the two only share a pipe and three sockets.
 | dashboard worker `cr3-dash-<id>` | the 29999 `TextChannel` | section 4.4 |
 | supervisor `cr3-sup-<id>` | no socket | section 4.5; runs every 20 ms |
 | recorder `cr3-rec-<id>` | the CSV file, only while recording | section 10 |
-| motion loop (M5) | the 30003 channel | `motion.md` |
+| recording figures `cr3-recinfo-<id>` | no socket | refreshes the active recording's figures (a file stat) |
+| reserved Stop connection `cr3-stop-<id>` (M4) | a second 29999 `TextChannel`, only with `reserve_stop_connection` and `power` | `STOP` jobs only (section 4.4) |
+| motion loop `cr3-motion-<id>` (M5) | the 30003 channel | `motion.md` |
+| planner `cr3-plan-<id>` (M5) | no socket | makes plans; waits on `QUERY` jobs (`motion.md` 13) |
+| motion records `cr3-mrec-<id>` (M5) | the motion-records file | appends records (`motion.md` 18) |
+| end effector `cr3-ee-<id>` (M6) | no socket; the direction-confirmation file | the gripper's manager; waits on dashboard jobs (`gripper.md` 1). Only with `gripper` granted and an end effector configured |
 
-A socket is connected, used and closed only by its owning thread.
+A socket is connected, used and closed only by its owning thread. The planner, the two record
+threads and the end-effector thread are ordinary threads, not control threads (section 1).
 
 ### 4.2 Links
 
@@ -344,8 +356,11 @@ clock offset and is not detected. Freshness is a function of the view and the cl
 (`is_fresh(view, now_ns)`), so every user of a snapshot evaluates it at its own time of use.
 
 **At rest.** The reader keeps `rest_since_ns`: the receive time of the oldest packet since which
-every packet had `max(|qd_actual_deg_s|) <= 0.5`. The arm is **at rest** when the view is fresh, no
-stream is active, and `now_ns - rest_since_ns >= 200 ms` (decision; *provisional*).
+every packet had `max(|qd_actual_deg_s|) <= 0.5` **and** no joint angle has changed by more than
+0.05 deg over the last 200 ms (BOARD.md ruling 4: the reported speeds alone are not trusted). The
+arm is **at rest** when the view is fresh, the feedback link is up (stale data is never at rest),
+no stream is active, and `now_ns - rest_since_ns >= 200 ms` (decision; *provisional*). The same
+rule without its "no stream" clause is the `motionless` input of the Stop sequence.
 
 ### 4.4 Dashboard worker
 
@@ -355,8 +370,8 @@ order is first in, first out.
 | Priority | Class | Used for | From |
 |---:|---|---|---|
 | 0 | `STOP` | `ResetRobot`, `DisableRobot`, `StopDrag` issued by Stop, by its escalation or by shutdown | M4 |
-| 1 | `COMMAND` | operator commands and end-effector writes | M4 |
-| 2 | `QUERY` | alarm fetch on demand, planning queries (one job per request), end-effector reads | M2 |
+| 1 | `COMMAND` | operator commands; end-effector writes, `ModbusCreate` and `ModbusClose` (M6) | M4 |
+| 2 | `QUERY` | alarm fetch on demand, planning queries (one job per request), end-effector reads (M6) | M2 |
 | 3 | `POLL` | the slow refresh | M2 |
 
 - A `STOP` job is taken next, ahead of everything queued, but waits for the request in flight to
@@ -369,6 +384,13 @@ order is first in, first out.
   it and is checked once more just before it is written, on either connection; a `ResetRobot()`
   is also fenced against the motion connection (`motion.md` 12). A job that failed on the
   reserved connection is handed to the main worker while the sequence has not reached `AT_REST`.
+  The `ResetRobot()` of the current fault latch is the exception to both droppings: it is owed
+  until it has been written (`motion.md` 12; BOARD.md ruling 114(a)).
+- **Modbus jobs (M6).** Every exchange with the gripper is one job, queued by the core for the
+  end-effector thread, which waits for its outcome (`gripper.md` 1 and 4). The core queues none
+  while a stream is active, while a Stop sequence is in progress, or, for a write, while the Stop
+  latch is set; so a `STOP` job waits behind a Modbus exchange only if that exchange was already
+  in flight, and then at most 1.0 s. The reserved Stop connection never carries a Modbus command.
 - Bounds: one pending `POLL` job per command (a second is dropped); `QUERY` 64; `COMMAND` 16; a
   full class refuses the new job with `busy`. `STOP` jobs are never refused; a duplicate of a
   pending one is merged.
@@ -391,10 +413,11 @@ order is first in, first out.
 Every 20 ms the supervisor first advances the Stop sequence (`motion.md` 12), in a guarded step of
 its own, so that an exception anywhere else in the cycle never holds back the escalation. Then it:
 schedules link attempts (section 4.2); schedules the slow refresh; advances the pending operation
-(M4, section 7.4); runs the idle timer (M4, `session.md` 9); reconciles the core's record of a
-running motion with the motion loop (`motion.md` 12); and republishes the snapshot if nothing else
-has in the last 100 ms, so link changes and staleness are seen while no packets arrive. It never
-touches a socket.
+(M4, section 7.4); reconciles the core's record of a running motion with the motion loop, and
+watches the motion thread from outside (`motion.md` 12); supervises the settle window; applies the
+drag rules (M6, `gripper.md` 11.3); detects external control (section 6.2); runs the idle timer
+(M4, `session.md` 9); and republishes the snapshot if nothing else has in the last 100 ms, so link
+changes and staleness are seen while no packets arrive. It never touches a socket.
 
 ### 4.6 Publication and the state lock
 
@@ -447,8 +470,25 @@ class ControlView:
     speed_fraction: float                      # 0.25 at server start
     operation: OperationView | None            # kind, id, t_start_ns, timeout_s
     motion: MotionView | None                  # motion id, kind, RUNNING or STOPPING
-    drag_ours: bool
+    drag_ours: bool                            # drag mode this server started and has not seen end (gripper.md 11.1)
     at_rest: bool
+    heartbeat_timeout_ms: float                # this robot's, calibrated or provisional (as built, ruling 65)
+    jog_caps_deg_s: tuple[float, ...] | None   # per joint at the present tool frame (as built, ruling 71)
+    tool_reach_mm: float                       # the end effector's reach in force (as built, ruling 71)
+    calibration_applied: bool                  # the applied calibration is in use (as built, ruling 71)
+
+@dataclass(frozen=True, slots=True)
+class EndEffectorView:                         # M6; before it: comms "not_connected" and every value None
+    comms: Literal["ok", "failed", "not_connected"]
+    reason: str | None                         # why comms is failed (gripper.md 4)
+    homed: bool | None
+    homing: bool
+    grasp: Literal["moving", "at_target", "holding", "dropped"] | None
+    opening_permille: int | None               # 0 closed .. 1000 open
+    target_permille: int | None
+    force_percent: int | None
+    t_poll_ns: int | None                      # the last successful poll; the API computes age_ms from it
+    retry_at_ns: int | None                    # while failed: when the next open attempt is due
 
 @dataclass(frozen=True, slots=True)
 class HealthCounters:
@@ -522,8 +562,27 @@ session:
 |---|---|
 | `enable_status` 1 to 0, or mode 5/7 to 4 or 3, with no alarm | `disabled_elsewhere` |
 | `speed_scaling` differs from the value recorded when the enable operation finished | `speed_ratio_changed` |
-| `drag_status` 0 to 1 that this server did not start | `drag_started_elsewhere` |
-| mode 7 with no stream of ours, outside the 0.5 s settle time after one | `moved_elsewhere` |
+| `drag_status` 0 to 1 that this server did not start | `drag_started_during_session` |
+| mode 7 **and measured motion** (not at rest by the rule of section 4.3), outside the three attribution windows below | `moved_during_session` |
+| mode 2, 8 or 11 (BOARD.md rulings 7 and 12) | `mode_brake_open_during_session`, `mode_recording_during_session`, `mode_jog_during_session` |
+
+The latched reasons have names of their own; the derived state keeps `drag_started_elsewhere` and
+`moved_elsewhere` (BOARD.md, rulings on M4 packages). An observation latches only if it still
+holds, with no alarm, 100 ms after it was first seen.
+
+**The arm's own motion is never external control** (BOARD.md rulings 59 and 68). Motion is
+attributed to the dashboard (a) while a stream of ours is active; (b) after a stream of ours has
+ended, in the **settle window**: until the arm is at rest by measurement and the mode no longer
+reads 7, or until the calibrated `SETTLE_TIMEOUT_S` after the last `ServoJ`, whichever comes
+first; (c) while a Stop sequence is in progress (latched and not at rest). When the settle time
+runs out with the arm still moving by measurement, that is the fault `not_settled`, a fault latch;
+with the arm at rest and only the mode still reading 7, nothing is latched. The mode alone never
+latches "moved".
+
+**Drag mode of ours (M6)** is the fourth case (`gripper.md` 11.2): while `drag_ours` is true the
+rows for `enable_status`, the speed ratio and motion do not apply (the mode row does), and when
+drag mode of ours has ended the settle window of (b) opens from the moment fresh feedback first
+shows `drag_status == 0`.
 
 An alarm is never external control: it leads to `ERROR`. The latch is cleared only by the
 `acknowledge_external` command. The message is "Something other than this dashboard changed the
@@ -580,13 +639,13 @@ The first rule that applies gives the state and the `reason`. `mode` is `packet.
 | D7 | `mode == 4` | `DISABLED` | — |
 | D8 | `mode` not in 5, 6, 7, 10 | `EXTERNAL_CONTROL` | `mode_brake_open` (2), `mode_recording` (8), `mode_jog` (11), else `mode_unknown` |
 | D9 | the Stop latch is set | `STOP_LATCHED` | the latch's cause |
-| D10 | `mode == 6` | `DRAG` if `drag_ours`, else `EXTERNAL_CONTROL` | — / `drag_started_elsewhere` |
+| D10 | `mode == 6` or (M6) `packet.drag_status == 1` | `DRAG` if `drag_ours`, else `EXTERNAL_CONTROL` | — / `drag_started_elsewhere` |
 | D11 | `mode == 10`, or `session_enabled` and `packet.run_queued_cmd == 0` | `PAUSED` | — |
 | D12 | not `session_enabled` | `ENABLED_UNCLAIMED` if `mode == 5` or the mode is a lingering 7 of our own disable (below), else `EXTERNAL_CONTROL` | — / `moved_elsewhere` |
 | D13 | a stream is active | `STREAMING` | — |
 | D14 | a queue move is active | `QUEUE_MOVE` | — |
 | D15 | `mode == 5` | `ENABLED_IDLE` | — |
-| D16 | `mode == 7` (no stream) | `ENABLED_IDLE` within 0.5 s after a stream of ours ended or for a lingering 7 of our own disable (below), else `EXTERNAL_CONTROL` | — / `moved_elsewhere` |
+| D16 | `mode == 7` (no stream) | `ENABLED_IDLE` while the settle window of section 6.2 is open (after a stream of ours, or after drag mode of ours) or for a lingering 7 of our own disable (below), else `EXTERNAL_CONTROL` | — / `moved_elsewhere` |
 
 **A lingering 7 of our own disable** (BOARD.md ruling 93, F15): the controller's mode can still read 7 ("running") for a moment after the server has asked it to disable. It counts as ours when `mode == 7`, a disable of this server (the operator's, the idle timer's or the shutdown's) is pending, and either the settle window of a stream of ours is still open or the arm is at rest by measurement on fresh feedback (`core.md` 4.3). The state is then `ENABLED_UNCLAIMED` (D12) or `ENABLED_IDLE` (D16), and later `DISABLED`; no `external_control` state is derived, published or logged for it. A moving arm outside the settle window is still `EXTERNAL_CONTROL` (`moved_elsewhere`).
 
@@ -605,6 +664,10 @@ Admission of a command, in this order; the first failure is the refusal code:
    `-` refused with `state_refused`.
 
 The control lock and tokens are checked by the session layer before admission (`session.md`).
+A command carries its **origin**: `operator`, `idle_timer`, `shutdown`, or `server` for a command
+the server built itself. Only a `server` command may carry a `cause` (for `stop`) and only a
+`server` or `shutdown` command a `reason` (for `drag_stop`); the core ignores either from any
+other origin (BOARD.md ruling 114(b)).
 
 | Command | Ph | Capability | DISC | NTCP | WRONG | ERR | EXT | POFF | PON | DIS | EUNC | IDLE | STRM | QMOV | DRAG | PAUS | LATCH | Guard |
 |---|---:|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -626,7 +689,7 @@ The control lock and tokens are checked by the session layer before admission (`
 | `motion_stop` † | 3 | none | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | — |
 | `plan_goto` | 4 | goto | - | - | - | - | - | - | - | - | - | g | - | - | - | - | - | G7 |
 | `save_point` † | 4 | points | - | - | - | g | g | g | - | g | g | g | - | - | g | g | g | G9 |
-| `drag_start` | 4 | drag | - | - | - | - | - | - | - | - | - | g | - | - | - | - | - | G3 |
+| `drag_start` | 4 | drag | - | - | - | - | - | - | - | - | - | g | - | - | - | - | - | G3, G12 |
 | `drag_stop` | 4 | drag | - | - | - | - | - | - | - | - | - | - | - | - | Y | - | - | — |
 | `gripper_home` | 4 | gripper | - | - | - | - | - | - | - | g | g | g | - | - | g | g | - | G10, G3 |
 | `gripper_move` | 4 | gripper | - | - | - | - | - | - | - | g | g | g | - | - | g | g | - | G10, G11 |
@@ -635,7 +698,7 @@ The control lock and tokens are checked by the session layer before admission (`
 | Guard | Condition | Refusal code |
 |---|---|---|
 | G1 | the dashboard link is up | `dashboard_down` |
-| G2 | the latch is set (`not_latched`); the stop sequence has reached `AT_REST` (`stop_in_progress`); feedback fresh (`feedback_not_fresh`) | as shown |
+| G2 | the latch is set (`not_latched`); the stop sequence has reached `AT_REST` and no `ResetRobot()` of the current fault latch is still owed (`stop_in_progress`; `motion.md` 12, ruling 114(a)); feedback fresh (`feedback_not_fresh`) | as shown |
 | G3 | a valid confirmation token for exactly this action (`confirmation_void`); arm at rest and no stream (`not_at_rest`) | as shown |
 | G4 | in `ERR` and `EXT`: `enable_status == 1` (`state_refused`) and at rest (`not_at_rest`); in `LATCH`: the stop sequence has reached `AT_REST` (`stop_in_progress`) | as shown |
 | G5 | `external_latched` | `not_external` |
@@ -645,6 +708,15 @@ The control lock and tokens are checked by the session layer before admission (`
 | G9 | feedback fresh; at rest | `feedback_not_fresh`, `not_at_rest` |
 | G10 | an end effector is configured and its last transaction succeeded | `no_end_effector`, `end_effector_down` |
 | G11 | the gripper is homed | `not_homed` |
+| G12 | joint limits configured (M6) | `limits_not_configured` |
+
+After the table and the guards, three admissions add a refusal of their own, as `jog_start` does
+with `at_limit`: `drag_start` answers `at_limit` (with the joint) when a joint is outside its soft
+range (`gripper.md` 11.1); the `gripper_*` commands answer `busy` while a home is in progress
+(`gripper.md` 7); `plan_goto` answers `invalid_request` for malformed parameters. The
+motion-starting commands and the `gripper_*` commands are refused `state_refused` while the Stop
+latch is set, in every state, checked after the table and before the guards (BOARD.md, rulings on
+M2).
 
 `motion_heartbeat` and `motion_stop` are always accepted and have an effect only if they name the
 active motion. `auto_disable` is the same command as `disable` with origin `idle_timer` or
@@ -659,7 +731,7 @@ at its timeout, when the link is lost, or when a reply is a rejection. Timeouts 
 | Command | At acceptance | Confirmed when | State afterwards | Timeout |
 |---|---|---|---|---:|
 | `refresh_alarms` | queue `GetErrorID()` (`QUERY`) | — (no operation) | unchanged | — |
-| `stop` | set the latch, cause `operator`; planned stop of any stream; `StopDrag()` if `drag_ours`; start the escalation of `PLAN.md` item 12. With `cause` `halt_failed` in its parameters, which only the server sets (a take-over's halt or the shutdown's halt that did not stop the arm; BOARD.md rulings 105 and 108), the latch is a fault latch with that cause: the stream is aborted and `ResetRobot()` is sent at once (`motion.md` 12). The REST Stop never carries a cause | arm at rest | `STOP_LATCHED` if enabled; any other state keeps its name with the latch set | per rung |
+| `stop` | set the latch, cause `operator`; planned stop of any stream; `StopDrag()` if drag mode of ours is on, or (M6) the newest view shows `drag_status == 1` and `drag` is granted; start the escalation of `PLAN.md` item 12. A `cause` in its parameters is read only when the command's origin is `server` (BOARD.md ruling 114(b)): `halt_failed` (a take-over's halt or the shutdown's halt that did not stop the arm; rulings 105 and 108) makes the latch a fault latch with that cause, so the stream is aborted and `ResetRobot()` is sent at once (`motion.md` 12); `drag_stop_failed` (M6, the shutdown's `drag_stop` that did not end drag mode) latches at the planned-stop rung. The REST Stop never carries a cause | arm at rest | `STOP_LATCHED` if enabled; any other state keeps its name with the latch set | per rung |
 | `clear_stop` | clear the latch; `Continue()` if the queue is not running | — | by derivation (`ENABLED_IDLE`, `ENABLED_UNCLAIMED`, `PAUSED`, ...) | 2 s |
 | `power_on` | `PowerOn()` | mode 4 | `POWERED_OFF` to `POWERING_ON` to `DISABLED` | 30 s |
 | `enable` | `EnableRobot(mass, cx, cy, cz)`; then `Continue()` if the queue is not running | `enable_status == 1`, mode 5 and `run_queued_cmd == 1` for 0.2 s; then `session_enabled` becomes true and `speed_scaling` is recorded | `ENABLED_IDLE`, or `STOP_LATCHED` while the latch is set | 10 s |
@@ -669,11 +741,11 @@ at its timeout, when the link is lost, or when a reply is a rejection. Timeouts 
 | `acknowledge_external` | clear `external_latched` | — | by derivation | — |
 | `halt` | planned stop of any stream; no latch | no stream active | `ENABLED_IDLE` | 3 s, then `stop` with cause `halt_failed` (issued by the server, `session.md` 5 and 10.1) |
 | `jog_start`, `run_plan` | re-anchor the commanded position to the measured one; start the stream | — | `STREAMING`; back to `ENABLED_IDLE` when the motion has ended and the arm has settled | — |
-| `plan_step`, `plan_goto` | start planning (`QUERY` jobs); nothing moves | — | unchanged | — |
-| `save_point` | store the newest view's joints, pose, frame indices and frame definitions | — | unchanged | — |
-| `drag_start` | `StartDrag()`; `drag_ours` becomes true | `drag_status == 1` | `DRAG` | 3 s |
-| `drag_stop` | `StopDrag()` | `drag_status == 0`; `drag_ours` becomes false; commanded position re-anchored | `ENABLED_IDLE` | 3 s |
-| `gripper_*` | end-effector driver call (`COMMAND` job), read back | per driver | unchanged | per driver |
+| `plan_step`, `plan_goto` | start planning (`QUERY` jobs); nothing moves. `plan_goto` carries the point's fields, id and revision; the core never reads the points file | — | unchanged | — |
+| `save_point` | return the admitted view's joints, pose, frame indices and frame definitions in the result's `data`; the caller writes the file (section 9) | — | unchanged | — |
+| `drag_start` | `StartDrag()`; `drag_ours` becomes true | answered, and `drag_status == 1` | `DRAG` | 3 s; on failure `drag_ours` is false unless the newest view shows `drag_status == 1` (`gripper.md` 11.1) |
+| `drag_stop` | `StopDrag()`; with origin `server` or `shutdown` its `reason` names the drag rule, whose notice is published | answered, and `drag_status == 0`; `drag_ours` becomes false; the settle window opens (section 6.2) | `ENABLED_IDLE`, or `ENABLED_UNCLAIMED` after a session reset | 3 s; on failure Stop is latched with cause `drag_stop_failed` |
+| `gripper_home`, `gripper_move`, `gripper_set_force` | the request is handed to the end-effector manager (no operation; `gripper.md` 7 and 8) | `end_effector` events | unchanged | per `gripper.md` 2 |
 
 The server never retries an operation by itself. In particular a failed `enable` after
 `clear_error` is reported and left to the operator, because a joint-limit alarm returns on every
@@ -690,13 +762,20 @@ enable (`PLAN.md` section 3).
 | a motion fault of any kind: tracking error, stalled arm, stale feedback during motion, a guard violation (including a step over the guard's bound), tool speed above 120 % of the cap, an error reply to `ServoJ`, a stalled loop, a planned stop that took too long, an arm that did not settle (M5) | the latch is set with that cause, as a fault latch: the stream is aborted and `ResetRobot()` is sent at once (`motion.md` 12) |
 | a stream of ours ends because of an event around it: the dashboard link or the feedback link lost, an alarm or the E-stop, external control detected, a disable of the arm | the latch is set as a fault latch with the event's name as cause (`dashboard_down`, `stale_feedback`, `alarm`, `gate_failed`, `motion.md` 6) |
 | the core's record of a running motion and the motion loop disagree (two supervisor cycles) | the motion is ended with fault `internal`; the latch is set as a fault latch with cause `internal`; an `error` notice `motion_state_mismatch` (`motion.md` 12) |
+| the motion thread wrote nothing for longer than its limit while a stream is active (`motion.md` 12, ruling 114(e)) | the motion is ended with fault `loop_stalled`; the latch is set as a fault latch |
+| a drag rule applies (M6, `gripper.md` 11.3) | rule 1: the latch is set with cause `drag_speed`, at the planned-stop rung; rules 2 to 4: `drag_stop` is submitted with origin `server` |
+| a `drag_stop` operation fails (M6) | the latch is set with cause `drag_stop_failed`, at the planned-stop rung |
 | the idle timer expires (`session.md` 9) | `auto_disable` is submitted |
 
-**Session reset** means, atomically under the state lock: `session_enabled` false; `drag_ours`
-false; `session_epoch` plus one (which voids every confirmation and plan token of the robot); the
+**Session reset** means, atomically under the state lock: `session_enabled` false;
+`session_epoch` plus one (which voids every confirmation and plan token of the robot); the
 pending operation fails with `link_lost` or `alarm` unless it is `disable`; any motion is over and
-the motion loop sends nothing more; the end effector's Modbus master is forgotten and will be
-created again. The Stop latch and `external_latched` survive a session reset.
+the motion loop sends nothing more; every plan is forgotten. The Stop latch and `external_latched`
+survive a session reset. Two things changed with M6 (decisions, `gripper.md` 3 and 11.1):
+**`drag_ours` survives** a session reset (it ends when feedback shows drag mode off, or at an
+alarm), so that drag mode this server started is still this server's to end; and **the end
+effector's Modbus master is forgotten only when the dashboard link was lost**, not at a session
+reset with that link still up.
 
 ### 7.6 Messages
 
@@ -707,6 +786,7 @@ created again. The Stop latch and `external_latched` survive a session reset.
 |---|---|
 | `ERROR` | "The robot has {n} alarm(s). See the alarm list." |
 | `EXTERNAL_CONTROL` (derived) | "Something other than this dashboard is controlling the robot (robot mode: {mode name}). The dashboard is read-only." |
+| `EXTERNAL_CONTROL` (derived, reason `drag_started_elsewhere`; M6) | "The arm is in drag mode that this dashboard session did not start. Press Stop to turn drag mode off." |
 | `POWERED_OFF` | "The arm is powered off." |
 | `POWERING_ON` | "The arm is starting up. This takes about 10 seconds." |
 | `DISABLED` | "The arm is disabled; its brakes are on." |
@@ -741,18 +821,29 @@ Everything the server writes lives under the data directory, except `config.yaml
 ```
 data/
   state/phase-lock.json      session.md 8          state/server.json, state/server.lock   session.md 3
-  points.json                M6                    backups/<kind>/                        this section
+  state/motion-calibration/  motion.md 16          state/motion-records/                  motion.md 18
+  state/end-effector/        gripper.md 5 (M6)     reset-check/                           tools.md 9
+  points.json                M6 (real robots)      sim/points.json                        M6 (simulated robots)
   recordings/<robot id>/     section 10            logs/                                  section 11
   diagnostics/               section 12            selftest/                              section 13
-  ui/                        tools.md 7
+  ui/                        tools.md 7            backups/<kind>/                        this section
 ```
+
+**Points (M6).** A saved point is written by the web layer's worker threads through
+`backend/core/points.py`, never by a thread of the core. Real robots' points are in
+`data/points.json`, simulated robots' in `data/sim/points.json`, and a point belongs to a robot id
+at a host (`docs/tasks/M6-phase4-points-gripper.md` section 4): a position taught on the simulator
+is never offered for the real arm. The end effector's direction confirmation
+(`state/end-effector/`) is the one file a core thread writes besides the motion records; it is
+written by the end-effector thread, which is not a control thread.
 
 **Atomic write.** Write the new content to a temporary file in the same directory, flush,
 `os.fsync`, then `os.replace` onto the final name. On Windows `os.replace` is retried up to five
 times, 50 ms apart, if the target is briefly held by another program; then `StorageError`. A
 half-written file never appears under the final name.
 
-**Backup.** Files written with a backup (`config.yaml`, `points.json`, `phase-lock.json`) are
+**Backup.** Files written with a backup (`config.yaml`, both `points.json`, `phase-lock.json`,
+the motion calibration) are
 first copied to `data/backups/<kind>/<file name>.<YYYYMMDD>T<HHMMSS>Z.bak`; the ten newest per kind
 are kept.
 
@@ -875,6 +966,10 @@ traceback goes to `internal_error.txt`; the others are still written.
 | `robots/<id>/feedback_tail.json` | `{"format_version": 1, "packets": [[packet_seq, t_rx_ns, lag_ms], ...]}` |
 | `robots/<id>/health.json` | `HealthCounters`, link statuses, and the timing statistics of section 13.3 since server start |
 | `robots/<id>/recordings.json` | the `.meta.json` of every recording (no data) |
+| `robots/<id>/motion_tail.jsonl`, `motion_records.jsonl`, `motion_health.json`, `plans.jsonl` | `motion.md` 18 (M5) |
+| `robots/<id>/reset-check/<file name>` | `tools.md` 9 (M5) |
+| `robots/<id>/end_effector.json` | M6: the end-effector view, the master index, the stale indices, the failure counts and back-off, the stored direction confirmation, and the last 100 gripper exchanges with their durations in ms |
+| `points.json` | M6: a copy of the points file in use (real or simulated), or null |
 | `internal_error.txt` | only if a member failed |
 
 All `_ns` times are `perf_counter_ns` minus its value at server start. `feedback_tail.bin` decodes
