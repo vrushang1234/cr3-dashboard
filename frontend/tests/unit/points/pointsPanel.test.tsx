@@ -265,6 +265,7 @@ function motionState(extra: Partial<MotionState>): MotionState {
     code: null,
     end_reason: null,
     message: '',
+    details: null,
     ...extra,
   };
 }

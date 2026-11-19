@@ -390,6 +390,7 @@ describe('joint jog', () => {
         code,
         end_reason: status === 'ended' ? 'fault' : null,
         message: 'because',
+        details: null,
       } satisfies MotionState);
     });
     expect(screen.getByTestId('jog-j2-plus').getAttribute('data-running')).toBe('false');
@@ -412,6 +413,7 @@ describe('joint jog', () => {
         code: null,
         end_reason: 'released',
         message: '',
+        details: null,
       });
     });
     expect(screen.getByTestId('jog-j2-plus').getAttribute('data-running')).toBe('true');
@@ -837,6 +839,7 @@ describe('motion status', () => {
         code: null,
         end_reason: 'heartbeat_lost',
         message: '',
+        details: null,
       });
     });
     const status = screen.getByTestId('motion-status');
@@ -1030,6 +1033,7 @@ describe('the control socket closing mid-jog (ruling 100, N1)', () => {
         code: null,
         end_reason: null,
         message: '',
+        details: null,
       });
     });
     expect(screen.getByTestId('motion-status').getAttribute('data-status')).toBe('started');
