@@ -14,7 +14,9 @@ line of ``robots/<id>/motion_records.jsonl``, with ``kind``, ``joint`` (1 to 6),
 A joint, direction or fraction may also sit in a nested ``request`` mapping. Since ruling 94 a
 record also carries ``recorded_utc``, ``host``, ``simulated``, ``server_instance_id``,
 ``joint_speed_cap_deg_s``, ``tool_reach_mm`` and ``payload``; ``report`` uses only the records
-that the real robot produced in one deliberate session (``_select``).
+that the real robot produced in one deliberate session (``_select``). The document records the
+payload and the tool reach of those records beside their cap (BOARD.md ruling 117(c)), and
+``apply`` refuses a document whose setup is missing or is not the configuration's.
 """
 
 import argparse
@@ -28,7 +30,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
-from backend.core.calibration import calibration_path, write_calibration
+from backend.core.calibration import (
+    calibration_path,
+    configured_setup,
+    measured_setup,
+    setup_matches,
+    setup_problem,
+    setup_words,
+    write_calibration,
+)
 from backend.core.config import Config, RobotConfig, load_config, resolve_data_dir
 from backend.core.errors import ConfigError, StorageError
 from backend.session.instance_lock import InstanceLocks
@@ -395,6 +405,18 @@ def _load_config(path: Path | None) -> tuple[Config, Path] | None:
     return config, resolve_data_dir(config, REPOSITORY_ROOT)
 
 
+def _setup_of(record: Mapping[str, Any]) -> dict[str, Any]:
+    """The payload and tool reach of a selected record, as the document records them."""
+    setup = {"payload": record.get("payload"), "tool_reach_mm": record.get("tool_reach_mm")}
+    found = measured_setup(setup)
+    if found is None:
+        return setup  # copied as found; apply and the loader refuse it
+    return {
+        "payload": {"mass_kg": found.mass_kg, "center_mm": list(found.center_mm)},
+        "tool_reach_mm": found.tool_reach_mm,
+    }
+
+
 def _report(options: argparse.Namespace) -> int:
     zip_path: Path = options.zip
     records = _read_records(zip_path, options.robot)
@@ -425,7 +447,7 @@ def _report(options: argparse.Namespace) -> int:
                 f"  {_cell_name(cell)}: needs a released joint jog with at least "
                 f"{MIN_CRUISE_S:g} s at cruise."
             )
-    measured = _measured(covered, v_cap)
+    measured: dict[str, Any] | None = _measured(covered, v_cap)
     values: dict[str, float] | None = None
     if measured is not None:
         values, clamped = _derive(**measured)
@@ -461,6 +483,21 @@ def _report(options: argparse.Namespace) -> int:
             say(
                 f"The records were measured at {v_cap:g} deg/s, below the configured cap of "
                 f"{configured_cap:g} deg/s: apply will refuse this document."
+            )
+        # Ruling 117(c): every selected record has the same setup (_select); the newest one's is
+        # recorded. The derivation above used the four measured numbers only.
+        measured.update(_setup_of(selection.records[-1]))
+        setup = measured_setup(measured)
+        if setup is None:
+            say("Setup: the records do not give a usable payload and tool reach.")
+        else:
+            say(f"Setup: {setup_words(setup, joiner=',')}.")
+        if robot is not None and (
+            setup is None or not setup_matches(setup, configured_setup(robot))
+        ):
+            say(
+                "The records were made with another payload or tool reach than the configuration "
+                "has: apply will refuse this document."
             )
     if loaded is None:
         say("config.yaml could not be used, so no calibration document was written.")
@@ -499,9 +536,10 @@ def _report(options: argparse.Namespace) -> int:
 
 
 def _validate_document(
-    document: Any, robot: RobotConfig, *, joint_speed_cap_deg_s: float
+    document: Any, robot: RobotConfig, *, joint_speed_cap_deg_s: float, file_name: str
 ) -> str | None:
-    """None when ``document`` may be applied to ``robot``, else the reason it may not."""
+    """None when ``document`` (the file ``file_name``) may be applied to ``robot``, else the
+    reason it may not."""
     if not isinstance(document, dict) or document.get("format_version") != FORMAT_VERSION:
         return "The file is not a motion calibration of format version 1."
     if document.get("robot_id") != robot.id or document.get("host") != robot.address.host:
@@ -529,6 +567,10 @@ def _validate_document(
             f"{joint_speed_cap_deg_s:g} deg/s: the arm was not measured at the speed now allowed. "
             "Measure again at the configured cap."
         )
+    # Ruling 117(c): the payload and the tool reach it was measured with must be the configured.
+    setup = setup_problem(file_name, measured, robot)
+    if setup is not None:
+        return setup
     expected = derive_values(tau_s=tau, settle_s=settle, d_cap_deg=d_cap, v_cap_deg_s=v_cap)
     for key, number in zip(_VALUE_KEYS, derived, strict=True):
         if abs(expected[key] - (number or 0.0)) > 1e-6:
@@ -552,7 +594,10 @@ def _apply(options: argparse.Namespace) -> int:
         say(f"{options.file} cannot be read as a calibration document: {exc}.")
         return EXIT_FAILED
     problem = _validate_document(
-        document, robot, joint_speed_cap_deg_s=config.limits.joint_speed_cap_deg_s
+        document,
+        robot,
+        joint_speed_cap_deg_s=config.limits.joint_speed_cap_deg_s,
+        file_name=Path(options.file).name,
     )
     if problem is not None:
         say(problem)
@@ -581,6 +626,9 @@ def _confirm_and_store(robot: RobotConfig, data_dir: Path, document: Mapping[str
     say("This replaces the provisional thresholds with the values measured on this robot:")
     for name in _VALUE_KEYS:
         say(f"  {name} = {float(document['values'][name]):.3f}")
+    setup = measured_setup(document["measured"])
+    if setup is not None:  # always so after _validate_document
+        say(f"  Measured with {setup_words(setup)}.")
     say("The dashboard reads them the next time it is started. This tool does not touch the robot.")
     confirmation = f"{robot.id} calibration"
     say(f'Type "{confirmation}" to confirm:')

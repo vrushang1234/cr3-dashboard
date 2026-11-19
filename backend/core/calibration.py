@@ -19,6 +19,12 @@ smaller than the guard window at every speed up to the cap) is **refused**: ``th
 ``None``, the reason is in ``refusal``, and motion stays unavailable for that robot.
 ``GUARD_CEILING_DEG`` and the margins are never calibrated.
 
+A calibration is bound to the payload and the tool reach it was measured with (BOARD.md ruling
+117(c)): ``measured`` records ``payload`` (``mass_kg``, ``center_mm``) and ``tool_reach_mm``. A
+document without them in a usable form, or with others than the configuration's (beyond
+``SETUP_MASS_TOL_KG`` and ``SETUP_LENGTH_TOL_MM``), is a file the loader cannot use; the
+characterise tool refuses to apply it with the same words (``setup_problem``).
+
 Storage calls: made at server start by the driver (never on a control thread) and by the tool.
 """
 
@@ -40,16 +46,27 @@ __all__ = [
     "CALIBRATION_FORMAT_VERSION",
     "CALIBRATION_KIND",
     "PROVISIONAL",
+    "SETUP_LENGTH_TOL_MM",
+    "SETUP_MASS_TOL_KG",
     "CalibratedTimes",
     "Calibration",
+    "Setup",
     "calibration_path",
+    "configured_setup",
     "load_calibration",
+    "measured_setup",
+    "setup_matches",
+    "setup_problem",
+    "setup_words",
     "write_calibration",
 ]
 
 CALIBRATION_FORMAT_VERSION: Final = 1
 CALIBRATION_KIND: Final = "motion-calibration"
 PROVISIONAL: Final = "provisional"
+# Ruling 117(c): how far a document's setup may differ from the configuration's and still match.
+SETUP_MASS_TOL_KG: Final = 0.001
+SETUP_LENGTH_TOL_MM: Final = 0.01  # each centre coordinate and the tool reach
 
 # A robot id as config.yaml allows it (core.md 2.1); it is the calibration file's name.
 _ROBOT_ID: Final = re.compile(r"[a-z][a-z0-9_-]{0,31}")
@@ -94,6 +111,94 @@ class Calibration:
     source: str  # "provisional" or words naming the file's record
     problems: tuple[str, ...] = ()
     refusal: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Setup:
+    """The payload and the tool reach a calibration was measured with, or that are configured."""
+
+    mass_kg: float
+    center_mm: tuple[float, float, float]
+    tool_reach_mm: float
+
+
+def configured_setup(robot: RobotConfig) -> Setup:
+    """``robot.payload`` and the tool reach of its end effector, 0.0 without one (ruling 94(a))."""
+    payload = robot.payload
+    x_mm, y_mm, z_mm = (float(value) for value in payload.center_mm)
+    reach_mm = float(robot.end_effector.reach_mm) if robot.end_effector is not None else 0.0
+    return Setup(float(payload.mass_kg), (x_mm, y_mm, z_mm), reach_mm)
+
+
+def _finite(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def measured_setup(measured: Any) -> Setup | None:
+    """The setup a document's ``measured`` records, or None when it records no usable one.
+
+    Usable: ``payload`` a mapping with ``mass_kg`` a finite number and ``center_mm`` a list of
+    exactly three finite numbers, and ``tool_reach_mm`` a finite number (a boolean is no number).
+    """
+    if not isinstance(measured, Mapping):
+        return None
+    payload = measured.get("payload")
+    if not isinstance(payload, Mapping):
+        return None
+    mass_kg = _finite(payload.get("mass_kg"))
+    center = payload.get("center_mm")
+    reach_mm = _finite(measured.get("tool_reach_mm"))
+    if mass_kg is None or reach_mm is None or not isinstance(center, list) or len(center) != 3:
+        return None
+    x_mm, y_mm, z_mm = (_finite(value) for value in center)
+    if x_mm is None or y_mm is None or z_mm is None:
+        return None
+    return Setup(mass_kg, (x_mm, y_mm, z_mm), reach_mm)
+
+
+def setup_matches(measured: Setup, configured: Setup) -> bool:
+    """True when the mass agrees within ``SETUP_MASS_TOL_KG`` and each centre coordinate and the
+    reach within ``SETUP_LENGTH_TOL_MM``."""
+    return (
+        abs(measured.mass_kg - configured.mass_kg) <= SETUP_MASS_TOL_KG
+        and all(
+            abs(a - b) <= SETUP_LENGTH_TOL_MM
+            for a, b in zip(measured.center_mm, configured.center_mm, strict=True)
+        )
+        and abs(measured.tool_reach_mm - configured.tool_reach_mm) <= SETUP_LENGTH_TOL_MM
+    )
+
+
+def setup_words(setup: Setup, *, joiner: str = " and") -> str:
+    """``payload {m} kg at ({x}, {y}, {z}) mm{joiner} tool reach {r} mm``, numbers with ``:g``."""
+    x_mm, y_mm, z_mm = setup.center_mm
+    return (
+        f"payload {setup.mass_kg:g} kg at ({x_mm:g}, {y_mm:g}, {z_mm:g}) mm{joiner} tool reach "
+        f"{setup.tool_reach_mm:g} mm"
+    )
+
+
+def setup_problem(file_name: str, measured: Any, robot: RobotConfig) -> str | None:
+    """None when ``measured`` records the configured setup of ``robot``, else the words saying why
+    the document cannot be used (the loader's problem and the tool's refusal, M6 8.4)."""
+    found = measured_setup(measured)
+    if found is None:
+        return (
+            f"{file_name} does not record the payload and the tool reach it was measured with (it "
+            "was made before calibrations recorded them). Run characterise report again on the "
+            "diagnostics file of the characterisation run, then characterise apply."
+        )
+    configured = configured_setup(robot)
+    if setup_matches(found, configured):
+        return None
+    return (
+        f"{file_name} was measured with {setup_words(found)}, but the configuration has "
+        f"{setup_words(configured)}: the arm was measured as another setup. Run the "
+        "characterisation again."
+    )
 
 
 def calibration_path(data_dir: Path, robot_id: str) -> Path:
@@ -183,6 +288,10 @@ def load_calibration(
             f"configured {joint_speed_cap_deg_s:g} deg/s: the arm was not measured at the speed "
             "now allowed."
         )
+    # Ruling 117(c): the payload and the tool reach it was measured with must be the configured.
+    setup = setup_problem(path.name, measured, robot)
+    if setup is not None:
+        return provisional(setup)
     values = document.get("values")
     if not isinstance(values, Mapping):
         return provisional(f"{path.name} has no values.")
