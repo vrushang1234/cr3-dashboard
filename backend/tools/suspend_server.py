@@ -7,12 +7,17 @@ this PC, the server's, and always lets it run again.
 
 import argparse
 import sys
+import threading
 import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Final
 
-from backend.core.platform_support import resume_process, suspend_process
+from backend.core.platform_support import (
+    install_release_handlers,
+    resume_process,
+    suspend_process,
+)
 from backend.tools._common import (
     EXIT_FAILED,
     EXIT_INTERRUPTED,
@@ -20,6 +25,7 @@ from backend.tools._common import (
     Runner,
     check_python,
     guard,
+    health_instance_id,
     say,
     server_running,
 )
@@ -29,7 +35,7 @@ __all__ = ["main"]
 
 _AFTER_MAX_S: Final = 60.0
 _FOR_MIN_S: Final = 0.5
-_FOR_MAX_S: Final = 10.0
+_FOR_MAX_S: Final = 4.0
 _SLEEP_STEP_S: Final = 0.01
 
 
@@ -64,7 +70,7 @@ def _parser() -> argparse.ArgumentParser:
         type=_ranged(_FOR_MIN_S, _FOR_MAX_S),
         required=True,
         metavar="SECONDS",
-        help="seconds the server stays frozen (0.5 to 10)",
+        help="seconds the server stays frozen (0.5 to 4)",
     )
     parser.add_argument("--config", type=Path, default=None, help="path of config.yaml")
     return parser
@@ -79,17 +85,80 @@ def _fmt(seconds: float) -> str:
     return f"{seconds:g}"
 
 
-def _release(pid: int) -> bool:
-    """Let the process run again; say so in one line if that fails. True when it runs."""
-    try:
-        resume_process(pid)
-    except OSError as exc:
-        say(
-            f"The server process (pid {pid}) could not be let run again: {exc.strerror or exc}. "
-            "Close the dashboard's window and start it again."
-        )
-        return False
-    return True
+_HEALTH_TIMEOUT_S: Final = 2.0
+_RETRY_EVERY_S: Final = 0.2
+_RELEASE_GIVE_UP_S: Final = 3.0
+
+
+class _Release:
+    """The release of the frozen process, made by a thread of its own that never prints.
+
+    The thread is started BEFORE the freeze with the absolute time of the release. It sleeps (in
+    short slices, so that the time can be brought forward) and, once the main thread has said
+    that the process is frozen, calls ``resume_process``; if that fails it tries again every
+    0.2 s for up to 3 s. Nothing else in the tool is waited for by the release.
+    """
+
+    def __init__(self, pid: int, release_at_s: float) -> None:
+        self._pid = pid
+        self._release_at_s = release_at_s
+        self._armed = False
+        self._cancelled = False
+        self.requested = False
+        self.done = False
+        self.error: OSError | None = None
+        self.released_at_s = 0.0
+        self._thread = threading.Thread(target=self._run, name="release", daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def arm(self) -> None:
+        """The process is frozen: the release may now be made."""
+        self._armed = True
+
+    def cancel(self) -> None:
+        """Nothing was frozen: there is nothing to release."""
+        self._cancelled = True
+
+    def request(self) -> None:
+        """Bring the release forward to now (Ctrl+C, SIGTERM, SIGHUP, a console close)."""
+        self.requested = True
+        self._release_at_s = time.perf_counter()
+
+    def wait_done(self, timeout_s: float) -> bool:
+        deadline_s = time.perf_counter() + timeout_s
+        while not self.done:
+            left_s = deadline_s - time.perf_counter()
+            if left_s <= 0:
+                return False
+            time.sleep(min(left_s, _SLEEP_STEP_S))
+        return True
+
+    def _run(self) -> None:
+        while not self._cancelled and not (
+            self._armed and time.perf_counter() >= self._release_at_s
+        ):
+            time.sleep(_SLEEP_STEP_S)
+        if self._cancelled:
+            self.done = True
+            return
+        give_up_s = time.perf_counter() + _RELEASE_GIVE_UP_S
+        next_s = time.perf_counter()
+        while True:
+            try:
+                resume_process(self._pid)
+            except OSError as exc:
+                self.error = exc
+            else:
+                self.error = None
+                break
+            next_s += _RETRY_EVERY_S
+            if next_s >= give_up_s:
+                break
+            _sleep_until(next_s)
+        self.released_at_s = time.perf_counter()
+        self.done = True
 
 
 def _suspend_server(argv: Sequence[str] | None) -> int:
@@ -113,39 +182,58 @@ def _suspend_server(argv: Sequence[str] | None) -> int:
             "(data/state/server.json cannot be read). Nothing was changed."
         )
         return EXIT_FAILED
+    answered = health_instance_id(int(info.port), _HEALTH_TIMEOUT_S) if info.port else None
+    if answered is None or answered != info.instance_id:
+        say(
+            "The dashboard server named in data/state/server.json does not answer as that "
+            "server. Nothing was changed."
+        )
+        return EXIT_FAILED
     say(
         f"Freezing the dashboard server (pid {pid}) in {_fmt(options.after)} s "
         f"for {_fmt(options.freeze_s)} s. Ctrl+C cancels."
     )
+    freeze_at_s = time.perf_counter() + options.after
+    release = _Release(pid, freeze_at_s + options.freeze_s)
+    release.start()
     try:
-        _sleep_until(time.perf_counter() + options.after)
+        _sleep_until(freeze_at_s)
     except KeyboardInterrupt:
+        release.cancel()
         say("Interrupted. Nothing was changed.")
         return EXIT_INTERRUPTED
-    frozen_at_s = time.perf_counter()
-    interrupted = False
+    # From here until the release is made, Ctrl+C and every request to end ask for the release.
+    restore = install_release_handlers(release.request, release.wait_done)
     try:
         try:
             suspend_process(pid)
         except OSError as exc:
+            release.cancel()
             say(
                 f"The server process (pid {pid}) cannot be frozen: {exc.strerror or exc}. "
                 "Nothing was changed."
             )
             return EXIT_FAILED
+        except BaseException:
+            release.arm()  # it may be frozen: let the release make sure it runs
+            release.wait_done(_RELEASE_GIVE_UP_S + 1.0)
+            raise
         frozen_at_s = time.perf_counter()
-        say("FROZEN")
-        _sleep_until(frozen_at_s + options.freeze_s)
-    except KeyboardInterrupt:
-        interrupted = True
-    except BaseException:
-        # Any other error after the freeze: let the process run, then let the error be reported.
-        _release(pid)
-        raise
-    if not _release(pid):
+        release.arm()
+        say("FROZEN")  # the release does not wait for this write
+        while not release.done:
+            time.sleep(_SLEEP_STEP_S)
+    finally:
+        restore()
+    if release.error is not None:
+        say(
+            f"The server process (pid {pid}) could not be let run again: "
+            f"{release.error.strerror or release.error}. "
+            "Close the dashboard's window and start it again."
+        )
         return EXIT_FAILED
-    say(f"RUNNING AGAIN after {time.perf_counter() - frozen_at_s:.2f} s")
-    if interrupted:
+    say(f"RUNNING AGAIN after {release.released_at_s - frozen_at_s:.2f} s")
+    if release.requested:
         say("Interrupted.")
         return EXIT_INTERRUPTED
     return EXIT_OK

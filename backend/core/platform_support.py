@@ -32,6 +32,7 @@ __all__ = [
     "KeepAwake",
     "console_handler",
     "install_exit_handlers",
+    "install_release_handlers",
     "process_priority",
     "resume_process",
     "set_process_priority",
@@ -526,3 +527,53 @@ def install_exit_handlers(
     signal.signal(signal.SIGINT, on_signal)
     signal.signal(signal.SIGTERM, on_signal)
     return handle
+
+
+_RELEASE_EVENTS: Final = frozenset({CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT})
+RELEASE_HANDLER_WAIT_S: Final = 3.0
+
+
+def install_release_handlers(
+    request_release: Callable[[], None],
+    wait_done: Callable[[float], bool],
+) -> Callable[[], None]:
+    """While a process is frozen, route every request to end this tool to ``request_release``.
+
+    ``tools.md`` 10. ``SIGINT`` (Ctrl+C) on every system, and ``SIGTERM`` and ``SIGHUP`` on POSIX,
+    call ``request_release()`` and nothing else: the tool is not interrupted. On Windows the
+    close, log-off and shutdown console events call it and then block until ``wait_done(3.0)``
+    returns, because Windows ends the process as soon as the handler returns. Call from the main
+    thread. Returns a function that puts the previous handlers back (on Windows the console
+    handler stays registered but answers False at once, so the default handling applies again).
+    """
+    previous: dict[int, Any] = {}
+
+    def on_signal(_signum: int, _frame: Any) -> None:
+        request_release()
+
+    names = ["SIGINT"] if _WINDOWS else ["SIGINT", "SIGTERM", "SIGHUP"]
+    for name in names:
+        signum = getattr(signal, name, None)
+        if signum is not None:
+            previous[signum] = signal.signal(signum, on_signal)
+    active = [True]
+    if _WINDOWS:
+
+        def handle(event: int) -> bool:
+            if not active[0] or event not in _RELEASE_EVENTS:
+                return False
+            try:
+                request_release()
+                wait_done(RELEASE_HANDLER_WAIT_S)
+            except Exception:  # noqa: BLE001 - nothing may escape into the handler thread
+                _log.exception("the release could not be requested for a console event")
+            return True
+
+        _register_console_handler(handle)
+
+    def restore() -> None:
+        active[0] = False
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+    return restore
