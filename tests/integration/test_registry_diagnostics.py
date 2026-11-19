@@ -138,11 +138,11 @@ def test_robot_models_literal() -> None:
     assert set(ROBOT_MODELS) == {"CR3"}
 
 
-def test_end_effector_driver_descriptor_only_in_m2() -> None:
+def test_end_effector_driver_describes_the_gripper_and_is_implemented_from_m6() -> None:
     driver = end_effector_driver("dh_ag145")
     assert driver.name == "dh_ag145"
     assert driver.kind == "gripper"
-    assert driver.implemented() is False
+    assert driver.implemented() is True  # the manager and the driver are built (M6, T6.7)
     description = driver.describe(
         EndEffectorConfig(driver="dh_ag145", name="My gripper", slave_id=7)
     )
