@@ -197,7 +197,10 @@ def external_derived(factory: CoreFactory, tmp_path: Path) -> MotionRig:  # noqa
 
 def calibration_refused(factory: CoreFactory, tmp_path: Path) -> MotionRig:
     """Ruling 61 and 69: a calibration whose tracking window reaches the guard window below the
-    configured joint speed cap (36 deg/s: 1.0 + 0.40 v = min(10, 2.0 + 0.45 v) at 22.5 deg/s)."""
+    configured joint speed cap (36 deg/s: 1.0 + 0.40 v = min(10, 2.0 + 0.45 v) at 22.5 deg/s).
+    Ruling 95: the document says it was measured at the configured cap (one measured lower would
+    be unusable and give the provisional values, not a refusal), so it is the inconsistency of
+    ruling 61 that refuses it."""
     write_calibration(
         tmp_path / "data",
         {
@@ -207,7 +210,7 @@ def calibration_refused(factory: CoreFactory, tmp_path: Path) -> MotionRig:
             "created_utc": "2026-11-18T10:00:00Z",
             "source_zip": "test.zip",
             "coverage": {},
-            "measured": {},
+            "measured": {"v_cap_deg_s": 36.0},
             "values": {
                 "TRACK_LAG_S": 0.40,
                 "GUARD_LAG_S": 0.45,

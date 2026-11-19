@@ -37,6 +37,7 @@ from tests.motionrig import (
     FAULT_DISABLE_AFTER_S,
     ONE_TICK_S,
     QUERIES,
+    RESET_AT_LATCH_S,
     RUNG_TOLERANCE_S,
     SETTLE_TIMEOUT_S,
     STOP_DISABLE_TIMEOUT_S,
@@ -53,6 +54,9 @@ from tests.motionrig import (
 from tests.support import wait_until
 
 pytestmark = pytest.mark.serial
+
+SLACK_MS = 2.0  # the reset is written by another thread than the one that publishes the event
+FENCE_TOL_NS = 500_000  # the fake stamps arrivals on its own threads: 0.5 ms of scheduling
 
 
 def _latched_at_once(rig: MotionRig) -> int:
@@ -179,9 +183,14 @@ def test_stop_during_a_step_latches_at_once_and_voids_the_plan(core_factory: Cor
 def test_stop_escalates_on_schedule_when_the_arm_ignores_the_hold(
     core_factory: CoreFactory, rung: str
 ) -> None:
-    """`motion.md` 12 with `follower_ignores_stop_hold`: `ResetRobot` 1.5 s after the latch,
-    `DisableRobot` 1.0 s later, the E-stop instruction 1.5 s after that; the stream itself never
-    outlives `STOP_PLANNED_TIMEOUT_S` (ruling 50)."""
+    """`motion.md` 12 with `follower_ignores_stop_hold`, as amended by rulings 84 and 104(d): the
+    arm ignores the operator's planned stop, so the loop's own bound fires first (`not_settled`
+    at the settle time after the stop profile ended, about 1.1 s after Stop, or `stop_overrun`):
+    that is a fault during the planned stop, which takes the sequence to the reset rung at once.
+    `ResetRobot()` goes with that fault (at most one tick period of fence wait later), which is
+    before the sequence's own 1.5 s; `DisableRobot()` 1.0 s and the E-stop instruction 2.5 s
+    after it. The cause shown stays `operator`; the fault is in the record and in the
+    `escalated` event's data. The stream never outlives `STOP_PLANNED_TIMEOUT_S` (ruling 50)."""
     rig = enabled_rig(core_factory)
     faults = rig.fake.faults
     faults.follower_ignores_stop_hold = True
@@ -200,22 +209,43 @@ def test_stop_escalates_on_schedule_when_the_arm_ignores_the_hold(
     # rulings 50 and 63: nothing is sent after the stopping phase has lasted the timeout
     last = rig.servojs(t_stop)[-1]
     assert ms(last.time_ns - t_stop) <= (STOP_PLANNED_TIMEOUT_S + ONE_TICK_S) * 1000
-    # rung 2, while the arm is still drifting (precondition from the fake robot's side)
+    # ruling 84: the loop's fault took the sequence to the reset rung, at the stream's end
+    escalated = rig.wait_stop_event("escalated", t_stop, "reset_robot", 3.0)
+    assert escalated.data["cause"] == "operator", escalated.data
+    assert escalated.data["fault"] == record["fault"], (escalated.data, record["fault"])
+    assert rig.snap().control.stop.cause == "operator"
+    fault_ns = escalated.t_ns
+    assert abs(ms(fault_ns - record["ended_ns"])) <= (TICK_S + 0.02) * 1000, ms(
+        fault_ns - record["ended_ns"]
+    )
+    assert ms(fault_ns - t_stop) < (STOP_PLANNED_TIMEOUT_S - RUNG_TOLERANCE_S) * 1000, (
+        "precondition (ruling 104(d)): the loop's own bound fires before the sequence's 1.5 s"
+    )
     resets = _wait_command(rig, "resetrobot", t_stop)
-    assert rig.stop_event("escalated", t_stop, "reset_robot") is not None
-    assert abs(ms(resets[0].time_ns - t_stop) / 1000 - STOP_PLANNED_TIMEOUT_S) <= RUNG_TOLERANCE_S
+    reset_delay_ms = ms(resets[0].time_ns - fault_ns)
+    assert -SLACK_MS <= reset_delay_ms <= RESET_AT_LATCH_S * 1000, (
+        f"ResetRobot() {reset_delay_ms:.1f} ms after the fault (ruling 84: at once)"
+    )
+    # ruling 83: it reaches the robot at least one tick period after the last ServoJ
+    assert resets[0].time_ns - last.time_ns >= TICK_S * 1e9 - FENCE_TOL_NS, ms(
+        resets[0].time_ns - last.time_ns
+    )
     assert not rig.servojs(resets[0].time_ns), "a ServoJ arrived after ResetRobot"
     expected_names = {"resetrobot"}
     if rung in ("disable_robot", "estop_required"):
         disables = _wait_command(rig, "disablerobot", t_stop)
-        assert rig.stop_event("escalated", t_stop, "disable_robot") is not None
-        expected_s = STOP_PLANNED_TIMEOUT_S + STOP_RESET_TIMEOUT_S
-        assert abs(ms(disables[0].time_ns - t_stop) / 1000 - expected_s) <= RUNG_TOLERANCE_S
+        disable_rung = rig.stop_event("escalated", t_stop, "disable_robot")
+        assert disable_rung is not None
+        assert abs(ms(disables[0].time_ns - fault_ns) / 1000 - STOP_RESET_TIMEOUT_S) <= (
+            RUNG_TOLERANCE_S
+        ), ms(disables[0].time_ns - fault_ns)
         expected_names.add("disablerobot")
     if rung == "estop_required":
-        expected_s = STOP_PLANNED_TIMEOUT_S + STOP_RESET_TIMEOUT_S + STOP_DISABLE_TIMEOUT_S
+        expected_s = STOP_RESET_TIMEOUT_S + STOP_DISABLE_TIMEOUT_S
         event = rig.wait_stop_event("escalated", t_stop, "estop_required", 6.0)
-        assert abs(ms(event.t_ns - t_stop) / 1000 - expected_s) <= RUNG_TOLERANCE_S
+        assert abs(ms(event.t_ns - fault_ns) / 1000 - expected_s) <= RUNG_TOLERANCE_S, ms(
+            event.t_ns - fault_ns
+        )
         assert rig.snap().control.stop.phase is StopPhase.ESTOP_REQUIRED
         assert any(abs(s) > 0 for s in rig.fake.snapshot().joint_speeds_deg_s), "precondition"
         rig.fake.press_estop()  # the physical E-stop is the safety device
@@ -223,7 +253,9 @@ def test_stop_escalates_on_schedule_when_the_arm_ignores_the_hold(
     rig.wait_fake_at_rest()
     commands = {r.name for r in rig.dashboard_received(t_stop) if r.time_ns <= at_rest.t_ns}
     assert commands - QUERIES == expected_names, commands
+    assert len(rig.dashboard_named("resetrobot", t_stop)) == 1
     assert rig.snap().control.stop.latched
+    assert rig.snap().control.stop.cause == "operator"
     assert not rig.servojs(at_rest.t_ns)
 
 
@@ -235,7 +267,8 @@ def _calibration(robot_id: str, **values: float) -> dict[str, Any]:
         "created_utc": "2026-11-18T10:00:00Z",
         "source_zip": "test.zip",
         "coverage": {},
-        "measured": {},
+        # ruling 95: measured at the configured joint speed cap (18 deg/s, the default)
+        "measured": {"v_cap_deg_s": 18.0},
         "values": values,
         "applied_utc": "2026-11-18T10:05:00Z",
     }
@@ -245,7 +278,9 @@ CALIBRATED_SETTLE_S = 0.5
 CALIBRATED_STOP_S = 1.0
 
 
-def _calibrated_rig(core_factory: CoreFactory, tmp_path: Path) -> MotionRig:
+def _calibrated_rig(
+    core_factory: CoreFactory, tmp_path: Path, settle_s: float = CALIBRATED_SETTLE_S
+) -> MotionRig:
     """A robot that is not simulated, with an applied calibration that differs from the
     provisional values: settle 0.5 s (1.0), stop timeout 1.0 s (1.5), consistent with motion.md 16
     (`STOP_PLANNED_TIMEOUT_S = 0.5 + SETTLE_TIMEOUT_S`)."""
@@ -255,7 +290,7 @@ def _calibrated_rig(core_factory: CoreFactory, tmp_path: Path) -> MotionRig:
             "r0",
             TRACK_LAG_S=0.2,
             GUARD_LAG_S=0.3,
-            SETTLE_TIMEOUT_S=CALIBRATED_SETTLE_S,
+            SETTLE_TIMEOUT_S=settle_s,
             STOP_PLANNED_TIMEOUT_S=CALIBRATED_STOP_S,
             HEARTBEAT_TIMEOUT_MS=300.0,
         ),
@@ -321,8 +356,14 @@ def test_stop_with_a_calibrated_stop_timeout_escalates_and_bounds_the_stream_at_
     core_factory: CoreFactory, tmp_path: Path
 ) -> None:
     """Ruling 63: the loop and the Stop sequence use the same calibrated value: `ResetRobot` 1.0 s
-    after the latch (not the provisional 1.5 s), and no `ServoJ` later than that plus one tick."""
-    rig = _calibrated_rig(core_factory, tmp_path)
+    after the latch (not the provisional 1.5 s), and no `ServoJ` later than that plus one tick.
+
+    Since ruling 84 the loop's own `not_settled` would send the reset when it fires (ruling
+    104(d)); with the settle time of the other calibrated tests (0.5 s) that is about 0.63 s after
+    Stop and would hide which planned-stop timeout the sequence uses. Here the calibrated settle
+    time is 1.2 s, so the loop's bound comes after the sequence's calibrated 1.0 s and the
+    sequence's own rung is what sends the reset."""
+    rig = _calibrated_rig(core_factory, tmp_path, settle_s=1.2)
     motion_id, result = rig.jog(1, 1)
     assert result.accepted, result
     rig.wait_fake_moving(1, 3.0)
@@ -334,8 +375,12 @@ def test_stop_with_a_calibrated_stop_timeout_escalates_and_bounds_the_stream_at_
     assert ms(last.time_ns - t_stop) <= (CALIBRATED_STOP_S + ONE_TICK_S) * 1000
     reset = _wait_command(rig, "resetrobot", t_stop)[0]
     assert abs(ms(reset.time_ns - t_stop) / 1000 - CALIBRATED_STOP_S) <= RUNG_TOLERANCE_S
+    escalated = rig.stop_event("escalated", t_stop, "reset_robot")
+    assert escalated is not None
+    assert abs(ms(escalated.t_ns - t_stop) / 1000 - CALIBRATED_STOP_S) <= RUNG_TOLERANCE_S
     rig.wait_stop_event("at_rest", t_stop, timeout_s=4.0)
     assert not rig.servojs(last.time_ns)
+    assert len(rig.dashboard_named("resetrobot", t_stop)) == 1
 
 
 # -- rulings 59 and 68 ----------------------------------------------------------------------------

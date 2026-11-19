@@ -43,8 +43,10 @@ def field(record: dict[str, Any], name: str) -> Any:
     return record["request"][name]
 
 
-def records_file(rig: Any, robot_id: str = "r0") -> Path:
-    return Path(rig.data_dir) / "state" / "motion-records" / f"{robot_id}.jsonl"
+def records_file(rig: Any, robot_id: str = "r0", *, simulated: bool = True) -> Path:
+    """Ruling 94(b): a simulated robot's records are kept apart, under `sim/`."""
+    folder = Path(rig.data_dir) / "state" / "motion-records"
+    return (folder / "sim" if simulated else folder) / f"{robot_id}.jsonl"
 
 
 def wait_lines(path: Path, n: int, timeout_s: float = 5.0) -> list[dict[str, Any]]:
@@ -132,6 +134,8 @@ def test_records_are_written_to_the_robots_folder_as_they_are_made(
         assert row["end_reason"] == "released"
     raw = path.read_text(encoding="utf-8")
     assert "client-1" not in raw
+    # ruling 94(b): the simulated robot never writes the real robot's file
+    assert not records_file(rig, simulated=False).exists()
 
 
 def test_records_survive_a_restart_and_the_bundle_has_no_duplicates(
@@ -165,6 +169,71 @@ def test_records_survive_a_restart_and_the_bundle_has_no_duplicates(
     assert [r["motion_id"] for r in rows] == [*ids, third.motion_id]
     keys = [record_key(r) for r in rows]
     assert len(set(keys)) == len(keys)
+
+
+# -- ruling 94: what a record says about the robot, and where it is kept -----------------------
+
+PAYLOAD = {"mass_kg": 0.8, "center_mm": [1.5, -2.0, 45.0]}
+REACH_MM = 120.0
+CAP_DEG_S = 15.0
+SETUP_FIELDS = (
+    "host",
+    "simulated",
+    "server_instance_id",
+    "joint_speed_cap_deg_s",
+    "tool_reach_mm",
+    "payload",
+)
+
+
+@pytest.mark.parametrize("simulated", [True, False], ids=["simulated", "real"])
+def test_each_record_says_what_robot_run_and_setup_made_it_and_is_kept_apart(
+    core_factory: CoreFactory, tmp_path: Path, simulated: bool
+) -> None:
+    """Ruling 94(a): every record carries the host, whether the robot is simulated, the server
+    run's instance id, the joint speed cap, the tool reach and the payload in force, with the
+    values actually configured. Ruling 94(b): a simulated robot writes `sim/<id>.jsonl`, a real
+    robot `<id>.jsonl`; neither reads nor touches the other's file (a record planted in the other
+    file stays out of the diagnostics, and the file is left byte for byte as it was)."""
+    data_dir = tmp_path / "data"  # the data folder of `core_factory` (tests/conftest.py)
+    folder = data_dir / "state" / "motion-records"
+    other_file = (folder if simulated else folder / "sim") / "r0.jsonl"
+    other_file.parent.mkdir(parents=True, exist_ok=True)
+    planted = {"motion_id": "planted-elsewhere", "recorded_utc": "2026-01-01T00:00:00Z"}
+    other_file.write_text(json.dumps(planted) + "\n", encoding="utf-8")
+    before = other_file.read_bytes()
+    instance = "run-" + "5f3a9c"
+    rig = motion_rig(
+        core_factory,
+        simulated=simulated,
+        server_instance_id=instance,
+        robot_extra={
+            "payload": PAYLOAD,
+            "end_effector": {"driver": "dh_ag145", "reach_mm": REACH_MM},
+        },
+        document_extra={"limits": {"joint_speed_cap_deg_s": CAP_DEG_S}},
+    )
+    set_speed(rig, 0.25)
+    run = run_jog(rig, 1, 1, hold_s=0.5)
+    in_memory = record_of(rig, run.motion_id)
+    assert Path(rig.data_dir) == data_dir
+    rows = wait_lines(records_file(rig, simulated=simulated), 1)
+    assert [r["motion_id"] for r in rows] == [run.motion_id]
+    expected = {
+        "host": "127.0.0.1",
+        "simulated": simulated,
+        "server_instance_id": instance,
+        "joint_speed_cap_deg_s": CAP_DEG_S,
+        "tool_reach_mm": REACH_MM,
+        "payload": PAYLOAD,
+    }
+    for record in (in_memory, rows[0]):
+        assert {name: record[name] for name in SETUP_FIELDS} == expected, record
+        assert type(record["simulated"]) is bool
+    # the other file is neither read nor written
+    assert other_file.read_bytes() == before
+    ids = [r["motion_id"] for r in rig.core.diagnostics_view().motion_records]
+    assert "planted-elsewhere" not in ids, ids
 
 
 def test_the_record_file_is_bounded_and_drops_the_oldest_half(tmp_path: Path) -> None:

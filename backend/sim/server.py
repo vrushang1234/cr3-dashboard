@@ -169,6 +169,8 @@ class RobotServer:
         self._clock_start_ms = 0
         self._frozen_timestamp_ms: int | None = None
         self._last_timestamp_ms = 0
+        self._last_packet: bytes | None = None
+        self._repeated_packet: bytes | None = None
         self._timestamp_offset_ms = 0
         self._demo_started_k: int | None = None
         self._next_k = 0
@@ -557,7 +559,8 @@ class RobotServer:
             self._last_servoj_ns = time_ns
             number = faults.next_servoj_call_number()
             after = faults.servoj_error_after
-            if after is not None and number >= after:
+            count = faults.servoj_error_count
+            if after is not None and number >= after and (count is None or number < after + count):
                 error_id = -1
                 fault_error = True
                 self._last_servoj_outcome = "fault_error"
@@ -790,7 +793,14 @@ class RobotServer:
         }
         if self._faults.feedback_field_overrides:
             values.update(self._faults.feedback_field_overrides)
-        return pose, build_packet(values)
+        packet = build_packet(values)
+        if self._faults.feedback_repeat:
+            if self._repeated_packet is None:
+                self._repeated_packet = self._last_packet or packet
+            return pose, self._repeated_packet
+        self._repeated_packet = None
+        self._last_packet = packet
+        return pose, packet
 
     def _broadcast(self, packets: list[bytes]) -> None:
         faults = self._faults

@@ -386,6 +386,25 @@ def test_servoj_error_after_answers_the_nth_and_every_later_one_with_minus_one(
     assert robot.snapshot().servo_target_deg == pytest.approx(shifted(1, 0.5), abs=1e-9)
 
 
+def test_servoj_error_count_limits_the_errors_to_that_many_in_a_row(
+    make: Callable[..., FakeRobot], motion_of: Callable[[FakeRobot], socket.socket]
+) -> None:
+    """`servoj_error_count` (added for the fence tests): only that many ServoJ from
+    `servoj_error_after` on get the error; the ones after are accepted again, so no error reply
+    is left over for a later stream."""
+    robot = make()
+    sock = motion_of(robot)
+    robot.faults.servoj_error_count = 1
+    robot.faults.servoj_error_after = 1
+    first = servoj(shifted(1, 0.2))
+    assert reply_of(sock, first) == f"-1,{{}},{first};".encode("ascii")
+    send_and_wait(robot, sock, servoj(shifted(1, 0.3)))
+    assert silent(sock, 0.1)
+    assert robot.snapshot().servo_target_deg == pytest.approx(shifted(1, 0.3), abs=1e-9)
+    robot.faults.reset()
+    assert robot.faults.servoj_error_count is None
+
+
 # -- the follower ---------------------------------------------------------------------------------
 
 

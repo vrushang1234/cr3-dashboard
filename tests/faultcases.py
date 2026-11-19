@@ -35,6 +35,7 @@ from typing import Literal
 
 from backend.core.events import Event
 from backend.core.snapshot import StopPhase
+from backend.sim.records import ReceivedCommand
 from tests.motionrig import (
     F1_STALE_S,
     FAULT_DISABLE_AFTER_S,
@@ -93,6 +94,7 @@ RULING_76_CAUSE: dict[str, str] = {
     "disabled_from_outside": "gate_failed",
     "queue_stopped": "gate_failed",
     "dashboard_link_dropped": "dashboard_down",
+    "dashboard_link_dropped_at_rest": "dashboard_down",
     "feedback_link_dropped": "stale_feedback",
     "feedback_silent": "stale_feedback",
 }
@@ -139,6 +141,10 @@ class FaultCase:
     release_reason: str | None = None  # for `release`: the reason given with motion_stop
     stale: bool = False  # freshness fails: targets must stay near the last fresh position
     disable_rung: DisableRung = "never"
+    # For a lost dashboard link (rulings 85, 8 and 19): the fault latch's ResetRobot() is queued
+    # while the link is down and written at the reconnect (True: the arm is still moving then),
+    # or dropped because the sequence came to rest first (False).
+    reset_at_reconnect: bool | None = None
 
     def __str__(self) -> str:
         return self.name
@@ -217,13 +223,40 @@ QUEUE = FaultCase(
     _cause("queue_stopped"),
     "fault",
 )
+
+
+def _drop_dashboard_arm_drifting(rig: MotionRig) -> None:
+    # the arm drifts on once its target stops changing, so it is still moving at the reconnect
+    rig.fake.faults.follower_ignores_stop_hold = True
+    rig.fake.drop_connections("dashboard")
+
+
+def _drop_dashboard_and_stay_down(rig: MotionRig) -> None:
+    # the product cannot reconnect until the undo, by which time the arm is at rest
+    rig.fake.set_listening("dashboard", False)
+    rig.fake.drop_connections("dashboard")
+
+
 DASHBOARD = FaultCase(
     "dashboard_link_dropped",
-    lambda rig: rig.fake.drop_connections("dashboard"),
+    _drop_dashboard_arm_drifting,
     "link",
     _cause("dashboard_link_dropped"),
     "fault",
+    undo=_set("follower_ignores_stop_hold", False),
     port="dashboard",
+    disable_rung="maybe",  # DisableRobot() too if the reconnect takes more than 1.0 s
+    reset_at_reconnect=True,
+)
+DASHBOARD_AT_REST = FaultCase(
+    "dashboard_link_dropped_at_rest",
+    _drop_dashboard_and_stay_down,
+    "link",
+    _cause("dashboard_link_dropped_at_rest"),
+    "fault",
+    undo=lambda rig: rig.fake.set_listening("dashboard", True),
+    port="dashboard",
+    reset_at_reconnect=False,
 )
 LOCK_LOST = FaultCase(
     "lock_lost",
@@ -314,14 +347,42 @@ def _wait_new_packet(rig: MotionRig) -> None:
     wait_until(lambda: rig.snap().health.packets_total > seq, 1.0, "a new packet")
 
 
+def _dashboard_reset(rig: MotionRig, case: FaultCase, latched: Event) -> ReceivedCommand | None:
+    """Rulings 85, 8 and 19 for a fault latch while the dashboard link is down: the reset is
+    written once, on the new connection, when the arm is still moving at the reconnect; it is
+    never written when the sequence came to rest before the reconnect."""
+    dropped = {r.connection_id for r in rig.dashboard_received() if r.time_ns <= latched.t_ns}
+
+    def reconnected() -> bool:
+        return any(r.connection_id not in dropped for r in rig.dashboard_received(latched.t_ns))
+
+    if case.reset_at_reconnect:
+        reset = rig.wait_dashboard("resetrobot", latched.t_ns - int(0.5e9), 4.0)
+        assert reset.connection_id not in dropped, "the reset went on the lost connection"
+        return reset
+    at_rest = rig.wait_stop_event("at_rest", latched.t_ns, timeout_s=6.0)
+    assert not reconnected(), "precondition: no reconnect before the sequence was at rest"
+    case.undo(rig)  # the robot listens again: the product reconnects
+    wait_until(reconnected, 6.0, "the dashboard reconnect")
+    time.sleep(0.4)  # a queued reset would have been written by now
+    resets = rig.dashboard_named("resetrobot", latched.t_ns - int(0.5e9))
+    assert not resets, (
+        f"ResetRobot() {[ms(r.time_ns - at_rest.t_ns) for r in resets]} ms after the sequence "
+        "was at rest (rulings 8 and 19: dropped once at rest)"
+    )
+    return None
+
+
 def _fault_latch_sequence(rig: MotionRig, case: FaultCase, latched: Event) -> None:
     """Rulings 74 and 76 for a Stop latched by a stream's fault: the sequence starts at the reset
     rung with `ResetRobot()` at the latch, sends it only once, and sends `DisableRobot()` 1.0 s
     after the latch exactly when the arm cannot be shown at rest by then; it ends at rest."""
-    # With the dashboard link lost the reset waits as Stop commands do (ruling 74 with rulings 3,
-    # 8 and 19): it is sent after the reconnect only if the sequence is not at rest yet.
+    # With the dashboard link lost the reset is queued as Stop commands are (ruling 85) and
+    # written at the reconnect unless the sequence is at rest by then (rulings 8 and 19).
     reset_now = case.port != "dashboard"
     reset = rig.assert_reset_at_latch(latched) if reset_now else None
+    if case.port == "dashboard":
+        reset = _dashboard_reset(rig, case, latched)
     if case.disable_rung == "always":
         disable = rig.wait_dashboard("disablerobot", latched.t_ns, FAULT_DISABLE_AFTER_S + 2.0)
         delay_s = (disable.time_ns - latched.t_ns) / 1e9
@@ -337,10 +398,8 @@ def _fault_latch_sequence(rig: MotionRig, case: FaultCase, latched: Event) -> No
     if reset is not None:
         rig.assert_no_servoj_after(reset)
     resets = rig.dashboard_named("resetrobot", latched.t_ns - int(0.5e9))
-    if reset_now:
-        assert len(resets) == 1, [ms(r.time_ns - latched.t_ns) for r in resets]
-    else:
-        assert len(resets) <= 1, [ms(r.time_ns - latched.t_ns) for r in resets]
+    expected_resets = 0 if case.reset_at_reconnect is False else 1
+    assert len(resets) == expected_resets, [ms(r.time_ns - latched.t_ns) for r in resets]
     disables = rig.dashboard_named("disablerobot", latched.t_ns)
     if case.disable_rung == "never":
         assert not disables, (

@@ -200,7 +200,7 @@ class Jog:
                 "robot_id": "r0",
                 "motion_id": self.motion_id,
                 "t_ms": time.perf_counter() * 1000.0,
-                "reason": "released",
+                "reason": "pointerup",
             }
         )
 
