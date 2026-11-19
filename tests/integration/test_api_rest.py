@@ -11,7 +11,7 @@ from tests.serverutil import ServerRig, request
 from tests.support import wait_until
 from tests.wsutil import control
 
-# The Phase 4 routes not built yet: the drag routes (M6 T6.12).
+# Every Phase 4 route is built; none answers 501 any more. The drag routes (T6.12): further down.
 # The points routes and `goto_point` plans are built (T6.10): see the tests further down.
 # The end-effector routes are built (T6.15): they answer by the specification (M6 section 9.3).
 END_EFFECTOR_ROUTES = [
