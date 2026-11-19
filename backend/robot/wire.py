@@ -33,12 +33,16 @@ __all__ = [
     "format_number",
     "get_angle_command",
     "get_error_id_command",
+    "get_hold_regs_command",
     "get_pose_command",
     "get_terminal485_command",
     "inverse_solution_command",
     "mentions_not_tcp_mode",
+    "modbus_close_command",
+    "modbus_create_command",
     "parse_error_ids",
     "parse_integer",
+    "parse_integers",
     "parse_numbers",
     "parse_reply",
     "parse_terminal485",
@@ -47,7 +51,10 @@ __all__ = [
     "reset_robot_command",
     "robot_mode_command",
     "servoj_command",
+    "set_hold_regs_command",
     "split_values",
+    "start_drag_command",
+    "stop_drag_command",
 ]
 
 TERMINATOR: Final[bytes] = b";"
@@ -222,6 +229,66 @@ def reset_robot_command() -> str:
 def continue_command() -> str:
     """Return ``Continue()``."""
     return build_command("Continue")
+
+
+def start_drag_command() -> str:
+    """Return ``StartDrag()``."""
+    return build_command("StartDrag")
+
+
+def stop_drag_command() -> str:
+    """Return ``StopDrag()``."""
+    return build_command("StopDrag")
+
+
+def _int_in_range(value: object, low: int, high: int, what: str) -> str:
+    """Format an integer from ``low`` to ``high``; ``ValueError`` for anything else."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{what} must be an integer from {low} to {high}")
+    if not low <= value <= high:
+        raise ValueError(f"{what} must be from {low} to {high}, got {value}")
+    return format_int(value)
+
+
+def modbus_create_command(slave_id: int) -> str:
+    """Return ``ModbusCreate(127.0.0.1,60000,<slave_id>,1)``; slave 1 to 247, always RTU."""
+    return build_command(
+        "ModbusCreate", "127.0.0.1", "60000", _int_in_range(slave_id, 1, 247, "slave_id"), "1"
+    )
+
+
+def modbus_close_command(index: int) -> str:
+    """Return ``ModbusClose(<index>)``; master index 0 to 4."""
+    return build_command("ModbusClose", _int_in_range(index, 0, 4, "index"))
+
+
+def get_hold_regs_command(index: int, address: int, count: int) -> str:
+    """Return ``GetHoldRegs(<index>,<address>,<count>,U16)``; count 1 to 4."""
+    return build_command(
+        "GetHoldRegs",
+        _int_in_range(index, 0, 4, "index"),
+        _int_in_range(address, 0, 65535, "address"),
+        _int_in_range(count, 1, 4, "count"),
+        "U16",
+    )
+
+
+def set_hold_regs_command(index: int, address: int, values: Sequence[int]) -> str:
+    """Return ``SetHoldRegs(<index>,<address>,<n>,{v1,...},U16)``; 1 to 4 values of 0 to 65535."""
+    if isinstance(values, (str, bytes)):
+        raise ValueError("values must be a sequence of integers")
+    items = list(values)
+    if not 1 <= len(items) <= 4:
+        raise ValueError(f"values needs 1 to 4 integers, got {len(items)}")
+    texts = [_int_in_range(item, 0, 65535, "value") for item in items]
+    return build_command(
+        "SetHoldRegs",
+        _int_in_range(index, 0, 4, "index"),
+        _int_in_range(address, 0, 65535, "address"),
+        format_int(len(texts)),
+        "{" + ",".join(texts) + "}",
+        "U16",
+    )
 
 
 def _six_numbers(values: Sequence[float], what: str) -> tuple[str, ...]:
@@ -465,6 +532,17 @@ def parse_integer(body: str) -> int:
     if _INTEGER.fullmatch(parts[0]) is None:
         raise _malformed(f"{_shown(parts[0])} is not an integer", body)
     return _to_int(parts[0], body)
+
+
+def parse_integers(body: str, count: int) -> tuple[int, ...]:
+    """Parse a body of exactly ``count`` integers, each matching ``-?[0-9]+``."""
+    parts = split_values(body)
+    if len(parts) != count:
+        raise _malformed(f"expected {count} integers, found {len(parts)} values", body)
+    for part in parts:
+        if _INTEGER.fullmatch(part) is None:
+            raise _malformed(f"{_shown(part)} is not an integer", body)
+    return tuple(_to_int(part, body) for part in parts)
 
 
 def _tokenise_lists(body: str) -> list[str]:
