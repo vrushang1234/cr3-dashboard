@@ -385,7 +385,11 @@ first appearance, with the time each first appeared in ms after the write), `mod
 `largest_move_deg` and `largest_move_joint`, `longest_feedback_gap_ms` (receive clock),
 `longest_controller_gap_ms` (the controller's timestamps), `errors_after`, `observation_s`,
 `interrupted`, and `checks` (id, status, text). It is written whenever the command
-was written, also when a check failed or the reply never came. The diagnostics bundle includes
+was written or may have been written, also when a check failed or the reply never came, and it
+is written BEFORE the checks are printed, so that nothing that holds up the console can lose it.
+If the write of the command had not returned when the wait for it ended, the tool cannot know
+whether the command left: R01 fails with "The command may have been sent; no reply." and the file
+says `sent` `unknown`. The diagnostics bundle includes
 this robot's reset-check files (member `robots/{id}/reset-check/{file name}`), so they arrive with
 the diagnostics the operator saves.
 
@@ -411,9 +415,11 @@ the configured data directory. It never touches the `start` tool that watches ov
 
 | Rule | Message when broken | Exit |
 |---|---|---:|
-| `--after` is a number from 0 to 60, `--for` a number from 0.5 to 10; both are required | `argparse` usage | 2 |
+| `--after` is a number from 0 to 60, `--for` a number from 0.5 to 4; both are required. Four seconds is the most, because a control socket that is silent for 5 s is closed by the server (`session.md`), and the check must not lose the tab's control | `argparse` usage | 2 |
 | the configuration loads | as the other tools | 4 |
 | a server is running on this data directory | "No dashboard server is running. Start the dashboard first." | 1 |
+| the process named in `server.json` is the server: `GET /api/v1/health` on the port named there answers within 2 s with the same `instance_id`. (The lock alone does not prove it: after a server was killed, another tool can hold the lock while the file still names the dead server's process id, which the system may have given to another process.) | "The dashboard server named in data/state/server.json does not answer as that server. Nothing was changed." | 1 |
+| its process id is known and is not this tool's own | "The server process cannot be frozen: its process id is not known (data/state/server.json cannot be read). Nothing was changed." | 1 |
 | the server process can be opened for suspending | "The server process (pid {pid}) cannot be frozen: {reason}. Nothing was changed." | 1 |
 
 **The run.** It prints `Freezing the dashboard server (pid {pid}) in {after} s for {for} s. Ctrl+C
@@ -421,13 +427,30 @@ cancels.`, sleeps to an absolute `perf_counter` deadline, freezes the process, p
 sleeps to the second deadline, lets the process run again and prints
 `RUNNING AGAIN after {seconds:.2f} s`. Exit 0.
 
-**The process is always let run again**: after the time, on Ctrl+C (exit 130), and on any error
-after it was frozen. If letting it run again fails, the tool says so in one line that tells the
-operator to close the dashboard's window and start it again, and exits 1:
+**Letting the server run again must not depend on anything that can be held up.** A frozen server
+with an enabled arm is the one state this tool must never leave behind, so:
+
+- The release is made by a thread of its own, started BEFORE the freeze with the absolute time of
+  the release. It does nothing else: it sleeps to that time and calls `resume_process`, again
+  every 0.2 s for up to 3 s if the call fails. It never prints. The main thread only prints and
+  waits for it.
+- From the freeze until the release has been made, Ctrl+C does not interrupt the tool: it asks for
+  the release at once (the release thread's time is brought forward to now), and the tool then
+  ends with exit 130. A second Ctrl+C changes nothing.
+- The same is done when the tool is asked to end by other means while the server is frozen:
+  `SIGTERM` and `SIGHUP` on POSIX; on Windows a console control handler for the close, log-off
+  and shutdown events (`SetConsoleCtrlHandler`, as `platform_support` already installs for the
+  server). The handler asks for the release and waits for it, up to 3 s, before the tool ends.
+- Nothing is written to the console between the freeze and the release that the release waits
+  for (a console window in which text is selected holds every write to it).
+- A tool that is killed outright (`taskkill /F`, `kill -9`, loss of power) cannot release. The
+  checklist says what to do when `RUNNING AGAIN` does not appear.
+
+Messages: after a release `RUNNING AGAIN after {seconds:.2f} s`; after Ctrl+C before the freeze
+`Interrupted. Nothing was changed.` (exit 130); after Ctrl+C or a request to end while frozen,
+`RUNNING AGAIN after {seconds:.2f} s` and `Interrupted.` (exit 130). If the release fails for 3 s:
 `The server process (pid {pid}) could not be let run again: {reason}. Close the dashboard's window
-and start it again.` Ctrl+C before the freeze changes nothing: it prints `Interrupted. Nothing
-was changed.` (exit 130). Ctrl+C while the server is frozen lets it run again, prints
-`RUNNING AGAIN after {seconds:.2f} s` and `Interrupted.` (exit 130).
+and start it again.` (exit 1).
 
 **How.** Windows: `NtSuspendProcess` and `NtResumeProcess` of `ntdll` on a handle opened with
 `PROCESS_SUSPEND_RESUME`, through `ctypes`. Other systems: `SIGSTOP` and `SIGCONT`. Both live in
@@ -476,16 +499,20 @@ window when `|rate[i]| >= 0.3 deg/s`; a joint with no moving window did not move
 
 **How far the reported speed trails**, for a joint that moved. A controller may filter the speed
 it reports, so that it trails the angle by some tens of milliseconds; that is not a disagreement,
-and it is measured on its own. For each shift `k` of whole rows from -50 to +50 (about 0.4 s
-either way at the robot's 8 ms), the pairs of that shift are the rows `i` for which the windows of
+and it is measured on its own. The search covers 0.4 s either way: for each shift `k` of whole
+rows from `-K` to `+K`, with `K` the number of rows in 0.4 s (0.4 s divided by the median forward
+step of the controller's clock, rounded; 50 at the robot's 8 ms), the pairs of that shift are the rows `i` for which the windows of
 `i` and of `i + k` both exist in the same stretch of the controller's clock and at least one of the
 two is a moving window; the cost of the shift is the mean of `|speed[i + k] - rate[i]|` over its
 pairs (a shift with no pair is not considered). Of the shifts whose cost is within 1e-6 deg/s of
 the smallest cost, the one nearest zero is taken, and of two equally near, the positive one. So a
 recording in which no shift is better than another (a constant speed with no start or end in it)
 gives shift 0. "Trails by" is the shift times the median forward step of the controller's clock,
-in milliseconds (negative when the reported speed leads). If the shift taken is -50 or +50, the
-edge of the search, the delay could not be found: the line says so and the joint is `DIFFERENT`.
+in milliseconds (negative when the reported speed leads). If the shift taken is `-K` or `+K`,
+the edge of the search, the delay could not be found: the line says so and the joint is
+`DIFFERENT`. A reported speed that LEADS the angle is what a controller reporting its commanded
+speed would show; within 200 ms it passes like a trailing one, and the line says `leads by`, so
+that the reviewer of the robot test sees it.
 
 **Figures at that shift**, for a joint that moved, over the pairs of the shift taken: "largest
 difference" is the largest `|speed[i + k] - rate[i]|`; "typical ratio" is the median of
@@ -507,7 +534,9 @@ rest rule's own window); and the largest difference is at most 0.25 deg/s plus 2
 joint's "measured up to" (the 25 % matches the scale that the ratio allows, so that this limit
 catches a reported speed that is wrong in places, not one whose scale is within the allowance).
 Otherwise the line ends in `DIFFERENT`, or in `DID NOT MOVE` if it did not move. Every other joint
-must not have moved: its line ends in `did not move`, otherwise `MOVED`. `--joint` is required and
+must not have moved and must not report a speed: its line ends in `did not move`; in `MOVED` if
+it has a moving window; in `REPORTS SPEED` if it did not move but its "reported up to" is above
+0.25 deg/s (the rest rule reads all six reported speeds). `--joint` is required and
 is 1 to 6. These limits are the checklist's own (BOARD.md rulings 109 and 111).
 
 **Output.** First line: the number of rows and the length of the recording by the controller's
