@@ -275,6 +275,7 @@ function motionEnded(
   motionId: string,
   endReason: NonNullable<MotionState['end_reason']>,
   arrival: number | null = null,
+  fault: string | null = null,
 ): Event {
   seq += 1;
   return {
@@ -294,6 +295,7 @@ function motionEnded(
       stale_feedback: null,
       release_reason: null,
       arrival_error_deg: arrival,
+      fault,
     },
   };
 }
@@ -973,6 +975,34 @@ describe('the status of a go-to', () => {
     expect(screen.getByTestId('goto-status').textContent).toBe('Arrived (within 0.03 deg).');
   });
 
+  it('never reads Arrived for a motion whose event carries a fault (ruling 125(e))', async () => {
+    // The arm froze short of the point and was reported stalled after the profile had ended:
+    // the event says `arrived` AND carries the fault; the owner's motion_state says `fault`.
+    const { store } = await withReadyPlan();
+    pressHold('goto-run');
+    act(() => {
+      window.dispatchEvent(pointer('pointerup', { buttons: 0 }));
+      store.pushMotionState(motionState({ status: 'ended', end_reason: 'fault' }));
+    });
+    pushEvents(store, motionEnded('m1', 'arrived', 1.19, 'stalled'));
+    const status = screen.getByTestId('goto-status');
+    expect(status.textContent).toBe('Stopped: the dashboard detected a fault.');
+    expect(status.textContent).not.toContain('Arrived');
+  });
+
+  it('decides by the fault even when the event comes before the motion_state', async () => {
+    const { store } = await withReadyPlan();
+    pressHold('goto-run');
+    pushEvents(store, motionEnded('m1', 'arrived', 1.19, 'stalled'));
+    act(() => {
+      window.dispatchEvent(pointer('pointerup', { buttons: 0 }));
+      store.pushMotionState(motionState({ status: 'ended', end_reason: 'fault' }));
+    });
+    expect(screen.getByTestId('goto-status').textContent).toBe(
+      'Stopped: the dashboard detected a fault.',
+    );
+  });
+
   it('is cleared when the control socket closes', async () => {
     const { store } = await withReadyPlan();
     pressHold('goto-run');
@@ -1003,6 +1033,18 @@ describe('continuing after a release short of the point', () => {
   }
   const planPosts = (api: ReturnType<typeof recordingApi>): number =>
     api.sent.filter((s) => s.method === 'POST' && s.path === PLANS).length;
+
+  it('asks for no new plan when the released motion carried a fault (ruling 125(e))', async () => {
+    const { store, api } = await withReadyPlan();
+    pressHold('goto-run');
+    act(() => {
+      window.dispatchEvent(pointer('pointerup', { buttons: 0 }));
+      store.pushMotionState(motionState({ status: 'ended', end_reason: 'fault' }));
+    });
+    pushEvents(store, motionEnded('m1', 'released', null, 'alarm'));
+    await flush(50);
+    expect(planPosts(api)).toBe(1);
+  });
 
   it.each(['released', 'heartbeat_lost', 'connection_closed'] as const)(
     'asks once for a new plan after %s, and the button reads Hold to continue',
