@@ -31,6 +31,15 @@ running after the arm has stopped by measurement, or external motion slower than
 thresholds, is shown only as the derived, unlatched state of core.md 7.2 D16. The other rows do
 not read ``at_rest``.
 
+Drag mode of ours (M6, gripper.md 11.2) is the arm moved by the operator's hand, never external
+control: while ``drag_ours`` is true the rows ``disabled_elsewhere``, ``speed_ratio_changed`` and
+``moved_during_session`` neither start nor hold. Ruling 7's mode row is unchanged. BOARD.md
+ruling 118(a): while ``drag_ours`` is true the previous enable status and mode that the first row
+compares against are not updated; they keep the values from when the suspension began, so a
+disable from elsewhere during drag mode of ours is seen as a transition on the first evaluation
+after it, and a value that read differently only while drag mode was on latches nothing. The
+second row compares against ``recorded_speed_scaling``, which the detector never updates.
+
 A pending ``disable`` operation explains the first row, a pending ``enable`` the second. Nothing is
 reported while ``session_enabled`` is false or an alarm is present (``error_status == 1`` or mode
 9), and an observation in progress is then forgotten.
@@ -70,6 +79,11 @@ EXTERNAL_MODE_REASONS: Final[Mapping[int, str]] = MappingProxyType(
     }
 )
 _EXTERNAL_MODE: Final = "external_mode"  # the row's key; reported as EXTERNAL_MODE_REASONS[mode]
+
+# The rows that drag mode of ours suspends (M6 section 6; gripper.md 11.2).
+_SUSPENDED_IN_DRAG: Final[frozenset[str]] = frozenset(
+    {DISABLED_ELSEWHERE, SPEED_RATIO_CHANGED, MOVED_ELSEWHERE}
+)
 
 # Row order of core.md 6.2, then ruling 7's row; when several observations mature on one call the
 # first is reported.
@@ -131,7 +145,13 @@ class ExternalDetector:
         After a report it returns ``None`` until ``reset``.
         """
         previous = self._previous
-        self._previous = _Previous(facts.robot_mode, facts.enable_status, facts.drag_status)
+        if facts.drag_ours and previous is not None:
+            # Ruling 118(a): the first row's comparison values stay as they were.
+            self._previous = _Previous(
+                previous.robot_mode, previous.enable_status, facts.drag_status
+            )
+        else:
+            self._previous = _Previous(facts.robot_mode, facts.enable_status, facts.drag_status)
         if self._reported:
             return None
         alarm = facts.error_status == 1 or facts.robot_mode == _MODE_ERROR
@@ -171,6 +191,8 @@ def _observe(
 
     ``seen`` starts an observation; ``holds`` keeps one that has started.
     """
+    if facts.drag_ours and reason in _SUSPENDED_IN_DRAG:
+        return False, False, False
     if reason == DISABLED_ELSEWHERE:
         holds = facts.enable_status == 0 or facts.robot_mode in _DISABLED_MODES
         seen = previous is not None and (

@@ -51,7 +51,7 @@ class RobotState(Enum):
 
 
 class CommandKind(Enum):
-    """The twenty-three commands of core.md 7.3."""
+    """The twenty-four commands of core.md 7.3."""
 
     REFRESH_ALARMS = "refresh_alarms"
     STOP = "stop"
@@ -76,6 +76,7 @@ class CommandKind(Enum):
     GRIPPER_HOME = "gripper_home"
     GRIPPER_MOVE = "gripper_move"
     GRIPPER_SET_FORCE = "gripper_set_force"
+    GRIPPER_CONNECT = "gripper_connect"
 
 
 # ---------------------------------------------------------------------------------------------
@@ -106,9 +107,14 @@ class StateInputs:
     # and the arm is at rest by measurement (ruling 4) on fresh feedback.
     disable_ours: bool = False
     at_rest: bool = False
+    # M6 (gripper.md 11.1): the newest packet's drag flag; D10 reads it beside the mode.
+    drag_status: int = 0
 
 
 _TCP_MODE_REASONS: Final[frozenset[str]] = frozenset({"tcp_mode_closed", "tcp_mode_reply"})
+
+# D10: the derived reason for drag mode this server did not start.
+_DRAG_STARTED_ELSEWHERE: Final = "drag_started_elsewhere"
 
 # D8: the reason for a mode this server cannot have caused.
 _D8_REASONS: Final[Mapping[int, str]] = MappingProxyType(
@@ -155,11 +161,11 @@ def derive_state(inputs: StateInputs) -> tuple[RobotState, str | None]:
     # D9
     if inputs.stop_latched:
         return RobotState.STOP_LATCHED, inputs.stop_cause
-    # D10
-    if mode == 6:
+    # D10 (M6: or the drag flag, gripper.md 11.1)
+    if mode == 6 or inputs.drag_status == 1:
         if inputs.drag_ours:
             return RobotState.DRAG, None
-        return RobotState.EXTERNAL_CONTROL, "drag_started_elsewhere"
+        return RobotState.EXTERNAL_CONTROL, _DRAG_STARTED_ELSEWHERE
     # D11
     if mode == 10 or (inputs.session_enabled and inputs.run_queued_cmd == 0):
         return RobotState.PAUSED, None
@@ -262,6 +268,7 @@ COMMAND_CAPABILITY: Final[Mapping[CommandKind, Capability | None]] = MappingProx
         _C.GRIPPER_HOME: _CAP.GRIPPER,
         _C.GRIPPER_MOVE: _CAP.GRIPPER,
         _C.GRIPPER_SET_FORCE: _CAP.GRIPPER,
+        _C.GRIPPER_CONNECT: _CAP.GRIPPER,
     }
 )
 
@@ -290,6 +297,7 @@ COMMAND_PHASE: Final[Mapping[CommandKind, int]] = MappingProxyType(
         _C.GRIPPER_HOME: 4,
         _C.GRIPPER_MOVE: 4,
         _C.GRIPPER_SET_FORCE: 4,
+        _C.GRIPPER_CONNECT: 4,
     }
 )
 
@@ -339,6 +347,7 @@ _ROWS: Final[Mapping[CommandKind, str]] = MappingProxyType(
         _C.GRIPPER_HOME: "- - - - - - - g g g - - g g -",
         _C.GRIPPER_MOVE: "- - - - - - - g g g - - g g -",
         _C.GRIPPER_SET_FORCE: "- - - - - - - g g g - - g g -",
+        _C.GRIPPER_CONNECT: "- - - - - - - g g - - - - - -",
     }
 )
 
@@ -374,7 +383,8 @@ _NOT_BUSY_CHECKED: Final[frozenset[CommandKind]] = frozenset(
     }
 )
 
-# T2.2 acceptance criterion 4: refused in every state while the Stop latch is set.
+# T2.2 acceptance criterion 4: refused in every state while the Stop latch is set; the gripper
+# commands too, gripper_connect included (core.md 7.3).
 _MOTION_STARTING: Final[frozenset[CommandKind]] = frozenset(
     {
         _C.JOG_START,
@@ -383,6 +393,7 @@ _MOTION_STARTING: Final[frozenset[CommandKind]] = frozenset(
         _C.GRIPPER_HOME,
         _C.GRIPPER_MOVE,
         _C.GRIPPER_SET_FORCE,
+        _C.GRIPPER_CONNECT,
     }
 )
 
@@ -474,6 +485,14 @@ def _g11(_state: RobotState, f: GuardFacts) -> str | None:
     return None if f.gripper_homed else "not_homed"
 
 
+def _g12(_state: RobotState, f: GuardFacts) -> str | None:
+    return None if f.limits_configured else "limits_not_configured"
+
+
+def _g13(_state: RobotState, f: GuardFacts) -> str | None:
+    return None if f.has_end_effector else "no_end_effector"
+
+
 # The guard column of core.md 7.3, in the order written there.
 _GUARDS: Final[Mapping[CommandKind, tuple[_Guard, ...]]] = MappingProxyType(
     {
@@ -495,11 +514,12 @@ _GUARDS: Final[Mapping[CommandKind, tuple[_Guard, ...]]] = MappingProxyType(
         _C.MOTION_STOP: (),
         _C.PLAN_GOTO: (_g7,),
         _C.SAVE_POINT: (_g9,),
-        _C.DRAG_START: (_g3,),
+        _C.DRAG_START: (_g3, _g12),
         _C.DRAG_STOP: (),
         _C.GRIPPER_HOME: (_g10, _g3),
         _C.GRIPPER_MOVE: (_g10, _g11),
         _C.GRIPPER_SET_FORCE: (_g10,),
+        _C.GRIPPER_CONNECT: (_g13,),
     }
 )
 
@@ -598,6 +618,13 @@ _LATCHED_ONLY_REASONS: Final[frozenset[str]] = frozenset(
 )
 
 
+# The message of D10's derived reason (core.md 7.6, M6).
+_DRAG_ELSEWHERE_MESSAGE: Final = (
+    "The arm is in drag mode that this dashboard session did not start. Press Stop to turn drag "
+    "mode off."
+)
+
+
 def state_message(state: RobotState, reason: str | None, *, link_text: str, detail: str) -> str:
     """The operator message for a state (core.md 6.1, 6.2 and 7.6).
 
@@ -616,6 +643,8 @@ def state_message(state: RobotState, reason: str | None, *, link_text: str, deta
     if state is _S.ERROR:
         return f"The robot has {detail} alarm(s). See the alarm list."
     if state is _S.EXTERNAL_CONTROL:
+        if reason == _DRAG_STARTED_ELSEWHERE:
+            return _DRAG_ELSEWHERE_MESSAGE
         if reason in _LATCHED_ONLY_REASONS:
             return (
                 f"Something other than this dashboard changed the robot ({detail}). The dashboard "
