@@ -104,6 +104,8 @@ _MASTER_INDICES: Final = range(5)
 _EXCHANGE_RING: Final = 100
 _FORMAT_VERSION: Final = 1
 _STORAGE_KIND: Final = "end_effector"
+_STAMP_FORMAT: Final = "%Y%m%dT%H%M%SZ"  # as backend/core/storage.py names a corrupt file
+_SET_ASIDE_CODE: Final = "end_effector_confirmation_set_aside"
 
 ExchangeOrigin = Literal["operator", "server", "poll"]
 _ProcKind = Literal["connect", "home", "move", "force", "poll"]
@@ -741,11 +743,18 @@ class EndEffectorManager:
             reason=None,
             connecting=False,
             force_percent=force,
-            target_permille=dh_ag145.register_to_opening(position, open_at_1000=self._open_at_1000),
+            target_permille=self._target(position),
             homed=initialised and self._confirmed,
         )
         self._event("comms_restored", "The gripper is connected.")
         self._poll_due_ns = self._clock_ns() + self._poll_period_ns()
+
+    def _target(self, register: int) -> int:
+        """The reference position as an opening; a value outside 0 to 1000 is reported as read
+        (the register's power-up value is not known)."""
+        if 0 <= register <= 1000:
+            return dh_ag145.register_to_opening(register, open_at_1000=self._open_at_1000)
+        return register
 
     def _poll_procedure(self) -> _Procedure:
         yield self._read(dh_ag145.REG_INIT_STATE, 3, "poll")
@@ -947,12 +956,61 @@ class EndEffectorManager:
         }
         text = json.dumps(document, indent=2, ensure_ascii=False) + "\n"
         try:
+            aside = self._set_aside_if_in_the_way()
             write_atomic(self._path, text.encode("utf-8"))
         except StorageError as exc:
             _log.error("the gripper's direction confirmation could not be stored: %s", exc)
             return
+        if aside is not None:
+            name, why = aside
+            self._events.publish(
+                kind="notice",
+                level="warning",
+                robot_id=self._robot_id,
+                message=(
+                    f"The gripper's direction confirmation {self._path.name} {why}; it was kept "
+                    f"as {name} and a new confirmation was written to {self._path.name}."
+                ),
+                data={"code": _SET_ASIDE_CODE},
+            )
         with self._lock:
             self._confirmation = document
+
+    def _set_aside_if_in_the_way(self) -> tuple[str, str] | None:
+        """A file written by a newer version, or one that cannot be read, is renamed beside
+        itself (``<name>.newer-<UTC>`` or ``<name>.corrupt-<UTC>``) before a new confirmation is
+        written; returns the new name and why, for the notice. A readable file of this format
+        is simply replaced. ``StorageError`` if the rename fails: nothing is then written.
+        """
+        try:
+            raw = self._path.read_bytes()
+        except FileNotFoundError:
+            return None
+        except OSError:
+            raw = None
+        kind = "corrupt"
+        if raw is not None:
+            try:
+                document = json.loads(raw.decode("utf-8"))
+            except UnicodeDecodeError, ValueError:
+                document = None
+            version = document.get("format_version") if isinstance(document, dict) else None
+            if isinstance(version, int) and not isinstance(version, bool):
+                if version <= _FORMAT_VERSION:
+                    return None
+                kind = "newer"
+        stamp = datetime.now(UTC).strftime(_STAMP_FORMAT)
+        aside = self._path.with_name(f"{self._path.name}.{kind}-{stamp}")
+        try:
+            self._path.replace(aside)
+        except OSError as exc:
+            raise StorageError(f"could not set aside {self._path.name}: {exc}", self._path) from exc
+        why = (
+            "was written by a newer version of this software"
+            if kind == "newer"
+            else "could not be read"
+        )
+        return aside.name, why
 
     def _remove_confirmation(self) -> None:
         try:

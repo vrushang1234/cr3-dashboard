@@ -210,13 +210,16 @@ class RobotDriver(Protocol):
 
 
 # The value each readable register may hold (gripper.md 4: a value outside it is a rejected
-# exchange). Registers 256, 512 and 769 read 0 or 1, 513 a grasp state, 514 a position
-# (protocol.md 10); 257 and 259 the ranges they are written with.
+# exchange). The status registers keep their ranges, because the manager decides on them:
+# 256, 512 and 769 read 0 or 1, 513 a grasp state, 514 a position (protocol.md 10). The two
+# setting registers 257 and 259 are reported as read, any value a register can hold (BOARD.md
+# ruling on T6.7 point 10).
+_ANY_U16: Final = range(65536)
 _READ_RANGES: Final[Mapping[int, range]] = MappingProxyType(
     {
         dh_ag145.REG_INITIALISE: range(2),
-        dh_ag145.REG_FORCE: dh_ag145.WRITABLE[dh_ag145.REG_FORCE],
-        dh_ag145.REG_POSITION: dh_ag145.WRITABLE[dh_ag145.REG_POSITION],
+        dh_ag145.REG_FORCE: _ANY_U16,
+        dh_ag145.REG_POSITION: _ANY_U16,
         dh_ag145.REG_INIT_STATE: range(2),
         dh_ag145.REG_GRIP_STATE: range(len(dh_ag145.GRASP_NAMES)),
         dh_ag145.REG_ACTUAL_POSITION: range(1001),
