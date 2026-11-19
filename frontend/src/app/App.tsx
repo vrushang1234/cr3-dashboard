@@ -8,11 +8,12 @@ import type { Refusal } from '../live/store.ts';
 import { DiagnosticsPanel } from '../panels/log/DiagnosticsPanel.tsx';
 import { LogPanel } from '../panels/log/LogPanel.tsx';
 import { SelfTestPanel } from '../panels/log/SelfTestPanel.tsx';
+import { PointsPanel } from '../panels/points/PointsPanel.tsx';
 import { PlotsPanel } from '../panels/plots/PlotsPanel.tsx';
 import { RecordPanel } from '../panels/record/RecordPanel.tsx';
 import { useControlAccess, hasPower } from '../panels/control/access.ts';
 import { ExternalBanner, StopStatus } from '../panels/control/Banners.tsx';
-import { hasJog } from '../panels/jog/access.ts';
+import { hasJog, hasPoints } from '../panels/jog/access.ts';
 import { JogPanel } from '../panels/jog/JogPanel.tsx';
 import { ControlPanel } from '../panels/control/ControlPanel.tsx';
 import { EstopOverlay, StopRegion } from '../panels/control/StopControl.tsx';
@@ -236,6 +237,7 @@ function Dashboard({ bootstrap }: { bootstrap: Bootstrap }): ReactElement | null
       {hasPower(robot) && <ControlPanel key={`control-${robot.id}`} robot={robot} />}
       {hasJog(robot) && <JogPanel key={`jog-${robot.id}`} robot={robot} />}
       <ViewerPanel key={`viewer-${robot.id}`} robot={robot} />
+      {hasPoints(robot) && <PointsPanel key={`points-${robot.id}`} robot={robot} />}
       {hasCapability(robot, 'monitor') && <StatusPanel key={`status-${robot.id}`} robot={robot} />}
       <PlotsPanel key={`plots-${robot.id}`} robot={robot} />
       {hasCapability(robot, 'record') && <RecordPanel key={`record-${robot.id}`} robot={robot} />}

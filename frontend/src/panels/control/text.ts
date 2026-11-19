@@ -81,6 +81,8 @@ export const STOP_CAUSE_WORDS: Record<string, string> = {
   dashboard_down: MOTION_FAULT_WORDS.dashboard_down,
   halt_failed: MOTION_FAULT_WORDS.halt_failed,
   internal: MOTION_FAULT_WORDS.internal,
+  drag_speed: 'the arm was moved by hand faster than drag mode allows',
+  drag_stop_failed: 'drag mode did not turn off when the dashboard asked',
 };
 
 export const EXTERNAL_REASON_WORDS: Record<string, string> = {
@@ -136,6 +138,12 @@ const CODE_WORDS: Record<string, string> = {
   confirmation_void: 'the confirmation is no longer valid',
   not_synced: 'this tab has not synchronised its clock with the server yet',
   internal: 'an unexpected error in the server',
+  at_limit: 'a joint is outside its limit margin',
+  limits_not_configured: 'the joint limits are not configured',
+  plan_void: 'the plan is no longer valid',
+  no_end_effector: 'this robot has no gripper configured',
+  end_effector_down: 'the gripper is not connected',
+  not_homed: 'the gripper has not been homed',
 };
 
 /** A failure code, in words. Unknown codes fall back to the code with spaces. */

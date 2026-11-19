@@ -14,7 +14,8 @@
  *    that sets the Stop latch (`_on_loop_fault`, `not_settled`, `orientation_check`, and the
  *    causes of a stream the core ended, `_STREAM_END_WORDS` in `robot_core.py`), and
  *    `halt_failed` (a take-over whose halt failed, ruling 100 N3).
- *    `internal` (the core's record of a motion and the loop disagreed, ruling 89).
+ *    `internal` (the core's record of a motion and the loop disagreed, ruling 89), and from
+ *    Phase 4 `drag_speed` and `drag_stop_failed` (`gripper.md` 11.3).
  */
 import { describe, expect, it } from 'vitest';
 import {
@@ -79,6 +80,8 @@ const STOP_CAUSES = [
   'dashboard_down',
   'halt_failed',
   'internal',
+  'drag_speed',
+  'drag_stop_failed',
 ];
 
 describe('wording for every code the server can send', () => {
