@@ -33,6 +33,8 @@ GOOD = {
     "STOP_PLANNED_TIMEOUT_S": 1.6,
     "HEARTBEAT_TIMEOUT_MS": 230.0,
 }
+# The setup of `make_robot`'s configuration: the default payload, no end effector (117(c)).
+SETUP = {"payload": {"mass_kg": 1.3, "center_mm": [0.0, 0.0, 60.0]}, "tool_reach_mm": 0.0}
 
 
 def document(
@@ -45,7 +47,13 @@ def document(
         "created_utc": "2026-11-18T10:00:00Z",
         "source_zip": "dashboard-20261118T100000Z.zip",
         "coverage": {"complete": True, "missing": []},
-        "measured": {"tau_s": 0.12, "settle_s": 0.55, "d_cap_deg": 4.0, "v_cap_deg_s": 18.0},
+        "measured": {
+            "tau_s": 0.12,
+            "settle_s": 0.55,
+            "d_cap_deg": 4.0,
+            "v_cap_deg_s": 18.0,
+            **SETUP,
+        },
         "values": dict(GOOD if values is None else values),
         **extra,
     }
@@ -241,8 +249,8 @@ def test_the_guard_lag_is_clamped_from_the_clamped_tracking_lag_plus_0_05_up_to_
     assert result.thresholds.guard_lag_s == pytest.approx(expected_guard)
 
 
-def _measured_at(cap: float) -> dict[str, float]:
-    return {"tau_s": 0.12, "settle_s": 0.55, "d_cap_deg": 4.0, "v_cap_deg_s": cap}
+def _measured_at(cap: float) -> dict[str, Any]:
+    return {"tau_s": 0.12, "settle_s": 0.55, "d_cap_deg": 4.0, "v_cap_deg_s": cap, **SETUP}
 
 
 def test_a_calibration_inconsistent_at_the_configured_cap_is_refused_not_ignored(
@@ -300,3 +308,278 @@ def test_two_robots_each_read_only_their_own_file(tmp_path: Path) -> None:
     write_calibration(tmp_path, document("beta", values={**GOOD, "SETTLE_TIMEOUT_S": 1.7}))
     assert load_calibration(tmp_path, a, joint_speed_cap_deg_s=18.0).times.settle_timeout_s == 0.9
     assert load_calibration(tmp_path, b, joint_speed_cap_deg_s=18.0).times.settle_timeout_s == 1.7
+
+
+# -- ruling 117(c), M6 8.4: a calibration is bound to the payload and the tool reach -------------
+
+NO_SETUP_WORDS = (
+    "cr3.json does not record the payload and the tool reach it was measured with (it was made "
+    "before calibrations recorded them). Run characterise report again on the diagnostics file of "
+    "the characterisation run, then characterise apply."
+)
+
+
+def with_measured(**changes: Any) -> dict[str, Any]:
+    """The good document with `measured` changed; a value `...` removes that key."""
+    doc = document()
+    measured = {**doc["measured"], **changes}
+    doc["measured"] = {k: v for k, v in measured.items() if v is not ...}
+    return doc
+
+
+def other_words(was: tuple[str, ...], now: tuple[str, ...]) -> str:
+    """The words of a setup that does not match; each tuple is (mass, x, y, z, reach)."""
+    m, x, y, z, r = was
+    m2, x2, y2, z2, r2 = now
+    return (
+        f"cr3.json was measured with payload {m} kg at ({x}, {y}, {z}) mm and tool reach {r} mm, "
+        f"but the configuration has payload {m2} kg at ({x2}, {y2}, {z2}) mm and tool reach {r2} "
+        "mm: the arm was measured as another setup. Run the characterisation again."
+    )
+
+
+DEFAULT_NOW = ("1.3", "0", "0", "60", "0")  # the configuration of the `robot` fixture
+
+
+def robot_with(
+    tmp_path: Path,
+    *,
+    mass: float | None = None,
+    center: tuple[float, float, float] | None = None,
+    reach: float | None = None,
+) -> RobotConfig:
+    """A configuration with the given payload and, when `reach` is given, an end effector."""
+    extra: dict[str, Any] = {}
+    payload: dict[str, Any] = {}
+    if mass is not None:
+        payload["mass_kg"] = mass
+    if center is not None:
+        payload["center_mm"] = list(center)
+    if payload:
+        extra["payload"] = payload
+    if reach is not None:
+        extra["end_effector"] = {"driver": "dh_ag145", "reach_mm": reach}
+    return make_robot(tmp_path / "cfg", "cr3", HOST, **extra)
+
+
+def stored_load(tmp_path: Path, doc: dict[str, Any], robot: RobotConfig) -> Any:
+    path = calibration_path(tmp_path, "cr3")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    return load_calibration(tmp_path, robot, joint_speed_cap_deg_s=18.0)
+
+
+def assert_provisional_with(result: Any, words: str) -> None:
+    assert result.source == PROVISIONAL
+    assert result.refusal is None
+    assert result.times == CalibratedTimes()  # the provisional 1.0 / 1.5 / 300, not the file's
+    assert result.thresholds is not None
+    assert (result.thresholds.track_lag_s, result.thresholds.guard_lag_s) == (0.20, 0.30)
+    assert result.problems == (words,)
+    assert result.problems[0].isascii()
+
+
+PAYLOAD_OK = {"mass_kg": 1.3, "center_mm": [0.0, 0.0, 60.0]}
+
+
+@pytest.mark.parametrize(
+    "measured_changes",
+    [
+        {"payload": ...},
+        {"tool_reach_mm": ...},
+        {"payload": ..., "tool_reach_mm": ...},
+        {"payload": "1.3 kg"},
+        {"payload": [1.3, 0.0, 0.0, 60.0]},
+        {"payload": {**PAYLOAD_OK, "mass_kg": "1.3"}},
+        {"payload": {**PAYLOAD_OK, "center_mm": "0,0,60"}},
+        {"payload": {**PAYLOAD_OK, "center_mm": [0.0, 60.0]}},
+        {"payload": {**PAYLOAD_OK, "center_mm": [0.0, 0.0, 60.0, 1.0]}},
+        {"payload": {**PAYLOAD_OK, "center_mm": [0.0, "0", 60.0]}},
+        {"payload": {**PAYLOAD_OK, "mass_kg": float("nan")}},
+        {"payload": {**PAYLOAD_OK, "center_mm": [0.0, float("nan"), 60.0]}},
+        {"payload": {**PAYLOAD_OK, "center_mm": [0.0, 0.0, float("inf")]}},
+        {"payload": {**PAYLOAD_OK, "mass_kg": True}},
+        {"payload": {**PAYLOAD_OK, "center_mm": [False, 0.0, 60.0]}},
+        {"payload": {"mass_kg": 1.3}},
+        {"payload": {"center_mm": [0.0, 0.0, 60.0]}},
+        {"tool_reach_mm": "0"},
+        {"tool_reach_mm": float("nan")},
+        {"tool_reach_mm": True},
+        {"tool_reach_mm": None},
+    ],
+    ids=[
+        "no-payload",
+        "no-reach",
+        "neither",
+        "string-payload",
+        "list-payload",
+        "string-mass",
+        "string-centre",
+        "two-coordinates",
+        "four-coordinates",
+        "string-coordinate",
+        "nan-mass",
+        "nan-coordinate",
+        "inf-coordinate",
+        "boolean-mass",
+        "boolean-coordinate",
+        "no-centre",
+        "no-mass",
+        "string-reach",
+        "nan-reach",
+        "boolean-reach",
+        "null-reach",
+    ],
+)
+def test_the_loader_gives_the_provisional_values_for_a_document_without_a_usable_setup(
+    tmp_path: Path, robot: RobotConfig, measured_changes: dict[str, Any]
+) -> None:
+    """M6 8.4 criterion 3. Broken by removing the setup check from `load_calibration`."""
+    result = stored_load(tmp_path, with_measured(**measured_changes), robot)
+    assert result.source == PROVISIONAL
+    assert result.times == CalibratedTimes()
+    assert result.refusal is None
+    assert len(result.problems) == 1
+    assert result.problems[0] == NO_SETUP_WORDS
+
+
+@pytest.mark.parametrize(
+    ("changes", "was"),
+    [
+        ({"payload": {**PAYLOAD_OK, "mass_kg": 1.302}}, ("1.302", "0", "0", "60", "0")),
+        (
+            {"payload": {**PAYLOAD_OK, "center_mm": [0.02, 0.0, 60.0]}},
+            ("1.3", "0.02", "0", "60", "0"),
+        ),
+        (
+            {"payload": {**PAYLOAD_OK, "center_mm": [0.0, -0.02, 60.0]}},
+            ("1.3", "0", "-0.02", "60", "0"),
+        ),
+        (
+            {"payload": {**PAYLOAD_OK, "center_mm": [0.0, 0.0, 60.02]}},
+            ("1.3", "0", "0", "60.02", "0"),
+        ),
+        ({"tool_reach_mm": 0.02}, ("1.3", "0", "0", "60", "0.02")),
+        ({"tool_reach_mm": 200}, ("1.3", "0", "0", "60", "200")),
+    ],
+    ids=["mass", "x", "y", "z", "reach", "reach-200-without-end-effector"],
+)
+def test_the_loader_refuses_a_setup_that_differs_by_more_than_the_tolerance_with_the_words(
+    tmp_path: Path, robot: RobotConfig, changes: dict[str, Any], was: tuple[str, ...]
+) -> None:
+    """M6 8.4 criterion 3, the exact words. The configuration is the default payload (1.3 kg at
+    (0, 0, 60) mm) and no end effector (reach 0)."""
+    result = stored_load(tmp_path, with_measured(**changes), robot)
+    assert_provisional_with(result, other_words(was, DEFAULT_NOW))
+
+
+def test_the_words_name_the_configurations_setup_when_it_has_an_end_effector(
+    tmp_path: Path,
+) -> None:
+    robot = robot_with(tmp_path, mass=2.5, center=(1.5, -2.0, 80.0), reach=200.0)
+    result = stored_load(tmp_path, document(), robot)  # measured with 1.3 kg and no reach
+    assert_provisional_with(result, other_words(DEFAULT_NOW, ("2.5", "1.5", "-2", "80", "200")))
+
+
+def test_a_document_with_no_reach_is_refused_against_a_configuration_with_an_end_effector(
+    tmp_path: Path,
+) -> None:
+    robot = robot_with(tmp_path, reach=200.0)  # the default payload, reach 200
+    result = stored_load(tmp_path, document(), robot)  # reach 0
+    assert_provisional_with(result, other_words(DEFAULT_NOW, ("1.3", "0", "0", "60", "200")))
+
+
+def test_a_document_with_a_matching_reach_is_applied_against_an_end_effector(
+    tmp_path: Path,
+) -> None:
+    robot = robot_with(tmp_path, reach=200.0)
+    result = stored_load(tmp_path, with_measured(tool_reach_mm=200.0), robot)
+    assert result.problems == ()
+    assert result.source != PROVISIONAL
+    assert result.times == CalibratedTimes(1.1, 1.6, 230.0)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {},
+        {"payload": {"mass_kg": 1.3005, "center_mm": [0.005, -0.005, 60.005]}},
+        {"payload": {"mass_kg": 1.2995, "center_mm": [0.0, 0.0, 59.995]}},
+        {"tool_reach_mm": 0.005},
+    ],
+    ids=["exact", "above", "below", "reach"],
+)
+def test_a_setup_inside_the_tolerances_is_applied(
+    tmp_path: Path, robot: RobotConfig, changes: dict[str, Any]
+) -> None:
+    result = stored_load(tmp_path, with_measured(**changes), robot)
+    assert result.problems == ()
+    assert result.source != PROVISIONAL
+    assert result.times == CalibratedTimes(1.1, 1.6, 230.0)
+
+
+def test_a_setup_written_with_integers_is_a_setup(tmp_path: Path) -> None:
+    robot = robot_with(tmp_path, mass=1.0, center=(0.0, 0.0, 60.0))
+    doc = with_measured(payload={"mass_kg": 1, "center_mm": [0, 0, 60]}, tool_reach_mm=0)
+    result = stored_load(tmp_path, doc, robot)
+    assert result.problems == ()
+    assert result.source != PROVISIONAL
+
+
+def test_the_tolerances_are_inclusive_at_exactly_0_001_kg_and_0_01_mm(tmp_path: Path) -> None:
+    """Zeros are used so that no floating point noise enters the difference: 0.001 - 0.0 is
+    exactly 0.001 and 0.01 - 0.0 exactly 0.01."""
+    robot = robot_with(tmp_path, mass=0.0, center=(0.0, 0.0, 0.0), reach=0.0)
+
+    def doc(mass: float, centre: tuple[float, float, float], reach: float) -> dict[str, Any]:
+        return with_measured(
+            payload={"mass_kg": mass, "center_mm": list(centre)}, tool_reach_mm=reach
+        )
+
+    at = stored_load(tmp_path, doc(0.001, (0.01, 0.01, 0.01), 0.01), robot)
+    assert at.problems == ()
+    assert at.source != PROVISIONAL
+    for bad in (
+        doc(0.0011, (0.0, 0.0, 0.0), 0.0),
+        doc(0.0, (0.0101, 0.0, 0.0), 0.0),
+        doc(0.0, (0.0, 0.0101, 0.0), 0.0),
+        doc(0.0, (0.0, 0.0, 0.0101), 0.0),
+        doc(0.0, (0.0, 0.0, 0.0), 0.0101),
+    ):
+        result = stored_load(tmp_path, bad, robot)
+        assert result.source == PROVISIONAL
+        assert len(result.problems) == 1
+        assert "another setup" in result.problems[0]
+
+
+def test_the_order_of_the_loader_checks_is_cap_then_setup_then_values(
+    tmp_path: Path, robot: RobotConfig
+) -> None:
+    """A document wrong in all three ways says the cap; one right at the cap but with no setup
+    and bad values says the setup; the values are only looked at after both."""
+    bad_values = {k: v for k, v in GOOD.items() if k != "SETTLE_TIMEOUT_S"}
+    everything = with_measured(v_cap_deg_s=10.0, payload=...)
+    everything["values"] = bad_values
+    result = stored_load(tmp_path, everything, robot)
+    assert result.problems[0].startswith("cr3.json was measured at a joint speed cap of 10")
+    no_setup = with_measured(payload=...)
+    no_setup["values"] = bad_values
+    assert stored_load(tmp_path, no_setup, robot).problems == (NO_SETUP_WORDS,)
+    wrong_setup = with_measured(tool_reach_mm=50.0)
+    wrong_setup["values"] = bad_values
+    assert "another setup" in stored_load(tmp_path, wrong_setup, robot).problems[0]
+    right = document()
+    right["values"] = bad_values
+    problem = stored_load(tmp_path, right, robot).problems[0]
+    assert "SETTLE_TIMEOUT_S" in problem
+    assert "another setup" not in problem
+
+
+def test_the_robot_id_and_host_are_checked_before_the_setup(
+    tmp_path: Path, robot: RobotConfig
+) -> None:
+    doc = with_measured(payload=...)
+    doc["host"] = "192.168.5.99"
+    result = stored_load(tmp_path, doc, robot)
+    assert "192.168.5.99" in result.problems[0]
+    assert "payload" not in result.problems[0]

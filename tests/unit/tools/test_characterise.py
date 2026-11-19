@@ -19,6 +19,10 @@ from tests.charutil import run_tool, write_tool_config
 from tests.coreutil import config_document, robot_entry, write_config
 
 FRACTIONS = (0.05, 0.25, 0.5, 1.0)
+# the setup of the configuration of `write_tool_config`: the default payload, no end effector
+CONFIGURED_MASS_KG = 1.3
+CONFIGURED_CENTER_MM = (0.0, 0.0, 60.0)
+CONFIGURED_REACH_MM = 0.0
 
 
 def derive(**kw: float) -> dict[str, float]:
@@ -111,12 +115,17 @@ def record(
     simulated: bool | None = False,
     run: str | None = "run-1",
     cap: float | None = 18.0,
-    reach: float | None = 120.0,
-    payload: float | None = 0.5,
+    reach: float | None = CONFIGURED_REACH_MM,
+    payload: float | dict[str, Any] | None = CONFIGURED_MASS_KG,
     recorded_utc: str | None = "2026-03-01T10:00:00Z",
     fault: str | None = None,
 ) -> dict[str, Any]:
-    """A released joint jog as the server now writes it (ruling 94(a)); None leaves a field out."""
+    """A released joint jog as the server now writes it (ruling 94(a)); None leaves a field out.
+    `payload` is a mass in kg (at the configured centre) or a whole payload mapping; the defaults
+    are the setup of the configuration `write_tool_config` writes (the default payload, no end
+    effector)."""
+    if isinstance(payload, int | float) and not isinstance(payload, bool):
+        payload = {"mass_kg": float(payload), "center_mm": list(CONFIGURED_CENTER_MM)}
     request = {"joint": joint, "direction": direction}
     row: dict[str, Any] = {
         "kind": "joint_jog",
@@ -201,6 +210,8 @@ def test_fields_may_sit_at_the_top_or_under_request_and_the_largest_values_are_u
         "settle_s": pytest.approx(0.9),
         "d_cap_deg": pytest.approx(5.5),
         "v_cap_deg_s": 18.0,
+        "payload": {"mass_kg": 1.3, "center_mm": [0.0, 0.0, 60.0]},
+        "tool_reach_mm": 0.0,
     }
     assert document["values"]["TRACK_LAG_S"] == pytest.approx(0.34)
     assert document["values"]["GUARD_LAG_S"] == pytest.approx(0.50)  # 0.51 clamped
