@@ -69,3 +69,40 @@ def test_the_joint_limits_refuse_a_string_a_boolean_and_nan() -> None:
         text = '{"joint_limits_deg": [[-150.0, ' + bad + "], [-1.0, 1.0]]}"
         with pytest.raises(ValidationError):
             models.JointLimitsRequest.model_validate_json(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "1e999",
+        "-1e999",
+        "1E+400",
+        "[1, 1e999]",
+        '{"a": 1e999}',
+        '{"a": [{"b": [-1e999]}]}',
+        "NaN",
+        "Infinity",
+        "-Infinity",
+        '{"a": NaN}',
+    ],
+)
+def test_a_frame_with_a_number_no_float_can_hold_is_not_json(text: str) -> None:
+    """Ruling 115(f): `1e400` is refused like `NaN` and `Infinity`, at any depth."""
+    from backend.api.ws_telemetry import parse_frame  # noqa: PLC0415
+
+    assert parse_frame(text) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        ("1.5e3", 1500.0),
+        ("-2.5E-3", -0.0025),
+        ('{"a": [1.5e3]}', {"a": [1500.0]}),
+        ("1e308", 1e308),
+    ],
+)
+def test_a_frame_with_a_number_that_fits_parses(text: str, value: object) -> None:
+    from backend.api.ws_telemetry import parse_frame  # noqa: PLC0415
+
+    assert parse_frame(text) == value

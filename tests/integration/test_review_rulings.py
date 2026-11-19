@@ -6,8 +6,8 @@
   between planning and `motion_start` is void with `tool_changed`, and nothing moves.
 - Rulings 99, 103(c), 108(d): each of the page's release reasons sent with `motion_stop` is the
   `release_reason` of the `ended` event and of the record; a motion that ended otherwise has
-  null; a reason outside the list is refused and the motion runs on until the heartbeat rule
-  ends it.
+  null; a reason outside the list is recorded as null, answered `bad_message`, and the stop is
+  honoured all the same (ruling 115(f)).
 - Ruling 108(c): a REST Stop never carries a cause: whatever its body says, it is the
   operator's Stop.
 """
@@ -209,27 +209,27 @@ def test_a_motion_that_ended_otherwise_has_no_release_reason(
     assert _record(rig, motion_id)["release_reason"] is None
 
 
-def test_a_release_reason_outside_the_list_is_refused_and_the_motion_runs_on(
+def test_a_release_reason_outside_the_list_is_recorded_as_null_and_the_motion_is_stopped(
     jog_server: tuple[ServerRig, Tab],
 ) -> None:
+    """Ruling 115(f), amending 99: a `motion_stop` from the owner is honoured whatever its reason.
+    The motion ends with the heartbeats still arriving, `released` with a null reason, and the
+    client is answered `bad_message`. More of this in `test_stop_malformed.py`."""
     rig, tab = jog_server
-    fake = rig.fakes[0]
     motion_id, beats = _jog_for(tab, 1, 0.15)
-    tab.send(
-        {"type": "motion_stop", "robot_id": "r0", "motion_id": motion_id, "reason": "released"}
-    )
-    wait_until(lambda: bool(tab.errors()), 2.0, "the refusal")
+    try:
+        tab.send(
+            {"type": "motion_stop", "robot_id": "r0", "motion_id": motion_id, "reason": "released"}
+        )
+        # the heartbeats go on, so only the stop can end it (the time is in test_stop_malformed)
+        tab.wait_motion(motion_id, "ended")
+    finally:
+        beats.set()
+    wait_until(lambda: bool(tab.errors()), 2.0, "the answer")
     assert tab.errors()[-1]["code"] == "bad_message", tab.errors()
-    count = fake.snapshot().servoj_total
-    time.sleep(0.3)
-    motion = rig.runtime.registry.snapshot("r0").control.motion
-    assert motion is not None
-    assert motion.status == "running", motion
-    assert fake.snapshot().servoj_total > count + 5, "the stream did not run on"
-    beats.set()  # now the heartbeat rule ends it
-    tab.wait_motion(motion_id, "ended")
     event = _ended_event(rig, motion_id)
-    assert (event["end_reason"], event["release_reason"]) == ("heartbeat_lost", None), event
+    assert (event["end_reason"], event["release_reason"]) == ("released", None), event
+    assert _record(rig, motion_id)["release_reason"] is None
 
 
 # -- ruling 108(c) ------------------------------------------------------------------------------

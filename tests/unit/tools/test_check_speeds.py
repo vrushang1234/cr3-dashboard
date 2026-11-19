@@ -909,12 +909,13 @@ def small_rows(
     [
         # costs tie at -1 and +2 rows: the shift nearest zero, -1 (the reported speed leads)
         ([0, 0, 0, 0, 0, 2, 0, 0], [2, 0, 2, 4, 0, 2, 0, 4], (-1, 2), -1),
-        # costs tie at +5 and +6 rows: +5
-        ([0, 2, 0, 2, 0, 0, 2, 0], [4, 4, 0, 4, 2, 0, 4, 0], (5, 6), 5),
+        # (the rows are 195 ms apart: the search covers 2 rows either way, ruling 115(c))
+        # costs tie at -2 and -1 rows: -1
+        ([0, 0, 0, 0, 2, 0, 0, 2, 2], [4, 2, 0, 0, 0, 2, 0, 4, 4], (-2, -1), -1),
         # every shift costs the same (the reported speed is zero, the arm moves at 4 deg/s): 0
-        ([0] + [4] * 9, [0] * 10, (-3, 7), 0),
-        # costs tie at -5 and +5 rows: equally near zero, the positive one
-        ([0, 0, 0, 2, 0, 2, 0, 0, 2], [0, 0, 2, 2, 2, 0, 2, 4, 0], (-5, 5), 5),
+        ([0] + [4] * 9, [0] * 10, (-2, 2), 0),
+        # costs tie at -1 and +1 rows: equally near zero, the positive one
+        ([0, 0, 0, 0, 0, 0, 2, 0], [2, 2, 0, 4, 2, 2, 0, 4], (-1, 1), 1),
     ],
 )
 def test_equal_costs_take_the_shift_nearest_zero(
@@ -956,6 +957,19 @@ def test_a_long_still_part_does_not_drag_the_shift(tmp_path: Path, pad_s: float)
     assert report.verdicts[0] == "ok", report.text
 
 
+def test_a_shift_whose_pairs_have_no_moving_first_window_does_not_crash_the_tool(
+    tmp_path: Path,
+) -> None:
+    """Every pair of the chosen shift has only the later window moving (the arm's one moving
+    window is the last): "typical ratio" has no value. The tool must still answer in its own
+    words, not stop with "unexpected error" (tools.md 1: no traceback)."""
+    rows = small_rows([0, 0, 0, 0, 0, 0, 0, 0, 0, 2], [0, 0, 0, 2, 2, 0, 2, 2, 0, 0])
+    code, text, err = run_tool(["moving", str(write_csv(tmp_path / "e.csv", rows)), "--joint", "1"])
+    assert "unexpected error" not in text, text
+    assert code in (0, 1), (code, text)
+    assert "Traceback" not in text + err
+
+
 def test_the_cost_counts_only_rows_where_a_window_is_moving() -> None:
     # a long still ghost before the jog: counting every row would take another shift
     base = jog(0.9, delay_s=0.1, start_s=4.0)
@@ -987,7 +1001,7 @@ def test_no_pairing_across_a_jump_of_the_controllers_clock() -> None:
     )
     rule = reference(rows, (1,))[0]
     across = reference(rows, (1,), pair_across_jumps=True)[0]
-    assert (rule.shift, rule.found) == (-50, False)
+    assert (rule.shift, rule.found) == (-57, False)  # K = 57 rows of 7 ms in 0.4 s
     assert across.found  # the case discriminates
     j1 = measure_rows(rows)[0]
     assert j1.shift_rows == rule.shift
@@ -1469,6 +1483,126 @@ def test_the_tool_does_not_depend_on_the_working_directory(
     elsewhere.mkdir()
     monkeypatch.chdir(elsewhere)
     assert check(["still", str(path)]).result == "Result: PASS"
+
+
+# ---------------------------------------------------------------- ruling 115(c): the search range
+
+
+PERIODS_MS = [4.0, 8.0, 10.0, 20.0]
+
+
+def search_rows_of(step_ms: float) -> int:
+    return round(400.0 / step_ms)  # K = 100, 50, 40, 20 (0.4 s over the row period)
+
+
+def jog_rows(step_ms: float, delay_s: float, top: float = 5.0) -> list:  # type: ignore[type-arg]
+    return make_rows(int(6000.0 / step_ms), step_ms=step_ms, joints={5: jog(top, delay_s=delay_s)})
+
+
+def test_the_search_rows_are_0_4_s_over_the_row_period() -> None:
+    assert [search_rows_of(p) for p in PERIODS_MS] == [100, 50, 40, 20]
+
+
+@pytest.mark.parametrize("step_ms", PERIODS_MS)
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+@pytest.mark.parametrize("delay_ms", [300, 360])
+def test_a_delay_under_0_4_s_is_found_at_every_row_period(
+    tmp_path: Path, step_ms: float, sign: float, delay_ms: int
+) -> None:
+    rows = jog_rows(step_ms, sign * delay_ms / 1000.0)
+    k = search_rows_of(step_ms)
+    want = reference(rows, (5,))[4]
+    assert want.found
+    assert abs(want.shift or 0) < k
+    report = check(["moving", str(write_csv(tmp_path / "m.csv", rows)), "--joint", "5"])
+    got = report.delay_ms(5)
+    assert got is not None, report.text
+    assert abs(got - sign * delay_ms) <= max(step_ms, 8.0), report.text
+    assert got == want.delay_ms
+    # more than 200 ms: found, and a failure for being too late
+    assert report.verdicts[4] == "DIFFERENT", report.text
+    assert measure_rows(rows)[4].delay_found is True
+
+
+@pytest.mark.parametrize("step_ms", PERIODS_MS)
+@pytest.mark.parametrize("delay_ms", [400, 450, 600, -400, -450, -600])
+def test_a_delay_of_0_4_s_or_more_is_not_found_at_any_row_period(
+    tmp_path: Path, step_ms: float, delay_ms: int
+) -> None:
+    """The edge rule uses K of the recording's own row period: the best shift is at -K or +K."""
+    rows = jog_rows(step_ms, delay_ms / 1000.0)
+    k = search_rows_of(step_ms)
+    want = reference(rows, (5,))[4]
+    assert abs(want.shift or 0) == k
+    assert not want.found
+    assert max(abs(c) for c in (want.costs or {})) == k  # nothing was searched beyond K
+    j5 = measure_rows(rows)[4]
+    assert abs(j5.shift_rows) == k
+    assert j5.delay_found is False
+    report = check(["moving", str(write_csv(tmp_path / "m.csv", rows)), "--joint", "5"])
+    assert report.lines[4][7] == "delay not found", report.text
+    assert report.delay_ms(5) is None
+    assert report.verdicts[4] == "DIFFERENT"
+    assert report.result == "Result: FAIL"
+
+
+@pytest.mark.parametrize("step_ms", PERIODS_MS)
+def test_a_lead_within_200_ms_passes_and_is_labelled_at_every_row_period(
+    tmp_path: Path, step_ms: float
+) -> None:
+    rows = jog_rows(step_ms, -0.1)
+    report = check(["moving", str(write_csv(tmp_path / "m.csv", rows)), "--joint", "5"])
+    assert report.lines[4][7].startswith("leads by "), report.text
+    assert report.verdicts[4] == "ok", report.text
+
+
+# ---------------------------------------------------------------- ruling 115(c): REPORTS SPEED
+
+
+@pytest.mark.parametrize(
+    ("held", "other"), [(h, o) for h in (1, 4) for o in (1, 2, 3, 4, 5, 6) if o != h]
+)
+@pytest.mark.parametrize("speed", [0.3, -0.3, 2.0])
+def test_a_joint_that_did_not_move_but_reports_a_speed_over_0_25_fails_the_result(
+    tmp_path: Path, held: int, other: int, speed: float
+) -> None:
+    report = moving(tmp_path, held, {held: jog(5.0), other: lambda _t, v=speed: (0.0, v)})
+    assert report.verdicts[held - 1] == "ok", report.text
+    want = ["did not move"] * 6
+    want[held - 1] = "ok"
+    want[other - 1] = "REPORTS SPEED"
+    assert report.verdicts == want, report.text
+    assert report.result == "Result: FAIL"
+    assert report.code == 1
+
+
+@pytest.mark.parametrize("speed", [0.25, -0.25, 0.2499, 0.1])
+def test_a_joint_that_did_not_move_and_reports_up_to_0_25_passes(
+    tmp_path: Path, speed: float
+) -> None:
+    report = moving(tmp_path, 3, {3: jog(5.0), 5: lambda _t, v=speed: (0.0, v)})
+    assert report.verdicts == ["did not move", "did not move", "ok", *["did not move"] * 3]
+    assert report.verdicts[4] == "did not move", report.text
+    assert report.result == "Result: PASS"
+
+
+def test_just_over_0_25_deg_s_is_reports_speed(tmp_path: Path) -> None:
+    report = moving(tmp_path, 3, {3: jog(5.0), 5: lambda _t: (0.0, 0.2501)})
+    assert report.verdicts[4] == "REPORTS SPEED", report.text
+    assert report.result == "Result: FAIL"
+
+
+def test_the_held_joint_reporting_a_high_speed_is_not_reports_speed(tmp_path: Path) -> None:
+    report = moving(tmp_path, 2, {2: jog(18.0)})
+    assert report.figures(2)[0] > 10.0
+    assert report.verdicts == ["did not move", "ok", *["did not move"] * 4], report.text
+    assert report.result == "Result: PASS"
+
+
+def test_a_joint_that_moved_is_moved_not_reports_speed(tmp_path: Path) -> None:
+    report = moving(tmp_path, 3, {3: jog(5.0), 5: jog(5.0)})
+    assert report.verdicts[4] == "MOVED", report.text
+    assert report.result == "Result: FAIL"
 
 
 def test_the_constants_are_named_in_the_module() -> None:
