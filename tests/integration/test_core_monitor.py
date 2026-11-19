@@ -312,26 +312,83 @@ def test_one_alarms_event_per_change_and_polls_do_not_flood_the_log(
 
 # -- criterion 10 ---------------------------------------------------------------------------------
 
-# Phases 2 (M4) and 3 (M5) implemented `power`, `jog` and `step`; what is left are the Phase 4
-# commands (`goto`, `points`, `drag`, `gripper`).
-IMPLEMENTED = (None, Capability.MONITOR, Capability.POWER, Capability.JOG, Capability.STEP)
-PHASE_4 = [k for k in CommandKind if COMMAND_CAPABILITY[k] not in IMPLEMENTED]
+# Phases 2 (M4) and 3 (M5) implemented `power`, `jog` and `step`; M6 implements `points`, `goto`
+# (T6.8) and `drag` (T6.9) in the core. What is left are the gripper commands (T6.11).
+IMPLEMENTED = (
+    None,
+    Capability.MONITOR,
+    Capability.POWER,
+    Capability.JOG,
+    Capability.STEP,
+    Capability.POINTS,
+    Capability.GOTO,
+    Capability.DRAG,
+)
+NOT_YET = [k for k in CommandKind if COMMAND_CAPABILITY[k] not in IMPLEMENTED]
+PHASE_4 = [
+    k
+    for k in CommandKind
+    if COMMAND_CAPABILITY[k] in (Capability.POINTS, Capability.GOTO, Capability.DRAG)
+]
 PHASE_3_MOTION = [
     k for k in CommandKind if COMMAND_CAPABILITY[k] in (Capability.JOG, Capability.STEP)
 ]
 
 
-def test_every_phase_4_command_is_not_implemented_and_changes_nothing(
+def test_the_gripper_commands_are_not_implemented_and_change_nothing(
     rigs: list[CoreRig],
 ) -> None:
     rig = rigs[0]
     wait_for_state(rig, RobotState.DISABLED)
     rig.fake.clear_received()
     before = rig.core.snapshot().control
-    for kind in PHASE_4:
+    assert NOT_YET, "the gripper commands are still to be built (M6 T6.11)"
+    for kind in NOT_YET:
+        assert COMMAND_CAPABILITY[kind] is Capability.GRIPPER, kind
         result = rig.core.submit(command(kind, "r0"))
         assert (result.accepted, result.code) == (False, "not_implemented"), kind
         assert result.operation_id is None
+    time.sleep(0.2)
+    after = rig.core.snapshot().control
+    for field in (
+        "session_enabled",
+        "session_epoch",
+        "stop",
+        "external_latched",
+        "operation",
+        "motion",
+        "drag_ours",
+    ):
+        assert getattr(after, field) == getattr(before, field), field
+    assert {r.name for r in rig.fake.received()} <= READ_ONLY
+    assert rig.core.snapshot().state is RobotState.DISABLED
+
+
+def test_in_a_disabled_arm_only_save_point_of_the_phase_4_commands_is_accepted_and_nothing_is_sent(
+    rigs: list[CoreRig],
+) -> None:
+    """core.md 7.3 (M6): in DISABLED `save_point` is allowed (guard G9: fresh feedback, at rest)
+    and returns the position without changing anything; `plan_goto`, `drag_start` and `drag_stop`
+    are refused by the state table. None of them changes the control record or sends a command
+    to the robot."""
+    rig = rigs[0]
+    wait_for_state(rig, RobotState.DISABLED)
+    wait_until(lambda: rig.core.snapshot().control.at_rest, 3.0, "the arm at rest")
+    rig.fake.clear_received()
+    before = rig.core.snapshot().control
+    for kind in PHASE_4:
+        result = rig.core.submit(command(kind, "r0"))
+        expected = (True, None) if kind is CommandKind.SAVE_POINT else (False, "state_refused")
+        assert (result.accepted, result.code) == expected, (kind, result)
+        assert result.operation_id is None
+        if kind is CommandKind.SAVE_POINT:
+            joints = dict(result.data or {})["joints_deg"]
+            assert len(joints) == 6
+            assert (
+                max(abs(a - b) for a, b in zip(joints, rig.fake.snapshot().joints_deg, strict=True))
+                < 1e-6
+            )
+    assert {k.value for k in PHASE_4} == {"plan_goto", "save_point", "drag_start", "drag_stop"}
     time.sleep(0.2)
     after = rig.core.snapshot().control
     for field in (
@@ -455,20 +512,25 @@ def test_without_monitor_the_unit_opens_no_socket_and_reports_phase_locked(
     rig.core.stop()
 
 
-def test_capability_statuses_of_a_simulated_core_in_m5(core_factory: CoreFactory) -> None:
+def test_capability_statuses_of_a_simulated_core_in_m6(core_factory: CoreFactory) -> None:
     rig = core_factory()
     statuses = {s.capability: s for s in rig.core.capability_statuses()}
     assert [s.capability for s in rig.core.capability_statuses()] == list(Capability)
     for cap in (Capability.MONITOR, Capability.RECORD, Capability.POWER):
         assert statuses[cap].available
         assert statuses[cap].reason is None
-    for cap in (Capability.JOG, Capability.STEP):  # no joint limits configured in this rig
+    # no joint limits configured in this rig: the capabilities that need them (core.md 3.1; M6
+    # adds `drag`) are implemented and unlocked but not available
+    for cap in (Capability.JOG, Capability.STEP, Capability.GOTO, Capability.DRAG):
         assert statuses[cap].implemented is True
         assert statuses[cap].unlocked is True
         assert statuses[cap].available is False
         assert statuses[cap].reason == "limits_not_configured"
+    assert statuses[Capability.POINTS].available is True  # points need no limits
+    assert statuses[Capability.POINTS].reason is None
     for cap in Capability:
         if cap not in (*IMPLEMENTED[1:], Capability.RECORD):
+            assert cap is Capability.GRIPPER, cap
             assert statuses[cap].implemented is False
             assert statuses[cap].reason == "not_implemented"
             assert statuses[cap].unlocked is True  # a simulated robot has everything unlocked

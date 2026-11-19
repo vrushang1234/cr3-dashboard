@@ -139,7 +139,8 @@ def test_a_body_that_is_not_json_or_is_missing_is_invalid_request(
         assert error_of(response)["code"] == CODE
 
 
-def test_a_goto_plan_is_not_implemented_until_phase_4(one: ServerRig, tabs: list[Tab]) -> None:
+def test_a_goto_plan_of_an_unknown_point_is_404_not_found(one: ServerRig, tabs: list[Tab]) -> None:
+    # Phase 4 (M6 T6.10, api.md 4): goto_point plans are built; an unknown point is 404.
     two_tabs(one, tabs)
     enable_robot(one, "tab-a")
     response = post(
@@ -148,8 +149,8 @@ def test_a_goto_plan_is_not_implemented_until_phase_4(one: ServerRig, tabs: list
         "tab-a",
         json={"kind": "goto_point", "point_id": "p", "path": "joint"},
     )
-    assert response.status_code == 501
-    assert error_of(response)["code"] == "not_implemented"
+    assert response.status_code == 404
+    assert error_of(response)["code"] == "not_found"
 
 
 def test_planning_needs_the_lock_a_robot_and_a_state_that_allows_it(
