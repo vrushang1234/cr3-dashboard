@@ -1,8 +1,8 @@
 """T5.2 acceptance (1) and (3) for ``backend/safety/gate.py``: the readiness gate of motion.md 7.
 
 ``check_gate`` returns the first failing row, ``hard`` as classified (R1 to R7 hard, R8 a hard
-refusal at a start only, ruling 45; R9 soft), and ``latched`` only when ``starting``. Every
-combination of failing rows is compared with a model of the table written here.
+refusal at a start only, ruling 45; R9 soft; R10 hard, M6 section 6), and ``latched`` only when
+``starting``. Every combination of failing rows is compared with a model of the table written here.
 """
 
 from __future__ import annotations
@@ -46,6 +46,7 @@ ROWS: list[tuple[str, dict[str, Any]]] = [
     ("motion_link", {"motion_link_up": False}),
     ("latched", {"stop_latched": True}),
     ("stale_feedback", {"fresh": False}),
+    ("drag", {"drag_status": 1}),  # R10 (M6 section 6): after R9, hard
 ]
 
 
@@ -61,7 +62,16 @@ def model(failing: set[str], starting: bool) -> GateVerdict:
 def test_the_failure_names_are_the_table_in_order() -> None:
     assert tuple(GATE_FAILURES) == tuple(name for name, _ in ROWS)
     assert frozenset(HARD_FAILURES) == frozenset(
-        {"session", "wrong_robot", "not_enabled", "alarm", "mode", "queue_stopped", "motion_link"}
+        {
+            "session",
+            "wrong_robot",
+            "not_enabled",
+            "alarm",
+            "mode",
+            "queue_stopped",
+            "motion_link",
+            "drag",
+        }
     )
 
 
@@ -184,3 +194,47 @@ def test_gate_values_are_frozen() -> None:
     for (a, ca), (b, cb) in itertools.combinations(ROWS, 2):
         verdict = check_gate(replace(GOOD, **{**ca, **cb}), starting=True)
         assert verdict.failure == a, (a, b)
+
+
+# -- R10: the drag flag (M6 section 6, criterion 4; motion.md 7; gripper.md 11.1) ----------------
+
+
+@pytest.mark.parametrize("starting", [True, False])
+@pytest.mark.parametrize("mode", [5, 7])
+def test_r10_fails_hard_with_drag_at_admission_and_during_a_stream(
+    starting: bool, mode: int
+) -> None:
+    """Proven by breaking the product: with R10's check removed from ``check_gate`` this fails.
+
+    At admission (``starting``) the core reports any gate failure as ``not_ready`` (guard G6,
+    ``test_state_table.py``); during a stream a hard failure ends it with a fault latch.
+    """
+    verdict = check_gate(replace(GOOD, robot_mode=mode, drag_status=1), starting=starting)
+    assert verdict == GateVerdict(ready=False, failure="drag", hard=True)
+
+
+@pytest.mark.parametrize("drag_status", [1, 2, -1, 255, None, "0", True])
+def test_r10_passes_only_on_drag_status_exactly_zero(drag_status: Any) -> None:
+    verdict = check_gate(replace(GOOD, drag_status=drag_status), starting=False)
+    assert (verdict.failure, verdict.hard) == ("drag", True)
+    assert check_gate(replace(GOOD, drag_status=0), starting=False).ready is True
+
+
+def test_r10_comes_after_r9_and_after_r5_in_row_order() -> None:
+    dragging = replace(GOOD, drag_status=1)
+    # R9 before R10: a stale view in drag mode is the soft stale_feedback failure.
+    stale = replace(dragging, fresh=False)
+    assert check_gate(stale, starting=False) == GateVerdict(False, "stale_feedback", False)
+    # Mode 6 is drag mode: R5 fails first; R10 reads the flag itself whatever the mode says.
+    assert check_gate(replace(dragging, robot_mode=6), starting=True).failure == "mode"
+    # R8 before R10 at a start; during a stream R8 is skipped and R10 decides.
+    latched = replace(dragging, stop_latched=True)
+    assert check_gate(latched, starting=True) == GateVerdict(False, "latched", True)
+    assert check_gate(latched, starting=False) == GateVerdict(False, "drag", True)
+
+
+def test_with_the_default_drag_status_nothing_changes() -> None:
+    assert GOOD.drag_status == 0
+    assert check_gate(GOOD, starting=True) == GateVerdict(True, None, False)
+    assert GATE_FAILURES[-1] == "drag"
+    assert GATE_FAILURES.index("drag") == GATE_FAILURES.index("stale_feedback") + 1

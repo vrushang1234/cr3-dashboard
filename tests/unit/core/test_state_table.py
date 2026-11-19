@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import itertools
 from collections.abc import Iterator
+from dataclasses import replace
 
 import pytest
 
-from backend.core.capabilities import ALL_CAPABILITIES, Capability
+from backend.core.capabilities import ALL_CAPABILITIES, CAPABILITY_PHASE, Capability
 from backend.core.snapshot import LinkState, LinkStatus, link_message
 from backend.core.state_machine import (
     COMMAND_CAPABILITY,
@@ -89,6 +90,8 @@ ROWS: dict[str, tuple[int, str | None, str]] = {
     "gripper_home": (4, "gripper", "-------ggg--gg-"),
     "gripper_move": (4, "gripper", "-------ggg--gg-"),
     "gripper_set_force": (4, "gripper", "-------ggg--gg-"),
+    # M6 section 6; BOARD.md ruling 117(a): allowed in DISABLED and ENABLED_UNCLAIMED only.
+    "gripper_connect": (4, "gripper", "-------gg------"),
 }
 # Rows marked with a dagger in 7.3: "busy" is not applied to them.
 DAGGER = {
@@ -108,6 +111,7 @@ MOTION_STARTING = {
     "gripper_home",
     "gripper_move",
     "gripper_set_force",
+    "gripper_connect",  # core.md 7.3: refused state_refused while Stop is latched, in every state
 }
 ALWAYS_ALLOWED = ("stop", "halt", "motion_heartbeat", "motion_stop", "set_speed")
 PHASE_2_TO_4 = [name for name, (phase, _, _) in ROWS.items() if phase >= 2]
@@ -120,8 +124,9 @@ def kind(name: str) -> CommandKind:
 # -- the table ------------------------------------------------------------------------------------
 
 
-def test_there_are_twenty_three_commands_and_fifteen_states() -> None:
-    assert len(CommandKind) == 23 == len(ROWS)
+def test_there_are_twenty_four_commands_and_fifteen_states() -> None:
+    assert len(CommandKind) == 24 == len(ROWS)
+    assert CommandKind.GRIPPER_CONNECT.value == "gripper_connect"
     assert len(RobotState) == 15
     assert {k.value for k in CommandKind} == set(ROWS)
     assert [s.value for s in RobotState] == [s.value for s in SHORT.values()]
@@ -182,7 +187,7 @@ def reference(i: StateInputs) -> tuple[RobotState, str | None]:
         return S.EXTERNAL_CONTROL, D8_REASON.get(mode, "mode_unknown")
     if i.stop_latched:  # D9
         return S.STOP_LATCHED, i.stop_cause
-    if mode == 6:  # D10
+    if mode == 6 or i.drag_status == 1:  # D10 (M6: or the packet's drag flag)
         if i.drag_ours:
             return S.DRAG, None
         return S.EXTERNAL_CONTROL, "drag_started_elsewhere"
@@ -441,10 +446,12 @@ GUARDS: dict[str, list[tuple[dict[str, object], str]]] = {
         ({"feedback_fresh": False}, "feedback_not_fresh"),
         ({"at_rest": False}, "not_at_rest"),
     ],
-    "drag_start": [
+    "drag_start": [  # M6 section 6: G3, then G12
         ({"confirmation_ok": False}, "confirmation_void"),
         ({"at_rest": False}, "not_at_rest"),
+        ({"limits_configured": False}, "limits_not_configured"),
     ],
+    "gripper_connect": [({"has_end_effector": False}, "no_end_effector")],  # G13
     "gripper_home": [
         ({"has_end_effector": False}, "no_end_effector"),
         ({"end_effector_ok": False}, "end_effector_down"),
@@ -782,3 +789,214 @@ def test_no_state_message_is_empty_non_ascii_or_a_safety_claim(
         assert message.strip()
         message.encode("ascii")
         assert "safe" not in message.lower()
+
+
+# -- M6 (T6.5): D10 with the drag flag (criterion 3) ----------------------------------------------
+
+
+@pytest.mark.parametrize("mode", [5, 6, 7])
+def test_drag_flag_gives_drag_when_ours_and_drag_started_elsewhere_when_not(mode: int) -> None:
+    """Proven by breaking the product: with ``or inputs.drag_status == 1`` removed from D10 in
+    ``derive_state`` the modes 5 and 7 fail."""
+    assert derive_state(make(robot_mode=mode, drag_status=1, drag_ours=True)) == (S.DRAG, None)
+    assert derive_state(make(robot_mode=mode, drag_status=1, drag_ours=False)) == (
+        S.EXTERNAL_CONTROL,
+        "drag_started_elsewhere",
+    )
+
+
+def test_mode_6_alone_is_still_d10() -> None:
+    assert derive_state(make(robot_mode=6, drag_status=0, drag_ours=True)) == (S.DRAG, None)
+    assert derive_state(make(robot_mode=6, drag_status=0)) == (
+        S.EXTERNAL_CONTROL,
+        "drag_started_elsewhere",
+    )
+
+
+@pytest.mark.parametrize("ours", [True, False])
+@pytest.mark.parametrize(
+    ("overrides", "state", "reason"),
+    [
+        ({"dashboard": link("dashboard", LinkState.DOWN, "refused")}, S.DISCONNECTED, "refused"),
+        (
+            {"feedback_link": link("feedback", LinkState.DOWN, "stream_stalled")},
+            S.DISCONNECTED,
+            "stream_stalled",
+        ),
+        (
+            {"dashboard": link("dashboard", LinkState.DOWN, "tcp_mode_closed")},
+            S.NOT_IN_TCP_MODE,
+            "tcp_mode_closed",
+        ),
+        ({"robot_type_ok": False}, S.WRONG_ROBOT, None),
+        ({"error_status": 1}, S.ERROR, None),  # an alarm
+        ({"robot_mode": 9}, S.ERROR, None),
+        (
+            {"external_latched": True, "external_reason": "speed_ratio_changed"},
+            S.EXTERNAL_CONTROL,
+            "speed_ratio_changed",
+        ),
+        ({"robot_mode": 3}, S.POWERED_OFF, None),
+        ({"robot_mode": 1}, S.POWERING_ON, None),
+        ({"robot_mode": 4}, S.DISABLED, None),  # disabled
+        ({"robot_mode": 2}, S.EXTERNAL_CONTROL, "mode_brake_open"),
+        ({"robot_mode": 8}, S.EXTERNAL_CONTROL, "mode_recording"),
+        ({"robot_mode": 11}, S.EXTERNAL_CONTROL, "mode_jog"),
+        ({"robot_mode": 12}, S.EXTERNAL_CONTROL, "mode_unknown"),
+        ({"stop_latched": True, "stop_cause": "drag_speed"}, S.STOP_LATCHED, "drag_speed"),
+        (
+            {"robot_mode": 6, "stop_latched": True, "stop_cause": "operator"},
+            S.STOP_LATCHED,
+            "operator",
+        ),
+    ],
+)
+def test_d1_to_d9_still_come_before_the_drag_flag(
+    overrides: dict[str, object], state: RobotState, reason: str | None, ours: bool
+) -> None:
+    inputs = make(**{"drag_status": 1, "drag_ours": ours, **overrides})
+    assert derive_state(inputs) == (state, reason)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"robot_mode": 10},
+        {"run_queued_cmd": 0},
+        {"session_enabled": False},
+        {"session_enabled": False, "robot_mode": 7},
+        {"stream_active": True},
+        {"queue_move_active": True},
+        {"robot_mode": 7, "in_settle_time": True},
+        {"robot_mode": 7, "disable_ours": True, "at_rest": True},
+    ],
+)
+def test_the_drag_flag_comes_before_d11_to_d16(overrides: dict[str, object]) -> None:
+    assert derive_state(make(drag_status=1, drag_ours=True, **overrides)) == (S.DRAG, None)
+    assert derive_state(make(drag_status=1, **overrides)) == (
+        S.EXTERNAL_CONTROL,
+        "drag_started_elsewhere",
+    )
+
+
+def test_derive_state_equals_the_m6_spec_with_the_drag_flag_on_over_the_grid() -> None:
+    count = 0
+    for inputs in all_inputs():
+        on = replace(inputs, drag_status=1)
+        assert derive_state(on) == reference(on), on
+        count += 1
+    assert count > 10000
+
+
+def test_the_default_drag_status_is_zero() -> None:
+    assert make().drag_status == 0
+
+
+def test_the_message_of_drag_started_elsewhere() -> None:
+    message = state_message(
+        S.EXTERNAL_CONTROL, "drag_started_elsewhere", link_text="", detail="robot mode: Drag"
+    )
+    assert message == (
+        "The arm is in drag mode that this dashboard session did not start. Press Stop to turn "
+        "drag mode off."
+    )
+
+
+# -- M6 (T6.5): gripper_connect and drag_start in the table (criterion 7) -------------------------
+
+GRIPPER_CONNECT_STATES = (S.DISABLED, S.ENABLED_UNCLAIMED)
+
+
+@pytest.mark.parametrize("state", GRIPPER_CONNECT_STATES)
+def test_gripper_connect_is_allowed_with_an_end_effector_and_needs_nothing_else(
+    state: RobotState,
+) -> None:
+    """G13 is only "an end effector is configured": a gripper whose last exchange failed, or one
+    not homed, can still be connected (Connect is how a failed gripper is used again)."""
+    assert run("gripper_connect", state, facts()) == (True, None)
+    loose = facts(
+        end_effector_ok=False,
+        gripper_homed=False,
+        confirmation_ok=False,
+        at_rest=False,
+        feedback_fresh=False,
+        limits_configured=False,
+        gate_ready=False,
+        enable_status=0,
+    )
+    assert run("gripper_connect", state, loose) == (True, None)
+    assert run("gripper_connect", state, facts(has_end_effector=False)) == (
+        False,
+        "no_end_effector",
+    )
+
+
+@pytest.mark.parametrize("state", [s for s in RobotState if s not in GRIPPER_CONNECT_STATES])
+def test_gripper_connect_is_state_refused_in_the_thirteen_other_states(state: RobotState) -> None:
+    """Proven by breaking the product: with the row of ``gripper_connect`` given a ``g`` in
+    ``ENABLED_IDLE`` this fails for that state."""
+    assert len(RobotState) - len(GRIPPER_CONNECT_STATES) == 13
+    for f in (facts(), facts(has_end_effector=False), good_facts("gripper_connect", state)):
+        assert run("gripper_connect", state, f) == (False, "state_refused")
+
+
+@pytest.mark.parametrize("state", list(RobotState))
+def test_gripper_connect_is_state_refused_whenever_stop_is_latched(state: RobotState) -> None:
+    """Proven by breaking the product: with ``GRIPPER_CONNECT`` removed from ``_MOTION_STARTING``
+    this fails in DISABLED and ENABLED_UNCLAIMED. The latch comes before G13."""
+    for has_ee in (True, False):
+        f = facts(stop_latched=True, stop_at_rest=True, has_end_effector=has_ee)
+        assert run("gripper_connect", state, f) == (False, "state_refused")
+
+
+@pytest.mark.parametrize("state", list(RobotState))
+def test_gripper_connect_is_busy_with_an_operation_pending(state: RobotState) -> None:
+    """Step 3 comes before the table, so ``busy`` in every state."""
+    assert run("gripper_connect", state, facts(operation_pending=True)) == (False, "busy")
+
+
+def test_gripper_connect_capability_and_phase_come_first() -> None:
+    state = S.DISABLED
+    without = ALL_CAPABILITIES - {Capability.GRIPPER}
+    pending = facts(operation_pending=True, stop_latched=True, has_end_effector=False)
+    assert COMMAND_CAPABILITY[CommandKind.GRIPPER_CONNECT] is Capability.GRIPPER
+    assert COMMAND_PHASE[CommandKind.GRIPPER_CONNECT] == 4
+    assert run("gripper_connect", state, pending, implemented=without) == (
+        False,
+        "not_implemented",
+    )
+    assert run("gripper_connect", state, pending, granted=without) == (False, "phase_locked")
+    assert run("gripper_connect", state, facts(), granted=without) == (False, "phase_locked")
+    # The grant of a robot that has Phase 3's capabilities only (session.md 8.2, passed 2).
+    phase_3 = frozenset(c for c, phase in CAPABILITY_PHASE.items() if phase <= 3)
+    for s in GRIPPER_CONNECT_STATES:
+        assert run("gripper_connect", s, facts(), granted=phase_3) == (False, "phase_locked")
+    assert run("gripper_connect", state, pending) == (False, "busy")
+
+
+def test_drag_start_guards_g3_then_g12_and_its_phase_lock() -> None:
+    state = S.ENABLED_IDLE
+    assert run("drag_start", state, facts()) == (True, None)
+    assert run("drag_start", state, facts(confirmation_ok=False, limits_configured=False)) == (
+        False,
+        "confirmation_void",
+    )
+    assert run("drag_start", state, facts(at_rest=False, limits_configured=False)) == (
+        False,
+        "not_at_rest",
+    )
+    assert run("drag_start", state, facts(limits_configured=False)) == (
+        False,
+        "limits_not_configured",
+    )
+    without = ALL_CAPABILITIES - {Capability.DRAG}
+    assert run("drag_start", state, facts(), granted=without) == (False, "phase_locked")
+    assert run("drag_stop", S.DRAG, facts(), granted=without) == (False, "phase_locked")
+    assert run("drag_stop", S.DRAG, facts(limits_configured=False)) == (True, None)
+
+
+def test_a_failing_gate_at_admission_is_not_ready_for_the_stream_commands() -> None:
+    """M6 section 6 criterion 4: at admission the gate's R10 failure reaches the operator as
+    ``not_ready`` (G6); the gate itself is tested in ``unit/safety/test_gate.py``."""
+    for name in ("jog_start", "run_plan"):
+        assert run(name, S.ENABLED_IDLE, facts(gate_ready=False)) == (False, "not_ready")

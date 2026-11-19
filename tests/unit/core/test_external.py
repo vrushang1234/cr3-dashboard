@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from backend.core.external import (
     DISABLED_ELSEWHERE,
     DRAG_STARTED_ELSEWHERE,
@@ -195,3 +197,158 @@ def test_other_pending_operations_do_not_explain() -> None:
         detector, 20, speed_scaling=80.0, explaining_operation=OperationKind.CLEAR_STOP
     )
     assert got == SPEED_RATIO_CHANGED
+
+
+# -- M6 (T6.5): drag mode of ours (criterion 6; gripper.md 11.2; BOARD.md ruling 118(a)) ----------
+
+# Drag mode of ours as the controller is assumed to report it (gripper.md 11).
+DRAG = {"drag_ours": True, "robot_mode": 6, "drag_status": 1}
+
+
+def feed(detector: ExternalDetector, start_ms: int, end_ms: int, **kw: object) -> list[str]:
+    """Every 20 ms from ``start_ms`` up to ``end_ms`` (exclusive); the reasons reported."""
+    got = [detector.update(facts(at_ms, **kw)) for at_ms in range(start_ms, end_ms, 20)]
+    return [reason for reason in got if reason is not None]
+
+
+SUSPENDED = [
+    pytest.param({"enable_status": 0}, id="enable_status_falls"),
+    pytest.param({"enable_status": 0, "robot_mode": 4}, id="disabled_mode_4"),
+    pytest.param({"robot_mode": 3, "enable_status": 0}, id="powered_off_mode_3"),
+    pytest.param({"speed_scaling": 80.0}, id="speed_ratio"),
+    pytest.param({"robot_mode": 7, "at_rest": False, "drag_status": 1}, id="mode_7_motion"),
+    pytest.param({"robot_mode": 7, "at_rest": False, "drag_status": 0}, id="mode_7_flag_off"),
+]
+
+
+@pytest.mark.parametrize("bad", SUSPENDED)
+def test_the_three_rows_neither_start_nor_hold_during_drag_of_ours(bad: dict[str, object]) -> None:
+    """Proven by breaking the product: with the ``_SUSPENDED_IN_DRAG`` check of ``_observe``
+    removed this fails for every case."""
+    detector = primed()
+    assert feed(detector, 20, 5_000, **{**DRAG, **bad}) == []
+
+
+@pytest.mark.parametrize("bad", SUSPENDED)
+def test_an_observation_in_progress_is_dropped_when_drag_of_ours_begins(
+    bad: dict[str, object],
+) -> None:
+    detector = primed()
+    assert detector.update(facts(20, **bad)) is None  # seen, not yet confirmed
+    assert feed(detector, 40, 2_000, **{**DRAG, **bad}) == []
+
+
+@pytest.mark.parametrize("mode", [2, 8, 11])
+def test_modes_2_8_and_11_latch_during_drag_of_ours(mode: int) -> None:
+    """Ruling 7's row is unchanged in drag mode of ours."""
+    detector = primed()
+    assert feed(detector, 20, 200, **DRAG) == []
+    reason = hold_and_latch(detector, 200, drag_ours=True, drag_status=1, robot_mode=mode)
+    assert reason == MODE_REASONS[mode]
+
+
+MODE_REASONS = {
+    2: "mode_brake_open_during_session",
+    8: "mode_recording_during_session",
+    11: "mode_jog_during_session",
+}
+
+
+def test_drag_mode_of_ours_is_not_drag_started_elsewhere() -> None:
+    detector = primed()
+    assert feed(detector, 20, 3_000, **DRAG) == []
+    detector = primed()
+    assert feed(detector, 20, 3_000, drag_ours=True, drag_status=1, robot_mode=5) == []
+
+
+def test_drag_started_elsewhere_still_latches_with_drag_ours_false() -> None:
+    detector = primed()
+    assert hold_and_latch(detector, 20, drag_status=1, robot_mode=5) == DRAG_STARTED_ELSEWHERE
+
+
+# Ruling 118(a): the comparison values are kept as they were when the suspension began.
+
+
+@pytest.mark.parametrize(
+    "disabled",
+    [
+        {"enable_status": 0, "robot_mode": 4},
+        {"enable_status": 0, "robot_mode": 5},
+        {"enable_status": 1, "robot_mode": 4},
+        {"enable_status": 0, "robot_mode": 3},
+    ],
+)
+def test_an_arm_disabled_during_drag_of_ours_latches_after_it_ends(
+    disabled: dict[str, object],
+) -> None:
+    """Proven by breaking the product: with ruling 118(a)'s branch in ``update`` removed (the
+    previous values always updated) this never latches."""
+    detector = primed()
+    assert feed(detector, 20, 500, **DRAG) == []
+    # The arm is disabled from elsewhere while drag mode of ours is on: nothing yet.
+    assert feed(detector, 500, 3_000, drag_ours=True, drag_status=0, **disabled) == []
+    # Drag mode of ours has ended (drag_ours false); the ordinary 100 ms confirmation applies.
+    assert detector.update(facts(3_000, **disabled)) is None
+    assert detector.update(facts(3_000 + EXTERNAL_CONFIRM_MS - 1, **disabled)) is None
+    assert detector.update(facts(3_000 + EXTERNAL_CONFIRM_MS, **disabled)) == DISABLED_ELSEWHERE
+
+
+def test_the_kept_values_are_those_from_before_the_suspension_began() -> None:
+    """Mode 7 before drag mode, mode 4 after: the transition 7 to 4 is seen."""
+    detector = ExternalDetector()
+    assert detector.update(facts(0, robot_mode=7, at_rest=True)) is None
+    assert feed(detector, 20, 1_000, **DRAG) == []
+    assert hold_and_latch(detector, 1_000, robot_mode=4, enable_status=1) == DISABLED_ELSEWHERE
+
+
+def test_a_disable_that_returned_before_drag_ended_latches_nothing() -> None:
+    detector = primed()
+    assert feed(detector, 20, 500, **DRAG) == []
+    assert feed(detector, 500, 1_500, drag_ours=True, enable_status=0, robot_mode=4) == []
+    assert feed(detector, 1_500, 2_000, **DRAG) == []  # enabled again, still drag of ours
+    assert feed(detector, 2_000, 5_000) == []  # drag mode ended; everything as it was
+
+
+def test_a_disable_of_ours_pending_when_drag_ends_explains_the_transition() -> None:
+    detector = primed()
+    assert feed(detector, 20, 500, **DRAG) == []
+    assert feed(detector, 500, 1_000, drag_ours=True, enable_status=0, robot_mode=4) == []
+    got = hold_and_latch(
+        detector, 1_000, enable_status=0, robot_mode=4, explaining_operation=OperationKind.DISABLE
+    )
+    assert got is None
+
+
+def test_a_speed_ratio_changed_during_drag_of_ours_latches_after_it_ends() -> None:
+    detector = primed()
+    assert feed(detector, 20, 3_000, **DRAG, speed_scaling=80.0) == []
+    assert detector.update(facts(3_000, speed_scaling=80.0)) is None
+    assert detector.update(facts(3_000 + EXTERNAL_CONFIRM_MS - 1, speed_scaling=80.0)) is None
+    assert detector.update(facts(3_000 + EXTERNAL_CONFIRM_MS, speed_scaling=80.0)) == (
+        SPEED_RATIO_CHANGED
+    )
+
+
+def test_a_speed_ratio_that_returned_before_drag_ended_latches_nothing() -> None:
+    detector = primed()
+    assert feed(detector, 20, 1_000, **DRAG, speed_scaling=80.0) == []
+    assert feed(detector, 1_000, 1_500, **DRAG) == []
+    assert feed(detector, 1_500, 4_000) == []
+
+
+def test_moved_during_session_after_drag_of_ours_needs_the_ordinary_rules() -> None:
+    """After drag mode of ours the settle window is the core's (``in_settle_time``); outside it
+    measured motion in mode 7 latches as before."""
+    detector = primed()
+    assert feed(detector, 20, 1_000, **DRAG, at_rest=False) == []
+    assert feed(detector, 1_000, 2_000, robot_mode=7, in_settle_time=True) == []
+    assert hold_and_latch(detector, 2_000, robot_mode=7, at_rest=False) == MOVED_ELSEWHERE
+
+
+def test_with_drag_ours_false_the_rows_are_as_before() -> None:
+    detector = primed()
+    assert hold_and_latch(detector, 20, enable_status=0, robot_mode=4) == DISABLED_ELSEWHERE
+    detector = primed()
+    assert hold_and_latch(detector, 20, speed_scaling=80.0) == SPEED_RATIO_CHANGED
+    detector = primed()
+    assert hold_and_latch(detector, 20, robot_mode=7, at_rest=False) == MOVED_ELSEWHERE

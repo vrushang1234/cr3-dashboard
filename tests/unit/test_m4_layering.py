@@ -29,6 +29,10 @@ FORBIDDEN_IN_UPPER_LAYERS = (
     "GetHoldRegs",
     "SetHoldRegs",
 )
+# BOARD.md ruling 118(b): the bare operation names, in the one file that names the commands of the
+# operations (as it names the six of Phase 2). Command text stays forbidden there too.
+DRAG_OPERATION_NAMES = ("StartDrag", "StopDrag")
+BARE_DRAG_NAMES_ALLOWED = {BACKEND / "core" / "operations.py"}
 
 
 def python_files(*parts: str) -> list[Path]:
@@ -90,8 +94,27 @@ def test_the_six_power_commands_appear_only_in_wire_dashboard_and_operations(pat
     ids=lambda p: str(p.relative_to(BACKEND)),
 )
 def test_servoj_drag_and_modbus_names_appear_nowhere_in_core_session_or_api(path: Path) -> None:
+    """No command text in these layers; no bare name either, except ruling 118(b)'s two names in
+    ``operations.py``. Every other file, and every command text with parentheses, stays
+    forbidden."""
     assert command_literals(path, FORBIDDEN_IN_UPPER_LAYERS) == []
-    assert bare_name_literals(path, FORBIDDEN_IN_UPPER_LAYERS) == [], path.name
+    bare = FORBIDDEN_IN_UPPER_LAYERS
+    if path in BARE_DRAG_NAMES_ALLOWED:
+        bare = tuple(name for name in bare if name not in DRAG_OPERATION_NAMES)
+    assert bare_name_literals(path, bare) == [], path.name
+
+
+def test_the_drag_exception_is_exactly_operations_and_the_two_operation_names() -> None:
+    operations = BACKEND / "core" / "operations.py"
+    assert {operations} == BARE_DRAG_NAMES_ALLOWED
+    assert DRAG_OPERATION_NAMES == ("StartDrag", "StopDrag")
+    assert set(DRAG_OPERATION_NAMES) <= set(FORBIDDEN_IN_UPPER_LAYERS)
+    # The two names are there as bare names only, never as command text.
+    assert set(bare_name_literals(operations, FORBIDDEN_IN_UPPER_LAYERS)) <= {
+        "StartDrag",
+        "StopDrag",
+    }
+    assert command_literals(operations, FORBIDDEN_IN_UPPER_LAYERS) == []
 
 
 def test_the_motion_port_is_never_opened_by_core_session_or_api() -> None:
