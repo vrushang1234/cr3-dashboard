@@ -80,7 +80,8 @@ feedback view; "pose" is the controller's six numbers.
 | `HEARTBEAT_TIMEOUT_MS` | 300 | ms | *provisional* (`session.md` 6) |
 | `STOP_PLANNED_TIMEOUT_S` | 1.5 | s | *provisional*; Stop rung 1; also the longest the loop's own planned stop may take before the fault `stop_overrun` (section 4); it bounds the decelerating part of a stop, `SETTLE_TIMEOUT_S` the holding that follows |
 | `STOP_RESET_TIMEOUT_S` | 1.0 | s | Stop rung 2 |
-| `STOP_DISABLE_TIMEOUT_S` | 1.5 | s | Stop rung 3 |
+| `STOP_DISABLE_TIMEOUT_S` | 1.5 | s | Stop rung 3; also the longest a `DisableRobot()` of the sequence counts as outstanding after its claim (`core.md` 7.3, BOARD.md ruling 127) |
+| `STOP_ORDER_WAIT_S` | 0.1 | s | *provisional*; a later Stop command of the same latch is written on the other connection no sooner than this after an earlier one that is still unanswered (`core.md` 4.4, BOARD.md ruling 127) |
 | `JOINT_SAMPLE_DEG` | 2.0 | deg | sampling of joint paths (largest joint change per sample) |
 | `LINE_SAMPLE_MM` | 2.0 | mm | sampling of straight lines (`PLAN.md` section 4) |
 | `LINE_SAMPLE_DEG` | 0.5 | deg | sampling of orientation change on a straight line |
@@ -696,8 +697,9 @@ active, drag mode of ours was on, or fresh feedback showed the arm not motionles
   stopped. Press the emergency stop button now. The dashboard's Stop did not stop it."
 
 **Stop commands.** The core carries out the actions as `STOP` jobs of the dashboard worker
-(`core.md` 4.4), on the reserved connection when `reserve_stop_connection` is on and the
-connection is up, otherwise on the main one.
+(`core.md` 4.4): they wait in one queue and are written by the reserved connection when
+`reserve_stop_connection` is on and that connection is up and has no request in flight, otherwise
+by the main one (BOARD.md ruling 127).
 
 - A `STOP` job is queued whenever the `power` capability is granted, also while the dashboard link
   is known to be down (BOARD.md ruling 85). Whether it is still written when the link returns is decided there: a job
@@ -711,25 +713,118 @@ connection is up, otherwise on the main one.
   held back, and an arm that is held back reads as at rest within one supervisor cycle. What the
   check prevents is a reset delayed behind a slow exchange being written into a stream started
   after Clear Stop, which needs the latch to be clear.
-- A job that failed on the reserved connection is handed to the main worker while the sequence has
-  not reached `AT_REST`. A `ResetRobot()` written on the reserved connection whose reply did not
-  come may therefore be written once more on the main connection while the sequence still wants
-  it. `ResetRobot()` is idempotent and this is accepted.
+- **A Stop command that was written and not answered is not written again, and the next rung
+  does not wait for it** (BOARD.md ruling 127, which replaces the hand-over of rulings 3 and 86;
+  the rule is `core.md` 4.4). A reply timeout means the connection stayed open for 2.0 s and the
+  controller had the command: writing it again on the other connection made that one wait 2.0 s
+  too, with the next rung's command behind it, so that a fault's `DisableRobot()` arrived 3.2 s
+  late with the reserved connection and 1.2 s late without it (measured, T6.16b). The remedy for
+  a command that did nothing is the next rung, and after the last rung the E-stop instruction. A
+  command whose connection was closed or reset before the reply is different: that connection
+  failed and the command may not have arrived, so it is written once more, at once, on whichever
+  connection is free; and one that was never written goes back to the head of the queue. All three
+  commands are idempotent: a second `ResetRobot()`, `StopDrag()` or `DisableRobot()` asks for
+  nothing new.
 - **The reset of a fault latch is owed until it has been written** (BOARD.md rulings 114(a) and
   116(d), (f)). A held-back arm reads at rest at once while the controller still holds its target,
   so two paths must not drop that reset. While the `ResetRobot()` queued for the current fault
   latch has not been written: `clear_stop` is refused with `stop_in_progress`; and the job is kept
-  across a reconnect and across a hand-over from the reserved connection, at rest or not, for as
-  long as its latch is the current one. The same holds for the reset that a fault during an
+  across a reconnect and when it goes back to the queue (BOARD.md ruling 127), at rest or not,
+  for as long as its latch is the current one. The same holds for the reset that a fault during an
   operator's or a Take Over's planned stop queues; the reset of an operator Stop's own escalation
   is not owed. A reset counts as written when its exchange has ended: with a reply, or when the
   wait for the reply (2 s) has run out; one that was never written (no exchange, or the write
-  failed) stays owed. A reset that the controller never answers therefore holds Clear Stop for up
-  to 2 s more. Rulings 8 and 19 are unchanged for an operator's Stop and for `DisableRobot()`.
-  Without `power` nothing is queued and nothing is owed.
+  failed) stays owed, and one whose connection was closed before the reply stays owed until its
+  one re-write has ended in any of these ways or was closed too (ruling 127). A reset that the
+  controller never answers therefore holds Clear Stop for up to 2 s more. Rulings 8 and 19 are
+  unchanged for an operator's Stop and for `DisableRobot()`. Without `power` nothing is queued
+  and nothing is owed.
+- **Clear Stop waits for every Stop command in flight** (BOARD.md ruling 127). While a `STOP` job
+  of the current latch is claimed and its exchange has not ended, `clear_stop` is refused with
+  `stop_in_progress`, whether the reset is owed or not, and so is it while a `DisableRobot()` of
+  the sequence is outstanding (`core.md` 7.3). With the check made at the claim this is what
+  keeps a command of a cleared latch from ever being written: no job is claimed for a latch that
+  is gone, and the latch cannot go while a claimed job is unwritten or unanswered.
 - **Only the server gives a `stop` a cause** (BOARD.md ruling 114(b)). A `stop` command carries a
   `cause` (`halt_failed`, `drag_stop_failed`) only when its origin is `server`; the core ignores a
   `cause` from any other origin, and the REST Stop never sends one.
+
+**How late a rung's command can be (BOARD.md ruling 127).** The sequence's rungs are entered on
+time whatever the commands do; this is about when a rung's command is written. With `T` = 2.0 s
+(the reply timeout of `ResetRobot()`, `StopDrag()` and `DisableRobot()`), `R` = 0.2 s (the first
+reconnect delay of either connection), `c` the time to connect and have `RobotMode()` answered
+(about 0.02 s on the fake robot; not known for the controller) and `W` = `STOP_ORDER_WAIT_S`
+= 0.1 s: a single connection that wrote an unanswered command can write again `T + R + c` after
+it; a second connection can write `W` after it. Worst cases with the provisional rung times
+(`STOP_PLANNED_TIMEOUT_S` 1.5 s, `STOP_RESET_TIMEOUT_S` 1.0 s), each command named being read and
+never answered on whichever connection carries it, both connections up and free at the latch,
+`c` at most 0.3 s; times in seconds from the latch; a reset is written up to one tick period
+(0.03 s) later still, for its fence:
+
+| Sequence | Never answered | Command | Due | One connection: written, late | Two connections: written, late |
+|---|---|---|---:|---|---|
+| operator's Stop, arm keeps moving | `ResetRobot()` | `DisableRobot()` | 2.5 | 3.7 + c, **1.2 + c** | 2.5, 0 |
+| operator's Stop in drag mode | `StopDrag()` | `ResetRobot()` | 1.5 | 2.2 + c, **0.7 + c** | 1.5, 0 |
+| | | `DisableRobot()` | 2.5 | 2.5, 0 | 2.5, 0 |
+| operator's Stop in drag mode | `StopDrag()`, `ResetRobot()` | `ResetRobot()` | 1.5 | 2.2 + c, 0.7 + c | 1.5, 0 |
+| | | `DisableRobot()` | 2.5 | 4.4 + 2c, **1.9 + 2c** | 2.5, 0 |
+| fault latch | `ResetRobot()` | `DisableRobot()` | 1.0 | 2.2 + c, **1.2 + c** | 1.0, 0 |
+| fault latch in drag mode | `StopDrag()` | `ResetRobot()` | 0 | 2.2 + c, **2.2 + c** | 0.1, **0.1** |
+| | | `DisableRobot()` | 1.0 | 2.2 + c, 1.2 + c | 1.0, 0 |
+| fault latch in drag mode | `StopDrag()`, `ResetRobot()` | `ResetRobot()` | 0 | 2.2 + c, 2.2 + c | 0.1, 0.1 |
+| | | `DisableRobot()` | 1.0 | 4.4 + 2c, **3.4 + 2c** | 2.2 + c, **1.2 + c** |
+| shutdown in drag mode (`session.md` 10.1; the latch is 0.5 s after the request, and the `drag_stop` operation's own `StopDrag()` is unanswered on the main connection since the request) | `StopDrag()` | `ResetRobot()` | 1.5 | never written before the exit | 1.7 + c, **0.2 + c** |
+| | | `DisableRobot()` | 2.5 | never written before the exit | 2.5, 0 |
+
+When the connection is instead closed `d` seconds after the write (0 <= `d` < 2.0), the command
+not carried out and its re-write answered: with one connection the re-write is written
+`d + R + c` after the first write and the next rung's command is late by
+`max(0, d + R + c - spacing)` (nothing for a close at once: 0.2 + c is less than every spacing);
+with two connections the re-write is written on the other connection as soon as the close is seen
+and no later rung is late. A request in flight on the main connection that is not a Stop command
+(at most 2.0 s; 1.0 s for Modbus; 15.0 s for `PowerOn`) delays a Stop command by its remaining
+time with one connection (ruling 124(b)), and with two only while the reserved connection is
+waiting for a reply too.
+
+**The reserved connection never makes a Stop command later (invariant, BOARD.md ruling 127).**
+For every course of events in which the controller's answer to a command does not depend on which
+of its two connections carries it, each Stop command is first written with the reserved
+connection no later than it would be written with the main connection alone, apart from the time
+for one worker to wake the other (a few ms; the test, which compares two runs, allows 0.1 s). Why
+the rule keeps it:
+(1) the main worker claims the head of the queue exactly when it would take a `STOP` job alone
+(it is up and has no request in flight), with two exceptions that cannot cost time: it leaves the
+head to the reserved connection only while that one is up and free, and then that one writes it
+at once; and it waits out the order wait only behind a command that, alone, would be in flight on
+the main connection itself and would hold the next one back until its reply or for 2.0 s, not
+0.1 s. (2) The reserved worker puts nothing on the main connection: there is no hand-over and no
+second write of an unanswered command, so the main connection is never busy with work that it
+would not have alone. (3) The only jobs that come back from the reserved connection are one that
+could not be written and one whose connection closed; each goes back to the head at once, where
+the main connection claims it as in (1). What the measurement of T6.16b showed, a disable 2.0 s
+later than with one connection, came from the two things this rule removes: a job queued behind
+an unanswered one on the reserved connection, and the unanswered one written again in front of
+it on the main connection.
+
+*Known limits* (BOARD.md ruling 127). (a) **One connection cannot write while it waits for a
+reply**: the "one connection" column above, up to 1.2 s + c for a fault's `DisableRobot()`. The
+reply timeout of the Stop commands stays 2.0 s and is not made shorter than the rung spacing:
+how long this controller takes to answer them is not known, a timeout shorter than its real
+answer would close the only connection in the middle of every Stop (a session reset; the
+gripper's master forgotten), and nothing says that closing a connection on a `DisableRobot()`
+still being carried out is harmless. Where the delay matters, the reserved connection removes it
+(the guides recommend it wherever drag mode or a gripper is used). To be decided again when the
+robot test has measured the answer times. (b) **Both connections waiting**: with two connections
+a rung's command is late only when both wait for an answer at that moment, by at most the rest of
+the earlier wait plus `R + c` (1.2 s + c in the table). (c) **A connection that stays open and
+answers nothing** looks for 2.0 s like a controller that does not answer: a command written on it
+is not written again, and the next rung goes out on time on a working connection; for
+`DisableRobot()` nothing follows but the E-stop instruction. The reserved connection is polled
+every `alarm_refresh_s`, so such a connection is found within that time plus 2.0 s. (d) The order
+of two commands on two connections is the order of their writes on this PC (0.1 s apart, or after
+the first one's reply); what the controller does with its two connections is its own, as for the
+fence below. A re-write after a closed connection may reach the controller after a later rung's
+command; none of the three commands enables the arm, releases a brake or starts a motion.
 
 **The fence** (BOARD.md rulings 77, 78 and 83). `ResetRobot()` must reach the controller after the last `ServoJ`, not before it:
 the two travel on separate connections, and a `ServoJ` that arrives after the reset makes the
@@ -744,6 +839,10 @@ thread that writes it and never under the state lock:
    (`TICK_PERIOD_S`) after the stamp; at once if no `ServoJ` was written. The wait is at most one
    tick period.
 3. The core checks once more that the sequence still wants the job, and writes it.
+
+Step 1 is part of the claim of `core.md` 4.4 (BOARD.md ruling 127): from the claim to the end of
+its exchange the job counts as claimed, also during the wait of step 2, so the next Stop command
+is not written before it and Clear Stop is refused meanwhile.
 
 A `ResetRobot()` job that is not a Stop command waits in the same way, without the checks of
 steps 1 and 3. The fence is lifted when the next stream is admitted, never before. The latch itself, its event

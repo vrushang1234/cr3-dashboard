@@ -1381,3 +1381,350 @@ that specifies it.
 **Open, for the orchestrator** (owned by it, not settled by this file): `PLAN.md` item 7 still
 says that a reconnect re-creates the gripper's Modbus master; since ruling 117(a) that happens only
 when the operator presses Connect gripper (section 15).
+
+## 19. T6.20 Stop commands behind an unanswered command
+
+Added after wave D (BOARD.md ruling 127). It corrects how the Stop sequence's commands
+(`StopDrag()`, `ResetRobot()`, `DisableRobot()`) are carried over one or two dashboard connections
+when the controller does not answer one of them. The binding text is `core.md` 4.4 (the rule),
+7.3 (guards G2 and G4, the outstanding `DisableRobot()`) and `motion.md` 12 (times, invariant,
+limits); this section gives the finding, the decisions with their reasons, the packages, the
+acceptance criteria and the tests. Nothing here makes the software Stop a safety function: the
+physical E-stop is the safety device, and the E-stop instruction is still what the sequence ends
+in when its commands do nothing.
+
+### 19.1 The finding
+
+Measured on the fake robot by T6.16b. Times in seconds from the latch (the last row: from the
+shutdown request); the number in brackets is the fake robot's connection number.
+
+| Case | Commands that arrived | The rungs were due |
+|---|---|---|
+| operator's Stop in drag mode, `StopDrag()` never answered, one connection | stopdrag(1) 0.0; resetrobot(2) 2.221; disablerobot(2) 2.519 | reset 1.519, disable 2.519 |
+| the same, with the reserved Stop connection | stopdrag(2) 0.0; stopdrag(1) 2.003; disablerobot(3) 2.52; `ResetRobot()` never written | reset 1.519, disable 2.519 |
+| fault latch, arm moving, `ResetRobot()` never answered, one connection | resetrobot(1) 0.0; disablerobot(2) 2.209 | disable 1.008 |
+| the same, with the reserved Stop connection | resetrobot(2) 0.0; resetrobot(1) 2.002; disablerobot(4) 4.221 | disable 1.018, E-stop instruction 2.518 |
+| shutdown in drag mode, with the reserved Stop connection | stopdrag(2) 0.502; stopdrag on the main connection 2.503; disablerobot(4) 3.018; `ResetRobot()` never written | reset 2.018, disable 3.018 |
+
+Why, in the code as built to rulings 3, 8, 19, 85 and 86: (1) a Stop job was queued to the
+reserved connection whenever that connection was up, also while it waited for the reply to an
+earlier Stop command, so the next rung's command waited behind the unanswered one for its 2.0 s;
+(2) at that timeout the unanswered command was handed to the main connection, in front of the
+waiting rung, written again, not answered again, and the main connection waited another 2.0 s with
+the rung's command behind it; (3) the reserved connection, up again 0.2 s later, carried the
+following rung on time and overtook the held one; (4) when the main connection was free the
+sequence was at rest and the held jobs were dropped, or, in the fault case, `DisableRobot()`
+arrived 3.2 s late, after the E-stop instruction, the arm moving all the while. In the fault case
+the reserved connection made the disable 2.0 s later than one connection alone. No ruling covered
+a job queued behind an unanswered one, or a command written again holding the other connection.
+
+Three passages contradicted what was measured, or each other, and are corrected: `core.md` 4.4 said that with the
+reserved connection Stop jobs "never wait"; `gripper.md` 11.4 said the two commands of a fault
+latch in drag mode go "on one connection", `motion.md` 12 that they go on the reserved one when it
+is up. Ruling 116(d) ("a reset counts as written once it reached the connection") had already been
+corrected by 116(f) ("when its exchange has ended"); 116(f) is the one that holds.
+
+### 19.2 The rule and why
+
+The rule is `core.md` 4.4, "Carrying `STOP` jobs". In the order an implementer meets it:
+
+| # | Rule |
+|---|---|
+| R1 | **One queue.** Every `STOP` job goes into the robot's one Stop queue, with one connection or two, link up or down (ruling 85), carrying the number of its latch. The order is the order of issue. Both workers are woken |
+| R2 | **Claim.** A worker claims only the head, only when its connection is up and has no request in flight, and before it takes any other job (the reserved worker also before it starts a poll). One state-lock section: drop the head, with a log line, if Stop is not latched or the job's latch is not the current one (ruling 86), and look at the next; apply R3 and R4; otherwise remove the job, record it as claimed (latch, command, connection) and the connection as busy; for `ResetRobot()` set the fence in the same section (ruling 83). After the section: the fence wait, the second check of ruling 86 (a job no longer wanted is released, dropped and logged), the time of writing recorded, then the transport call |
+| R3 | **Which connection.** The table of `core.md` 4.4. The main worker does not claim while the reserved connection is up and has no request in flight; "up" and "in flight" of the reserved connection are kept under the state lock, and a worker that ends an exchange records the end and makes its next claim in the same state-lock section |
+| R4 | **Order wait.** The head is not claimed while an earlier job of the same latch is claimed and neither its exchange has ended nor `STOP_ORDER_WAIT_S` (0.1 s) has passed since its time of writing; a claimed job not yet written (the fence wait) holds the next one |
+| R5 | **End of the exchange**, one state-lock section, by the transport's outcome: never written (no exchange, `send_failed`): back to the head, not counted. `reply`: done. `timeout`: done, never written again. `closed`: back to the head if this was its first write, else done. The claim is released and the other worker woken |
+| R6 | **Going back** to the queue is refused, and the job dropped with a log line, when the sequence has reached `AT_REST` or the job's latch is gone (rulings 8 and 19), except the owed reset. Ruling 8 itself is unchanged: at the main link's reconnect the waiting jobs are dropped at rest, except the owed reset |
+| R7 | **Owed reset** (rulings 114(a), 116(f)): owed from its queueing until its exchange has ended with `reply` or `timeout`, or with `closed` on its second write. Never written, or `closed` on its first write: still owed |
+| R8 | **Clear Stop** is refused with `stop_in_progress` while a job of the current latch is claimed and its exchange has not ended, and while a `DisableRobot()` of the sequence is outstanding (19.3) |
+| R9 | **The reserved connection** carries `STOP` jobs and its own `RobotMode()` (up-check, poll) and nothing else; its allow-list is unchanged |
+| R10 | **The sequencer is untouched**: rungs are entered and timed from the latch whatever the commands do |
+| R11 | **Waking.** A job put or put back, the end of an exchange, and a connection coming up or going down each wake both workers. A worker that finds the head held only by R4 sleeps with `time.sleep` to that absolute `perf_counter` deadline and tries again; no timed wait paces anything |
+
+Log lines, each once per job, at INFO, with the command and the connection: "a Stop command was
+not answered and is not written again"; "a Stop command is written again after its connection
+closed"; the existing "a Stop command was no longer wanted and was not sent".
+
+**Decisions.**
+
+1. **A reply timeout is the controller's silence; a closed connection is the connection's
+   failure.** After `timeout` the connection stayed open for 2.0 s and TCP took the bytes: the
+   command is not written again, because that holds a second connection for 2.0 s for a command
+   the controller has shown it does not answer, and the next rung is the remedy by design. After
+   `closed` the command may never have arrived, the close is known at once, and writing again
+   costs no rung anything: it is written once more. A job is written at most twice.
+2. **Order.** First writes of one latch are in the order issued (R2, R4). A later command passes
+   an unanswered one after 0.1 s, on the other connection; behind an answered one it follows at
+   once. The one case in which an earlier command can reach the controller after a later one is
+   the re-write after `closed`, and it is allowed: a late `ResetRobot()` or `StopDrag()` after
+   `DisableRobot()` only asks the controller to stop or to hold; none of the three enables the
+   arm, releases a brake or starts a motion (`protocol.md` 4.2, 4.3), and an error reply fails
+   only that job. What the real controller answers to them on a disabled arm is not known
+   (19.9). A rule that forbade it would have to drop an owed reset, which is the worse error.
+3. **`DisableRobot()` is treated like the other two.** `protocol.md` 4.2 reports that the
+   controller can close the connection in place of an answer. With two connections that makes a
+   second `DisableRobot()` on the main connection a few ms later, which closes that one as well:
+   exactly what one connection alone gets. In exchange a `DisableRobot()` written into a reserved
+   connection that had died unnoticed is not lost.
+4. **The reserved connection is preferred when both are free**, as before: an unanswered Stop
+   command then costs the reserved connection, not the main link (no session reset, the
+   gripper's master kept).
+5. **The reply timeout of the Stop commands stays 2.0 s** (`backend/robot/dashboard.py` is not
+   changed). With one connection a rung's command therefore waits out an unanswered one: the
+   known limit of `motion.md` 12, (a), with its reasons.
+6. **"At rest" is about the arm.** An unanswered command does not hold the phase `AT_REST`; it
+   holds `clear_stop` until its exchange has ended (R8). This is ruling 116(f) made general: it
+   held for the owed reset only.
+
+**Rejected**, one line each:
+
+- Two queues with a job routed to a free connection when it is queued: a job routed to a
+  connection that then stalls needs the hand-over back, which is what failed.
+- An unanswered command written again, but behind the waiting rungs: it still holds a connection
+  for 2.0 s, and with the other one reconnecting the next rung is later than with one connection.
+- Claims by both connections with no order wait: two commands of one latch written microseconds
+  apart on two sockets, in no defined order.
+- The main connection first, the reserved one as overflow: every unanswered Stop command then
+  costs the main link, and every existing test of "Stop on the reserved connection" changes, for
+  no gain in time.
+- A reply timeout of 0.5 s for Stop commands: decision 5.
+- Dropping a waiting earlier command when a later rung's is queued: `ResetRobot()` is not known
+  to end drag mode, and the ladder's order is the design.
+- A second write only when feedback shows no effect: no feedback shows that a reset cleared a
+  target, and for the other two the next rung already decides from feedback.
+- No second write after `closed` either: a reserved connection that died unnoticed would lose a
+  command that the main connection alone delivers.
+- Letting `AT_REST` after the disable rung wait for `enable_status == 0`: it changes the
+  sequencer and its tests, and an arm that is still but ignored the disable would get the E-stop
+  instruction.
+
+### 19.3 The two smaller points
+
+**A second `DisableRobot()` at shutdown** (7 runs of 25 of
+`test_a_stop_drag_the_controller_ignores_latches_drag_stop_failed_and_the_arm_ends_disabled`).
+The window: the Stop sequence writes its disable rung; the fake robot ends drag mode at once and
+reads disabled 0.3 s later; in between the arm is motionless, so the sequence is `AT_REST` while
+the state is still `STOP_LATCHED`, guard G4 passes, and step 4's `auto_disable`, tried every
+20 ms, is accepted and sends `DisableRobot()` again. A real controller has the same window for as
+long as it takes to show `enable_status == 0`. Decision: the core does not send it. It keeps the
+record "outstanding" of `core.md` 7.3 (from the sequencer's `SEND_DISABLE` until the job is
+dropped unwritten, or a fresh view received after its claim shows `enable_status == 0`, or
+`STOP_DISABLE_TIMEOUT_S`, 1.5 s, after its last claim), and while it is set `disable`,
+`auto_disable` and `clear_stop` are refused with `stop_in_progress`. The same rule answers the
+operator's Disable pressed right after the sequence's disable (refused for at most 1.5 s, then
+sent if the arm still reads enabled) and the idle timer (refused, tried again next cycle).
+`clear_stop` is included so that the latch cannot be cleared and a `disable` then accepted in
+`ENABLED_UNCLAIMED` inside the window. A second `DisableRobot()` for one latch is allowed in two
+places, and nowhere else: the re-write after `closed` (R5), and a `disable` or `auto_disable`
+accepted after the 1.5 s with the arm still reading enabled (the first did not work).
+
+**Nothing after the stop was requested.** As built, a dashboard thread inside `connect()` when
+the core is told to stop sends `RobotMode()` when the connect succeeds, and only then looks at
+the stopping flag (the main worker in `_serve_dashboard`, the reserved worker in
+`_stop_channel_up_check`). Rule (`core.md` 4.4): the flag is read after `connect()` has returned
+and immediately before every request; a connection whose connect returns after the request is
+closed with nothing written. The check and the write are two steps, so one request per connection
+whose check passed before the flag was set may still be written; none after it.
+
+### 19.4 Times
+
+The table of `motion.md` 12 is the specification. In short, with `T` = 2.0 s, `R` = 0.2 s and
+`c` about 0.02 s on the fake robot: one connection writes the command after an unanswered one
+`T + R + c` after it (a fault's `DisableRobot()` 1.2 s + c late; an operator's `ResetRobot()`
+after `StopDrag()` 0.7 s + c late); two connections write it on time, 0.1 s late when both
+commands are issued together, and late only when both connections wait for answers (at most
+1.2 s + c, a fault latch in drag mode with both commands unanswered; 0.2 s + c for the reset of
+the shutdown case). The five cases of 19.1 become:
+
+| Case | Commands that must arrive |
+|---|---|
+| operator's Stop in drag mode, `StopDrag()` never answered, one connection | stopdrag 0.0; resetrobot about 2.2 (0.7 late); disablerobot 2.5 (as measured) |
+| the same, with the reserved connection | stopdrag 0.0 (reserved); resetrobot 1.5 (main); disablerobot 2.5; no second stopdrag |
+| fault latch, `ResetRobot()` never answered, one connection | resetrobot 0.0; disablerobot about 2.2 (1.2 late; as measured) |
+| the same, with the reserved connection | resetrobot 0.0 (reserved); disablerobot 1.0 (main); no second resetrobot |
+| shutdown in drag mode, with the reserved connection (from the request) | stopdrag 0.0 (main, the operation's); stopdrag 0.5 (reserved); resetrobot about 2.2 (main, 0.2 late); disablerobot 3.0; nothing else |
+
+### 19.5 What changes elsewhere
+
+| Where | Sentence revised | New wording |
+|---|---|---|
+| ruling 3 | "a Stop command that fails on it is re-queued at the front of the main worker" | "a Stop command that could not be written on it, or whose connection was closed before the reply, goes back to the head of the one Stop queue, where either connection claims it; one that was written and not answered within its reply timeout is not written again (ruling 127)" |
+| ruling 86 | "A reset written on the reserved connection whose reply did not come may be written once more on the main connection while the sequence still wants it; `ResetRobot()` is idempotent and this is accepted." | "A Stop command that was written and not answered within its reply timeout is not written again, on either connection. One whose connection was closed or reset before the reply is written once more, at once, on whichever connection is free, while the sequence still wants it; the three Stop commands are idempotent and this is accepted (ruling 127)." |
+| ruling 86, first sentence | "checked once more just before it is written" | unchanged; the check is made in the claim and, for a reset, once more after the fence wait |
+| ruling 19 | "a Stop command handed over from the reserved connection" | reads "a Stop command that goes back to the queue, from either connection" |
+| ruling 114(a) | "kept across a reconnect and a hand-over" | reads "kept across a reconnect and a return to the queue" |
+| rulings 8, 85, 116(f), 124(b) | none | unchanged; 124(b)'s "1 to 2 ms with the reserved connection" holds while that connection is free |
+| ruling 126(d) | "the reset rung's `ResetRobot()` was never written" | it is written, about 2.2 s after the request |
+
+Documents amended by this task, each passage marked "(BOARD.md ruling 127)": `core.md` 4.4 (the
+first two bullets, the new "Carrying `STOP` jobs" and "Nothing is written once the core has been
+told to stop", the Modbus bullet), 7.3 (G2, G4, the outstanding `DisableRobot()`), 7.4 (the
+paragraph after the table), 7.5 (the idle timer); `motion.md` 2 (`STOP_ORDER_WAIT_S`,
+`STOP_DISABLE_TIMEOUT_S`) and 12 (Stop commands, the times, the invariant, the limits, the
+fence); `session.md` 9 and 10.1; `gripper.md` 11.4 (three rows); `protocol.md` 4.2 (one
+sentence); `fake-robot.md` 6 (`close_on_commands`, `close_on_commands_count`). Not amended and to
+be looked at by their owners: the operator guide and `docs/troubleshooting.md` where they
+describe a Stop that waits (the 1.3 s behind a gripper exchange is unchanged).
+
+### 19.6 Packages
+
+**Implementer (safety-critical; reviewed).** `backend/core/robot_core.py` only, and in it only
+what carries Stop commands: `_queue_stop_job_locked`, `_stop_write_ready` and its helpers,
+`_carry_out_stop_locked` (the outstanding record), `_reset_owed_locked`, `_owed_reset_job_locked`,
+`_note_reset_written`, `_guard_facts_locked` (`stop_at_rest` for `clear_stop`, `disable`,
+`auto_disable`), `_run_job` (what the outcome does to a `STOP` job), `_serve_dashboard`,
+`_worker_main`, `_stop_worker_main`, `_stop_channel_up_check`, `_serve_stop_channel` (the claim;
+the hand-over block is removed; the stopping flag after `connect()`), and the constant
+`STOP_ORDER_WAIT_S` (0.1 s). Suggested shape, not required: the one queue is the `STOP` class of
+the main `JobQueue`, from which the reserved worker also takes; the reserved worker's own queue
+keeps its polls. Not changed: `backend/robot/dashboard.py` and `backend/robot/transport.py` (no
+timeout changes, no new hook), `backend/safety/stop.py`, `backend/core/state_machine.py`,
+`backend/api/runtime.py`. If the rule cannot be built inside these limits, stop and report.
+
+**Tester.** The fake robot gains `close_on_commands_count` (`fake-robot.md` 6) in
+`backend/sim/faults.py` and `backend/sim/server.py`, settable wherever the other faults are, with
+its own unit test. Then the tests of 19.8.
+
+### 19.7 Acceptance criteria
+
+"One" is `reserve_stop_connection: false`; "two" is `true` with the reserved connection up (it has
+answered a poll) before the scenario starts. Times are seconds from the latch unless said
+otherwise, read from the fake robot's record of what arrived, on which connection, when; "± 0.1"
+is the suites' rung tolerance; a `ResetRobot()` may arrive up to 0.03 s later than stated (the
+fence). "Never answered" is `silent_commands`. Each count is over at least 6.5 s after the latch.
+
+1. **Two; fault latch (`halt_failed`), `ResetRobot()` never answered, the arm kept moving:**
+   `resetrobot` once, on the reserved connection, by 0.1; `disablerobot` once, at 1.0 ± 0.1, on
+   the main connection; the `stop` event `estop_required` at 2.5 ± 0.1.
+2. **One; the same:** `resetrobot` once by 0.1; `disablerobot` once at 2.2 ± 0.15, on a new
+   connection (the known limit, pinned).
+3. **Two; operator's Stop in drag mode, `StopDrag()` never answered:** `stopdrag` once, on the
+   reserved connection, by 0.1; `resetrobot` once at 1.5 ± 0.1, on the main connection;
+   `disablerobot` once at 2.5 ± 0.1; the arm ends disabled and out of drag mode.
+4. **One; the same:** `stopdrag` once by 0.1; `resetrobot` once at 2.2 ± 0.15; `disablerobot`
+   once at 2.5 ± 0.15.
+5. **Two; shutdown in drag mode, `StopDrag()` never answered** (seconds from the request): the
+   Stop-class and drag commands that arrive are exactly `stopdrag` (main, by 0.1), `stopdrag`
+   (reserved, at the latch ± 0.1), `resetrobot` (main, at 2.2 ± 0.15), `disablerobot` (at the
+   latch + 2.5 ± 0.1); the arm is disabled and out of drag mode at exit; the exit is inside the
+   total.
+6. **One; the same:** unchanged from ruling 126(c): `stopdrag` twice, no `resetrobot`, no
+   `disablerobot`, the arm left enabled and in drag mode, the `ERROR` log line, the exit inside
+   the total.
+7. **Order; fault latch in drag mode.** (a) Two, everything answered: `stopdrag` arrives before
+   `resetrobot`, both by 0.1. (b) Two, the `StopDrag()` reply delayed by 0.05 s: `resetrobot`
+   arrives at least 0.05 s after `stopdrag`, on the reserved connection. (c) Two, `StopDrag()`
+   never answered: `resetrobot` arrives on the main connection between 0.1 s and 0.2 s after
+   `stopdrag`; `disablerobot` at 1.0 ± 0.1. (d) One, `StopDrag()` never answered: `resetrobot`
+   and then `disablerobot` at 2.2 ± 0.15, in that order.
+8. **Closed before the reply** (`close_on_commands = {"resetrobot"}`; a fault latch on an arm
+   that moves until a reset is carried out, `follower_ignores_stop_hold`). (a) Two,
+   `close_on_commands_count = 1`: `resetrobot` twice, first on the reserved connection, second on
+   the main connection within 0.1 s of the first; the second is carried out (the arm is at rest
+   within 1.0 s and no `disablerobot` arrives). (b) Two, no count: `resetrobot` exactly twice
+   (reserved, then main within 0.1 s), never a third; `disablerobot` at 1.0 ± 0.1. (c) One,
+   count 1: `resetrobot` twice, the second on a new connection 0.2 s to 0.45 s after the first,
+   and carried out.
+9. **Never written.** Two; the fake robot drops the reserved connection (`drop_connection`)
+   after the reset rung and before the disable rung: `disablerobot` arrives once, on the main
+   connection, within 0.1 s of its due time.
+10. **The reserved connection's own poll in flight.** Two; `RobotMode()` answered after 1.9 s and
+    a poll in flight on the reserved connection: the `resetrobot` of a fault latch arrives on the
+    main connection by 0.1, not after the poll.
+11. **Both waiting: the first to be free writes.** Two; a fault latch, `ResetRobot()` never
+    answered on the reserved connection, the arm kept moving; a slow `GetErrorID()` in flight on
+    the main connection since 0.2 s before the disable rung. (a) Its reply comes after 1.0 s:
+    `disablerobot` arrives once, on the main connection, within 0.1 s after that reply (about
+    1.8). (b) Its reply comes after 1.9 s: `disablerobot` arrives once, on the reserved
+    connection, which is up again first, at 2.2 ± 0.15.
+12. **Invariant.** For each of these scenarios run once with one connection and once with two,
+    every Stop command's first arrival with two is no later than with one plus 0.1 s: everything
+    answered; `ResetRobot()` never answered; `StopDrag()` never answered; `ResetRobot()` closed
+    once; a slow `GetErrorID()` in flight on the main connection at the latch; the reserved
+    connection dropped just before the latch; a slow poll in flight on the reserved connection.
+13. **Clear Stop.** Two; operator's Stop on a drifting arm; the escalation's `ResetRobot()`
+    never answered; the arm brought to rest after it arrived, so that the sequence is at rest
+    before the disable rung. `clear_stop` submitted every 20 ms is refused with
+    `stop_in_progress` and no other code until 2.0 ± 0.3 s after the reset arrived, then
+    accepted; nothing Stop-class arrives in the 3 s after the acceptance.
+14. **One `DisableRobot()`.** (a) The shutdown test named in 19.3 passes 50 times in a row with
+    exactly `stopdrag, stopdrag, resetrobot, disablerobot`. (b) Operator's Stop in drag mode with
+    `stop_drag_ignored`, the fake robot's disable taking 0.3 s: `disable` and `auto_disable`
+    submitted every 5 ms from the `stop` event of the disable rung are never accepted while the
+    arm reads enabled (`stop_in_progress`), and `disablerobot` arrives exactly once. (c)
+    Operator's Stop on a drifting arm with `reset_ignored` and `disable_ignored`, the arm brought
+    to rest when `disablerobot` has arrived: `disable` and `clear_stop` are refused with
+    `stop_in_progress` until 1.5 ± 0.1 s after that arrival; a `disable` accepted then sends a
+    second `disablerobot`. (d) The idle timer falling due inside the window of (b) sends no
+    `disablerobot`.
+15. **`DisableRobot()` closed.** Operator's Stop on a drifting arm with `reset_ignored` and
+    `disable_closes_connection`. Two: `disablerobot` twice, on the reserved and then, within
+    0.1 s, on the main connection; never a third; the dashboard link is up again within 1.0 s;
+    the arm is disabled. One: at most twice, the second, if any, on the new connection.
+16. **Stop requested during a connect.** A dashboard connection, main or reserved, whose
+    `connect()` returns after the core's stop was requested carries no command at all; and after
+    `stop()` has returned no command arrives on any port for 1.0 s.
+17. **The reserved connection** carries only `robotmode`, `stopdrag`, `resetrobot` and
+    `disablerobot` in every scenario above (`stopdrag` only with `drag` granted), and never a
+    Modbus command.
+18. **Nothing else changed.** With every command answered, each existing Stop test of M4 to M6
+    passes as it is, apart from those named in 19.8.
+
+### 19.8 Tests
+
+Black box: the fake robot's record (`received()`: name, connection, time), `stop` events and
+command results. New file `tests/faults/test_stop_carrying.py` (tester), one test or one
+parametrised case per criterion 1 to 17; criterion 16 uses a stand-in channel whose `connect()`
+is held until after the stop request, since a connect that is under way cannot be produced over
+localhost (as ruling 116(e) did for a write that blocks).
+
+Existing tests that encode the old behaviour and must change:
+
+| Test | Why | Becomes |
+|---|---|---|
+| `tests/faults/test_motion_fence.py::test_a_reset_unanswered_on_the_reserved_connection_is_written_at_most_once_more` | allows one or two resets (ruling 86's second write) | exactly one `resetrobot`; `disablerobot` on time on the main connection |
+| `tests/faults/test_shutdown_phase4.py::test_a_stop_drag_that_is_never_answered_keeps_the_exit_inside_the_total[reserved-stop]` | pins "no `ResetRobot()` is sent" | criterion 5; the one-connection case is unchanged |
+| `tests/faults/test_owed_reset.py`: every case that holds the reset with `reserved_slow` (`test_clear_stop_is_refused_until_the_fault_latchs_reset_has_reached_the_robot`, `test_the_owed_reset_is_handed_over_to_the_main_connection_at_rest`, `test_an_old_latchs_reset_is_never_written_under_a_new_latch`) | a slow poll on the reserved connection alone no longer holds a reset: the main connection writes it at once | both connections held (the reserved one's poll and a slow exchange on the main one), or the dashboard link down; "handed over" becomes "written once, by the first connection that is free, at rest" |
+| `tests/faults/test_motion_fence.py::test_a_reset_held_behind_a_slow_exchange_holds_clear_stop_until_it_is_written` | the same way of holding | the same |
+| `tests/integration/test_review_operations.py::test_a_stop_step_that_fails_in_flight_on_the_reserved_connection_is_sent_again_on_main` | still true (`closed`); it waits for "at least 2" | exactly two, the second within 0.1 s |
+| `tests/integration/test_review_unsent.py`, the two tests of ruling 19 | still true (`closed` by `drop_connection`); their names say "handed over" | names only |
+
+To be read again by the tester and kept if they still say what the rule says:
+`tests/integration/test_stop.py` (criterion 8 of M4), `tests/faults/test_drag_faults.py` (Stop in
+drag mode, the reserved connection, the fault latch in drag mode),
+`tests/faults/test_gripper_faults.py::test_a_stop_command_behind_a_gripper_exchange`, the Stop
+property tests.
+
+Each of these breaks must make the named criteria's tests fail, and the test's docstring names
+the break:
+
+| Break of the product | Must fail |
+|---|---|
+| a `timeout` treated like `closed` (the job goes back) | criteria 1, 3, 5 |
+| the main worker never claims while the reserved connection is up (the old routing) | criteria 1, 10 |
+| `STOP_ORDER_WAIT_S` set to 0 | criterion 7(c) |
+| the order wait ended only by the end of the exchange, never by time | criteria 1, 3 |
+| a `closed` job not put back | criteria 8, 15 |
+| a job put back without the limit of two writes | criterion 8(b) |
+| Clear Stop not held by a claimed job | criterion 13 |
+| the outstanding `DisableRobot()` not kept | criterion 14(b); 14(a) within 50 runs |
+| the outstanding record never ended by time | criterion 14(c) |
+| the stopping flag not read after `connect()` | criterion 16 |
+
+### 19.9 What only the robot can tell
+
+None of it is known from the vendor documents; the rule is built to hold either way, and the
+answers decide two values (`STOP_ORDER_WAIT_S`, the reply timeout of decision 5). They are
+reported to the orchestrator for the robot-day list; nothing here is added to
+`docs/robot-day.md`.
+
+1. How long the controller takes to answer `StopDrag()`, `ResetRobot()` and `DisableRobot()`, in
+   the states in which the Stop sequence sends them.
+2. Whether it can stay silent on one command and answer the next, on the same connection and on
+   a second one.
+3. Whether it answers `DisableRobot()` with a reply, by closing the connection, or not at all,
+   and how long after it `enable_status` reads 0.
+4. What it answers to `ResetRobot()` and `StopDrag()` on a disabled arm and to a second
+   `DisableRobot()`, and whether any of them raises an alarm.
+5. How long a new dashboard connection takes until `RobotMode()` is answered (`c`).

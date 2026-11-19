@@ -295,7 +295,10 @@ the stop sequence at rest), the supervisor submits `auto_disable` once and publi
 "No browser has been connected for {n} minutes. The arm has been disabled." In any other state it
 does nothing and checks again every cycle, so the arm is disabled as soon as its state allows.
 It is never disabled from drag, running, paused or error (`PLAN.md` item 20). A robot without the
-`power` capability is never sent anything.
+`power` capability is never sent anything. While a `DisableRobot()` of a Stop sequence is
+outstanding (`core.md` 7.3) the `auto_disable` is refused with `stop_in_progress` and submitted
+again in a later cycle, so the idle timer never sends a second `DisableRobot()` on top of the
+sequence's own (BOARD.md ruling 127).
 
 **Drag mode [M6].** An arm in drag mode is not left unattended: when its control lock becomes
 free the web layer ends drag mode (section 5), and as a backstop the supervisor does the same when
@@ -341,6 +344,25 @@ instead of its usual 1.5 s, so that the disable rung is carried out; the other r
 delayed. With a longer calibrated `STOP_PLANNED_TIMEOUT_S` the disable may not be reached before
 the process ends. That is a known limit: the arm may then be left in drag mode, and the log says
 so at `ERROR`.
+
+Those times hold when `StopDrag()` is answered and does nothing. When it is **never answered**
+(BOARD.md ruling 127; `motion.md` 12), the `StopDrag()` of step 3 holds the main connection until
+its reply timeout, 2.0 s after the request, and that connection is up again at about 2.2 s:
+
+| | `StopDrag()` of the Stop sequence | `ResetRobot()` (due 2.0 s) | `DisableRobot()` (due 3.0 s) | At exit |
+|---|---|---|---|---|
+| one connection | written at about 2.2 s, when the connection is up again; not answered either | not written before the exit | not written before the exit | the arm is left enabled and in drag mode; the log says so at `ERROR` (the known limit above) |
+| with the reserved Stop connection | written at the latch, 0.5 s, on the reserved connection | written at about 2.2 s on the main connection, 0.2 s late: until then both connections wait for an answer to a `StopDrag()` | written at 3.0 s, on time | the arm is disabled |
+
+No `StopDrag()` is written a third time: one that was not answered is not written again. Step 4's
+`auto_disable` is refused with `stop_in_progress` while the sequence's own `DisableRobot()` is
+outstanding (`core.md` 7.3), so the controller receives one `DisableRobot()`, not two; step 4 goes
+on trying until its deadline for that robot, as before, and then reports from feedback that the
+arm reads disabled.
+
+From the moment step 6 tells a robot's threads to stop, nothing more is written to that robot,
+not even a read-only query: a connection attempt that was under way and succeeds afterwards is
+closed without a byte sent (`core.md` 4.4, BOARD.md ruling 127).
 
 Known limit (`PLAN.md` item 21): a killed process, a crash of the interpreter or a power cut runs
 none of this, and the arm stays as it was until someone acts.
