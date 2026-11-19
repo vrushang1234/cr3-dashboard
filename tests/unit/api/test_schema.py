@@ -13,6 +13,7 @@ import pytest
 
 from backend.api import export_schema
 from backend.api.schema import ROUTE_PHASE, build_openapi, schema_bytes, schema_sha256
+from backend.api.schema import ROUTES as PRODUCT_ROUTES
 
 ROOT = Path(__file__).resolve().parents[3]
 P = "/api/v1"
@@ -54,6 +55,7 @@ ROUTES: list[tuple[int, str, str, int, str | None, bool]] = [
     (4, "DELETE", "/robots/{id}/points/{point_id}", 204, None, True),
     (4, "POST", "/robots/{id}/drag/start", 202, "Confirmed", True),
     (4, "POST", "/robots/{id}/drag/stop", 202, None, True),
+    (4, "POST", "/robots/{id}/end-effector/connect", 202, None, True),
     (4, "POST", "/robots/{id}/end-effector/home", 202, "Confirmed", True),
     (4, "POST", "/robots/{id}/end-effector/move", 202, "GripperMove", True),
     (4, "PUT", "/robots/{id}/end-effector/force", 202, "GripperForce", True),
@@ -138,7 +140,7 @@ def test_the_route_table_is_exactly_the_literal_list() -> None:
     expected = {(m, f"{P}{path}"): phase for phase, m, path, *_ in ROUTES}
     expected[(SIM_ROUTE[0], f"{P}{SIM_ROUTE[1]}")] = 1  # the simulator route is Phase 1 (ruling)
     assert dict(ROUTE_PHASE) == expected
-    assert len(ROUTE_PHASE) == 39
+    assert len(ROUTE_PHASE) == 40
 
 
 def test_nothing_else_is_in_the_document(document: dict[str, Any]) -> None:
@@ -177,8 +179,36 @@ def test_success_responses_name_their_models(document: dict[str, Any]) -> None:
         ("SpeedSetting", "PUT", "/robots/{id}/speed"),
         ("ConfigChange", "PUT", "/robots/{id}/config/payload"),
         ("Point", "POST", "/robots/{id}/points"),
+        ("Accepted", "POST", "/robots/{id}/end-effector/connect"),
     ]:
         assert model in json.dumps(operation(document, method, path)["responses"]), (method, path)
+
+
+def test_t6_3_the_connect_gripper_route(document: dict[str, Any]) -> None:
+    """M6 section 5: one route is added, phase 4, no body, 202 Accepted (ruling 117(a))."""
+    path = f"{P}/robots/{{id}}/end-effector/connect"
+    assert ROUTE_PHASE[("POST", path)] == 4
+    op = operation(document, "POST", "/robots/{id}/end-effector/connect")
+    assert "requestBody" not in op
+    assert "202" in op["responses"]
+    assert "Accepted" in json.dumps(op["responses"]["202"])
+    assert "OperationAccepted" not in json.dumps(op["responses"]["202"])
+    for status in ("4XX", "5XX"):
+        assert "ErrorResponse" in json.dumps(op["responses"][status])
+    for name, method in (("home", "POST"), ("move", "POST"), ("force", "PUT")):
+        assert (method, f"{P}/robots/{{id}}/end-effector/{name}") in ROUTE_PHASE
+
+
+def test_t6_3_the_lock_flag_of_every_route_is_as_api_md_4_says() -> None:
+    declared = {(r.method, r.path): r for r in PRODUCT_ROUTES}
+    for phase, method, path, status, request, lock in ROUTES:
+        route = declared[(method, path)]
+        assert (route.phase, route.status, route.lock, route.request) == (
+            phase,
+            status,
+            lock,
+            request,
+        ), (method, path)
 
 
 def test_the_simulator_route(document: dict[str, Any]) -> None:
