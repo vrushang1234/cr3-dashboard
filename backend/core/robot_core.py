@@ -156,6 +156,7 @@ from backend.robot.wire import (
     enable_robot_command,
     get_error_id_command,
     inverse_solution_command,
+    mentions_not_tcp_mode,
     parse_numbers,
     parse_reply,
     positive_solution_command,
@@ -256,6 +257,7 @@ _IK_ALARM_TEXT: Final[str] = (
     "motion (Cartesian steps) is switched off for this robot until the dashboard is restarted; "
     "set straight_line_motion: false for it in config.yaml. Joint jog still works."
 )
+_LATE_REPLY_TEXT_MAX: Final[int] = 120  # characters of a late reply quoted in its notice
 
 # --- job queue bounds (core.md 4.4) ------------------------------------------------------------
 QUERY_BOUND: Final[int] = 64
@@ -719,16 +721,49 @@ class _StampedSink:
     written under the lock by the motion thread only; other threads may read it without the lock
     (one attribute read) and never wait for the motion thread. A send that raised (a partial
     command is never executed, ruling 33) or was fenced does not count.
+
+    Ruling 112(c): replies on the motion port are not paired with the commands they answer, so
+    a reply that is waiting when a stream begins belongs to no stream. At the first send of
+    every stream, before the write, the sink reads what is waiting (one ``MotionClient.drain``,
+    which never waits and reads at most 16 x 4,096 bytes) and discards it. This runs on the
+    motion thread inside the loop's own call, so it is ordered before the stream's first write
+    and its first drain by program order; it is done before the lock is taken (the fence and
+    its stamp do not touch the socket), so the lock is still held for one write at most. The
+    replies a drain returns while the loop has no stream (the idle drain) are late too. Both are
+    counted (``late_replies``, ``late_error_replies``), and a late error reply is handed to
+    ``on_late_error``, which only queues a notice; they never fault or refuse a stream. Replies
+    read during a stream are returned to the loop as before.
     """
 
-    __slots__ = ("_client", "_fenced", "_lock", "fenced_sends", "last_send_ns")
+    __slots__ = (
+        "_client",
+        "_discarded_for",
+        "_fenced",
+        "_lock",
+        "_loop",
+        "_on_late_error",
+        "fenced_sends",
+        "last_send_ns",
+        "late_error_replies",
+        "late_replies",
+    )
 
-    def __init__(self, client: MotionClient) -> None:
+    def __init__(self, client: MotionClient, on_late_error: Callable[[Reply, int], None]) -> None:
         self._client = client
         self._lock = threading.Lock()
         self._fenced = False
+        self._loop: MotionLoop | None = None
+        self._discarded_for = 0  # the loop's stream count at the last discard (motion thread)
+        self._on_late_error = on_late_error
         self.last_send_ns: int | None = None
         self.fenced_sends = 0  # sends refused by the fence (diagnostics)
+        # Ruling 112(c), motion thread only (other threads read them, one attribute each).
+        self.late_replies = 0  # replies that arrived with no stream to answer
+        self.late_error_replies = 0  # those of them that are error replies (motion.md 3)
+
+    def serve(self, loop: MotionLoop) -> None:
+        """The loop this sink serves: its stream count and whether a stream is active."""
+        self._loop = loop
 
     @property
     def is_connected(self) -> bool:
@@ -741,17 +776,61 @@ class _StampedSink:
         return self._fenced
 
     def send(self, command: str) -> None:
-        """Under the lock: nothing if fenced, else ``MotionClient.send`` and the time stamp."""
-        with self._lock:
-            if self._fenced:
-                self.fenced_sends += 1
-                return
-            self._client.send(command)
-            self.last_send_ns = time.perf_counter_ns()
+        """Under the lock: nothing if fenced, else ``MotionClient.send`` and the time stamp.
+
+        At the first send of a stream, before the lock: what is waiting on the port is read and
+        discarded (ruling 112(c)). A connection that fails during that read is closed by the
+        client and raised as not sent. The discarded replies are counted after the write.
+        """
+        late: tuple[Reply, ...] = ()
+        loop = self._loop
+        if loop is not None:
+            streams = loop.streams_total
+            if streams != self._discarded_for:
+                self._discarded_for = streams
+                if self._client.is_connected:
+                    try:
+                        late = self._client.drain()
+                    except ConnectionClosed as exc:
+                        # Nothing of this command was written: the loop records it as not sent.
+                        raise ConnectionClosed(
+                            str(exc), host=exc.host, port=exc.port, partial=exc.partial, sent=False
+                        ) from exc
+        try:
+            with self._lock:
+                if self._fenced:
+                    self.fenced_sends += 1
+                    return
+                self._client.send(command)
+                self.last_send_ns = time.perf_counter_ns()
+        finally:
+            if late:
+                self._late(late)
 
     def drain(self) -> tuple[Reply, ...]:
-        """``MotionClient.drain``."""
-        return self._client.drain()
+        """``MotionClient.drain``; replies read while the loop has no stream are also counted as
+        late (ruling 112(c)). Every reply is returned to the loop as before."""
+        replies = self._client.drain()
+        if replies:
+            loop = self._loop
+            if loop is not None and not loop.stream_active:
+                self._late(replies)
+        return replies
+
+    def _late(self, replies: tuple[Reply, ...]) -> None:
+        """Count replies that belong to no stream; hand the first error reply on, with how many
+        error replies there were (one notice per read, however many arrived together)."""
+        self.late_replies += len(replies)
+        first: Reply | None = None
+        errors = 0
+        for reply in replies:
+            if reply.error_id != 0 or mentions_not_tcp_mode(reply.frame):
+                errors += 1
+                if first is None:
+                    first = reply
+        if first is not None:
+            self.late_error_replies += errors
+            self._on_late_error(first, errors)
 
     def fence(self) -> int | None:
         """Set the fence and return the stamp of the last ``ServoJ`` written, under the lock.
@@ -1138,7 +1217,7 @@ class RobotCore:
             self._motion_client = MotionClient(
                 self._host, self._ports["motion"], connect_timeout_s=MOTION_CONNECT_TIMEOUT_S
             )
-            self._servo_sink = _StampedSink(self._motion_client)
+            self._servo_sink = _StampedSink(self._motion_client, self._on_late_error_reply)
             self._loop = MotionLoop(
                 self._servo_sink,
                 _LoopHost(self),
@@ -1149,6 +1228,7 @@ class RobotCore:
                 # Ruling 63: the same calibrated value as the Stop sequencer's planned rung.
                 stop_timeout_s=self._times.stop_planned_timeout_s,
             )
+            self._servo_sink.serve(self._loop)
         self._motion_go = False  # state lock: the supervisor scheduled a motion link attempt
         self._motion_epoch = -1  # the session epoch the active motion was admitted in
         self._motion_plan: tuple[str, str] | None = None  # state lock: (motion id, plan id)
@@ -3417,6 +3497,28 @@ class RobotCore:
             self._publish_locked(now_ns)
         self._flush_events()
 
+    def _on_late_error_reply(self, reply: Reply, errors: int) -> None:
+        """An error reply that arrived with no stream to answer (motion thread; ruling 112(c)).
+
+        The controller refused a command of a motion that had already ended. Only a notice is
+        queued (no lock, no I/O); the supervisor's next cycle publishes it. Nothing is faulted,
+        refused or latched.
+        """
+        frame = reply.frame
+        text = _ascii(frame[:_LATE_REPLY_TEXT_MAX]) + (
+            "..." if len(frame) > _LATE_REPLY_TEXT_MAX else ""
+        )
+        more = (
+            f" ({errors} error replies arrived together; this is the first.)" if errors > 1 else ""
+        )
+        self._event(
+            "notice",
+            "warning",
+            "The robot refused a motion command of a motion that had already ended; its reply "
+            f"arrived after that motion was over: {text}.{more} No motion was stopped for it.",
+            {"code": "motion_late_reply"},
+        )
+
     # ------------------------------------------------------------------ Phase 3: planning thread
 
     def _record_writer_main(self) -> None:
@@ -3771,6 +3873,12 @@ class RobotCore:
                 "error_replies_total": None if client is None else client.error_replies_total,
                 # Ruling 83: ServoJ commands the fence kept off the connection.
                 "fenced_sends": None if self._servo_sink is None else self._servo_sink.fenced_sends,
+                # Ruling 112(c): replies that arrived with no stream to answer (discarded when a
+                # stream began, or read by the idle drain), and the error replies among them.
+                "late_replies": None if self._servo_sink is None else self._servo_sink.late_replies,
+                "late_error_replies": (
+                    None if self._servo_sink is None else self._servo_sink.late_error_replies
+                ),
             },
         }
 

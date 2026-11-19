@@ -566,6 +566,13 @@ class MotionLoop:
         """A stream is active (``RUNNING``, ``STOPPING`` or ``HOLDING``); one attribute read."""
         return self._stream is not None
 
+    @property
+    def streams_total(self) -> int:
+        """Streams begun since start; one attribute read. It goes up on the motion thread just
+        before a stream's first tick, so a sink called by the loop sees a new value at the first
+        send of every stream (BOARD.md ruling 112(c))."""
+        return self._streams_total
+
     def tick_ring(self) -> tuple[Mapping[str, Any], ...]:
         """A copy of the last ``TICK_RING_SIZE`` ticks with a stream active (motion.md 18)."""
         return self._ring.rows()
