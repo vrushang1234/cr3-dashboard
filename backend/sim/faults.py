@@ -100,6 +100,8 @@ class Faults:
         # motion port and the ServoJ follower (M5)
         self.servoj_reply: ServoJReply = ServoJReply.NONE
         self.servoj_error_after: int | None = None
+        # how many ServoJ in a row get the error from `servoj_error_after` on (None: all)
+        self.servoj_error_count: int | None = None
         self.follower_tau_factor: float = 1.0
         self.follower_delay_s: float = 0.0
         self.follower_frozen: bool = False
@@ -116,6 +118,9 @@ class Faults:
         self.feedback_delay_s: float = 0.0
         self.feedback_first_packet_hold_s: float = 0.0
         self.feedback_timestamp_frozen: bool = False
+        # while set, every packet sent is a byte-for-byte copy of the last one built before it
+        # was set (the arm goes on moving; the packets say nothing new), on time
+        self.feedback_repeat: bool = False
         # one-shot: from the next packet on, the controller's timestamps run this many ms ahead
         # (packets are still delivered on time; only their own clock has a gap), then it reads 0
         self.feedback_timestamp_jump_ms: int = 0

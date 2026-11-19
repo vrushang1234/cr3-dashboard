@@ -666,9 +666,15 @@ def test_stale_feedback_at_the_first_tick_is_handled_like_mid_stream() -> None:
 
 
 @pytest.mark.parametrize("jump_at", [1, 2, 5, 12])
-def test_a_generator_jump_is_clamped_on_the_same_tick_and_raises_guard_violation(
+def test_a_generator_jump_is_not_sent_and_raises_guard_violation_step(
     jump_at: int,
 ) -> None:
+    """Ruling 91 (replaces the clamp of motion.md 8.2 for a jump): the generator jumps to the far
+    end of a 30 deg path. The guard's window would allow a clamped target, but that target is
+    farther than the step bound from the previous one, so nothing is sent on that tick: the
+    stream ends with ``guard_violation``, detail ``step``, the limit and the excess, and nothing
+    is ever sent again. The robot's joint speed cap here is the built-in 36 deg/s
+    (``Thresholds()``), so the bound is 36 x 0.030 x 1.05 = 1.134 deg."""
     profiles: list[JumpingProfile] = []
 
     def factory(length: float, limits: PathLimits) -> JumpingProfile:
@@ -689,18 +695,34 @@ def test_a_generator_jump_is_clamped_on_the_same_tick_and_raises_guard_violation
         factor=PLAN_SPEED_FACTOR,
     )
     window = guard_window_deg(pl.v_lim_deg_s, Thresholds())
+    bound = 36.0 * PERIOD_S * 1.05
+    first_bound = max(bound, START_TOL_DEG)
     jump_tick = jump_at - 1
-    jump_target = rig.log[jump_tick].sent[0]
+    # Nothing on the jump tick, nothing after it; every target before it within the bound.
+    assert rig.log[jump_tick].sent == []
+    assert all(no < jump_tick for no, _ in rig.sends), rig.sends
+    previous = rig.log[0].sample.q_actual_deg  # the anchor
+    for i, (_, target) in enumerate(rig.sends):
+        limit = first_bound if i == 0 else bound
+        assert max(abs(a - b) for a, b in zip(target, previous, strict=True)) <= limit + 1e-9
+        previous = target
+    # The step the guard refused is the window-clamped target's step from the previous target.
     measured = rig.log[jump_tick].sample.q_actual_deg
-    # Clamped on the same tick, to the edge of the window.
-    assert jump_target[0] == pytest.approx(measured[0] + window[0], abs=1e-6)
-    # I1 and I2 on every tick (not I5: a generator that jumps on its first tick is not one whose
-    # profile starts at rest, which is what I5 rests on).
+    prev_sent = rig.sends[-1][1] if rig.sends else rig.log[0].sample.q_actual_deg
+    limit = first_bound if not rig.sends else bound
+    refused_step = measured[0] + window[0] - prev_sent[0]
+    assert refused_step > limit, "precondition: the clamped target is beyond the step bound"
     problems = check_invariants(rig.log, limits=LIMITS, windows={e.no: window for e in rig.log})
     assert problems == []
-    assert rig.fault_causes[:1] == ["guard_violation"]
-    assert rig.host.faults[0][0] in (jump_tick, jump_tick + 1)
+    assert rig.fault_causes == ["guard_violation"]
+    tick, _, detail = rig.host.faults[0]
+    assert tick == jump_tick
+    assert detail["reason"] == "step", detail
+    assert detail["joint"] == 1, detail
+    assert detail["step_limit_deg"] == pytest.approx(limit, abs=1e-12)
+    assert detail["excess_deg"] == pytest.approx(refused_step - limit, abs=1e-6)
     assert rig.record["end_reason"] == "fault"
+    assert rig.record["fault"] == "guard_violation"
 
 
 def test_a_guard_abort_stops_with_the_guard_fault_and_sends_nothing() -> None:

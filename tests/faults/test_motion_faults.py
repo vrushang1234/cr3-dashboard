@@ -25,6 +25,7 @@ from tests.conftest import CoreFactory
 from tests.faultcases import (
     ALARM,
     DASHBOARD,
+    DASHBOARD_AT_REST,
     DISABLED,
     ESTOP,
     FEEDBACK_DROPPED,
@@ -64,6 +65,7 @@ MID_JOG = [
     DISABLED,
     QUEUE,
     DASHBOARD,
+    DASHBOARD_AT_REST,
     LOCK_LOST,
 ]
 MID_STEP = [FROZEN, MOTION_LINK, SERVOJ_ERROR, ALARM, ESTOP, DISABLED, QUEUE, DASHBOARD, LOCK_LOST]
@@ -74,7 +76,7 @@ STOPPING = [MOTION_LINK, SERVOJ_ERROR, ALARM, ESTOP, DISABLED, QUEUE, DASHBOARD]
 def test_each_event_that_ends_a_stream_expects_one_exact_cause() -> None:
     """Ruling 76's names, one per case, so that a wrong name fails: the Stop cause and the
     record's fault are both exactly this name (an alarm and the E-stop are `alarm`)."""
-    ended_by_the_core = [ALARM, ESTOP, DISABLED, QUEUE, DASHBOARD]
+    ended_by_the_core = [ALARM, ESTOP, DISABLED, QUEUE, DASHBOARD, DASHBOARD_AT_REST]
     ended_by_the_core += [FEEDBACK_DROPPED, FEEDBACK_SILENT]
     assert {case.name for case in ended_by_the_core} == set(RULING_76_CAUSE)
     for case in ended_by_the_core:

@@ -17,10 +17,12 @@ import pytest
 from backend.safety.guard import (
     GUARD_ABORT_REASONS,
     GUARD_CEILING_DEG,
+    STEP_BOUND_FACTOR,
     GuardResult,
     Thresholds,
     apply_guard,
     guard_window_deg,
+    step_bound_deg,
     track_window_deg,
 )
 from backend.safety.limits import JointLimits
@@ -56,11 +58,59 @@ def test_threshold_defaults_and_constants() -> None:
     assert (t.guard_margin_deg, t.guard_lag_s, t.guard_ceiling_deg) == (2.0, 0.30, 10.0)
     assert (t.track_margin_deg, t.track_lag_s) == (1.0, 0.20)
     assert GUARD_CEILING_DEG == 10.0
+    # ruling 91: a step beyond the bound is an abort with its own reason
     assert set(GUARD_ABORT_REASONS) == {
         "measured_not_finite",
         "previous_not_finite",
         "no_allowed_target",
+        "step",
     }
+    assert STEP_BOUND_FACTOR == 1.05
+    assert step_bound_deg(18.0, 0.030) == pytest.approx(18.0 * 0.030 * 1.05, abs=1e-12)
+    for bad in (0.0, -1.0, math.nan, math.inf):
+        with pytest.raises(ValueError, match=r"positive|finite"):
+            step_bound_deg(bad, 0.030)
+        with pytest.raises(ValueError, match=r"positive|finite"):
+            step_bound_deg(18.0, bad)
+
+
+# -- ruling 91: the step bound ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("j", range(6))
+def test_a_step_beyond_the_bound_is_never_returned_and_one_inside_is(j: int) -> None:
+    """Ruling 91: the step from the previous target sent may not exceed the bound; beyond it
+    the guard aborts with reason ``step``, the joint and the excess; just inside it the target
+    is sent unchanged. The window is wide, so only the step bound decides."""
+    bound = step_bound_deg(18.0, 0.030)
+    wide = (10.0,) * 6
+    inside = apply_guard(
+        six(bound * 0.999, j),
+        measured_deg=Z6,
+        previous_sent_deg=Z6,
+        window_deg=wide,
+        limits=LIMITS,
+        step_max_deg=bound,
+    )
+    assert not inside.abort, inside
+    assert not inside.violated, inside
+    assert inside.target_deg == six(bound * 0.999, j)
+    for sign in (1.0, -1.0):
+        over = apply_guard(
+            six(sign * (bound + 0.01), j),
+            measured_deg=Z6,
+            previous_sent_deg=Z6,
+            window_deg=wide,
+            limits=LIMITS,
+            step_max_deg=bound,
+        )
+        assert over.abort, over
+        assert over.target_deg is None, over
+        assert (over.reason, over.joint) == ("step", j)
+        assert over.excess_deg == pytest.approx(0.01, abs=1e-9)
+    # without a bound the same target is sent (the loop always passes one)
+    free = guard(six(bound + 0.01, j), w=wide)
+    assert not free.abort
 
 
 # motion.md 10: speed of the joint, track, window.

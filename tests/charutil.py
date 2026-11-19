@@ -149,6 +149,13 @@ def make_bundle(tmp_path: Path, tau_factor: float, *, hold_s: float = HOLD_S) ->
     for rid in ("r0", "r1", "r2", "r3"):
         text = members[f"robots/{rid}/motion_records.jsonl"].decode("utf-8")
         rows += [json.loads(line) for line in text.splitlines() if line.strip()]
+    # Ruling 94(c): `characterise report` uses only a real robot's records of one server run. The
+    # fake robots here stand for one real robot in one deliberate session, so their records are
+    # given the fields such a session writes (not simulated, one server instance); everything
+    # else (host, cap, reach, payload, the measurements) is as the core recorded it.
+    for row in rows:
+        row["simulated"] = False
+        row["server_instance_id"] = "inst"
     merged = "".join(json.dumps(row) + "\n" for row in rows)
     members["robots/r0/motion_records.jsonl"] = merged.encode("utf-8")
     out = tmp_path / f"characterisation-tau{tau_factor:g}.zip"

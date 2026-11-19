@@ -1,0 +1,348 @@
+"""The Phase 3 review's rulings on the loop, driven tick by tick (``tests/looputil.py``).
+
+- Rulings 91 and 104(a): the guard bounds the step between consecutive targets by the robot's
+  joint speed cap x tick x 1.05; a larger step is not sent (``guard_violation``, detail ``step``
+  with the limit and the excess); a step just inside is sent; the first target may differ from
+  the anchor by the start tolerance even at a cap of 1 deg/s; no legitimate jog or planned path
+  ever trips the bound (property test).
+- Ruling 90: a repeated feedback packet never counts as another still tick.
+- Ruling 92 (A15): a heartbeat whose effective time lies in the future is taken as now, so it
+  cannot keep a motion alive beyond the timeout.
+
+Black box: the loop's public ``MotionLoop`` interface, a recording sink, a scripted host.
+"""
+
+from __future__ import annotations
+
+import itertools
+import math
+
+import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
+from backend.control.loop import START_TOL_DEG
+from backend.control.path import PathLimits
+from backend.control.profile import ProfileState
+from backend.safety.guard import Thresholds
+from backend.safety.monitors import REST_TICKS
+from tests.looputil import (
+    HOME,
+    MS,
+    PERIOD_S,
+    Rig,
+    line_path,
+)
+
+FACTOR = 1.05  # ruling 91
+
+
+def bound_deg(cap_deg_s: float) -> float:
+    return cap_deg_s * PERIOD_S * FACTOR
+
+
+class StepProfile:
+    """A generator whose path position advances by ``steps[i]`` on its i-th tick (then holds),
+    finishing when the script runs out; the stop request only freezes it."""
+
+    def __init__(self, length: float, limits: PathLimits, steps: list[float]) -> None:  # noqa: ARG002
+        self.length = length
+        self.steps = list(steps)
+        self.i = 0
+        self.s = 0.0
+        self._stopping = False
+
+    def step(self) -> ProfileState:
+        if self._stopping or self.i >= len(self.steps):
+            return ProfileState(s=self.s, v=0.0, a=0.0, finished=True)
+        self.s += self.steps[self.i]
+        self.i += 1
+        return ProfileState(s=self.s, v=1.0, a=0.0, finished=self.i >= len(self.steps))
+
+    def begin_stop(self) -> None:
+        self._stopping = True
+
+    def freeze(self) -> None:
+        self._stopping = True
+
+    @property
+    def stopping(self) -> bool:
+        return self._stopping
+
+    @property
+    def error(self) -> str | None:
+        return None
+
+
+def step_rig(cap_deg_s: float, steps: list[float], *, start_error_deg: float = 0.0) -> Rig:
+    """A planned path along J1 whose samples are 1 deg apart, so ``s`` is in degrees of J1."""
+
+    def factory(length: float, limits: PathLimits) -> StepProfile:
+        return StepProfile(length, limits, steps)
+
+    rig = Rig(
+        thresholds=Thresholds(joint_speed_cap_deg_s=cap_deg_s),
+        profile_factory=factory,  # type: ignore[arg-type]
+        tau_s=0.03,
+    )
+    start = list(HOME)
+    start[0] += start_error_deg
+    rig.plan(line_path(start, (20.0, 0, 0, 0, 0, 0), 20), cap=cap_deg_s, fraction=1.0)
+    return rig
+
+
+# -- rulings 91 and 104(a) ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("cap", [1.0, 18.0, 36.0])
+def test_a_step_beyond_the_bound_is_not_sent_and_ends_the_stream_with_the_figures(
+    cap: float,
+) -> None:
+    bound = bound_deg(cap)
+    small = bound * 0.5
+    rig = step_rig(cap, [small, small, small, bound * 1.3, small])
+    rig.run_until_ended(limit=200)
+    sent = rig.targets
+    assert len(sent) == 3, sent  # the three small steps; the large one is never sent
+    assert rig.log[3].sent == []
+    assert all(no < 3 for no, _ in rig.sends)
+    assert rig.fault_causes == ["guard_violation"]
+    tick, _, detail = rig.host.faults[0]
+    assert tick == 3
+    assert detail["reason"] == "step"
+    assert detail["joint"] == 1
+    assert detail["step_limit_deg"] == pytest.approx(bound, abs=1e-12)
+    assert detail["excess_deg"] == pytest.approx(bound * 0.3, abs=1e-9)
+    assert rig.record["end_reason"] == "fault"
+    assert rig.record["fault"] == "guard_violation"
+
+
+@pytest.mark.parametrize("cap", [1.0, 18.0, 36.0])
+def test_a_step_just_inside_the_bound_is_sent(cap: float) -> None:
+    bound = bound_deg(cap)
+    rig = step_rig(cap, [bound * 0.5, bound * 0.999, bound * 0.999, bound * 0.5])
+    rig.run_until_ended(limit=400)
+    assert rig.fault_causes == []
+    assert rig.record["end_reason"] == "arrived"
+    targets = [HOME, *rig.targets]
+    j1 = [t[0] for t in targets]
+    steps = [b - a for a, b in itertools.pairwise(j1)]
+    assert max(steps) == pytest.approx(bound * 0.999, abs=1e-6)
+
+
+@pytest.mark.parametrize(("offset", "admitted"), [(0.09, True), (0.11, False)])
+def test_the_first_target_may_differ_from_the_anchor_by_the_start_tolerance_at_a_cap_of_1(
+    offset: float, admitted: bool
+) -> None:
+    """Ruling 104(a): at a joint speed cap of 1 deg/s the step bound is 0.0315 deg, less than the
+    0.1 deg start tolerance. A planned path whose first sample is 0.09 deg from the measured
+    position runs (its first target is the first sample); 0.11 deg is refused at admission
+    (``arm_moved``), as before, and nothing is sent."""
+    assert bound_deg(1.0) < START_TOL_DEG, "precondition: the bound is below the tolerance"
+    step = bound_deg(1.0) * 0.9
+    rig = step_rig(1.0, [0.0, *([step] * 20)], start_error_deg=offset)
+    rig.run_until_ended(limit=400)
+    if admitted:
+        assert rig.fault_causes == [], rig.host.faults
+        assert rig.record["end_reason"] == "arrived"
+        first = rig.targets[0]
+        assert first[0] == pytest.approx(HOME[0] + offset, abs=1e-6)
+        assert len(rig.targets) > 20
+    else:
+        assert rig.targets == []
+        assert rig.record["fault"] == "arm_moved"
+
+
+@settings(max_examples=60)
+@given(
+    cap=st.sampled_from([1.0, 2.5, 9.0, 18.0, 25.0, 36.0]),
+    fraction=st.sampled_from([0.05, 0.1, 0.25, 0.5, 0.75, 1.0]),
+    joint=st.integers(0, 5),
+    direction=st.sampled_from([1, -1]),
+    lever=st.floats(0.3, 1.0),
+    hold_ticks=st.integers(1, 60),
+)
+def test_no_legitimate_jog_ever_trips_the_step_bound(
+    cap: float, fraction: float, joint: int, direction: int, lever: float, hold_ticks: int
+) -> None:
+    """Ruling 91: a jog at any fraction of a joint cap at or below the robot's cap (the core
+    lowers a joint's cap for its lever arm, never raises it) runs and stops without a guard
+    fault, and every step is within the bound."""
+    caps = tuple(cap * (lever if j == joint else 1.0) for j in range(6))
+    rig = Rig(thresholds=Thresholds(joint_speed_cap_deg_s=cap))
+    rig.jog(joint, direction, fraction=fraction, caps=caps)  # type: ignore[arg-type]
+    rig.run(hold_ticks, heartbeat="m1")
+    rig.loop.end("m1", "released")
+    rig.run_until_ended(limit=2000)
+    assert "guard_violation" not in rig.fault_causes, rig.host.faults
+    _assert_steps_within(rig, cap)
+
+
+@settings(max_examples=60)
+@given(
+    cap=st.sampled_from([1.0, 2.5, 9.0, 18.0, 25.0, 36.0]),
+    fraction=st.sampled_from([0.05, 0.1, 0.25, 0.5, 1.0]),
+    shape=st.lists(st.floats(-1.0, 1.0), min_size=6, max_size=6),
+    segments=st.integers(1, 12),
+    start_error=st.sampled_from([0.0, 0.03, -0.05, 0.07]),
+    stop_after=st.one_of(st.none(), st.integers(1, 40)),
+)
+def test_no_legitimate_planned_path_ever_trips_the_step_bound(
+    cap: float,
+    fraction: float,
+    shape: list[float],
+    segments: int,
+    start_error: float,
+    stop_after: int | None,
+) -> None:
+    """Rulings 91 and 104(a): a planned joint path at a cap at or below the robot's, starting
+    inside the start tolerance from the arm, released or not, never trips the bound. The path is
+    scaled to about 2 s of travel at its speed, so every example is short. (A start error close
+    to the tolerance is the subject of the next test.)"""
+    travel = fraction * cap * 2.0
+    delta = [x * travel for x in shape]
+    rig = Rig(thresholds=Thresholds(joint_speed_cap_deg_s=cap))
+    start = list(HOME)
+    start[0] += start_error
+    path = line_path(start, delta, segments)
+    rig.plan(path, cap=cap, fraction=fraction, kind="goto_joint", hold=False)
+    if stop_after is not None:
+        rig.run(stop_after)
+        rig.loop.end("p1", "released")
+    rig.run_until_ended(limit=600)
+    assert "guard_violation" not in rig.fault_causes, rig.host.faults
+    _assert_steps_within(rig, cap)
+
+
+@pytest.mark.parametrize("start_error", [0.095, 0.099, 0.1])
+@pytest.mark.parametrize("cap", [1.0, 2.0])
+def test_a_path_admitted_near_the_start_tolerance_runs_at_a_low_cap(
+    start_error: float, cap: float
+) -> None:
+    """Ruling 104(a)'s purpose: a planned path may start up to the start tolerance (0.1 deg)
+    from the measured position, and below about 3.2 deg/s that is more than the step bound, so
+    a valid path must not end on its first tick. The first target is the path's first sample
+    plus one period of profile; when the first sample is already close to the tolerance, that
+    target is farther than the tolerance from the anchor. Such a path is admitted (it is within
+    the tolerance) and, per ruling 91, any legitimate path that trips the bound is a defect."""
+    rig = Rig(thresholds=Thresholds(joint_speed_cap_deg_s=cap))
+    start = list(HOME)
+    start[0] += start_error
+    rig.plan(line_path(start, (2.0, 0, 0, 0, 0, 0), 4), cap=cap, fraction=1.0, kind="goto_joint")
+    rig.run_until_ended(limit=2000)
+    assert rig.record["fault"] != "arm_moved", "precondition: the path was admitted"
+    assert "guard_violation" not in rig.fault_causes, rig.host.faults
+    assert rig.record["end_reason"] == "arrived"
+
+
+def _assert_steps_within(rig: Rig, cap: float) -> None:
+    previous = rig.log[0].sample.q_actual_deg if rig.log and rig.log[0].sample else None
+    if previous is None:
+        return
+    for i, target in enumerate(rig.targets):
+        limit = max(bound_deg(cap), START_TOL_DEG) if i == 0 else bound_deg(cap)
+        step = max(abs(a - b) for a, b in zip(target, previous, strict=True))
+        assert step <= limit + 1e-9, (i, step, limit)
+        previous = target
+
+
+# -- ruling 90 ---------------------------------------------------------------------------------
+
+
+def _released_into_holding(rig: Rig) -> None:
+    rig.jog(0, +1)
+    rig.run(20, heartbeat="m1")
+    rig.loop.end("m1", "released")
+    for _ in range(100):
+        rig.step()
+        if rig.targets[-1] == rig.targets[-2]:
+            return  # the targets stopped changing: the stream holds
+    raise AssertionError("the stream never reached its hold")
+
+
+def test_repeated_packets_never_settle_a_stream() -> None:
+    """Ruling 90: while the host gives the same packet again (same ``packet_seq``), the hold
+    gets no still tick, however still it looks; the stream ends ``not_settled`` at the settle
+    timeout. With new packets showing the same arm it settles within ``REST_TICKS`` ticks."""
+    rig = Rig(settle_timeout_s=0.6)
+    _released_into_holding(rig)
+    held_from = rig.tick_no
+    rig.packet_frozen = True
+    rig.run_until_ended(limit=200)
+    assert rig.record["fault"] == "not_settled", rig.record
+    ticks = rig.tick_no - held_from
+    assert ticks * PERIOD_S >= 0.6 - 2 * PERIOD_S, ticks
+
+
+def test_new_packets_of_a_still_arm_settle_the_stream() -> None:
+    rig = Rig(settle_timeout_s=0.6)
+    _released_into_holding(rig)
+    for _ in range(40):  # let the arm come to rest on its last target
+        rig.step()
+        if rig.host.records:
+            break
+    assert rig.host.records, "the stream did not settle on new packets"
+    assert rig.record["fault"] is None
+    assert rig.record["end_reason"] == "released"
+
+
+def test_repeats_between_still_packets_add_no_still_tick() -> None:
+    """Fewer than ``REST_TICKS`` new packets of an arm at rest, then the same packet over and
+    over for longer than ``REST_TICKS`` ticks: the repeats add no still tick, so the stream does
+    not settle while they last (it would, if each repeat counted)."""
+    rig = Rig(settle_timeout_s=2.0)
+    _released_into_holding(rig)
+    rig.arm.tau_s = 1e-6  # from now on the arm is on its target at every tick: at rest
+    rig.step()  # a packet that shows the arm moved onto the target
+    for _ in range(REST_TICKS - 2):
+        rig.step()
+        assert not rig.host.records, "precondition: settled before REST_TICKS new packets"
+    rig.packet_frozen = True
+    for _ in range(3 * REST_TICKS):
+        rig.step()
+        assert not rig.host.records, "settled on repeated packets (ruling 90)"
+    rig.packet_frozen = False
+    rig.run_until_ended(limit=60)
+    assert rig.record["fault"] is None  # new packets of the still arm do settle it
+
+
+# -- ruling 92 (A15) ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("future_ms", [100.0, 1000.0, 60_000.0])
+def test_a_heartbeat_from_the_future_cannot_keep_a_motion_alive(future_ms: float) -> None:
+    """The jog's heartbeats stop after one whose effective time is ``future_ms`` ahead of now:
+    it counts as now, so the stop begins one timeout (300 ms) after it, not later."""
+    rig = Rig()
+    rig.jog(0, +1)
+    rig.run(10, heartbeat="m1")
+    sent_ns = rig.clock.now_ns
+    rig.heartbeat("m1", age_ms=-future_ms)
+    statuses: list[tuple[int, str | None]] = []
+    for _ in range(100):
+        entry = rig.step()
+        statuses += [(rig.clock.now_ns, s) for _, s in entry.statuses]
+        if any(s == "stopping" for _, s in statuses):
+            break
+    stopping_ns = next(t for t, s in statuses if s == "stopping")
+    began_ms = (stopping_ns - sent_ns) / MS
+    assert 300.0 <= began_ms <= 300.0 + 2 * PERIOD_S * 1000, began_ms
+    assert math.isfinite(began_ms)
+
+
+def test_a_start_from_the_future_is_also_taken_as_now() -> None:
+    """The start counts as the first heartbeat, its time also no later than now (ruling 92):
+    with no heartbeat at all, a jog started with an effective time 10 s ahead stops 300 ms
+    after it started."""
+    rig = Rig()
+    started_ns = rig.clock.now_ns
+    rig.jog(0, +1, age_ms=-10_000.0)
+    stopping_ns = None
+    for _ in range(100):
+        entry = rig.step()
+        if any(s == "stopping" for _, s in entry.statuses):
+            stopping_ns = rig.clock.now_ns
+            break
+    assert stopping_ns is not None, "the jog never stopped"
+    began_ms = (stopping_ns - started_ns) / MS
+    assert 300.0 <= began_ms <= 300.0 + 3 * PERIOD_S * 1000, began_ms

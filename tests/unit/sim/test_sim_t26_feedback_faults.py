@@ -122,3 +122,52 @@ def test_new_faults_default_to_off_and_reset(fake_robot_factory: FakeRobotFactor
     assert faults.feedback_delay_s == 0.0
     assert faults.feedback_timestamp_frozen is False
     assert math.isclose(faults.feedback_pause_s, 0.0)
+
+
+def raw_packets(sock: socket.socket, until: float) -> list[bytes]:
+    """The whole packets read until the perf_counter time `until`."""
+    data = bytearray()
+    out: list[bytes] = []
+    while (remaining := until - time.perf_counter()) > 0:
+        sock.settimeout(remaining)
+        try:
+            chunk = sock.recv(65536)
+        except TimeoutError:
+            break
+        assert chunk, "feedback connection closed"
+        data += chunk
+        while len(data) >= PACKET_SIZE:
+            out.append(bytes(data[:PACKET_SIZE]))
+            del data[:PACKET_SIZE]
+    return out
+
+
+def test_feedback_repeat_sends_the_same_packet_on_time_while_the_arm_moves(
+    fake_robot_factory: FakeRobotFactory,
+) -> None:
+    """`feedback_repeat` (added for BOARD.md ruling 90): every packet is a byte-for-byte copy of
+    the last one before it was set, still one per period, while the simulated arm moves on;
+    unset, the packets are new again and show where the arm went."""
+    robot = fake_robot_factory()
+    robot.set_joint_speeds([5.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    with connect(robot.host, robot.feedback_port) as sock:
+        raw_packets(sock, time.perf_counter() + 0.1)
+        robot.faults.feedback_repeat = True
+        raw_packets(sock, time.perf_counter() + 0.05)  # what was built before it took effect
+        repeated = raw_packets(sock, time.perf_counter() + 0.3)
+        joints_while = robot.snapshot().joints_deg[0]
+        robot.faults.feedback_repeat = False
+        raw_packets(sock, time.perf_counter() + 0.05)
+        fresh = raw_packets(sock, time.perf_counter() + 0.2)
+    robot.set_joint_speeds([0.0] * 6)
+    assert len(repeated) > 20  # still a packet every period
+    assert len(set(repeated)) == 1  # and every one the same bytes
+    frozen_j1 = unpack_packet(repeated[0])["q_actual_deg"][0]  # type: ignore[index]
+    assert joints_while - frozen_j1 > 0.5, "precondition: the arm moved meanwhile"
+    stamps = [int(unpack_packet(p)["timestamp_ms"]) for p in fresh]  # type: ignore[arg-type]
+    assert [b - a for a, b in itertools.pairwise(stamps)] == [8] * (len(stamps) - 1)
+    assert unpack_packet(fresh[-1])["q_actual_deg"][0] > frozen_j1 + 0.5  # type: ignore[index]
+    assert len(set(fresh)) == len(fresh)
+    robot.faults.feedback_repeat = True
+    robot.faults.reset()
+    assert robot.faults.feedback_repeat is False
