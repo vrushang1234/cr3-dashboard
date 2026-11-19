@@ -1267,6 +1267,9 @@ class RobotCore:
         self._motion_admitted_ns: int | None = None  # state lock: when the motion was admitted
         self._no_stream_cycles = 0  # supervisor: cycles in a row with a motion but no stream
         self._core_ended_id: str | None = None  # state lock: a motion the core ended itself
+        # Written under the state lock; the motion thread reads it (one attribute read) for the
+        # wording of a late error reply's notice (ruling 114(f)).
+        self._last_ended_fault: str | None = None
         # State lock: the page's reason for releasing the active motion, (motion_id, reason), the
         # first one given (ruling 99); recorded as ``release_reason`` when it ends ``released``.
         self._release_reason: tuple[str, str] | None = None
@@ -3499,6 +3502,7 @@ class RobotCore:
             self._streaming_id = None
         self._open_settle_window_locked()  # ruling 59 (b), from the last ServoJ
         fault = row.get("fault")
+        self._last_ended_fault = fault if isinstance(fault, str) else None
         words = str(end_reason).replace("_", " ")
         if fault:
             words += f": {fault}"
@@ -3538,7 +3542,9 @@ class RobotCore:
 
         The controller refused a command of a motion that had already ended. Only a notice is
         queued (no lock, no I/O); the supervisor's next cycle publishes it. Nothing is faulted,
-        refused or latched.
+        refused or latched. When the motion that ended just before was ended by
+        ``servoj_rejected``, the notice says so instead of saying that no motion was stopped
+        (ruling 114(f)).
         """
         frame = reply.frame
         text = _ascii(frame[:_LATE_REPLY_TEXT_MAX]) + (
@@ -3547,11 +3553,22 @@ class RobotCore:
         more = (
             f" ({errors} error replies arrived together; this is the first.)" if errors > 1 else ""
         )
+        if self._last_ended_fault == "servoj_rejected":
+            # Ruling 114(f): replies carry no number, so a reply of an earlier motion that came
+            # after the next motion's first send is taken for that motion's and ends it
+            # (known limit, follow-up F18). Do not claim that no motion was stopped.
+            tail = (
+                " The motion that ended just before was itself ended by a refused motion command "
+                "(servoj_rejected). Replies on the motion port are not numbered, so that refusal "
+                "and this one may belong to that motion or to an earlier one."
+            )
+        else:
+            tail = " No motion was stopped for it."
         self._event(
             "notice",
             "warning",
             "The robot refused a motion command of a motion that had already ended; its reply "
-            f"arrived after that motion was over: {text}.{more} No motion was stopped for it.",
+            f"arrived after that motion was over: {text}.{more}{tail}",
             {"code": "motion_late_reply"},
         )
 
