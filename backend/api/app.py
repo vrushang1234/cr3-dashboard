@@ -13,7 +13,13 @@ from typing import Any, Final
 from fastapi import FastAPI, Request
 from starlette.responses import Response
 
-from backend.api import routes_control, routes_motion, routes_ops, routes_server
+from backend.api import (
+    routes_control,
+    routes_motion,
+    routes_ops,
+    routes_points,
+    routes_server,
+)
 from backend.api.middleware import ApiError, GuardMiddleware, install_exception_handlers
 from backend.api.routes_later import not_implemented_handler
 from backend.api.runtime import ServerRuntime
@@ -21,6 +27,7 @@ from backend.api.schema import API_PREFIX, ROUTES, build_openapi
 from backend.api.static import serve_ui
 from backend.api.ws_control import ControlHub, SelfTestProbes, control_endpoint
 from backend.api.ws_telemetry import TelemetryHub, WsConn, telemetry_endpoint
+from backend.core.points import PointStore, points_path
 from backend.session.clients import Channel, ClientRegistry
 from backend.session.control_lock import ControlLocks
 from backend.session.tokens import TokenStore
@@ -59,6 +66,10 @@ _IMPLEMENTED: Final[dict[tuple[str, str], Handler]] = {
     ("GET", "/robots/{id}/plans/{plan_id}"): routes_motion.get_plan,
     ("DELETE", "/robots/{id}/plans/{plan_id}"): routes_motion.delete_plan,
     ("PUT", "/robots/{id}/config/joint-limits"): routes_motion.put_joint_limits,
+    ("GET", "/robots/{id}/points"): routes_points.list_points,
+    ("POST", "/robots/{id}/points"): routes_points.create_point,
+    ("PATCH", "/robots/{id}/points/{point_id}"): routes_points.update_point,
+    ("DELETE", "/robots/{id}/points/{point_id}"): routes_points.delete_point,
     ("POST", "/sim/{id}/control"): routes_ops.sim_control,
 }
 
@@ -85,6 +96,18 @@ class WebContext:
         self.tokens = TokenStore()
         # plan id -> (robot id, client id) of the plans asked for through the API; bounded.
         self.plan_owners: OrderedDict[str, tuple[str, str]] = OrderedDict()
+        # plan id -> the point (and its frames) a go-to plan was made for; bounded.
+        self.plan_points: OrderedDict[str, routes_motion.PlanPoint] = OrderedDict()
+        # One points store per points file: real robots share one, simulated robots another.
+        events = runtime.registry.events
+        data_dir = runtime.options.data_dir
+        self._point_stores: dict[bool, PointStore] = {}
+        for robot in runtime.config.robots:
+            simulated = robot.id in runtime.simulated_ids
+            if simulated not in self._point_stores:
+                self._point_stores[simulated] = PointStore(
+                    points_path(data_dir, simulated=simulated), events=events
+                )
         self.config_lock = asyncio.Lock()
         # The state builder shows the lock and the operation's start as server time.
         runtime.state_builder.attach_locks(self.locks)
@@ -93,6 +116,17 @@ class WebContext:
         self.telemetry = TelemetryHub(self)
         self.control = ControlHub(self)
         self.selftest = routes_ops.SelfTestDriver(self)
+
+    def point_store(self, robot_id: str) -> PointStore:
+        """The store of the points file this robot uses."""
+        return self._point_stores[robot_id in self.runtime.simulated_ids]
+
+    def robot_host(self, robot_id: str) -> str:
+        """The address the robot is configured at (a point belongs to an id at a host)."""
+        for robot in self.runtime.config.robots:
+            if robot.id == robot_id:
+                return str(robot.address.host)
+        raise KeyError(robot_id)
 
     def client_event(self, what: str, client_id: str, channel: Channel) -> None:
         """Publish the ``client`` event of a connection that came or went."""

@@ -919,9 +919,7 @@ class ControlHub:
                     now_ns=time.perf_counter_ns(),
                 )
                 if void is not None:
-                    await refuse(
-                        "plan_void", f"The plan is no longer valid ({void}). Ask for a new one."
-                    )
+                    await refuse("plan_void", motion_refusal_text("plan_void", {"reason": void}))
                     return
                 result = self._submit_motion(
                     robot_id,

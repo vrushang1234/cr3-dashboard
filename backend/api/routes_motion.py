@@ -8,6 +8,7 @@ allowed. A request body is validated before the planner is called, so a malforme
 """
 
 import asyncio
+import dataclasses
 import secrets
 import time
 from collections import OrderedDict
@@ -35,6 +36,7 @@ from backend.api.routes_server import (
 from backend.core.config import Config, config_to_json
 from backend.core.drivers import Command, CommandResult
 from backend.core.errors import StorageError
+from backend.core.points import PointError
 from backend.core.state_machine import CommandKind
 from backend.core.storage import backup_file, write_atomic
 from backend.session.tokens import Binding, params_digest
@@ -45,13 +47,17 @@ if TYPE_CHECKING:
 __all__ = [
     "PLAN_ARM_TOLERANCE_DEG",
     "PLAN_LIFETIME_S",
+    "PlanPoint",
+    "check_capability",
     "create_plan",
     "delete_plan",
+    "frames_of",
     "get_plan",
     "issue_plan_token",
     "motion_refusal_text",
     "plan_binding",
     "put_joint_limits",
+    "refused_error",
     "remember_plan",
 ]
 
@@ -62,6 +68,13 @@ STEP_PHASE: Final = 3
 GOTO_PHASE: Final = 4
 _PLANS_REMEMBERED: Final = 256
 _PLAN_REQUEST: Final[TypeAdapter[Any]] = TypeAdapter(models.PlanRequest)
+# What each command is locked behind: its capability and the phase that grants it.
+_COMMAND_PHASE: Final[dict[str, tuple[str, int]]] = {
+    CommandKind.PLAN_STEP.value: ("step", STEP_PHASE),
+    CommandKind.PLAN_GOTO.value: ("goto", GOTO_PHASE),
+    CommandKind.SAVE_POINT.value: ("points", GOTO_PHASE),
+}
+_POINT_REMOVED_REVISION: Final = -1  # a deleted point's "revision" at motion_start
 
 _REFUSAL_TEXT: Final[dict[str, str]] = {
     "at_limit": "That joint is at its limit in that direction.",
@@ -82,6 +95,17 @@ _REFUSAL_TEXT: Final[dict[str, str]] = {
     "late": "The request was too old to start a motion.",
     "plan_void": "The plan is no longer valid. Ask for a new one.",
 }
+_VOID_TEXT: Final[dict[str, str]] = {
+    # M6 section 2: the words of the two reasons a go-to adds.
+    "point_changed": (
+        "The plan is no longer valid: the point was changed after this path was checked. "
+        "Ask for a new one."
+    ),
+    "frames_changed": (
+        "The plan is no longer valid: the robot's active user or tool frame changed. "
+        "Ask for a new one."
+    ),
+}
 
 
 def motion_refusal_text(code: str | None, details: dict[str, Any] | None = None) -> str:
@@ -96,6 +120,8 @@ def motion_refusal_text(code: str | None, details: dict[str, Any] | None = None)
                 "The plan is no longer valid: the robot's active tool changed after it was "
                 "planned. Ask for a new one."
             )
+        if reason in _VOID_TEXT:
+            return _VOID_TEXT[reason]
         return f"The plan is no longer valid ({reason}). Ask for a new one."
     return text
 
@@ -108,11 +134,55 @@ def remember_plan(ctx: WebContext, plan_id: str, robot_id: str, client_id: str) 
         owners.popitem(last=False)
 
 
+@dataclasses.dataclass(frozen=True, slots=True)
+class PlanPoint:
+    """What a go-to plan was made for: the point's id and revision, and the active frames of the
+    moment it was asked for (``Binding.frames``)."""
+
+    point_id: str
+    revision: int
+    frames: tuple[float, ...] | None
+
+
+def frames_of(packet: Any) -> tuple[float, ...]:
+    """The active frames of a feedback packet as ``Binding.frames`` holds them: user index, tool
+    index, then the two definitions."""
+    return (
+        float(packet.user_index),
+        float(packet.tool_index),
+        *(float(v) for v in packet.user_frame),
+        *(float(v) for v in packet.tool_frame),
+    )
+
+
+def _remember_plan_point(ctx: WebContext, plan_id: str, plan_point: PlanPoint) -> None:
+    """Record which point a go-to plan is for. Bounded like ``remember_plan``."""
+    points: OrderedDict[str, PlanPoint] = ctx.plan_points
+    points[plan_id] = plan_point
+    while len(points) > _PLANS_REMEMBERED:
+        points.popitem(last=False)
+
+
 def plan_binding(ctx: WebContext, robot_id: str, client_id: str, plan_id: str) -> Binding:
-    """What a plan token is bound to, or compared with at ``motion_start`` (``session.md`` 7)."""
+    """What a plan is compared with at ``motion_start`` (``session.md`` 7): the present. For a
+    go-to plan that includes the point's revision now in the store (a deleted point has none) and
+    the active frames of the newest view; for a step both are ``None``."""
     snapshot = ctx.runtime.registry.snapshot(robot_id)
     feedback = snapshot.feedback
     joints = () if feedback is None else tuple(float(v) for v in feedback.packet.q_actual_deg)
+    revision: int | None = None
+    frames: tuple[float, ...] | None = None
+    plan_point = ctx.plan_points.get(plan_id)
+    if plan_point is not None:
+        try:
+            revision = (
+                ctx.point_store(robot_id)
+                .get(robot_id, ctx.robot_host(robot_id), plan_point.point_id)
+                .revision
+            )
+        except PointError:
+            revision = _POINT_REMOVED_REVISION
+        frames = None if feedback is None else frames_of(feedback.packet)
     return Binding(
         robot_id=robot_id,
         client_id=client_id,
@@ -120,13 +190,16 @@ def plan_binding(ctx: WebContext, robot_id: str, client_id: str, plan_id: str) -
         params_digest=params_digest({"plan_id": plan_id}),
         session_epoch=snapshot.control.session_epoch,
         joints_deg=joints,
+        point_revision=revision,
+        frames=frames,
     )
 
 
 def issue_plan_token(ctx: WebContext, plan: Any) -> None:
     """Issue the token of a plan that has just become ``ready`` (``api.md`` 7.2): the token is the
-    plan id, bound to the client that asked for the plan. Idempotent; a plan this server did not
-    plan for a client, or one that is not ready, gets none."""
+    plan id, bound to the client that asked for the plan. A go-to's token is also bound to the
+    point's revision and the active frames as they were when the plan was asked for. Idempotent;
+    a plan this server did not plan for a client, or one that is not ready, gets none."""
     if plan.get("status") != "ready":
         return
     plan_id = plan.get("plan_id")
@@ -134,9 +207,15 @@ def issue_plan_token(ctx: WebContext, plan: Any) -> None:
     if owner is None:
         return
     robot_id, client_id = owner
+    binding = plan_binding(ctx, robot_id, client_id, plan_id)
+    plan_point = ctx.plan_points.get(plan_id)
+    if plan_point is not None:
+        binding = dataclasses.replace(
+            binding, point_revision=plan_point.revision, frames=plan_point.frames
+        )
     try:
         ctx.tokens.issue(
-            plan_binding(ctx, robot_id, client_id, plan_id),
+            binding,
             lifetime_s=PLAN_LIFETIME_S,
             now_ns=time.perf_counter_ns(),
             token=plan_id,
@@ -149,18 +228,20 @@ def _plan_model(data: Any) -> models.Plan:
     return models.Plan.model_validate(dict(data))
 
 
-def _refused(request: Request, robot_id: str, result: CommandResult, command: str) -> ApiError:
-    """The error for a command the core refused."""
+def refused_error(request: Request, robot_id: str, result: CommandResult, command: str) -> ApiError:
+    """The error for a command the core refused. A ``phase_locked`` refusal names the capability
+    and the phase of the command that was refused (ruling 117(f))."""
     code = result.code or "internal"
+    capability, phase = _COMMAND_PHASE.get(command, ("step", STEP_PHASE))
     if code == "phase_locked":
-        return phase_locked_error(request, robot_id, "step", STEP_PHASE)
+        return phase_locked_error(request, robot_id, capability, phase)
     details: dict[str, Any] = dict(result.data or {})
     if code == "not_implemented":
         return ApiError(
             code,
-            "This function arrives with Phase 3.",
+            f"This function arrives with Phase {phase}.",
             robot_id=robot_id,
-            details={"phase": STEP_PHASE},
+            details={"phase": phase},
         )
     if code == "invalid_request":
         return ApiError(
@@ -178,11 +259,22 @@ def _refused(request: Request, robot_id: str, result: CommandResult, command: st
     return error
 
 
+def check_capability(
+    ctx: WebContext, request: Request, robot_id: str, capability: str, phase: int
+) -> None:
+    """Refuse ``phase_locked`` before the store is read, so that the answer for a locked robot
+    does not depend on which points it has. The core's admission decides everything else."""
+    for item in ctx.runtime.descriptors[robot_id].capabilities:
+        if item.name == capability and not item.available and item.reason == "phase_locked":
+            raise phase_locked_error(request, robot_id, capability, phase)
+
+
 # --------------------------------------------------------------------------- plans
 
 
 async def create_plan(request: Request) -> Response:
-    """``POST /robots/{id}/plans``: plan a Cartesian step; ``202`` with the plan."""
+    """``POST /robots/{id}/plans``: plan a Cartesian step or a go-to to a saved point; ``202`` with
+    the plan."""
     robot_id = require_robot(request)
     client_id = require_lock(request, robot_id)
     raw = await request.body()
@@ -191,47 +283,78 @@ async def create_plan(request: Request) -> Response:
     except ValidationError as exc:
         errors = list(exc.errors(include_url=False, include_context=False, include_input=False))
         raise invalid_request(errors, robot_id=robot_id) from None
-    if not isinstance(body, models.CartesianStepRequest):
-        raise ApiError(
-            "not_implemented",
-            f"This function arrives with Phase {GOTO_PHASE}.",
-            robot_id=robot_id,
-            details={"phase": GOTO_PHASE},
-        )
     ctx = context_of(request)
     plan_id = secrets.token_urlsafe(24)
+    if isinstance(body, models.GotoPointRequest):
+        kind = CommandKind.PLAN_GOTO
+        check_capability(ctx, request, robot_id, "goto", GOTO_PHASE)
+        try:
+            point = ctx.point_store(robot_id).get(robot_id, ctx.robot_host(robot_id), body.point_id)
+        except PointError:
+            raise ApiError("not_found", "There is no such point.", robot_id=robot_id) from None
+        feedback = ctx.runtime.registry.snapshot(robot_id).feedback
+        _remember_plan_point(
+            ctx,
+            plan_id,
+            PlanPoint(
+                point.point_id,
+                point.revision,
+                None if feedback is None else frames_of(feedback.packet),
+            ),
+        )
+        params: dict[str, Any] = {
+            "plan_id": plan_id,
+            "client_id": client_id,
+            "path": body.path,
+            "point_id": point.point_id,
+            "point_revision": point.revision,
+            "point": {
+                "joints_deg": point.joints_deg,
+                "pose": point.pose,
+                "user_index": point.user_index,
+                "tool_index": point.tool_index,
+                "user_frame": point.user_frame,
+                "tool_frame": point.tool_frame,
+            },
+        }
+        plan_kind = "goto_joint" if body.path == "joint" else "goto_linear"
+        run_mode = "hold"
+    else:
+        kind = CommandKind.PLAN_STEP
+        params = {
+            "plan_id": plan_id,
+            "frame": body.frame,
+            "axis": body.axis,
+            "direction": body.direction,
+            "step": body.step,
+            "client_id": client_id,
+        }
+        plan_kind = "cartesian_step"
+        run_mode = "click"
     # Remembered before the submit: the plan may be ready before the submit returns.
     remember_plan(ctx, plan_id, robot_id, client_id)
     result = ctx.runtime.registry.submit(
         Command(
             robot_id=robot_id,
-            kind=CommandKind.PLAN_STEP,
-            params=MappingProxyType(
-                {
-                    "plan_id": plan_id,
-                    "frame": body.frame,
-                    "axis": body.axis,
-                    "direction": body.direction,
-                    "step": body.step,
-                    "client_id": client_id,
-                }
-            ),
+            kind=kind,
+            params=MappingProxyType(params),
             origin="operator",
             client_id=client_id,
         )
     )
     if not result.accepted:
         ctx.plan_owners.pop(plan_id, None)
-        raise _refused(request, robot_id, result, CommandKind.PLAN_STEP.value)
+        ctx.plan_points.pop(plan_id, None)
+        raise refused_error(request, robot_id, result, kind.value)
     data = ctx.runtime.registry.unit(robot_id).plan(plan_id)
     if data is None:
         data = {
             "plan_id": plan_id,
             "robot_id": robot_id,
-            "kind": "cartesian_step",
+            "kind": plan_kind,
             "request": body.model_dump(),
             "status": "planning",
-            "run_mode": "click",
+            "run_mode": run_mode,
             "progress": 0.0,
             "expires_in_s": None,
             "summary": None,
