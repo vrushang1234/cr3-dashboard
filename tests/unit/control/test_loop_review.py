@@ -21,13 +21,14 @@ import pytest
 from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
-from backend.control.loop import START_TOL_DEG
+from backend.control.loop import START_TOL_DEG, plan_start_refusal
 from backend.control.path import JointPath, PathLimits
 from backend.control.profile import ProfileState
 from backend.safety.guard import Thresholds
 from backend.safety.monitors import REST_TICKS
 from tests.looputil import (
     HOME,
+    LIMITS,
     MS,
     PERIOD_S,
     Rig,
@@ -503,3 +504,122 @@ def test_a_plan_the_first_tick_admits_is_never_turned_away_by_the_guards_limit_r
     assert rig.sink.sent, "an admitted plan sent nothing on its first tick"
     target = rig.targets[0][0]
     assert violation(target) == 0.0 or violation(target) <= violation(measured) + 1e-6
+
+
+# -- ruling 125(b): the one plan-start rule of the core's admission and the loop's first tick -----
+
+
+def spec_violation(joint: int, x: float) -> float:
+    """motion.md 8.1 for the rig's limits (+-170 deg, margin 2: soft limits +-168 on every joint),
+    written here; infinite for a value that is not a number (it is never within any limit)."""
+    del joint
+    if not math.isfinite(x):
+        return math.inf
+    return max(0.0, -SOFT_UPPER - x, x - SOFT_UPPER)
+
+
+def spec_refused(first: tuple[float, ...], measured: tuple[float, ...]) -> str | None:
+    """motion.md 6 and 8.3 with ruling 122(b): the start tolerance first (a first sample more than
+    ``START_TOL_DEG`` from the measured angle, or not a number, in any joint), then the limit rule
+    against the measured position (the first sample is allowed after the measured angle when its
+    violation is 0 or no larger than the measured angle's). The reason, or None."""
+    for j in range(6):
+        off = abs(first[j] - measured[j])
+        if not off <= START_TOL_DEG:
+            return "tolerance"
+    for j in range(6):
+        v_first = spec_violation(j, first[j])
+        if not (v_first == 0.0 or v_first <= spec_violation(j, measured[j])):
+            return "limit"
+    return None
+
+
+def at(j: int, value: float) -> tuple[float, ...]:
+    return tuple(value if k == j else HOME[k] for k in range(6))
+
+
+@settings(max_examples=600)
+@given(
+    joint=st.integers(0, 5),
+    side=st.sampled_from([1.0, -1.0]),
+    measured_from_limit=st.floats(-0.5, 0.5),
+    offset=st.floats(-0.15, 0.15),
+)
+def test_plan_start_refusal_is_the_start_tolerance_then_the_limit_rule(
+    joint: int, side: float, measured_from_limit: float, offset: float
+) -> None:
+    """Ruling 125(b): ``plan_start_refusal`` is the one function of the core's admission and of
+    the loop's first tick. Around a soft limit (the measured angle within 0.5 deg of it, on either
+    side, at either end, on any joint; the first sample up to 0.15 deg from it): refused exactly
+    when the formula of the specification, written here, refuses; for the start tolerance the
+    detail names the joint and the offset, for the limit rule also both violations."""
+    measured = at(joint, side * (SOFT_UPPER + measured_from_limit))
+    first = at(joint, measured[joint] + offset)
+    refusal = plan_start_refusal(LIMITS, first, measured)  # type: ignore[arg-type]
+    expected = spec_refused(first, measured)
+    assert (refusal is not None) is (expected is not None), (expected, refusal)
+    if refusal is None:
+        return
+    assert refusal["joint"] == joint + 1
+    assert refusal["offset_deg"] == pytest.approx(abs(first[joint] - measured[joint]), abs=1e-12)
+    assert ("violation_deg" in refusal) is (expected == "limit"), refusal
+    if expected == "limit":
+        assert refusal["violation_deg"] == pytest.approx(spec_violation(joint, first[joint]))
+        assert refusal["measured_violation_deg"] == pytest.approx(
+            spec_violation(joint, measured[joint])
+        )
+
+
+@pytest.mark.parametrize("joint", range(6))
+def test_plan_start_refusal_at_the_edges_of_both_rules(joint: int) -> None:
+    """Exactly at and just beyond each edge. Tolerance: a first sample exactly ``START_TOL_DEG``
+    (the double 0.1 = 0.1 - 0.0) from the measured angle is within; one unit in the last place
+    more is not. Limit rule: the first sample exactly as far beyond the soft limit as the arm is
+    allowed; one unit in the last place further out refused; further in, allowed; a first sample
+    inside the range always allowed after an arm beyond it."""
+    assert START_TOL_DEG == 0.1
+    zero = at(joint, 0.0)
+    assert plan_start_refusal(LIMITS, at(joint, 0.1), zero) is None  # type: ignore[arg-type]
+    beyond_tol = at(joint, math.nextafter(0.1, 1.0))
+    assert plan_start_refusal(LIMITS, beyond_tol, zero) is not None  # type: ignore[arg-type]
+    for side in (1.0, -1.0):
+        cases = [
+            (168.25, 168.25, True),  # as far out as the arm
+            (168.25, math.nextafter(168.25, math.inf), False),  # one unit further out
+            (168.25, 168.2, True),  # further in
+            (168.04, 167.99, True),  # inside the range, the arm beyond it
+            (167.95, 168.0, True),  # on the soft limit: no violation
+            (167.95, math.nextafter(168.0, math.inf), False),  # just beyond, the arm inside
+        ]
+        for measured_j, first_j, allowed in cases:
+            measured = at(joint, side * measured_j)
+            first = at(joint, side * first_j)
+            refusal = plan_start_refusal(LIMITS, first, measured)  # type: ignore[arg-type]
+            assert (refusal is None) is (spec_refused(first, measured) is None)
+            assert (refusal is None) is allowed, (side, measured_j, first_j, refusal)
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
+@pytest.mark.parametrize("where", ["first", "measured"])
+def test_plan_start_refusal_never_starts_from_a_value_that_is_not_a_number(
+    bad: float, where: str
+) -> None:
+    first = at(3, bad) if where == "first" else HOME
+    measured = at(3, bad) if where == "measured" else HOME
+    refusal = plan_start_refusal(LIMITS, first, measured)  # type: ignore[arg-type]
+    assert refusal is not None
+    assert refusal["joint"] == 4
+
+
+def test_plan_start_refusal_judges_every_joint_and_names_the_first_refused() -> None:
+    """The limit rule on joint 5 refuses although joints 1 to 4 are fine; with two joints out of
+    tolerance the one named is the worst (as built: the largest offset)."""
+    measured = (*HOME[:4], 168.25, HOME[5])
+    first = (*HOME[:4], 168.3, HOME[5])
+    refusal = plan_start_refusal(LIMITS, first, measured)  # type: ignore[arg-type]
+    assert refusal is not None
+    assert refusal["joint"] == 5
+    first = (HOME[0] + 0.2, HOME[1], HOME[2] - 0.5, *HOME[3:])
+    refusal = plan_start_refusal(LIMITS, first, HOME)  # type: ignore[arg-type]
+    assert refusal is not None
+    assert refusal["joint"] == 3

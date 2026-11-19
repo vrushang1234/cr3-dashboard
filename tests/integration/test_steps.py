@@ -18,9 +18,7 @@ from tests.motionutil import (
     WIDE_LIMITS,
     enable_and_link,
     motion_rig,
-    record_of,
     set_speed,
-    wait_motion_over,
 )
 from tests.phase2 import snap
 from tests.stepsutil import (
@@ -54,7 +52,10 @@ def test_a_step_planned_beyond_a_soft_limit_run_after_the_arm_moved_inward_is_vo
     """Ruling 122(b) for a Cartesian step (the same `run_plan`): J1 stands 1 deg beyond its soft
     limit; a 10 mm step along y is planned (whichever direction turns J1 inward; the other is
     refused `joint_limit`); the arm is moved 0.05 deg inward; the run is refused as the arm
-    having moved (`plan_void`, `arm_moved`), no `ServoJ` is sent, Stop is not latched."""
+    having moved (`plan_void`, `arm_moved`), no `ServoJ` is sent, Stop is not latched. Ruling
+    125(b): refused at admission, on `run_plan` itself; no motion is started and the plan is void
+    with `arm_moved`, not `used`. Proven by breaking the product: with the core's admission
+    skipping the limit rule this test fails."""
     limits = [list(pair) for pair in WIDE_LIMITS]
     limits[0][1] = START[0] + 5.0  # margin 3: soft limit START[0] + 2
     beyond = (START[0] + 3.0, *START[1:])
@@ -75,16 +76,15 @@ def test_a_step_planned_beyond_a_soft_limit_run_after_the_arm_moved_inward_is_vo
     wait_until(lambda: snap(rig).control.at_rest, 3.0, "at rest")
     before = int(rig.fake.snapshot().servoj_total)
     result, motion_id = start_plan(rig, plan["plan_id"])
-    if result.accepted:  # admitted by the core: the loop refuses at the stream's first tick
-        wait_motion_over(rig, motion_id)
-        record = record_of(rig, motion_id)
-        assert (record["end_reason"], record["fault"]) == ("fault", "arm_moved"), record
-    else:
-        assert result.code == "plan_void", result
-        assert result.data is not None
-        assert result.data["reason"] == "arm_moved", result.data
+    assert not result.accepted, f"admitted by the core (ruling 125(b)): {result}"
+    assert result.code == "plan_void", result
+    assert result.data is not None
+    assert result.data["reason"] == "arm_moved", result.data
     time.sleep(0.2)
     assert int(rig.fake.snapshot().servoj_total) == before, "a ServoJ reached the robot"
+    rows = rig.core.diagnostics_view().motion_records
+    records = [r for r in rows if r.get("motion_id") == motion_id]
+    assert records == [], "a motion was started"
     assert snap(rig).control.stop.latched is False
     after = rig.core.plan(plan["plan_id"])
     assert after is not None
