@@ -140,6 +140,7 @@ def test_record_fields() -> None:
         "servoj_accepted_total",
         "servoj_ignored_total",
         "last_servoj_outcome",
+        "modbus_masters",
     ]
     assert ReceivedCommand.__dataclass_params__.frozen  # type: ignore[attr-defined]
     assert FakeRobotSnapshot.__dataclass_params__.frozen  # type: ignore[attr-defined]

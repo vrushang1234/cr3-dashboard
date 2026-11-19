@@ -21,6 +21,7 @@ SNAP_DEG = 1e-4
 STOP_HOLD_SILENCE_S = 0.1
 # a target that differs by no more than this (deg) from the previous one has not changed
 TARGET_CHANGE_DEG = 1e-9
+MODBUS_SLOTS = 5
 _NO_SERVO: tuple[tuple[int, ...], ...] = ((), (), (), (), (), ())
 
 
@@ -61,6 +62,9 @@ class RobotState:
         self.powered = powered
         self.enabled = enabled
         self.dragging = False
+        # Phase 4 (fake-robot.md 9.2): the five Modbus master slots, each None (free) or the slave
+        # id it remembers. They belong to the controller, not to a connection.
+        self.modbus_slaves: list[int | None] = [None] * MODBUS_SLOTS
         self.queue_running = True
         self.paused = False
         self.controller_alarms: tuple[int, ...] = ()
@@ -88,6 +92,7 @@ class RobotState:
         self._power_on_done_at: float | None = None
         self._enable_done_at: float | None = None
         self._disable_done_at: float | None = None
+        self._drag_start_at: float | None = None
 
     # -- validation -------------------------------------------------------------------------
 
@@ -204,6 +209,7 @@ class RobotState:
         self._power_on_done_at = None
         self._enable_done_at = None
         self._disable_done_at = None
+        self._drag_start_at = None
 
     def settle(self) -> None:
         """Apply every transition whose time has come (perf_counter deadlines)."""
@@ -221,6 +227,10 @@ class RobotState:
             if self._disable_done_at is not None and now >= self._disable_done_at:
                 self._disable_done_at = None
                 self.enabled = False
+            if self._drag_start_at is not None and now >= self._drag_start_at:
+                self._drag_start_at = None
+                if self.powered and self.enabled and not self.estop:
+                    self._enter_drag()
 
     def begin_power_on(self, duration_s: float) -> bool:
         """Start powering on; False (and nothing changes) if powered, powering on or E-stopped."""
@@ -243,7 +253,89 @@ class RobotState:
             self._enable_done_at = None
             self._disable_done_at = time.perf_counter() + duration_s
             self.speeds_deg_s = (0.0,) * 6
+            self._drag_start_at = None
+            self.dragging = False  # DisableRobot ends drag mode (fake-robot.md 9.1)
             self.discard_servo()
+
+    # -- drag mode (fake-robot.md 9.1) ----------------------------------------------------------
+
+    def _enter_drag(self) -> None:
+        """Drag mode begins: the servo target is forgotten and the joint speeds are zero."""
+        self.dragging = True
+        self.speeds_deg_s = (0.0,) * 6
+        self.discard_servo()
+
+    def begin_drag(self, delay_s: float) -> bool:
+        """StartDrag. False (nothing changes) while there is an alarm, powered off, powering on or
+        not enabled; True otherwise, also when already dragging or a start is already pending."""
+        with self.lock:
+            self.settle()
+            if (
+                self.controller_alarms
+                or any(self.servo_alarms)
+                or not self.powered
+                or self.powering_on
+                or not self.enabled
+            ):
+                return False
+            if self.dragging or self._drag_start_at is not None:
+                return True
+            if delay_s > 0.0:
+                self._drag_start_at = time.perf_counter() + delay_s
+            else:
+                self._enter_drag()
+            return True
+
+    def end_drag(self) -> bool:
+        """StopDrag. False (nothing changes) while there is an alarm. Otherwise not dragging, the
+        joint drift stopped (a drag that was not on changes nothing but a pending start)."""
+        with self.lock:
+            self.settle()
+            if self.controller_alarms or any(self.servo_alarms):
+                return False
+            self._drag_start_at = None
+            if self.dragging:
+                self.dragging = False
+                self.speeds_deg_s = (0.0,) * 6
+            return True
+
+    def set_dragging(self, dragging: bool) -> None:
+        """Switch drag mode directly, as something else would."""
+        with self.lock:
+            self._drag_start_at = None
+            if dragging:
+                self.dragging = True
+                self.discard_servo()
+            else:
+                self.dragging = False
+
+    # -- Modbus masters (fake-robot.md 9.2) -----------------------------------------------------
+
+    def create_modbus_master(self, slave_id: int) -> int | None:
+        """The lowest free index, now holding `slave_id`; None when all five are taken."""
+        with self.lock:
+            for index, held in enumerate(self.modbus_slaves):
+                if held is None:
+                    self.modbus_slaves[index] = slave_id
+                    return index
+            return None
+
+    def close_modbus_master(self, index: int) -> None:
+        """Free a slot; a free or out-of-range index changes nothing."""
+        with self.lock:
+            if 0 <= index < MODBUS_SLOTS:
+                self.modbus_slaves[index] = None
+
+    def leak_modbus_masters(self, count: int, slave_id: int) -> None:
+        """Allocate `count` more masters, lowest free indexes first, as a crashed client would."""
+        if isinstance(count, bool) or not isinstance(count, int) or not 0 <= count <= MODBUS_SLOTS:
+            raise ValueError("count is an integer from 0 to 5")
+        with self.lock:
+            free = [i for i, held in enumerate(self.modbus_slaves) if held is None]
+            if count > len(free):
+                raise ValueError(f"only {len(free)} Modbus master slots are free")
+            for index in free[:count]:
+                self.modbus_slaves[index] = slave_id
 
     def clear_errors(self, persistent: frozenset[int]) -> None:
         """ClearError: remove every alarm not persistent and not held by the E-stop."""
@@ -393,10 +485,10 @@ class RobotState:
         with self.lock:
             return any(s != 0.0 for s in self.speeds_deg_s)
 
-    def mode(self) -> int:
+    def mode(self, *, drag_reported: bool = True) -> int:
         with self.lock:
             self.settle()
-            return derive_mode(self)
+            return derive_mode(self, drag_reported=drag_reported)
 
     def advance(self, period_s: float) -> None:
         """Apply joint drift for one tick; a joint at a URDF limit stops there."""
@@ -418,15 +510,17 @@ class RobotState:
             self.speeds_deg_s = tuple(speeds)  # type: ignore[assignment]
 
 
-def derive_mode(state: RobotState) -> int:
-    """The robot mode, first matching rule of fake-robot.md section 3 (caller holds the lock)."""
+def derive_mode(state: RobotState, *, drag_reported: bool = True) -> int:
+    """The robot mode, first matching rule of fake-robot.md section 3 (caller holds the lock).
+
+    With `drag_reported` false (the `drag_mode_not_reported` fault) rule 4 does not apply."""
     if state.controller_alarms or any(state.servo_alarms):
         return 9
     if state.powering_on:
         return 1
     if not state.powered:
         return 3
-    if state.dragging:
+    if state.dragging and drag_reported:
         return 6
     if not state.enabled:
         return 4

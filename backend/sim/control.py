@@ -205,6 +205,10 @@ def handle_request(robot: FakeRobot, op: str, args: Mapping[str, Any]) -> Any:
             running=_flag(args.get("running"), "running"),
             paused=_flag(args.get("paused"), "paused"),
         )
+    elif op == "set_dragging":
+        robot.set_dragging(_flag(args.get("dragging"), "dragging"))
+    elif op == "leak_modbus_masters":
+        robot.leak_modbus_masters(_integer(args.get("count"), "count"))
     elif op in ("set_listening", "drop_connections"):
         port = args.get("port")
         if port not in ("dashboard", "motion", "feedback"):

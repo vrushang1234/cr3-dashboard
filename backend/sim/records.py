@@ -111,3 +111,6 @@ class FakeRobotSnapshot:
     servoj_accepted_total: int = 0
     servoj_ignored_total: int = 0
     last_servoj_outcome: str = ""
+    # Phase 4 (fake-robot.md 9.2): which of the five Modbus master slots are allocated, by index.
+    # They belong to the controller and outlive every connection.
+    modbus_masters: tuple[bool, bool, bool, bool, bool] = (False, False, False, False, False)

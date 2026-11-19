@@ -19,6 +19,7 @@ from backend.sim.state import RobotState
 
 __all__ = ["FakeRobot"]
 
+_LEAKED_SLAVE_ID = 1  # the gripper's slave id (fake-robot.md 9.3)
 _DEFAULT_URDF = Path(__file__).resolve().parents[2] / "third_party/dobot/ros-6axis/cr3_robot.urdf"
 
 
@@ -97,7 +98,7 @@ class FakeRobot:
                 joints_deg=joints,
                 joint_speeds_deg_s=state.speeds_deg_s,
                 tool_pose=self._model.fk(joints, tool=tool, user=user).as_tuple(),
-                robot_mode=state.mode(),
+                robot_mode=state.mode(drag_reported=not self._faults.drag_mode_not_reported),
                 powered=state.powered,
                 enabled=state.enabled,
                 dragging=state.dragging,
@@ -122,6 +123,9 @@ class FakeRobot:
                 servoj_accepted_total=accepted,
                 servoj_ignored_total=ignored,
                 last_servoj_outcome=outcome,
+                modbus_masters=tuple(  # type: ignore[arg-type]
+                    held is not None for held in state.modbus_slaves
+                ),
             )
 
     def received(self) -> tuple[ReceivedCommand, ...]:
@@ -213,3 +217,12 @@ class FakeRobot:
     def set_demo_motion(self, enabled: bool) -> None:
         """Joints follow `initial + 5 deg * sin(2 pi t / T_j)`; False stops it."""
         self._server.set_demo_motion(enabled)
+
+    def set_dragging(self, dragging: bool) -> None:
+        """Switch drag mode on or off directly, as if done from elsewhere (the hand on the arm)."""
+        self._state.set_dragging(dragging)
+
+    def leak_modbus_masters(self, count: int) -> None:
+        """Allocate `count` more Modbus masters (0 to 5, lowest free indexes first), as a
+        crashed client would have left them. ValueError if more than the free slots."""
+        self._state.leak_modbus_masters(count, _LEAKED_SLAVE_ID)

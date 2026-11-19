@@ -138,6 +138,12 @@ class Faults:
         self.reset_ignored: bool = False
         self.reset_stops_queue: bool = False
         self.persistent_alarms: frozenset[int] = frozenset()
+        # drag mode and Modbus masters (fake-robot.md 9)
+        self.start_drag_ignored: bool = False
+        self.stop_drag_ignored: bool = False
+        self.start_drag_delay_s: float = 0.0
+        self.drag_mode_not_reported: bool = False
+        self.modbus_create_fails: bool = False
         # field name (as in protocol.md 6.2) -> value written into every packet instead
         self.feedback_field_overrides: dict[str, object] = {}
 

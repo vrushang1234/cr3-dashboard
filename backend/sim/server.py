@@ -721,7 +721,7 @@ class RobotServer:
             joints = state.joints_deg
             target_joints = state.servo_target_deg or joints
             speeds = state.speeds_deg_s
-            mode = state.mode()
+            mode = state.mode(drag_reported=not self._faults.drag_mode_not_reported)
             user_index = state.user_index
             tool_index = state.tool_index
             user = state.user_frames[user_index]
