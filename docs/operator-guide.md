@@ -14,6 +14,14 @@ which phases have been marked as passed on it (`scripts\phase.bat status` shows 
 - **Phase 2 passed: Phase 3 features, jog and steps.** The dashboard can also **move the arm**:
   joints by holding a button, and the tool by small clicked steps. Sections 15 to 19 apply as
   well. In this guide "from Phase 3" means these features.
+- **Phase 3 passed: Phase 4 features, points, go-to, drag mode and the gripper.** The dashboard can
+  also save the arm's position as a named point, move the arm to a saved point while you hold a
+  button, let you move the arm by hand (drag mode), and operate the DH gripper. Sections 20 to 23
+  apply as well. In this guide "from Phase 4" means these features.
+- **Phase 3 passed: Phase 4 features, points, go-to, drag mode and the gripper.** The dashboard can
+  also save the arm's position as a named point, move the arm to a saved point while you hold a
+  button, let you move the arm by hand (drag mode), and operate the DH gripper. Sections 20 to 23
+  apply as well. In this guide "from Phase 4" means these features.
 
 **The physical emergency stop is the safety device.** The dashboard's Stop button is a convenience
 and is not a safety function. Keep the physical E-stop within reach whenever the robot is
@@ -94,6 +102,10 @@ says what to do. When the cause is removed the dashboard reconnects by itself; d
   connections. **Refresh alarms** asks the robot for its alarms now.
 - **Control** (from Phase 2). Section 8 to 12.
 - **Jog and steps** (from Phase 3). Sections 15 to 19.
+- **Points** (from Phase 4). Saved points, go-to and the drag-mode toggle. Sections 20 to 22.
+- **Gripper** (from Phase 4, only when the robot has a gripper in `config.yaml`). Section 23.
+- **Points** (from Phase 4). Saved points, go-to and the drag-mode toggle. Sections 20 to 22.
+- **Gripper** (from Phase 4, only when the robot has a gripper in `config.yaml`). Section 23.
 - **Plots.** Joint angle, speed, current and temperature for the last minute. A gap in a plot
   means data stopped arriving there.
 - **3D view.** The arm, driven by the joint angles the robot reports. Nothing is commanded from
@@ -148,7 +160,7 @@ which one you are.
   itself: after the holding tab closes, the lock is free and you press Take control.
 - **Release control** gives it up.
 - **Take Over** (in a tab that does not hold control) first halts the arm and waits for it to be at
-  rest, for up to 3 seconds. Then control passes to your tab and the other tab's controls are
+  rest, for up to 3 seconds. **While the arm is in drag mode Take Over is refused** (section 22). **While the arm is in drag mode Take Over is refused** (section 22). Then control passes to your tab and the other tab's controls are
   disabled. If the arm does not come to rest in 3 seconds the dashboard sets Stop for that robot and
   the take-over fails: the message says the arm did not stop for the take-over, and control stays
   where it was.
@@ -219,6 +231,19 @@ time limit) and then the result in words.
   effect when the arm is enabled next. Clear it with Clear Stop.
 - While Stop is set the dashboard offers Clear Stop, Enable and Disable (other controls that need
   control are disabled). **Disable is available while stopped.** Clear Stop is the normal way on.
+- **From Phase 4, in drag mode:** Stop sends `StopDrag()` at once (also for drag mode that this
+  dashboard session did not start), and the Stop sequence is finished only when drag mode is off and
+  the arm is at rest (section 22).
+- **From Phase 4, the gripper:** Stop, Clear Stop, Disable, the idle timer and closing the dashboard
+  **never move or open the gripper**. A gripper that holds an object keeps holding it. Jaws that
+  are already moving finish their stroke. A gripper move that is waiting to be sent when Stop is
+  pressed is thrown away and is not sent after Clear Stop (section 23).
+- **From Phase 4, a delay:** without the reserved Stop connection (`reserve_stop_connection:
+  false`, `docs/setup-guide.md`, section 4) a Stop pressed while the arm is at rest can wait **up to
+  1.3 seconds** behind one gripper exchange that is already on its way (about 1 millisecond with
+  it). The dashboard starts no gripper exchange while the arm moves or a Stop sequence runs, so
+  this meets only a Stop pressed at rest. **If a gripper is configured, use the reserved Stop
+  connection when the Phase 0 report allows it.** The physical E-stop is the quick way in any case.
 
 ## 11. When something else controls the robot (from Phase 2)
 
@@ -261,6 +286,13 @@ Press Enable before moving it."; press Enable (or Disable).
 
 Closing only the browser tab does not stop the server; the console window stays open and the
 page can be opened again.
+
+From Phase 4: if the arm is in drag mode when the dashboard is closed in an orderly way, it sends
+`StopDrag()` first and then disables the arm. If the gripper is connected it sends `ModbusClose`
+for its connection; it sends no command that moves the gripper. If the dashboard is killed in drag
+mode, the arm stays in drag mode, held by the controller, until someone acts; the next start says
+"The arm is in drag mode that this dashboard session did not start. Press Stop to turn drag mode
+off." and Stop ends it.
 
 Only one dashboard server can run on a PC. If you start a second one it refuses and names the
 one that is running.
@@ -494,5 +526,206 @@ A planned step can also be refused at the moment it starts because the tool fram
 the plan was made (`tool_changed`). The page then shows "The step plan is no longer valid. Click
 the step button again." or "The plan is no longer valid: the robot's active tool changed after it
 was planned. Ask for a new one." Nothing moved and no Stop is set; click the step again.
+
+## 20. Saved points (from Phase 4)
+
+**Saving a point sends nothing to the robot and moves nothing.** The panel **Points** keeps the
+arm's position under a name. A point is the six joint angles, the tool's pose and the numbers of
+the user frame and tool frame that were active when you saved it, as the robot reported them.
+
+- **Save.** Type a name in **Point name** (1 to 40 characters, no control characters, unique among
+  the robot's points ignoring capitals; the box starts empty) and press **Save**. A dialog "Save
+  this position?" shows the six angles, the pose and the active frames that will be stored.
+  Compare them with the Status panel and press **Save point**. The arm must be **at rest**, the
+  data fresh and your tab must hold control; the arm need not be enabled, so you can save a point
+  with the arm disabled. Otherwise **Save** is greyed out and the reason is under it ("The arm
+  is not at rest.", "Another tab has control", "The robot is not reporting fresh data."). A robot
+  can hold 500 points. A refused name shows the server's message ("A point needs a name.", "A point
+  name is at most 40 characters.", "Another point is already called '...'.").
+- **Rename.** **Rename** on the point's row opens a box with the present name; type a new one and
+  press **Rename**. The numbers do not change.
+- **Re-teach.** Move the arm to the new position and press **Re-teach**. The dialog "Replace the
+  stored position?" shows the stored and the present angles side by side. **Re-teach** replaces the
+  stored position by the arm's present one. The arm must be at rest.
+- **Delete.** **Delete** opens "Delete the point ...? This cannot be undone." and **Delete point**
+  deletes it.
+- **Flags on a row.** "arm is here" says that every measured joint is within 0.1 deg of the point;
+  it is not a warning. **Two flags mean that the point cannot be gone to:** "frames differ" (the
+  active user or tool frame of the robot is not the one the point was taught in) and "outside the
+  joint limits" (a joint of the point lies outside the soft range the dashboard keeps inside the
+  controller's limits). Such a point can still be shown, renamed, re-taught and deleted; the two
+  **Check ... path** buttons are greyed out for it with the reason written under the row.
+- Points are kept in the file `data\points.json` (a simulated robot's in `data\sim\points.json`,
+  so that a position taught on the simulator is never offered to the real arm). A point belongs to
+  a robot's id at its address: if you point the id at another address, its old points are not shown,
+  and they stay in the file. Every tab sees the list; only the tab that holds control changes it.
+  A rename, a re-teach or a delete makes a path that was already checked for that point no longer
+  valid (section 21).
+
+## 21. Go to a point (from Phase 4)
+
+**This moves the arm.** The physical E-stop is the safety device; the dashboard's Stop, its limits
+and its checks are not safety functions. Before you move the arm: its whole reach is clear and
+nobody is near it, you have one hand on the mouse and the other at the E-stop, and the page reads
+"Ready." Use a mouse or a touchscreen. **No key ever moves the arm.** Set **Dashboard move
+speed** low first (5 %), as in section 16.
+
+1. **Check the path.** On the point's row press **Check joint path** (every joint turns at once and
+   they arrive together) or **Check linear path** (the tool follows a straight line to the point's
+   pose). Nothing moves. The card in "Go to a point" shows "Checking the path: N %." and then
+   "Path ready: {n} s, tool travel {n} mm, tool speed {n} mm/s, largest joint travel {n} deg,
+   valid for {n} s." The path is valid for 60 seconds, and only while the arm stays where it is.
+2. **Hold to run.** Press and hold **Hold to run**. The arm moves only while you hold it. Let go
+   and the arm slows to a stop in a fraction of a second; it is not instant. The status reads
+   "Moving." and at the end "Arrived (within {x} deg)." where x is how far the joints were from the
+   point when the arm settled. Letting go, the pointer leaving the window, the window losing focus,
+   a closed tab and the other ways of section 18 end the motion in the same way. A path that was
+   not run to its end leaves the arm where it stopped, and the path is used up.
+3. **Hold to continue.** After you let go short of the point, once the arm is at rest and your tab
+   still holds control, the page asks **once** for a new path from where the arm now is, and the
+   button reads **Hold to continue**. Asking moves nothing; the arm moves only when you hold the
+   button. After Stop, a fault, a halt or a lost control the page asks for nothing: check the path
+   again.
+4. **"Plan void".** The card or the status says "The plan is void: ..." or "The plan is no longer
+   valid: ... Ask for a new one." when the path no longer fits: the point was changed (renamed,
+   re-taught or deleted) after it was checked; the active user or tool frame changed; the arm moved
+   after it was checked; the active tool changed; the path ran out of time; it was already used;
+   another tab took control; or the robot session was reset (a lost link, an alarm, a disable).
+   **Nothing moved and no Stop is set.** Look at the top bar, press **Check ... path** again and
+   run the new one.
+5. **A refusal** of the path (shown on the card) says why in words: the point or a part of the path
+   is outside the joint limits, the frames differ, the straight line needs the angle convention to be
+   verified (section 15), the robot has no joint solution for the point, the path passes a singular
+   pose, or the controller refused. `docs/troubleshooting.md`, section 10, lists them. The arm does
+   not move.
+
+A go-to is a motion like a jog: one at a time, at the dashboard's speed setting, with the same
+checks (section 18) and the same faults (section 19). From a pose beyond a soft limit a go-to to a
+point inside the limits is planned and runs; a go-to to a point further outside is refused. If the
+arm moved inward since the path was checked, the path is no longer valid ("the arm moved"): check
+it again.
+The check that finds a stalled arm compares how far the target and the arm have travelled along
+their paths, so a joint that turns back on a straight line is not mistaken for a stall.
+
+## 22. Drag mode (from Phase 4)
+
+**What it is.** In drag mode the arm is free to move under your hand; the dashboard commands no
+motion. Nothing keeps the arm where it is except your hand. **The physical E-stop is the safety
+device.** Do not use drag mode alone: a second person stands at the E-stop, and you keep a hand on
+the arm from the moment you confirm.
+
+- **Turn it on.** In the panel Points, section "Drag mode", press **Turn drag mode on**. The dialog
+  "Turn on drag mode?" says "The arm will move freely under your hand. Keep a hand on the arm before
+  you confirm." Put a hand on the arm, then press **Turn on drag mode**. Both are mouse or touch
+  presses; keys do nothing. It sends `StartDrag()`. It is refused, with nothing sent, unless the arm
+  is "Ready.", at rest, the joint limits are configured and **every joint is inside its soft
+  range** ("Joint {n} is outside its limit margin. Jog it inward before turning on drag mode.").
+  While it is on, the top bar reads "Drag mode: the arm can be moved by hand.", the page says "Drag
+  mode is on: the arm moves freely under your hand. Stop turns it off." and jog, steps and go-to are
+  greyed out.
+- **Turn it off.** **Turn drag mode off** (it sends `StopDrag()`), or one of the rules below, or
+  Stop. The arm holds where you left it, and the next jog or go-to starts from there. Paths checked
+  before drag mode are void ("the arm moved") unless the arm is back within 0.1 deg of where it was.
+- **What ends it by itself.** Each of these puts a notice in the Log:
+  - A joint reaches its soft limit (3 degrees inside the controller's limit unless set otherwise):
+    "Drag mode was turned off because J{n} reached its limit margin. Jog it back inward." No Stop is
+    set. You can then jog that joint inward; jogging it outward and turning drag mode on again are
+    refused until it is back inside.
+  - Nobody holds control (you released it, or the holding tab was closed and its five seconds ran
+    out, or no browser has been connected for 10 seconds): "Drag mode was turned off because no
+    browser tab holds control." No Stop is set. This is so that an arm is not left compliant and
+    unattended.
+  - The connection to the robot was lost and came back while drag mode was on: "Drag mode was
+    turned off because the connection to the robot was interrupted. Press Enable before moving the
+    arm." No Stop is set.
+  - The arm is moved by hand **faster than 1.2 times the tool speed cap** (300 mm/s with the
+    default cap of 250 mm/s) on two checks in a row: this **sets Stop** with the cause "the arm
+    was moved by hand faster than drag mode allows" (`drag_speed`). Clear Stop once the arm is at
+    rest.
+  - If drag mode does not turn off when asked (by you or by one of these rules), Stop is set with
+    the cause "drag mode did not turn off when the dashboard asked" (`drag_stop_failed`) and the
+    Stop sequence goes on to the reset, the disable and the E-stop instruction. **Use the physical
+    E-stop if the arm is still free.**
+  An alarm or the physical E-stop in drag mode ends it as any alarm does; `StopDrag()` is not sent
+  (the controller does not accept it in error). Clear Errors, as in section 9.
+- **Why Take Over is refused.** A second tab must not take the arm out of the hands of the person
+  guiding it. While the arm is in drag mode, started here or not, **Take Over** is refused with
+  "drag mode is on: end it in the tab that has control, or press Stop". Control stays where it is
+  and nothing is sent to the robot. End drag mode in the tab that holds control, or press Stop in
+  any tab, or close the holding tab: drag mode then ends by itself after its five seconds, and Take
+  control (or Take Over) is possible.
+- **Stop always works.** In every tab, whoever holds control: it ends drag mode (`StopDrag()` is
+  the first command), the arm holds, and Clear Stop is possible once drag mode is off and the arm
+  is at rest. If drag mode does not turn off, the Stop sequence escalates (section 10).
+- **Drag mode that this session did not start.** The page says "The arm is in drag mode that this
+  dashboard session did not start. Press Stop to turn drag mode off." (for example after the
+  dashboard was killed in drag mode and started again). Press Stop.
+- **Saving a point in drag mode** is allowed when the arm is at rest (section 20). The gripper can
+  be operated in drag mode (section 23).
+- **Drift.** If the arm sinks or drifts when you let go, the payload (its mass or centre) is
+  probably wrong for the tool: save diagnostics and tell the person who set it up. Changing the
+  payload or the tool reach makes the motion calibration unusable until the characterisation run is
+  repeated (`docs/setup-guide.md`, section 4).
+- The idle timer never disables the arm in drag mode; the rule that ends drag mode when nobody
+  holds control acts first.
+
+## 23. The gripper (from Phase 4)
+
+The panel **Gripper** is shown when the robot has an `end_effector:` in `config.yaml`. **The jaws
+move with force. Keep fingers, hands and sleeves out of them.** Every control reacts to a mouse or
+touch press only; a key on a button or on the slider changes nothing.
+
+- **Connect gripper.** **Nothing is sent to the gripper until you press Connect gripper**: the note
+  says "The gripper is not connected. Nothing is sent to it until Connect gripper is pressed." The
+  dashboard never connects by itself. After every restart of the dashboard, lost connection to the
+  robot, power-off or gripper failure you press it again. It needs your tab to hold control, no Stop
+  set, and the arm **disabled** or enabled but not claimed by this dashboard ("Connect the gripper
+  while the arm is disabled, before Enable."). It opens the robot's Modbus connection to the
+  gripper (`ModbusCreate`) and reads its registers; the note reads "Connecting to the gripper.",
+  then Connection reads "ok" and the button disappears. If the robot has no free Modbus connection
+  because earlier software left them open, it closes all five and tries once more. If it fails the
+  note says why (below, and `docs/troubleshooting.md`, section 10).
+- **The readings.** Connection (ok, not connected, failed), Homed (yes or no), Grip, Opening and
+  Target (0 is closed, 1000 is open; per mille of the stroke) and Force (%). They read "-" while the
+  gripper is not connected. **Grip** reads "moving", "at its target, holding nothing", "holding an
+  object" or "the object was lost". The jaws stopped on something before their target: "holding an
+  object". It then let go: "the object was lost", which the gripper keeps until its next command.
+  The Log notes "The gripper caught an object." and "The gripper dropped an object." The readings
+  are shown as stale after two seconds without an answer, and **the gripper is not read while the
+  arm moves** ("The gripper is not read while the arm moves."): a drop during a motion is reported
+  when the motion has ended.
+- **Home.** A gripper must be homed before it is used. Press **Home**, read "Home the gripper? The
+  jaws will open fully. Anything it is holding will be released." and press **Home the gripper**.
+  **Nothing may be between the jaws, and Home releases an object that is held.** It needs the arm at
+  rest. The page reads "Homing." and the controls are greyed out until it ends. A gripper that is
+  already initialised and was confirmed at an earlier Home (the confirmation is kept in
+  `data\state\end-effector\`) shows Homed "yes" after Connect gripper without a new Home, also after
+  the dashboard was restarted with an object held; changing `open_at_1000` in `config.yaml`
+  needs a new Home. After Home **look at the jaws: they must be open.** If the page says homed and
+  the jaws are shut, the configuration runs the other way: do not use Open or Close; see the
+  setup guide, section 4.
+- **Open, Close and the slider.** **Open** moves to 1000, **Close** to 0, the slider to the value you
+  choose (at most four moves a second while you drag, and the final value once when you let go).
+  They are greyed out until the gripper is homed, and while a motion or an operation runs. They
+  work with the arm disabled, enabled, in drag mode and paused, never while the arm is moving or
+  Stop is set.
+- **Force.** The box **Force (20 to 100 %)** shows the force read from the gripper; it starts empty
+  when none was read. Type a whole number from 20 to 100 and press **Apply**. It takes effect at the
+  next move. Grasp a first object that is soft and worthless, at the lowest force.
+- **What Stop does to the gripper: nothing.** "Stop does not open or stop the gripper. Jaws that
+  are moving finish their stroke." A held object stays held. Stop, Disable, the idle timer and
+  closing the dashboard send no gripper command, and a move that is waiting to be sent when Stop is
+  pressed is discarded and never sent later. The only way to let go is **Open** (or Home).
+- **What the failures mean.** Connection "failed" or "not connected" with a note: the gripper does
+  not answer (check its cable and that the arm is powered), the robot had no free Modbus connection,
+  the gripper did not accept a setting, the connection took too long, the connection to the robot
+  was interrupted, or the arm was powered off. In each case press **Connect gripper** again once
+  the note's condition is met. A failure never sets Stop and never changes the arm's state. The one
+  way it reaches the arm: if the robot stops answering the dashboard for a gripper request, the
+  dashboard's connection to the robot is lost once and returns, the arm's session is reset and Enable
+  is needed again. This is why Connect gripper is accepted only while the arm is disabled or not
+  claimed. Each message is in `docs/troubleshooting.md`, section 10.
+- The mass to configure for the gripper (1.3 kg in `PLAN.md`, 1.2 kg in the maker's manual) is for
+  the owner to decide; see `docs/setup-guide.md`, section 4.
 
 More help: `docs/troubleshooting.md`.

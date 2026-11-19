@@ -1615,3 +1615,831 @@ This runs `python -m backend.tools.phase pass 3 --robot cr3`. The dashboard must
 the command must be typed at the PC. Type the confirmation exactly as the tool shows it. Marking
 Phase 3 as passed unlocks saved points, go-to, drag mode and the gripper on the robot; nothing
 moves for those until a later version of the dashboard that implements them is installed.
+
+## Phase 4: points, go-to, drag mode and the gripper (the arm and the gripper move)
+
+Run this only after Phase 3 has passed on this robot and you have marked it
+(`scripts\phase.bat pass 3 --robot cr3`). **In this phase the dashboard moves the arm to saved
+points while you hold a button, lets you move the arm by hand (drag mode), and moves the gripper's
+jaws.** **The physical emergency stop is the safety device.** The dashboard's Stop, its joint
+limits, its speed caps, the rules that end drag mode and every other check in the software are
+conveniences and are not safety functions; they do not replace the E-stop. Daily use is in
+`docs/operator-guide.md` (sections 20 to 23), every message in `docs/troubleshooting.md`
+(section 10), the settings in `docs/setup-guide.md` (section 4).
+
+You need the go-ahead of the person leading the test, for exactly the commands listed in "Commands
+the robot receives in this phase", and a separate go-ahead, asked for each one when you reach it,
+for check 15 (Connect gripper: the first Modbus command this robot ever receives from the
+dashboard), check 10 (the first drag mode), check 24 (the server killed in drag mode) and check 25
+(the gripper's cable unplugged). Checks 24 and 25 are placed last on purpose: do not do them
+earlier.
+
+### Rules for the whole phase
+
+- **Your hands, for a go-to.** One hand on the mouse, the other on or at the physical E-stop. Both
+  are in place before you press anything. Use a mouse. Keys never move the arm or the gripper.
+- **Your hands, for every drag check.** Drag mode needs three hands: yours on the arm and on the
+  mouse, and **a second person who stands at the physical E-stop for the whole check** and does
+  nothing else. Do not do a drag check alone. One hand stays on the arm from the moment you press
+  "Turn drag mode on" until the arm has been seen to hold after "Turn drag mode off".
+- **Releasing the mouse button stops a go-to.** The motion ends the moment the button is let go,
+  and also if the pointer leaves the window, the window loses focus or the page stalls (check 7).
+  The arm slows to a stop in a fraction of a second; it is not instant.
+- **The lowest speed.** Every go-to starts at **Dashboard move speed** 5 %. Set it before the first
+  press of the day and read the readout under the slider. It goes back to 25 % every time the
+  dashboard starts. The setting is read once when a motion begins. Checks 6 and 9 name the only
+  runs at 25 %.
+- **The gripper.** Nobody's fingers, hand or sleeve are between the jaws when you press Home, Open
+  or Close or use the slider, and nobody puts a hand between them while the gripper is connected
+  and the page may be told to move it. The first object you grasp is soft and worthless (a block of
+  foam, a rolled cloth). Home opens the jaws fully and **releases whatever they hold**
+  (the confirmation says so).
+- **The gripper is never connected by itself.** Until you press **Connect gripper**, the dashboard
+  sends no Modbus command of any kind to the robot, also after Phase 3 was marked as passed, and
+  after every restart, reconnect, power-off or gripper failure you press it again.
+- **What Stop does not do.** Stop, Disable, the idle timeout and closing the dashboard never move
+  the gripper: a gripper holding an object keeps holding it, and jaws that are moving finish their
+  stroke. Only the physical E-stop cuts the arm's power.
+- **Stop can be slow when a gripper is configured.** Without the reserved Stop connection
+  (`reserve_stop_connection: false`), a Stop pressed while the arm is at rest can wait up to 1.3
+  seconds behind one gripper exchange that is already on its way; with the reserved Stop connection
+  it waits about 1 millisecond. The dashboard starts no gripper exchange while the arm moves or a
+  Stop sequence runs, so this can only meet a Stop pressed at rest. **The E-stop is the quick way,
+  not Stop.**
+- **Nobody near the arm.** Clear the arm's whole reach, as in Phase 3, Prepare step 7. Only you,
+  and for the drag checks the second person, are within reach of the arm.
+- **If the arm or the gripper does anything you did not expect** (it moves the wrong way, keeps
+  moving after you let go, moves when nothing is held, drags you, makes a noise you do not know,
+  the jaws close or open when you did not press anything, or the page says something you do not
+  understand), do the following, never anything else first:
+  1. Let go of the mouse button. In a drag check the second person presses the **physical E-stop**
+     at once.
+  2. If the arm is not at rest at once, or you have any doubt: press the **physical E-stop**. Do
+     not try the dashboard's Stop first when you are in doubt; it is the slower of the two.
+  3. The dashboard's **Stop** button is the next thing to press when the arm is stopped and you
+     want the dashboard to refuse motion (it sets the Stop; it does not make the arm safe).
+  4. Do not continue with the checks and do not press the button again.
+  5. Save diagnostics (the Diagnostics panel), write down what happened and what the page showed,
+     and tell the person leading the test. If the arm is enabled, disable it first, if you can do
+     that without going near the arm.
+
+  Every check below ends with "If the arm does anything else", which means this list.
+
+### Commands the robot receives in this phase
+
+Nothing else is sent. If you see another command in the Log panel, stop and report it.
+
+| Command | When |
+|---|---|
+| everything in the Phase 3 table (the Phase 2 commands, `ResetRobot()` on a fault, `ServoJ(...)` on port 30003, `PositiveSolution(...)`, `InverseSolution(...)`, the read-only queries) | as in Phase 3. `ServoJ(...)` is now also sent while a go-to runs (the Log never shows it). `ResetRobot()` is sent in the same two cases as in Phase 3 and in no check below on purpose: a `ResetRobot()` in the Log in any check of this phase is a failure, except the `DisableRobot()` that follows your own press of Disable |
+| `PositiveSolution(...)` and, for a linear path, `InverseSolution(...)` | when you press **Check joint path** or **Check linear path** on a point: the dashboard asks the robot's own kinematics where each point of the path is. Several of each. Never for saving, renaming, re-teaching or deleting a point |
+| `StartDrag()` | when you press **Turn drag mode on** and confirm (checks 10 to 14, 24) |
+| `StopDrag()` | when you press **Turn drag mode off**; when the dashboard ends drag mode by its own rules (checks 12 and 13); when you press Stop while the arm is in drag mode, also drag mode that this session did not start; when the dashboard is closed in drag mode. Never in any other case |
+| `ModbusCreate(127.0.0.1,60000,1,1)` (the second number of the address is the port 60000; the third is `slave_id` from `config.yaml`, 1 by default) | **only after you press Connect gripper** (checks 15, 21, 25). Until then the Log shows no Modbus command at all |
+| `ModbusClose(n)` | at the start of a Connect for an index an earlier run left behind; `ModbusClose(0)` to `ModbusClose(4)` in a row if the robot has no free Modbus connection left (the cleanup, once per press); when the gripper fails, when the arm is powered off, and when the dashboard is closed |
+| `GetHoldRegs(n,512,3,U16)` | about twice a second while the gripper is connected, without a click (not while the arm moves or a Stop sequence runs); about ten times a second while homing, while the jaws move and for 5 seconds after any write. A read that gets the same reply as before is listed once, not every time |
+| `GetHoldRegs(n,257,1,U16)`, `GetHoldRegs(n,259,1,U16)`, `GetHoldRegs(n,769,1,U16)`, `GetHoldRegs(n,256,1,U16)` | the first three once during a Connect; the read-backs of 257 and 259 after a write; 256 while homing |
+| `SetHoldRegs(n,256,1,{1},U16)` | Home |
+| `SetHoldRegs(n,257,1,{f},U16)` | Apply in the Force box, with f from 20 to 100 |
+| `SetHoldRegs(n,259,1,{p},U16)` | Open, Close and the slider, with p from 0 to 1000 (the opening, or 1000 minus it if `open_at_1000` is `false`) |
+
+`n` is the index the robot returned for `ModbusCreate`, 0 to 4. **No other register is ever
+written.** The gripper driver may read the registers 256, 257, 259, 512, 513, 514 and 769 and may
+write only 256 (with the value 1), 257 (20 to 100) and 259 (0 to 1000). It never writes 256 with
+165, 768 (save parameters), 769, 770 to 773, 1024, 1026 or 1029 to 1040, and none is ever
+written by Stop, Disable, the idle timeout or the dashboard's shutdown. A `SetHoldRegs` with any
+other register or any `SetHoldRegs` in a check that says there must be none is a failure.
+
+The dashboard never sends the robot's own jog or move commands (`MovJ`, `MovL`, `RelMov...`,
+`MoveJog` and the like), never `SpeedFactor`, never `DO`, and never anything to port 30003 except
+`ServoJ`. Saving, renaming, re-teaching and deleting a point send nothing to the robot.
+
+### Prepare
+
+1. Close the dashboard if it is running. Update to the tested version:
+   `scripts\update.bat --to phase-4`. It ends with `Setup finished.`
+2. Check the installation: `scripts\doctor.bat --no-robot`. It must not show `[FAIL]`.
+3. Check what is unlocked: `scripts\phase.bat status` must show Phase 3 passed on `cr3`.
+4. **Settle the gripper's mass before anything else.** `PLAN.md` and `config.yaml` say 1.3 kg; the
+   maker's manual for the AG-145 says 1.2 kg. Which is right for this gripper is **not decided** and
+   is for the owner to settle: ask the person leading the test, and do not pick one yourself. It is
+   configured as `mass_kg` under `robots:` then `payload:` in `config.yaml`, together with
+   `center_mm`, or in the Payload section of the Control panel (Mass (kg), Centre x, y, z (mm); the
+   change takes effect when the dashboard is restarted). The dashboard sends it with every Enable.
+   Write down the mass, the centre and the tool reach (`reach_mm` under `end_effector:`) that are
+   to be used in this phase. **Settle all of it now, before step 5:** the motion calibration of
+   Phase 3 is valid only for the payload and the tool reach it was measured with (step 5), and a
+   mass changed later, for example because check 11 shows drift, costs a new characterisation run.
+5. **The motion calibration and its setup.** A calibration applied before Phase 4 does not record
+   the payload and the tool reach it was measured with. Start the dashboard once (`scripts\start.bat`,
+   as in Run, step 1) with the arm as Phase 3 left it, disabled, and look at the Log.
+   - **No notice about the motion calibration, and the jog panel reads "Motion calibration:
+     applied."** Nothing to do. Go on to step 6.
+   - **An error notice "The motion calibration cannot be used (... does not record the payload and
+     the tool reach it was measured with (it was made before calibrations recorded them). Run
+     characterise report again on the diagnostics file of the characterisation run, then
+     characterise apply.); the provisional values are in use."** Close the dashboard. With the
+     zip of Phase 3, check 22 (the one saved after J6, which holds all 48 records), run
+     `scripts\characterise.bat report data\diagnostics\NAME.zip --robot cr3`. It never touches
+     the robot. Read the new line `Setup: payload ... kg at (...) mm, tool reach ... mm.` and check that it
+     is the payload and the reach you wrote down in step 4. If the report then says "The records
+     were made with another payload or tool reach than the configuration has: apply will refuse this
+     document.", go to the next bullet. Otherwise, only after the person leading the test says so,
+     run `scripts\characterise.bat apply data\diagnostics\NAME.motion-calibration.json --robot cr3`
+     (the dashboard closed; type `cr3 calibration` exactly), start the dashboard again and read
+     the Log: the notice must be gone and the jog panel must read "Motion calibration: applied."
+   - **An error notice "The motion calibration cannot be used (... was measured with payload ...
+     kg at (...) mm and tool reach ... mm, but the configuration has payload ... : the arm was
+     measured as another setup. Run the characterisation again.); the provisional values are in
+     use."** The payload or the reach in `config.yaml` is not the one the 48 jogs of Phase 3 were
+     made with. Either put the configuration back to what Phase 3 used (if that is right for this
+     gripper), or repeat Phase 3, checks 22 and 23, with the present configuration, with their own
+     go-ahead, before the checks of this phase begin. Neither the dashboard nor the tools do this by
+     themselves. Until then the provisional values are in use: jogs and go-tos are checked with
+     assumed values, and this phase does not pass on them.
+   - A calibration made with a gripper in the configuration is unusable once the gripper is removed
+     from the configuration, and the other way round. That is intended.
+6. **The gripper's settings.** In `config.yaml`, under `robots:` then `end_effector:` must stand
+   `driver: dh_ag145`; `slave_id` is the gripper's Modbus address (1 by default: the number set
+   with the maker's software), `reach_mm` the reach of step 4, and `open_at_1000` (default `true`)
+   says whether the register value 1000 is the fully open end. Leave `open_at_1000` as it is: check
+   17 shows by eye whether it is right. Without an `end_effector:` block the Gripper panel is not
+   shown. The gripper is on the flange's RS485 connector, not on digital outputs.
+7. **The reserved Stop connection.** Where a gripper is configured, set `reserve_stop_connection:
+   true` under the robot in `config.yaml` if the Phase 0 preflight reported
+   `multi.dashboard.both_work` (see "Stop can be slow when a gripper is configured" above and
+   `docs/setup-guide.md`, section 4, step 6). Write down which value is in use. It is read when the
+   dashboard starts.
+8. **Check the payload as in Phase 2, Prepare step 4** against what you wrote down in step 4, and
+   the six joint limits as in Phase 3, Prepare step 4: the dashboard moves nothing, and starts no
+   drag mode, until the limits are configured. Look at them again today (the Joint limits section
+   of the Jog and steps panel, **Show**).
+9. **Prepare the bench.** Clear the arm's whole reach as in Phase 3, Prepare step 7. Have the
+   second person present for the drag checks (10 to 14, 23 and 24) and know where each of you stands: the
+   second person at the physical E-stop, within arm's reach of it, not between you and the arm.
+   Have a soft, worthless object about 20 to 50 mm wide for checks 19 to 22, and a sheet of paper
+   or a text file for the results marked **Write down**.
+10. Power the robot on, leave it **disabled** and at rest, switch it to TCP/IP secondary
+    development mode, and close DobotStudio Pro completely. Make sure the laptop is not connected
+    to the robot.
+
+### Run
+
+1. Double-click `scripts\start.bat`. Wait for `Dashboard: http://localhost:8000`. (If the dashboard
+   is already running from Prepare step 5 with the arm disabled, restart it only if you changed
+   `config.yaml` or the payload since.)
+2. Open that address. In the Log panel leave **Hide exchanges** off (it reads "shown") and the
+   filter on **All**, for the whole phase. Only then does the Log list the commands sent to the
+   robot, and several checks pass on a command being absent.
+3. Work through the checks below in order and tick each one off. Do not skip checks 9, 11, 15, 17
+   and 18.
+4. After any check that did not go as described: handle the arm and the gripper as in "Rules for
+   the whole phase", save diagnostics, and do not continue.
+5. At the end, press **Save diagnostics** once more. **Upload each zip and each recording by
+   hand.**
+
+### Checks
+
+Each check says what to do, what you must see, and what to do if you do not. A step marked
+**Robot changes** sends a command to the robot, and a step marked **The arm moves** or **The jaws
+move** moves it. Before you do either, put your hand near the physical E-stop (and for drag
+checks, see that the second person is at it).
+
+#### 1. The panels and the silence of the gripper (read-only)
+
+- **Do:** the arm is disabled and the dashboard just started. Look at the Points panel and the
+  Gripper panel, and the Log. Wait two minutes with the Log open.
+- **You must see:** the panel **Points** with the sections "Save the arm's position" (an empty
+  **Point name** box and **Save**), "Saved points" ("No points are saved yet." or the points of
+  an earlier run), "Go to a point" (the text "Check the path first, then hold the button to move.
+  The arm moves only while you hold it. Keys do not move the arm." and the button **Hold to
+  run**, greyed out) and "Drag mode" (**Turn drag mode on**, and "Drag mode is off. The mouse or
+  touch operates this control. Keys do not."). The panel **Gripper** with the button **Connect
+  gripper**, the note "The gripper is not connected. Nothing is sent to it until Connect gripper is
+  pressed.", the rows Connection ("not connected"), Homed, Grip, Opening, Target and Force (%)
+  all reading "-", the buttons **Home**, **Open** and **Close**, the slider and **Apply** greyed
+  out, and the text "Stop does not open or stop the gripper. Jaws that are moving finish their
+  stroke." The top bar reads "The arm is disabled; its brakes are on." **In two minutes the Log
+  shows no `ModbusCreate`, `ModbusClose`, `GetHoldRegs`, `SetHoldRegs`, `StartDrag` or `StopDrag`.**
+- **If not:** greyed out with "Locked until phase 3 has passed on this robot (passed so far:
+  ...)": Phase 3 is not marked on this robot (`scripts\phase.bat status`). No Gripper panel: the
+  robot has no `end_effector:` block in `config.yaml` (Prepare step 6). **Any Modbus command in the
+  Log before you pressed Connect gripper is a failure of the whole phase:** close the dashboard,
+  save diagnostics if you can, upload, and stop.
+
+#### 2. Points saved, renamed, re-taught, deleted and kept (the arm is still)
+
+Saving a point sends nothing to the robot. The arm is disabled and does not move in this check.
+
+- **Do**, in this order:
+  1. Type `test one` in **Point name** and press **Save**. Read the dialog "Save this position?":
+     it names the point and shows "Position as reported now" with J1 to J6 in degrees, the pose
+     and "Active user frame ..., active tool ...". Compare the angles with the Status panel. Press
+     **Save point**.
+  2. Press **Rename** on the new row, type `test two` and press **Rename** in the dialog.
+  3. Press **Re-teach** on it. The dialog "Replace the stored position?" shows the stored and the
+     present angles side by side. Press **Re-teach**.
+  4. Type `TEST TWO` in **Point name** and press **Save**, then **Save point**.
+  5. Press **Delete** on the first point (`test two`), read "Delete the point test two? This
+     cannot be undone." and press **Delete point**.
+  6. Type `test one` in **Point name** and press **Save**, then **Save point**.
+  7. Close the dashboard (the arm is disabled; close the console window), start it again
+     (`scripts\start.bat`) and open the page.
+- **You must see:** in step 1 the angles in the dialog are those of the Status panel (to two
+  decimals); after **Save point** the row shows the name, "Joints (deg): ..." and "Pose: X ...
+  Rz ... (user 0, tool 0)" and the badge "arm is here". After step 2 the row has the new name and
+  the same numbers; after step 3 the same numbers (the arm did not move). **Step 4 is refused**: a
+  message "Another point is already called 'TEST TWO'." (a name is unique ignoring capitals) and
+  no new row. After step 5 the row is gone; after step 6 there is one row, `test one`. After step
+  7 the list shows exactly that point with the same numbers. The Log shows no command to the robot
+  other than the read-only ones, and no Modbus or drag command.
+- **If not:** a point that is missing or different after the restart is a failure: save
+  diagnostics (the zip holds `points.json`, a copy of the points file) and stop. "Save" greyed
+  out: read the hint under it ("The arm is not at rest.", "Another tab has control", "The robot is
+  not reporting fresh data."). A refusal that says the points could not be written (storage error)
+  names the file: check the `data` folder, save diagnostics and stop.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 3. Two points to go between (the arm moves, a little)
+
+You need two places the arm can go to and come back from, about 20 to 30 degrees apart in two
+joints, clear of the table, the joint limits and everything else.
+
+- **Robot changes. The arm moves.** Hand near the E-stop, the other on the mouse. Speed 5 %.
+- **Do:**
+  1. Press **Enable** and confirm, as in Phase 2 check 3. Wait for "Ready." Set **Dashboard move
+     speed** to 5 % and read the readout.
+  2. If you are not in a suitable place, jog to one with the jog buttons (as in Phase 3). Type `A`
+     in **Point name**, press **Save**, read the dialog, press **Save point**.
+  3. Jog two joints (for example J2 and J3) by 20 to 30 degrees each, away from the limits. Save the
+     position as `B` in the same way.
+  4. Delete the point `test one` (**Delete**, **Delete point**).
+- **You must see:** "Ready."; two rows `A` and `B`; the badge "arm is here" on `B` only; the stored
+  angles of `B` equal the Status panel's (to two decimals). In the Log "Motion started (joint
+  jog)." and "Motion ended (released)." for the jogs, and nothing else.
+- **If not:** as Phase 3 checks 2 and 5. A row with the badge "outside the joint limits" or "frames
+  differ" means the point cannot be gone to: write down what the Status panel and the Jog and
+  steps panel show for the limits and the frames, and do not use that point.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 4. Check a joint path (the arm is still) and a plan that is no longer valid
+
+Checking a path moves nothing. It asks the robot's kinematics and builds the whole path first.
+
+- **Do:**
+  1. With the arm at `B`, press **Check joint path** on `A`. Read the card.
+  2. Press **Rename** on `A`, name it `A2`. Press **Hold to run** (a plain press and hold with the
+     mouse, for about a second) with the old card still showing, and let go. Then press
+     **Rename** on `A2` and put the name back to `A`.
+- **You must see:** in step 1 the card "Checking the path: N %." and then "Path ready: ... s, tool
+  travel ... mm, tool speed ... mm/s, largest joint travel ... deg, valid for ... s." The tool
+  speed is plausible for 5 % (a few mm/s to about 12.5 mm/s, as the Jog readout) and the duration
+  is at least a few seconds. In step 2 the arm does not move, and the go-to status shows "The plan
+  is no longer valid: the point was changed after this path was checked. Ask for a new one."
+  Step 1 sends `PositiveSolution(...)` commands and step 2 sends nothing; the Log shows no "Motion
+  started" line.
+- **If not:** if the arm moves in step 2, let go, E-stop, and treat it as a failure of the phase.
+  A card that says "The point is outside the joint limits." or "The active user or tool frame is
+  not the one this point was taught in." refuses the check: see check 3. Other refusals: write
+  down the code and the text (`docs/troubleshooting.md`, section 10).
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 5. A joint go-to at the lowest speed, stopped and continued
+
+- **Robot changes. The arm moves.** Hand near the E-stop. Speed 5 %. Keep clear of the arm. You
+  press and hold the mouse button with one hand; the other hand is at the E-stop.
+- **Do:**
+  1. Press **Check joint path** on `A` (the arm is at `B`). Wait for "Path ready".
+  2. Press and hold **Hold to run**. Watch the arm and the status line. After about 2 seconds
+     let go.
+  3. Wait until the arm has stopped and the card shows a new "Path ready", and the button reads
+     **Hold to continue**. (It does by itself, once: a new plan from where the arm now is.)
+  4. Press and hold **Hold to continue** until the status reads "Arrived (within x deg)." Let go.
+  5. Write down x.
+- **You must see:** while held, the arm moves smoothly towards `A` and nothing else moves; in
+  step 2 it stops within a fraction of a second after you let go (within the stop distance of Phase
+  3) and the status reads "Stopped: the button was released."; the arm stays where it stopped (it
+  does not creep on), the badge "arm is here" is on neither point; after step 4 "Arrived (within x
+  deg)." where x is at most 0.1 (**provisional**: the number is what this check records), the
+  badge "arm is here" on `A`, "Ready." The Log shows "Motion started (goto joint)." for each hold,
+  "Motion ended (released)." for the first and "Motion ended (arrived)." for the last, and no
+  `ResetRobot()`.
+- **Write down:** x, the plan's duration and tool speed, and how long the arm took from letting go
+  to "Ready.".
+- **If not:** the arm not stopping when you let go: E-stop. x above 0.1: write it down, the
+  reviewer decides. The status ends in "Stopped: the dashboard detected a fault." and Stop is set:
+  save diagnostics, read the cause (`docs/operator-guide.md`, section 19), do not press again. A
+  second plan that is not asked for by itself after step 3: press **Check joint path** on `A`
+  again yourself and go on; write that down.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 6. Back to `B`, and both ways at 25 %
+
+- **Robot changes. The arm moves.** Hand near the E-stop. Speed 5 % for the first run, then 25 %.
+- **Do:** at the lowest speed check the joint path to `B` and hold **Hold to run** to the end
+  ("Arrived (within x deg)."). Then set **Dashboard move speed** to 25 % and go `B` to `A` and `A`
+  to `B` once each in the same way (check the path, hold to the end). Write down x for each.
+- **You must see:** as in check 5, each go-to arrives, "Ready." returns, no fault, no `ResetRobot()`
+  and no Stop in the Log. At 25 % the tool speed in the card is five times higher than at 5 %.
+- **If not:** as check 5. Go back to 5 % before the next check.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 7. Every other way a go-to ends
+
+- **Robot changes. The arm moves.** Hand near the E-stop. Speed 5 %. Part 3 needs a second person
+  or a second pointing device, as in Phase 3, check 12: your mouse is busy holding the button, so
+  use a touchscreen (hold the button with a finger and press Stop with the mouse) or ask the person
+  leading the test to stand at the PC and press the dashboard's Stop when you say. Nobody goes near
+  the arm. If neither is possible, write "not done" for part 3 and say so.
+- **Do**, each time starting a new go-to to the other point (check the path, hold **Hold to run**
+  for about 2 seconds, then):
+  1. move the pointer, with the button still held, out of the browser window;
+  2. in a new run, with the button still held, click another window (for example the console
+     window) so that the browser loses focus;
+  3. in a new run, with the button held, the dashboard's **Stop** is pressed (once, as above).
+     Keep holding until the arm is at rest, then let go, wait until "Stopped. Press Clear Stop to allow motion again.", and press **Clear
+     Stop** when the arm is at rest.
+- **You must see:** in 1 and 2 the arm stops and the status reads "Stopped: the button was
+  released."; no Stop is set. In 3 the arm slows to a stop (the planned stop), the top bar reads
+  "Stopped. Press Clear Stop to allow motion again.", the status "Stopped: Stop was pressed or
+  set.", the Stop status names "Stop was pressed" and ends with "The arm is at rest"; the Log
+  shows "Motion ended (stop)." and no `ResetRobot()` or `DisableRobot()`; **no new plan is asked for by itself after Stop**; Clear Stop returns
+  "Ready." After 1 and 2 a new "Path ready" appears by itself, once.
+- **If not:** an arm that does not stop: E-stop. A `ResetRobot()` in the Log in this check: write
+  it down and stop (the planned stop did not bring the arm to rest in time).
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 8. A linear go-to, recorded
+
+The tool follows a straight line to the point's pose. The check after it (check 9) says how
+straight the line was.
+
+- **Robot changes. The arm moves.** Hand near the E-stop. Speed 5 %. The arm is at `A`.
+- **Do:**
+  1. In the Record panel type the label `linear-A-B-5` and press **Start**. Wait 3 seconds with the
+     arm still.
+  2. Press **Check linear path** on `B`. Wait for "Path ready".
+  3. Press and hold **Hold to run** **without letting go** until the status reads "Arrived
+     (within x deg)." Let go.
+  4. Wait 3 seconds with the arm still. Press **Stop** in the Record panel (the recording's Stop,
+     not the dashboard's Stop button) and copy the file's path.
+- **You must see:** either the card shows "Path ready: ..." and the run arrives, or the path is
+  **refused** and nothing moves (**the arm does not move after a refusal**). The Log shows
+  `PositiveSolution(...)` and `InverseSolution(...)` lines for step 2 and no `ResetRobot()`.
+  - If the card says "The robot's angle convention has not been verified, so ... a straight line
+    that turns the tool, is refused. Jog the arm through at least three clearly different tool
+    orientations, then plan again. ..." with how many are still needed: stop the recording, go back
+    to `A` or `B` by a joint go-to, and do as in Phase 3 check 19 (jog J4, J5 and J6 at 5 % into
+    three different orientations until the Log says "The robot's angle convention is verified:
+    xyz_fixed." or zyx_fixed), return to `A` by a joint go-to, and repeat this check. You may
+    instead do check 10 first and come back (hand-guided poses count).
+  - Another refusal (`no_solution`, `singularity`, `joint_limit`, `kinematics_mismatch`,
+    `controller_error`): write down the code and the exact text, and do not press again for that
+    path. Mark the check "not done" with the code; the reviewer decides.
+- **Write down:** x, the path's duration and tool speed, the file name of the recording.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 9. How straight the line was: `check_path line`
+
+- **Do:** in a Command Prompt in the `cr3-dashboard` folder:
+
+  ```
+  scripts\check_path.bat line data\recordings\NAME.csv
+  ```
+
+  It reads the recording and nothing else: no robot, no server. It needs a recording of **one
+  move from rest to rest**: at rest for the first 0.25 seconds and for the last 0.25 seconds
+  (no tool coordinate changing by more than 0.05 mm, which is stricter than "Ready."), and a move
+  of at least 20 mm between the two. It prints the number of rows and the length of the move, the
+  largest deviation from the straight line between the start and the end point to three decimals and
+  where it occurred, and then `Result: PASS` (at most 1.0 mm, `PLAN.md` section 6) or
+  `Result: FAIL`. The tool uses the controller's own report of the tool's pose, so it measures the
+  path as the controller reports it; it is not an independent measurement of the tool in space.
+  Then repeat checks 8 and 9 once at 25 % (set the slider first; a new label such as
+  `linear-B-A-25`, go from `B` to `A`).
+- **You must see:** `Result: PASS` for the run at 5 % and for the run at 25 %.
+- **Write down:** both whole outputs, in particular "Largest deviation from the straight line: ...
+  mm".
+- **If not:** `Result: FAIL`: do not argue with it. Keep the recording, save diagnostics, upload
+  both, and do not mark Phase 4 as passed. A **refusal** gives no verdict and means the recording
+  cannot be judged: record again (check 8), after waiting three seconds before and after the
+  move. The messages name the line of the file (the header is line 1):
+  - "The recording must start before the move and end after it (the arm was moving at its start)."
+    or "... end)." Wait three seconds before you start the move and before you press Stop.
+  - "The recording has too few rows in its first or last 0.25 s to see whether the arm was at rest
+    at its start: nothing can be measured." (or "end") or "The recording covers ... s; at least 0.5
+    s are needed ..." The recording is too short or has gaps: record again; if it repeats, save
+    diagnostics and report it.
+  - "The move is shorter than 20 mm (... mm); nothing can be measured." Use two points farther
+    apart.
+  - "The controller's clock went back at line N." or "{file} line N: ..." Save diagnostics and
+    report it.
+  The other messages are in `docs/troubleshooting.md`, section 10.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 10. The first drag mode
+
+**Do this check only with the go-ahead of the person leading the test, in the current session,
+and with the second person at the E-stop.** `StartDrag()` has never been sent to this robot by the
+dashboard. What the feedback shows in drag mode is not known until this check: this is the one
+that records it (`robot_mode`, `drag_status`, `enable_status`, the queue flag and the robot speed
+ratio).
+
+- **Robot changes. The arm becomes free to move under your hand.** The arm is at a pose with the
+  tool clear of everything, the page reads "Ready.", you hold control. Second person at the E-stop.
+- **Do:**
+  1. In the Record panel type `drag-first` and press **Start**. Wait 3 seconds, still.
+  2. Put one hand on the arm. With the other press **Turn drag mode on**. Read the dialog "Turn on
+     drag mode?" ("The arm will move freely under your hand. Keep a hand on the arm before you
+     confirm.") and press **Turn on drag mode**.
+  3. Keep still for 5 seconds. Then move the arm slowly by about 10 cm (take at least 3 seconds
+     for it), and keep still again for 3 seconds.
+  4. Press **Turn drag mode off** (the other hand). Keep your hand on the arm until you have
+     seen it hold. Wait 3 seconds. Press **Stop** in the Record panel. Press **Save diagnostics**.
+- **You must see:** the top bar reads "Drag mode: the arm can be moved by hand." from the toggle
+  on until the toggle off, and nothing else (no "external control", no Stop, no error); the note
+  "Drag mode is on: the arm moves freely under your hand. Stop turns it off."; the button reads
+  **Turn drag mode off**; the arm does not jump at either toggle; after it, the arm holds where
+  you left it and the top bar reads "Ready." The Log shows `StartDrag()` and `StopDrag()` and
+  nothing else new. Jog and go-to are greyed out while drag mode is on.
+- **Write down**, from the recording (open the CSV in a spreadsheet: the columns `robot_mode`,
+  `drag_status`, `enable_status`, `run_queued_cmd`, `speed_scaling_percent`) and the top bar's
+  "Robot speed ratio": the values before drag mode, during it (still, and while you moved the arm)
+  and after it. The dashboard assumes: `robot_mode` 6, `drag_status` 1, `enable_status` 1, nothing
+  else changed. Write down any difference.
+- **If not:** if anything else is shown, press **Stop**, keep your hand on the arm until it holds,
+  and report. A message under the toggle (for example "Joint 3 is outside its limit margin. Jog it
+  inward before turning on drag mode.", "The arm is not at rest.", "The joint limits are not
+  configured.") means drag mode was not started; deal with that reason, do not work around it. If
+  the arm jumps or does not hold: the second person presses the **physical E-stop**.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 11. Drift in drag mode: `check_path drift`
+
+- **Robot changes. The arm is free to move.** Second person at the E-stop. Hands off the arm, but
+  close to it.
+- **Do:**
+  1. Press **Turn drag mode on** and confirm, with a hand on the arm. Bring the arm to rest in a
+     pose where nothing can be hit if it sinks or drifts, and take your hand off.
+  2. **Now** type the label `drift` and press **Start** in the Record panel. Wait 12 seconds with
+     your hands off.
+  3. Press **Stop** in the Record panel (still with the hands off). Then take the arm again, press
+     **Turn drag mode off**, and keep your hand on the arm until it holds.
+  4. In a Command Prompt: `scripts\check_path.bat drift data\recordings\NAME.csv`
+- **You must see:** the tool moved at most 2 mm and no joint more than 0.2 deg in the first 10
+  seconds (**provisional** marks), and `Result: PASS`. The tool prints the rows, the length of the
+  recording, "Tool position moved up to ... mm (limit 2 mm)." and "Joint angle changed up to ...
+  deg, joint N (limit 0.2 deg)." The recording must hold only time in drag mode: start it after the
+  toggle is on and stop it before the toggle is off.
+- **Write down:** the whole output.
+- **If not:** `Result: FAIL`: the payload's centre or mass is probably wrong for this gripper (an
+  open question of `PLAN.md`). Toggle drag mode off, save diagnostics, upload. Do not change the
+  payload on your own: it makes the motion calibration of Phase 3 a calibration of another
+  setup; the dashboard then says at its next start that the calibration cannot be used, and
+  Phase 3, checks 22 and 23, are repeated with the new values (Prepare, step 5). The person
+  leading the test decides. A refusal gives no verdict: "Drag mode was not on for the whole
+  recording (line N)." (start the recording after the toggle is on and stop it before it is off),
+  "The recording covers ... s; 10 s are needed." (wait 12 seconds), "The recording has a gap of ...
+  s at line N; record again." Record again; the other messages are in `docs/troubleshooting.md`,
+  section 10.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 12. The rules that end drag mode by themselves, and Take Over
+
+One at a time. Second person at the E-stop for all of it. A hand on the arm each time drag mode is
+on.
+
+- **Robot changes. The arm is free to move.**
+- **Do:**
+  1. **The limit margin.** Turn drag mode on. With the Status panel in view, choose a joint that
+     has at least 30 degrees to one of its limits. Move that joint by hand towards the limit,
+     **slowly** (at most a few degrees a second near the end), until drag mode ends by itself.
+  2. After 1, with that joint still at its margin: press its jog button in the outward direction
+     (towards the limit); press **Turn drag mode on** and confirm; then jog the joint inward with a
+     short hold at 5 %; then press **Turn drag mode on** and confirm again, and turn it off.
+  3. Jog the joint well inward, turn drag mode on, and press **Release control** (Control panel)
+     while drag mode is on. Then press **Take control**.
+  4. Turn drag mode on again. Open a second browser tab (`http://localhost:8000`) and press **Take
+     Over** in it. Look at both tabs. Then, in the first tab, turn drag mode off.
+  5. Turn drag mode on again, and **close the first tab** (the one that holds control). Watch the
+     second tab for about 10 seconds. Then press **Take control** in it.
+- **You must see:** in 1 drag mode turns off at the limit margin (3 degrees inside the limit unless
+  you changed `joint_limit_margin_deg`) with the Log notice "Drag mode was turned off because J{n}
+  reached its limit margin. Jog it back inward." and no Stop; the arm holds. In 2 the outward jog is refused ("Joint N is at its limit in that direction."), **Turn drag mode
+  on** is refused with "Joint {n} is outside its limit margin. Jog it inward before turning on drag
+  mode.", the inward jog works, and drag mode then starts. In 3 drag mode turns off within about half a second of
+  the release with the notice "Drag mode was turned off because no browser tab holds control."
+  and "Take control" works. In 4 **Take Over is refused** in the second tab with "drag mode is on:
+  end it in the tab that has control, or press Stop"; drag mode stays on, control stays with the
+  first tab, the arm does not stop or jump, Stop is not set, and the Log shows no command because
+  of it (no `StopDrag()`, no `ResetRobot()`, no `DisableRobot()`). In 5, after the five seconds the
+  server waits for a tab that may come back, drag mode turns off with the same notice as in 3, and
+  Take control (or Take Over) in the second tab then works.
+- **If not:** a Take Over that succeeds in drag mode, or that stops the arm, is a failure: save
+  diagnostics and stop. Drag mode that does not end in 1, 3 or 5, or a Stop set by any of them:
+  press Stop if you have not, save diagnostics and stop.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 13. Stop while drag mode is on
+
+- **Robot changes. The arm is free to move.** The second person presses the dashboard's Stop; you
+  keep a hand on the arm; **the second person's other hand stays at the E-stop**.
+- **Do:** turn drag mode on, hold the arm still, and have the second person press **Stop**. Then
+  press **Clear Stop**.
+- **You must see:** the arm holds at once (the controller leaves drag mode), the top bar reads
+  "Stopped. Press Clear Stop to allow motion again.", the Stop status names "Stop was pressed" and
+  ends with "The arm is at rest". The Log shows `StopDrag()` as the first command after the Stop
+  and **no `ResetRobot()`**. After Clear Stop the top bar reads "Ready." and the toggle reads
+  **Turn drag mode on**. Stop works from a tab that does not hold control as well, if you try it.
+- **If not:** if the Log shows `ResetRobot()` or `DisableRobot()`, or the red full-page message
+  "Press the emergency stop button" appears, the controller did not leave drag mode when asked:
+  press the **physical E-stop**, save diagnostics, stop the phase. The cause "drag mode did not
+  turn off when the dashboard asked" is the same failure.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 14. A point taught in drag mode
+
+- **Robot changes. The arm is free to move, then it moves.** Second person at the E-stop during
+  drag mode; during the go-to your hand is at the E-stop and theirs may rest.
+- **Do:** turn drag mode on and move the arm by hand to a new place `C`, away from `A` and `B`,
+  clear of everything. Keep still. Type `C` in **Point name**, press **Save**, **Save point**
+  (saving is allowed in drag mode when the arm is at rest). Turn drag mode off. Jog one joint by
+  10 degrees away at 5 %. Check the joint path to `C` and run it (**Hold to run** to the end).
+- **You must see:** the row `C` with the badge "arm is here" before the toggle off; its angles are
+  where your hand left the arm (to 0.1 deg, from the Status panel); the go-to arrives at `C`
+  ("Arrived (within x deg).").
+- **If not:** a point that is not where the hand left the arm, or a go-to that does not arrive:
+  save diagnostics and stop.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+The gripper checks that follow are done with the arm **disabled**, because Connect gripper is
+accepted only while the arm is disabled or enabled but not claimed by this dashboard, and because
+nothing in them needs the arm. Press **Disable** and wait for "disabled" now.
+
+#### 15. Connect gripper: the first Modbus command this robot receives from the dashboard
+
+**Do this check only with the go-ahead of the person leading the test, in the current session.**
+`ModbusCreate` changes the controller's state: it is the first command of this kind the dashboard
+sends to this robot.
+
+- **Robot changes.** The arm is disabled and at rest. Hand near the E-stop. Nothing between the
+  jaws. The jaws do not move in this check.
+- **Do:** press **Connect gripper** (a mouse click). Wait. Then press **Save diagnostics**.
+- **You must see:** within 10 seconds the note "Connecting to the gripper." and then the button
+  gone and Connection reading "ok". The Log shows `ModbusCreate(127.0.0.1,60000,1,1)` and its
+  reply (an index from 0 to 4), then `GetHoldRegs(n,512,3,U16)`, `GetHoldRegs(n,257,1,U16)`,
+  `GetHoldRegs(n,259,1,U16)` and `GetHoldRegs(n,769,1,U16)`, with the replies, and nothing else:
+  no `SetHoldRegs`, no drag command. The rows Homed, Grip, Opening, Target and Force (%) show
+  values; the jaws do not move; the arm's state is unchanged ("The arm is disabled; its brakes are
+  on."). The poll `GetHoldRegs(n,512,3,U16)` then repeats on its own about twice a second without
+  filling the Log (a repeated identical reply is listed once).
+- **Write down:** the index returned; whether `ModbusClose(...)` lines came before it (a cleanup
+  was needed: other software had left connections open); the value shown for Homed; the force
+  shown. If you can open the zip: in `robots\cr3\end_effector.json` the `duration_ms` of the
+  `exchanges`: the median (pass mark, **provisional**: at most 50 ms) and the largest (at most
+  200 ms). The reviewer reads them if you cannot.
+- **If not:** Connection reading "failed" with one of the reasons: the note under the button says
+  what to do (`docs/troubleshooting.md`, section 10). **Stop here for the gripper checks:** they
+  cannot pass, the dashboard sends nothing more to the gripper by itself, and pressing Connect
+  gripper again is another Modbus command that needs the go-ahead again. If the page says the
+  dashboard reconnected to the robot, write that down. Save diagnostics and upload.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 16. The first Modbus write, which moves nothing
+
+- **Robot changes.** The arm is disabled and at rest. Nothing between the jaws. Hand near the E-stop.
+- **Do:** look at the **Force (20 to 100 %)** box: it shows the force the gripper reported. Press
+  **Apply** without changing it. (If the box shows a number outside 20 to 100, or is empty, **write it down**
+  and type 20 instead, then press **Apply**: it is still a setting that moves nothing.)
+- **You must see:** the Log shows one `SetHoldRegs(n,257,1,{f},U16)` and then
+  `GetHoldRegs(n,257,1,U16)` with the same value f. The jaws do not move; Force (%) reads f; no
+  other `SetHoldRegs`.
+- **If not:** the gripper says "The gripper did not accept a setting. Press Connect gripper to try
+  again." (`write_not_verified`): it answered with another value than was written. Write down the
+  Log lines; do not press Connect gripper again without the go-ahead. If the jaws move, press the
+  physical E-stop.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 17. Home the gripper, and look at the jaws
+
+- **Robot changes. The jaws move.** Nothing between the jaws, hands and sleeves away. Hand near
+  the E-stop.
+- **Do:** press **Home**. Read the dialog: "Home the gripper? The jaws will open fully. Anything it
+  is holding will be released." Press **Home the gripper**. Time it. **Look at the jaws.**
+- **You must see:** "Homing." and Home, Open and Close greyed out meanwhile; the Log shows
+  `SetHoldRegs(n,256,1,{1},U16)` and then `GetHoldRegs(n,256,1,U16)` and `GetHoldRegs(n,512,3,U16)`
+  about ten times a second; the jaws open fully (the maker says a full stroke takes at most 0.7
+  seconds); Homed reads "yes"; Opening reads 950 or more (or 50 or less if `open_at_1000` is
+  `false`: then the page and the jaws disagree, see below); Grip reads "at its target, holding
+  nothing". **Check by eye that the jaws are open** before you press anything else.
+- **Write down:** how long Home took from the press until "Homing." went away; the Opening shown;
+  whether the Log showed register 256 reading 1 at all (the reviewer reads it from the zip).
+- **If not:** the page says "The gripper's position register runs the other way from the
+  configuration. Open and Close stay locked. Check the jaws by eye, then set
+  end_effector.open_at_1000 in config.yaml." Look at the jaws: if they are open, the register
+  runs the other way: close the dashboard, set `open_at_1000: false` (or `true`) under
+  `end_effector:` in `config.yaml`, start it again, press Connect gripper (go-ahead) and Home
+  again. **If the page says Homed "yes" but the jaws are visibly closed**, the configuration is the
+  wrong way round and the software cannot tell: do not press Open, Close or the slider; close the
+  dashboard, flip `open_at_1000`, and repeat from check 15. Other home failures ("The gripper is
+  set to home by closing ...", "The gripper refused the homing command.", "The gripper did not
+  start homing.", "Homing did not finish in ... seconds.", "The gripper stopped ... instead of an
+  end of its travel. Remove anything between the jaws and home again.", "The gripper stopped
+  answering while it was homing."): write down the exact text and the Log lines; do not press Home
+  more than once more; `docs/troubleshooting.md`, section 10.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 18. Open, Close and the slider, with nothing between the jaws
+
+- **Robot changes. The jaws move.** Nothing between the jaws. Hand near the E-stop.
+- **Do:** press **Close**, wait until the jaws have stopped, press **Open**. Drag the slider to
+  about half and let go. Press the Tab key until the focus is on **Close** and press Space and
+  then Enter, and press an arrow key with the focus on the slider.
+- **You must see:** the jaws follow: closed at 0, open at 1000. Opening and Target show the value
+  and **match what you see** (closed when it reads about 0, open when it reads about 1000); Grip
+  reads "moving" and then "at its target, holding nothing"; the Log shows
+  `SetHoldRegs(n,259,1,{p},U16)` each followed by `GetHoldRegs(n,259,1,U16)`, with p equal to the
+  opening (or 1000 minus it if `open_at_1000` is `false`); while the slider is dragged at most
+  four moves a second are sent, and the last value once on release; keys do nothing and send
+  nothing. No `SetHoldRegs` with any register but 259.
+- **If not:** an opening that does not match the jaws: do not go on; flip `open_at_1000` as in check
+  17. Jaws that move without a press: E-stop. A message under the buttons (for example "The
+  gripper has not been homed. Home it first.") says what the dashboard needs.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 19. Grasp an object, at the lowest force
+
+- **Robot changes. The jaws move.** Fingers clear. The soft, worthless object is ready.
+- **Do:** press **Open**. Put the object between the open jaws and hold it there with a hand outside
+  the jaws. Type 20 in the **Force** box, press **Apply**, then press **Close**. Take your hand away
+  carefully after the jaws have stopped.
+- **You must see:** Force (%) reads 20; the jaws close on the object and stop; Grip reads "holding
+  an object"; Opening reads the object's width (more than 0); the Log shows the notice "The
+  gripper caught an object." and no other `SetHoldRegs` than the one for 257 and the one for 259.
+- **Write down:** the Opening shown, and what you saw (did the object stay held without you).
+- **If not:** Grip reading "at its target, holding nothing" with the object between the jaws, or
+  "the object was lost" while the jaws hold it: write it down; the gripper's report is what this
+  check records (open question). If the jaws crush the object or you see damage: E-stop.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 20. The object stays held through a go-to, Stop, Clear Stop, Disable and Enable
+
+**Do this only with the object held and the soft, worthless object only.**
+
+- **Robot changes. The arm moves.** Hand near the E-stop. Speed 5 %. The arm may carry the object
+  a short way: the reach must be clear.
+- **Do:** press **Enable** and confirm; wait for "Ready." Check the joint path to `A` or `B` (the
+  one you are not at) and hold **Hold to run** to the end, watching the Gripper panel. Press
+  **Stop**, then **Clear Stop**. Press **Disable** and wait for "disabled". Press **Enable** and
+  confirm, wait for "Ready.".
+- **You must see:** the object stays held through all of it: Grip reads "holding an object" before and
+  after each step. While the arm moves the Gripper panel says "The gripper is not read while the
+  arm moves." and the Log shows no Modbus command during the move; after it the readings return
+  within about a second. **The Log shows no `SetHoldRegs` at all in this check:** neither Stop,
+  Clear Stop, Disable nor Enable ever moves or opens the gripper. Connection stays "ok" through
+  Disable and Enable, and no `ModbusCreate` or `ModbusClose` appears.
+- **If not:** a `SetHoldRegs` in the Log, an object that drops, or Connection falling back to "not
+  connected" without a power-off or a lost link: save diagnostics and stop. A gripper that fails
+  (Connection "failed") while the arm is enabled can cost the session (the dashboard reconnects
+  to the robot and Enable is needed again): write down what the page said.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 21. Close the dashboard with an object held, start it again
+
+- **Robot changes.** Press **Disable** and wait for "disabled". The object is held. Hand near the
+  E-stop. Write down the master index of check 15.
+- **Do:** close the dashboard (the console window). Start it again (`scripts\start.bat`) and open
+  the page. Look at the Gripper panel and the Log for two minutes. Then press **Connect gripper**
+  (the go-ahead of check 15 covers it for this check; if you are unsure, ask). Write down the
+  index returned.
+- **You must see:** the object stays held throughout. After the start the panel reads "The
+  gripper is not connected. Nothing is sent to it until Connect gripper is pressed." and **the Log
+  shows no Modbus command until you press it**. After the press Connection reads "ok", **Homed
+  reads "yes" without a new Home** (the gripper reported itself initialised and the confirmation
+  of check 17 in `data\state\end-effector\cr3.json` matches the configuration), and no
+  `SetHoldRegs` appears. The object is still held.
+- **Write down:** the index returned now and the one in check 15. The same index means the
+  dashboard released its connection when it was closed; a higher one means an old connection was
+  left in the controller (the cleanup frees them once all five are taken).
+- **If not:** Homed "no" after Connect: write it down (the gripper lost its initialisation or the
+  confirmation file does not match); Home would release the object. Do not press Home with the
+  object held unless you mean to drop it onto something soft.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 22. Open: the object is released
+
+- **Robot changes. The jaws move.** Fingers clear, a hand under the object.
+- **Do:** press **Open**.
+- **You must see:** the jaws open and the object is free; Grip reads either "the object was lost"
+  or "at its target, holding nothing", as the gripper reports; the Log may show the notice "The
+  gripper dropped an object." **Write down which** of the two readings you saw.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 23. A normal work session without DobotStudio Pro
+
+- **Do:** with DobotStudio Pro closed since the mode switch, do a normal short session from start
+  to finish in the dashboard alone: start it, Connect gripper (go-ahead), Enable, jog to a place, teach
+  two points (one by drag mode, with the second person at the E-stop), go between them by joint and
+  by linear path, grasp the soft object at one point and release it at the other, Disable, close the
+  dashboard. Press **Save diagnostics**.
+- **You must see:** the session completes with every step done on the page, no step needing
+  DobotStudio Pro, no fault, no Stop set that you did not press. **Write down** anything that
+  forced you to leave the dashboard.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 24. The server killed while drag mode is on (only with the go-ahead of the person leading the test)
+
+The dashboard cannot end drag mode if it is killed: this check records what the arm then does
+(`PLAN.md` open question). **Do not do it without the go-ahead in the current session.**
+
+- **Robot changes. The arm is free to move.** The arm is enabled, "Ready.". Second person at the
+  E-stop, a hand of yours on the arm, the arm in a pose where nothing can be hit.
+- **Do:** turn drag mode on. Open a second Command Prompt in the `cr3-dashboard` folder, run
+  `type data\state\server.json`, read the number after `"pid"`, and run `taskkill /F /PID`
+  followed by that number. Look at the arm: it stays compliant, held by the controller (write down
+  what it does). Close the first window. Start the dashboard (`scripts\start.bat`) and open the page.
+  Read the top bar. Press **Stop**. Then **Clear Stop** and **Disable**.
+- **You must see:** after the start the page says "The arm is in drag mode that this dashboard
+  session did not start. Press Stop to turn drag mode off." (the state is "external control"
+  and the note in the Points panel is the same). Stop ends drag mode: the Log shows `StopDrag()`
+  and no `ResetRobot()`; the arm holds; Clear Stop returns to the state the top bar then says; the
+  arm is disabled at the end.
+- **Write down:** what the arm did while the server was dead (sagged, drifted, held), and how long
+  you waited.
+- **If not:** an arm that moves by itself or sags dangerously: the second person presses the
+  physical E-stop. A Stop that does not end drag mode: E-stop; save diagnostics; stop the phase.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 25. The gripper's cable unplugged (only with the go-ahead of the person leading the test, and only if the person leading the test chooses)
+
+This records what the controller does when the gripper does not answer. Do it with the arm
+**disabled**, and only if the person leading the test agrees that the cable may be unplugged while
+the arm is powered.
+
+- **Robot changes.** Arm disabled, at rest. Hand near the E-stop. The gripper is connected
+  (Connection "ok").
+- **Do:** unplug the gripper's cable. Wait 10 seconds and watch the Log and the Gripper panel. Press
+  **Connect gripper** once with the cable still out and wait for the result. Put the cable back and
+  press **Connect gripper** again. Press **Save diagnostics**.
+- **You must see:** Connection "failed" with its reason, and the note under the button with what to
+  do. **No Modbus command by itself afterwards**: the dashboard does not try again until you press
+  the button. With the cable back, Connect gripper brings Connection "ok".
+- **Write down:** the Log lines for the Modbus commands and how long each took; the reason shown;
+  whether the dashboard reconnected to the robot (the top bar and the Log say so).
+- **If not:** Modbus commands in the Log that you did not cause: save diagnostics, stop. A
+  dashboard that does not recover: close it, start it again, and press Connect gripper.
+- **If the arm does anything else:** the list in "Rules for the whole phase".
+
+#### 26. Diagnostics after, and what the review reads
+
+- **Do:** press **Save diagnostics** with the arm disabled, the gripper connected and nothing moving;
+  write the name down as "after".
+- **You must see:** a zip path. The zip holds, for each robot, `motion_records.jsonl`,
+  `motion_health.json`, `plans.jsonl` and `end_effector.json`, and at the top `points.json`.
+- **What the review reads:** in `motion_records.jsonl` the `arrival_error_deg` of every go-to, the
+  peak tool speed (never above 250 mm/s) and any fault; in `plans.jsonl` the plans, their points and
+  revisions; in `end_effector.json` the view, the master index, the stale indices, the failure
+  counts, whether Connect was pressed in this run, the stored confirmation and the last 100
+  exchanges with their durations; `points.json`; and the recordings of the drag checks. You only
+  upload.
+
+Finish with the arm disabled: press **Disable** and wait for "disabled".
+
+### The results sheet
+
+Hand over, with the zips and the recordings: the mass, the centre of mass and the tool reach used
+(and who decided the mass), the value of `reserve_stop_connection`, and, from Prepare step 5, which
+case you met and the `Setup:` line of the report; for check 1 whether the Log was silent; for
+check 2 the result of step 4 (the refusal text) and what the list showed after the restart; for
+checks 5, 6 and 8 the "Arrived (within x deg)." figures, the plan durations and tool speeds and
+the times from letting go to "Ready."; for check 7 what happened in each of the three cases; for
+checks 8 and 9 the two whole outputs of `check_path line` (5 % and 25 %) and the two recording
+names, and any refusal and its code; for check 10 the feedback values before, during and after
+drag mode and the recording; for check 11 the whole output of `check_path drift` and the
+recording; for check 12 the notices and refusals seen and the Take Over result; for check 13 the
+Log lines; for check 14 the angles of `C` against the Status panel; for check 15 the index
+returned, whether a cleanup was needed, the Homed value and the median and largest exchange time;
+for check 16 the force shown; for check 17 the home time and the Opening shown, and what the jaws
+looked like; for check 18 whether the opening shown matched the jaws; for check 19 the Opening
+shown; for check 20 the Log lines of Stop, Clear Stop, Disable and Enable; for check 21 the two
+indices; for check 22 which of the two readings the gripper gave; for check 23 anything that
+forced you to leave the dashboard; for checks 24 and 25 what the arm and the gripper did and the
+Log lines; the names "after" (check 26); for each check that says "not done", why; the joint
+limits in force; and anything the arm or the gripper did that you did not expect.
+
+### Marking Phase 4 as passed
+
+Only when checks 1 to 23 are all done, none was marked failed (a check marked "not done" needs
+the reviewer's decision), check 9 printed `Result: PASS` at both speeds, check 11 printed
+`Result: PASS`, Connection reached "ok" in check 15, the jaws were seen open after Home in check 17
+and the opening shown matched the jaws in check 18, the zips and recordings have been uploaded and
+their results have been reviewed (checks 24 and 25 may be left out):
+
+```
+scripts\phase.bat pass 4 --robot cr3
+```
+
+This runs `python -m backend.tools.phase pass 4 --robot cr3`. The dashboard must be closed first and
+the command must be typed at the PC. Type the confirmation exactly as the tool shows it. Marking
+Phase 4 as passed unlocks saved points, go-to, drag mode and the gripper on the robot. It is the
+last phase: nothing further is unlocked.

@@ -139,6 +139,7 @@ A refusal is shown next to the control, and nothing was sent to the robot.
 | another operation is still running | | Wait for the result. |
 | the dashboard link to the robot is down | | Wait for the dashboard to reconnect. Stop cannot reach the robot while it is down: use the physical E-stop if needed. |
 | the robot is not reporting fresh data | No data, or old data, from the robot. Stale data never counts as at rest. | Check the cable; wait. |
+| drag mode is on: end it in the tab that has control, or press Stop | Take Over was pressed while the arm is in drag mode (Phase 4). Nothing was sent and control did not move. | Section 10. |
 | the arm is not at rest | Enable, Clear Stop, Take Over and others need every reported joint speed below 0.5 deg/s and no joint angle changed by more than 0.05 deg in 200 ms. | Wait a moment. If the arm is really still and this stays, save diagnostics. |
 | the arm is still stopping | The Stop sequence has not finished. After a fault, the dashboard also keeps Clear Stop refused until it has sent its reset (`ResetRobot()`) to the robot. | Wait a moment and press again. If the red "Press the emergency stop button" message appears, press the physical E-stop. If Clear Stop stays refused with this message, the dashboard link to the robot is probably down, so the reset cannot be sent: see "the dashboard link to the robot is down" above, wait for the dashboard to reconnect, and press again. If it still stays refused, save diagnostics and report it. |
 | Stop is not set | Clear Stop with nothing to clear. | Nothing. |
@@ -237,7 +238,7 @@ Shown as the motion status ("The motion was refused." or the sentence below). No
 | This tab's clock is not synchronised yet. (`not_synced`) | The tab has just connected. | Wait a few seconds and press again. |
 | You do not hold control of this robot. (`not_lock_holder`) / Another tab holds control of this robot. (`lock_held`) | Section 8. | |
 | The motion message is malformed. / The motion id was used before. (`bad_message`) | A fault of the page. | Reload the page; save diagnostics. |
-| The plan is no longer valid ({reason}). Ask for a new one. (`plan_void`) | Reasons: `expired` (60 seconds old), `used`, `other_client`, `other_action`, `session_reset`, `arm_moved` (a joint moved by more than 0.1 deg), `unknown`. When the robot's active tool changed after the plan was made (`tool_changed`) the sentence is "The plan is no longer valid: the robot's active tool changed after it was planned. Ask for a new one." | Click the step again. Check that nobody changed the tool frame. |
+| The plan is no longer valid ({reason}). Ask for a new one. (`plan_void`) | Reasons: `expired` (60 seconds old), `used`, `other_client`, `other_action`, `session_reset`, `arm_moved` (a joint moved by more than 0.1 deg), `unknown`; for a path to a saved point also `point_changed` and `frames_changed` (section 10). When the robot's active tool changed after the plan was made (`tool_changed`) the sentence is "The plan is no longer valid: the robot's active tool changed after it was planned. Ask for a new one." | Click the step again. Check that nobody changed the tool frame. |
 | This function is locked ... / This function arrives with a later phase. (`phase_locked`, `not_implemented`) | Section 1 above. | |
 | The server met an unexpected error. (`internal`) | | Save diagnostics. |
 
@@ -255,7 +256,7 @@ people who read it. Nothing moved.
 | `kinematics_mismatch` | The robot's own kinematics disagree with the reported position (the sentence gives the numbers), or: "Straight-line motion is switched off for this robot, because its kinematics commands did not pass the Phase 0 check. Joint jog and joint moves still work.", or "Straight-line motion was switched off for this robot because it raised an alarm for a pose it cannot reach. Joint jog still works." | Save diagnostics. The last two are switched on again only by changing `straight_line_motion` in `config.yaml` and restarting. Joint jog is unaffected. |
 | `controller_error` | The robot did not answer a kinematics query, answered it badly, or planning took longer than 20 seconds ("Planning took longer than 20 s; the controller answered too slowly. Try again."). | Click once more. If it repeats, check the cable and save diagnostics. |
 | `cancelled` | A newer request or a reset ended the planning. | Click again. |
-| `frames_changed` | The active user or tool frame differs from the one a saved point was taught in (Phase 4). | Not shown in Phase 3. |
+| `frames_changed` | The active user or tool frame differs from the one a saved point was taught in (Phase 4). | Not shown for a step. See section 10. |
 
 Also under the step buttons: "The step was not ready in time. Click the step button again." (the
 plan took more than 2 seconds; it was dropped and nothing moved), "The step plan is no longer
@@ -342,7 +343,7 @@ the mouse, and if the arm does not stop at once press the physical E-stop.
 | The robot's orientation quaternion contradicts the angle convention; steps that turn the tool or follow its axes are refused for this run. | Restart the dashboard; if it returns, save diagnostics. If a step was running it ends with `orientation_check`. |
 | The robot raised an alarm when it was asked for a pose it cannot reach. Straight-line motion (Cartesian steps) is switched off for this robot until the dashboard is restarted; set straight_line_motion: false for it in config.yaml. Joint jog still works. | Save diagnostics before pressing Clear Errors. Then as after an alarm (section 8). |
 | The robot's kinematics queries took ... ms each (median) while planning; above ... ms planning is slow. | Save diagnostics; steps may be refused as too slow. |
-| The motion calibration cannot be used (...); the provisional values are in use. | The calibration file of this robot is damaged or out of range. The assumed values are used. Save diagnostics, then apply a correct calibration again (`characterise apply`). |
+| The motion calibration cannot be used (...); the provisional values are in use. | The calibration file of this robot is damaged or out of range, or (from Phase 4) was measured with another payload or tool reach than the configuration has, or does not record them. The assumed values are used. Read the cause in the brackets; section 10 lists the two Phase 4 causes and what to do. Otherwise save diagnostics, then apply a correct calibration again (`characterise apply`). |
 | The motion calibration of robot {id} does not fit the configured joint speed cap of {n} deg/s (...). Motion is unavailable for this robot until the calibration or the cap in config.yaml is changed and the dashboard is started again. | As the greyed-out message above. |
 
 ### Joint limits entry
@@ -517,7 +518,210 @@ the delay.
 | `REPORTS SPEED` | `moving` | A joint other than the one named did not move but reported a speed above 0.25 deg/s. This fails the check: the product's rest rule reads all six reported speeds. Save diagnostics and report it. |
 | `did not move` | `moving` | A joint other than the one named stayed still and reported no speed above 0.25 deg/s, as it should. |
 
-## 10. When asking for help
+## 10. Points, go-to, drag mode and the gripper (from Phase 4)
+
+The physical emergency stop is the safety device. If the arm or the gripper does something you did
+not expect, let go of the mouse button, and if the arm is not at rest at once, or you have any
+doubt, press the physical E-stop (in a drag check the second person does). Read this afterwards.
+Do not repeat the action that did it. Save diagnostics before you restart anything. Daily use is in
+`docs/operator-guide.md`, sections 20 to 23.
+
+### Why a Points or Gripper control is greyed out
+
+The reason is written under the controls.
+
+| What it says | What to do |
+|---|---|
+| Locked until phase 3 has passed on this robot (passed so far: ...). | Phase 3 is not marked on this robot. `scripts\phase.bat status`; see `docs/robot-day.md`. |
+| The arm is not at rest. | Save, Re-teach, Home and Turn drag mode on need a still arm. Wait. |
+| Drag mode needs the arm enabled and idle. / The robot is {state}. Drag mode needs the arm enabled and idle. | Enable the arm and wait for "Ready."; read the top bar. |
+| Stop is set. Clear Stop before moving the arm. | Press Clear Stop when the arm is at rest. |
+| The arm was not enabled by this dashboard session. Enable it here first. | Press Enable and confirm (go-to and drag mode). |
+| Another tab has control / The robot is not reporting fresh data. / Not connected to the dashboard server | As in sections 8 and 9. |
+| An operation is in progress. / A motion is running. | Wait for it to end. |
+| The active user or tool frame is not the one this point was taught in. | The point's row shows "frames differ". Make the frame the one the point was taught in, or teach the point again. |
+| The point is outside the joint limits. | The row shows "outside the joint limits". Re-teach the point inside them, or correct the limits (`docs/operator-guide.md`, section 17). |
+| The gripper is not connected. Press Connect gripper. | Press **Connect gripper** (arm disabled, before Enable). |
+| Connect the gripper while the arm is disabled, before Enable. | Connect gripper is accepted only while the arm is disabled or enabled but not claimed by this dashboard. Press Disable, then Connect. |
+| Connecting to the gripper. / Homing. | Wait. Every other gripper control is greyed out meanwhile. |
+| The gripper has not been homed. Home it first. | Open, Close and the slider need a homed gripper (nothing between the jaws). |
+| The robot is {state}. The gripper cannot be used in this state of the robot. | Gripper commands are accepted only while the arm is disabled, enabled and idle, not claimed, in drag mode or paused; not during a motion, with Stop set, in error or in external control. |
+| Enter a whole number from 20 to 100. | The Force box. |
+
+### Refusals of a Phase 4 control
+
+Shown next to the control (or as the motion status); nothing was sent to the robot.
+
+| Reason shown (code) | What it means | What to do |
+|---|---|---|
+| Joint {n} is outside its limit margin. Jog it inward before turning on drag mode. (`at_limit`) | A joint is at or beyond its soft limit, so drag mode is not started. A joint that drag mode turned off at the limit is in this state. | Jog the joint inward (the other way), then turn drag mode on. |
+| the joint limits are not configured (`limits_not_configured`) | Drag mode and go-to need the limits. | Enter them and restart (`docs/setup-guide.md`, section 4). |
+| the plan is no longer valid (`plan_void`) | The checked path no longer fits; the words after it say why (the table "Plan void" below). Nothing moved. | Check the path again. |
+| this robot has no gripper configured (`no_end_effector`) | No `end_effector:` in `config.yaml`. | `docs/setup-guide.md`, section 4, step 3a2. |
+| the gripper is not connected (`end_effector_down`) | `Connection` is "not connected" or "failed". | Press Connect gripper once the note's condition is met (below). |
+| the gripper has not been homed (`not_homed`) | | Home the gripper. |
+| the confirmation is no longer valid (`confirmation_void`) | The Home or drag-mode dialog was open more than 30 seconds, was used, was opened in another tab, the arm moved, or the robot's session was reset. | Press the button again and confirm within 30 seconds. |
+| the arm is not at rest (`not_at_rest`) / the robot is not reporting fresh data (`feedback_not_fresh`) | Saving, re-teaching, drag mode and Home need a still arm and live data. | Wait; check the cable. |
+| the robot is in a state that does not allow it (`state_refused`) | The command does not apply in this state: for **Connect gripper**, any state but disabled and enabled-not-claimed, and also while Stop is set; for **Take Over**, drag mode. | Read the top bar's sentence. |
+| drag mode is on: end it in the tab that has control, or press Stop (`state_refused`, from Take Over) | A second tab asked to take control while the arm is in drag mode, started here or not. Control did not move, nothing was sent, no Stop was set. | End drag mode in the tab that holds control, or press Stop in any tab, or close the holding tab (drag mode ends by itself after its five seconds). Then Take control or Take Over. |
+| another operation is still running (`busy`) | Also: a Connect or a Home is in progress. | Wait for the result. |
+| this function is locked until the previous phase has passed on this robot (`phase_locked`) | | `scripts\phase.bat status`. |
+| another tab has control (`not_lock_holder`) | | Section 8. |
+| There is no such point. (`not_found`) | The point was deleted (maybe in another tab). | The list updates by itself; reload if not. |
+| The request is malformed or a value is out of range. (`invalid_request`) with a name problem | A name must be 1 to 40 characters after the blanks around it are removed, without control characters, and not used by another point of the robot (capitals do not count): "A point needs a name.", "A point name is at most 40 characters.", "A point name must not contain control characters.", "Another point is already called '...'.". Also "A robot has room for 500 points." | Choose another name or delete a point. |
+| `storage_error`: could not write points.json ... | The points file could not be written. Nothing was saved or changed. | Check that the `data` folder can be written and has room; try again. Save diagnostics if it repeats. |
+| a points file "was written by a newer version of this software" | The installed version is older than the one that wrote the file; it is never overwritten. | Update to the version that wrote it (`scripts\update.bat --to phase-4`). |
+
+### Refusals of a path to a point
+
+Shown on the card in "Go to a point" with the server's sentence; the code is on the page. Nothing
+moved. The codes `orientation_unverified`, `no_solution`, `singularity`, `controller_error` and
+`cancelled` are those of Phase 3 (section 9, "Refusals of a step"); for a linear path the
+`orientation_unverified` sentence reads "... a straight line that turns the tool, is refused. Jog
+the arm through at least three clearly different tool orientations, then plan again. ...".
+
+| Code | What it means | What to do |
+|---|---|---|
+| `frames_changed` | "The active user or tool frame differs from the one this point was taught in." | Restore the frame, or teach the point again. |
+| `joint_limit` | "The point puts joint {n} at {a} deg, outside its soft range {b} to {c} deg." or, for a linear path, "Sample {i} of {n} would take joint {j} to ... deg, beyond its soft range ...". A point saved beyond a limit can be shown, renamed, re-taught and deleted, never gone to. | Re-teach the point inside the limits, or use a joint path. |
+| `kinematics_mismatch` | For a linear path with straight-line motion off: "Straight-line motion is switched off for this robot, because its kinematics commands did not pass the Phase 0 check. Joint jog and joint moves still work." Or the robot's kinematics disagree with the reported position. | Use a joint path. Save diagnostics if the numbers disagree. |
+
+### Plan void: at Hold to run
+
+The status under "Hold to run" (and the card) says one of these; the arm did not move and no Stop is
+set. Press **Check ... path** again.
+
+| The words | Why |
+|---|---|
+| the point was changed after this path was checked (`point_changed`) | The point was renamed, re-taught or deleted after the path was checked. |
+| the robot's active user or tool frame changed (`frames_changed`) | The user or tool frame in use changed. |
+| the arm moved after this path was checked (`arm_moved`) | A joint was not where it was when the path was checked (by more than 0.1 deg), or the arm moved inward since a plan made from beyond a soft limit. |
+| the robot's active tool changed after this path was checked (`tool_changed`) | |
+| the plan ran out of time (`expired`) | A path is valid for 60 seconds. |
+| the plan was already used (`used`) | A path can be run once, also when it was not run to the end. |
+| another tab took control after the plan was made (`other_client`) / the plan was made for a different request (`other_action`) | |
+| the robot session was reset after the plan was made (`session_reset`) | A lost link, an alarm or a disable. |
+| the server no longer knows this plan (`unknown`) | |
+
+### Drag mode: Stop causes, notices and refusals
+
+| The page says "Stop is set because ..." | Name in the Log | What it means | What to do |
+|---|---|---|---|
+| the arm was moved by hand faster than drag mode allows | `drag_speed` | The tool moved faster than 1.2 times its speed cap (300 mm/s with a cap of 250 mm/s), on two checks in a row. The Log: "Stop latched: the arm was moved by hand faster than {v} mm/s (drag_speed)." `StopDrag()` is sent first. | Clear Stop when the arm is at rest. Move the arm more slowly. |
+| drag mode did not turn off when the dashboard asked | `drag_stop_failed` | `StopDrag()` was not answered, was rejected, or the controller still reported drag mode 3 seconds later. The Log: "Stop latched: drag mode did not turn off when the dashboard asked (drag_stop_failed)." The Stop sequence goes on to `ResetRobot()` and `DisableRobot()`. | **Physical E-stop if the arm is still free.** Save diagnostics; do not use drag mode again until this is understood. |
+| the arm was still moving after the motion ended (`not_settled`) | | After drag mode ended the arm was still moving for longer than the settle time. | Check that nothing pushes the arm; save diagnostics. |
+| the robot's state stopped allowing motion (`gate_failed`, the Log names `drag`) | | The robot's feedback showed drag mode while a motion was running. | Save diagnostics and report it. |
+
+| Notice in the Log (no Stop is set) | What to do |
+|---|---|
+| Drag mode was turned off because J{n} reached its limit margin. Jog it back inward. | Jog that joint inward. Outward jogs and drag mode are refused until it is inside. |
+| Drag mode was turned off because no browser tab holds control. | Nobody held control (released, closed tab, or no browser for 10 seconds). Take control. |
+| Drag mode was turned off because the connection to the robot was interrupted. Press Enable before moving the arm. | Press Enable. |
+
+| The page says | What it means | What to do |
+|---|---|---|
+| The arm is in drag mode that this dashboard session did not start. Press Stop to turn drag mode off. | The arm is in drag mode and this session did not start it (the dashboard was killed in drag mode and restarted, an alarm was cleared with drag mode still on, or something else started it). | Press Stop (`StopDrag()` is sent). With a hand on the arm. |
+| drag mode was started from somewhere else (as the cause of "Stop is set") | Drag mode was switched on during an enabled session by something else. | Press Stop, find out what did it. |
+| the arm sinks or drifts in drag mode | The payload (mass, centre) is probably wrong for the tool. | Save diagnostics; do not change the payload without the person who set it up: it makes the motion calibration unusable (below). |
+
+### Gripper: Connection, reasons and notices
+
+The note under the button, or the Log's event, gives one of these. The Log's event has the same
+sentence with the numbers filled in; the page's note is shorter for two of them.
+
+| Connection | Reason | The sentence | Cause and what to do |
+|---|---|---|---|
+| failed | `no_master` | The robot could not open a connection to the gripper (all its Modbus connections are in use). Press Connect gripper to try again. | The robot's five Modbus connections are all in use, and closing them did not free one. Other software is using them. Do not connect anything else to the robot; press Connect gripper again; if it repeats, power-cycle the robot's controller and save diagnostics. |
+| failed | `no_answer`, `rejected` | The gripper does not answer. Check its cable and that the arm is powered, then press Connect gripper. | The gripper did not answer a read, or answered three requests in a row with an error. Check the cable, the gripper's power and its `slave_id`. The master was closed. |
+| failed | `timeout` | The robot did not answer a gripper request in time, and the dashboard reconnected to the robot. Check the gripper's cable. Connect gripper can be pressed again while the arm is disabled or not yet enabled by this dashboard. | An exchange took longer than 1 second, which costs the dashboard's connection to the robot: the session is reset and **Enable is needed again**. Press Connect gripper only while the arm is disabled or not claimed. |
+| failed | `write_not_verified` | The gripper did not accept a setting. (the Log adds: register {addr}: wrote {v}, read {r}) Press Connect gripper to try again. | A written value did not read back. The dashboard never repeats a write; press Connect gripper, then the action. Save diagnostics if it repeats. |
+| failed | `connect_timeout` | The gripper was not connected in time. (the Log: within {n} seconds) Press Connect gripper again. | Connect did not finish within 10 seconds, for example because a Stop sequence or a motion was holding up the exchanges. Press it again when the arm is still and no Stop is in progress. |
+| not connected | `link_lost` | The connection to the robot was interrupted, so the gripper is no longer connected. Press Connect gripper. | The dashboard's link to the robot dropped. Nothing is sent to the gripper after the reconnect until you press the button; its first step closes the old connection. |
+| not connected | `powered_off` | The arm was powered off, so the gripper is no longer connected. Press Connect gripper when the arm is powered. | Power the arm on, then press Connect gripper. |
+| not connected | (none) | The gripper is not connected. Nothing is sent to it until Connect gripper is pressed. | Normal before the first Connect of a run, and after every restart. |
+
+A gripper failure never sets Stop and never changes the arm's state; it only refuses gripper
+commands (`end_effector_down`). Nothing is tried again by the dashboard: you press Connect gripper.
+
+**Home failed.** The page shows one of these under the buttons; `homed` stays "no", and Open and
+Close stay greyed out.
+
+| The page says | Cause and what to do |
+|---|---|
+| The gripper is set to home by closing. The dashboard homes only a gripper that opens to find its end. Change that setting with the maker's software. (`direction_not_open`; the Log adds that register 769 reads {d}) | The gripper's initialisation direction is "close". Homing by closing drives the jaws shut on whatever is between them, so the dashboard does not do it. Change the setting with the maker's software; the dashboard never writes it. |
+| The gripper refused the homing command. (`rejected`) | The write of register 256 was refused. Press Home again once; save diagnostics if it repeats. |
+| The gripper did not start homing. (`not_started`) | Register 256 did not read 1 within 1.5 seconds. Also when Stop was set before the first write: nothing was written. Press Home again. |
+| Homing did not finish in time. (`timeout`; the Log: in {n} seconds) | The gripper did not finish within 15 seconds. Look at the jaws; check the cable. |
+| The gripper stopped away from an end of its travel. Remove anything between the jaws and home again. (`no_end`; the Log gives the register value) | The jaws did not reach an end: something is between them. Remove it and press Home again. |
+| The gripper's position register runs the other way from the configuration. Open and Close stay locked. Check the jaws by eye, then set end_effector.open_at_1000 in config.yaml. (`direction_mismatch`) | After homing open, the register read the end the configuration calls closed. Look at the jaws, set `open_at_1000` to the other value in `config.yaml`, restart, press Connect gripper and Home again. The dashboard never flips it by itself. |
+| The gripper stopped answering while it was homing. (`comms`) | The gripper failed during the home: see the table above. |
+
+**Reading the gripper.** Grip: "moving"; "at its target, holding nothing"; "holding an object" (the
+jaws stopped before their target); "the object was lost" (it was held, then let go; kept by the
+gripper until its next command; the Log says "The gripper dropped an object."). A drop that happens
+while the arm moves is reported when polling resumes after the motion ("The gripper is not read
+while the arm moves."). The readings are marked stale after two seconds without an answer.
+
+**What Stop does to the gripper: nothing.** If the object must be released, press Open. A move
+that was waiting when Stop was pressed is discarded; press Open or Close again after Clear Stop.
+Without the reserved Stop connection a Stop pressed with the arm at rest can wait up to 1.3 seconds
+behind one gripper exchange.
+
+| Notice in the Log | What to do |
+|---|---|
+| The motion calibration cannot be used ({file} does not record the payload and the tool reach it was measured with (it was made before calibrations recorded them). Run characterise report again on the diagnostics file of the characterisation run, then characterise apply.); the provisional values are in use. | The applied calibration was made before calibrations recorded the payload and the reach. Close the dashboard; `scripts\characterise.bat report data\diagnostics\NAME.zip --robot cr3` on the zip of the Phase 3 characterisation run, then `apply` on the document it writes (nothing is sent to the robot). Until then the assumed values are used. |
+| The motion calibration cannot be used ({file} was measured with payload {m} kg at ({x}, {y}, {z}) mm and tool reach {r} mm, but the configuration has payload {m'} kg at ({x'}, {y'}, {z'}) mm and tool reach {r'} mm: the arm was measured as another setup. Run the characterisation again.); the provisional values are in use. | The payload (mass or centre) or `reach_mm` in `config.yaml` is not the one the calibration was measured with, or a gripper was added or removed. Put the configuration back, or repeat the characterisation run (`docs/robot-day.md`, Phase 3, checks 22 and 23). Jog and go-to then run on assumed values. |
+| The gripper caught an object. / The gripper dropped an object. | Information (`object_caught`, `object_dropped`). |
+| The gripper is connected. | Information: Connect gripper succeeded. |
+| The gripper is homed, but its direction confirmation could not be stored (...). Home will be needed again after a restart of the server. | The file `data\state\end-effector\cr3.json` could not be written. The gripper is homed for this run. Check that the folder can be written. |
+| The gripper's direction confirmation {file} was written by a newer version of this software / could not be read; it was kept as {name} and a new confirmation was written to {file}. | Information: the old file was renamed, not deleted. |
+
+### `characterise` messages added for Phase 4
+
+`characterise report` prints a line `Setup: payload {m} kg at ({x}, {y}, {z}) mm, tool reach {r} mm.`
+and, when it differs from `config.yaml`, "The records were made with another payload or tool reach
+than the configuration has: apply will refuse this document." (the document is still written; or
+"Setup: the records do not give a usable payload and tool reach."). `characterise apply` refuses
+such a document, and one that does not record the setup, with the same words as the notice above,
+then "Nothing was changed."; exit code 1. A calibration is accepted when the mass differs by at most
+0.001 kg and each centre coordinate and the reach by at most 0.01 mm.
+
+### `check_path` messages
+
+`scripts\check_path.bat line FILE [--max-mm X]` and `scripts\check_path.bat drift FILE [--max-mm X]
+[--max-deg X]` read one recording made with the Record panel (`data\recordings\NAME.csv`) and
+nothing else: no robot, no server, no lock; it may run while the dashboard runs. The positions are the
+controller's own report of the tool's pose, so the tool judges the path as the controller reports
+it; it is not an independent measurement of the tool in space. Exit codes: 0 `PASS`; 1 `FAIL` or a
+file it refused; 2 wrong options; 3 wrong Python; 70 unexpected error. **Every message names the
+line of the file, counted as the file's own lines: the header is line 1 and the first row is line
+2.**
+
+`line` needs one move from rest to rest. It prints the number of rows and the length of the move,
+"Largest deviation from the straight line: {d} mm at {p} % of the way (limit {x} mm).", and
+`Result: PASS` or `Result: FAIL`. `--max-mm` is 0.1 to 10, default 1. `drift` needs drag mode on in
+every row, for at least 10 seconds, with no gap longer than 0.1 s. It prints the rows and the
+seconds recorded, "Tool position moved up to {d} mm (limit {x} mm).", "Joint angle changed up to
+{a} deg, joint {n} (limit {y} deg)." and the result. `--max-mm` is 0.1 to 50, default 2;
+`--max-deg` is 0.01 to 5, default 0.2. The figures are taken over the first 10 seconds and from the
+first row of the recording.
+
+| Message | What to do |
+|---|---|
+| {file} cannot be read: {reason}. / {file} is empty. / {file} has no column {name}. Use a file made with the Record panel. / {file} line {n}: {column} is '{text}', not a number. / ... is not finite. | Check the path; use a file made with the Record panel; record again. |
+| {file} has fewer than two rows. Record for longer. / The recording has fewer than two rows. Record for longer. | Record for several seconds. |
+| The controller's clock went back at line {n}. | The file was edited, or the controller's clock jumped. Record again; if it repeats, save diagnostics and report it. |
+| The recording covers {t} s; at least 0.5 s are needed (rest at the start, the move, rest at the end): nothing can be measured. (`line`) | Record the whole move with rest before and after. |
+| The recording has too few rows in its first or last 0.25 s to see whether the arm was at rest at its start (or end): nothing can be measured. (`line`) | Rows are missing at the start or the end: record again, with the arm still for a clear 3 seconds before the move and after it. |
+| The recording must start before the move and end after it (the arm was moving at its start). / (... at its end). (`line`) | The first or the last 0.25 s was not at rest (no tool coordinate may change by more than 0.05 mm, which is about seven times stricter than the dashboard's own rest rule, so an arm the dashboard shows at rest can still be refused). **Record again.** Wait three seconds before you start the move and three seconds after "Arrived" before you press the recording's Stop. |
+| The move is shorter than 20 mm ({d} mm); nothing can be measured. (`line`) | Use two points farther apart. |
+| Drag mode was not on for the whole recording (line {n}). (`drift`) | `drag_status` must read exactly 1 in every row. Start the recording after drag mode is on and stop it before turning it off. Record again. |
+| The recording covers {t} s; 10 s are needed. (`drift`) | Record for at least 12 seconds with your hands off. |
+| The recording has a gap of {t} s at line {n}; record again. (`drift`) | Two rows in the first 10 seconds were more than 0.1 s apart. Record again; if it repeats, save diagnostics and report it. |
+| error: argument --max-mm: ... / --max-deg: ... must be from ... to ... | Give a number within the range shown. |
+| `Result: FAIL` | The figure is over its limit. Do not argue with it: keep the recording, save diagnostics and report it. For `drift` the payload is probably wrong for this gripper (see above). For `line` write down the figure and where it occurred. |
+
+## 11. When asking for help
 
 Keep: the text of the message, what you were doing, and the diagnostics zip. Upload the zip by
 hand. Nothing is sent automatically.
