@@ -5,9 +5,10 @@ never read a clock; time enters only as the controller's timestamps. Standard li
 
 - **Tracking** (``TrackingMonitor``): ``e[j] = |g[j] - measured[j]|``; a fault when on
   ``ticks`` consecutive updates some joint has ``e[j] > track[j]``.
-- **Stall** (``StallMonitor``): over the last ``window_ticks`` updates, per joint, two path
-  lengths: ``cmd`` is the sum of ``|g[k] - g[k-1]|`` and ``moved`` the same sum for the measured
-  angle; a fault when ``cmd >= min_travel_deg`` and ``moved < ratio * cmd`` (BOARD.md ruling 122).
+- **Stall** (``StallMonitor``): over the last ``W = window_ticks + lag_ticks`` changes, per
+  joint, two path lengths: ``cmd`` is the sum of ``|g[k] - g[k-1]|`` over the oldest
+  ``window_ticks`` of them and ``moved`` the same sum for the measured angle over all ``W``; a
+  fault when ``cmd >= min_travel_deg`` and ``moved < ratio * cmd`` (BOARD.md rulings 122, 125).
 - **Tool speed** (``ToolSpeedMonitor``): ``|xyz_now - xyz_prev| / dt`` from the controller's
   timestamps; a fault when above ``TOOL_SPEED_FAULT_FACTOR * cap_mm_s`` on ``ticks``
   consecutive updates. An update whose timestamp difference is not positive is skipped.
@@ -49,11 +50,20 @@ TOOL_SPEED_FAULT_FACTOR: Final[float] = 1.20  # measured tool speed above factor
 TOOL_SPEED_FAULT_TICKS: Final[int] = 2
 REST_STEP_DEG: Final[float] = 0.015  # 0.5 deg/s at 30 ms
 REST_TICKS: Final[int] = 7  # 210 ms
+# The stall monitor's lag allowance when none is given: ceil(0.20 s / 0.030 s), the provisional
+# TRACK_LAG_S in ticks (motion.md 10). The loop always passes the one of its own thresholds.
+_PROVISIONAL_LAG_TICKS: Final[int] = 7
 
 
 def _count(name: str, value: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ValueError(f"{name} must be a positive whole number.")
+    return value
+
+
+def _whole(name: str, value: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{name} must be a whole number, 0 or more.")
     return value
 
 
@@ -122,21 +132,27 @@ class TrackingMonitor:
 class StallMonitor:
     """Fault ``stalled`` (motion.md 10): the arm ignores the stream.
 
-    Over the last ``window_ticks`` tick-to-tick changes (so it decides nothing until
-    ``window_ticks + 1`` updates have been seen), per joint: ``cmd`` is the path length of the
-    generated target, the sum of ``|g[k] - g[k-1]|``, and ``moved`` the same sum for the measured
-    angle. A joint is stalled when ``cmd >= min_travel_deg`` and ``moved < ratio * cmd``. Path
-    lengths, not net changes, so that a joint turning back inside the window is not taken for a
-    stall (BOARD.md ruling 122); an arm moving the wrong way is the tracking monitor's to fault.
-    Returns the first stalled joint (0 to 5).
+    The window is the last ``W = window_ticks + lag_ticks`` tick-to-tick changes (so it decides
+    nothing until ``W + 1`` updates have been seen). Per joint: ``cmd`` is the path length of the
+    generated target, the sum of ``|g[k] - g[k-1]|``, over the OLDEST ``window_ticks`` changes of
+    the window, and ``moved`` the same sum for the measured angle over ALL ``W`` changes. A joint
+    is stalled when ``cmd >= min_travel_deg`` and ``moved < ratio * cmd``. ``lag_ticks`` is the
+    robot's tracking lag in ticks (``L`` of motion.md 10): the target's travel in the newest ``L``
+    ticks is travel a healthy arm, trailing by up to that lag, may not have begun, so it is left
+    out of ``cmd`` (BOARD.md ruling 125). With ``lag_ticks == 0`` the rule is that of ruling 122.
+    Path lengths, not net changes, so that a joint turning back inside the window is not taken
+    for a stall (BOARD.md ruling 122); an arm moving the wrong way is the tracking monitor's to
+    fault. Returns the first stalled joint (0 to 5).
 
     The two sums are running sums, exact and so free of drift however long the motion: every
     finite double is a whole multiple of ``2**-1074``, so each term ``|a - b|`` (as computed in
     floats) is held as that whole multiple, a Python integer. Adding the newest term and
     subtracting the one leaving the window is then exact integer arithmetic, and the comparisons
     with ``min_travel_deg`` and ``ratio`` are exact as well. A term that is not finite (a value
-    that is not finite, or a difference that overflows) is counted, not summed: while the window
-    holds one for a joint, that joint is reported, as is a non-finite value at once.
+    that is not finite, or a difference that overflows) is counted, not summed: once the window
+    is full, while any of its ``W`` changes holds one for a joint (whether among the oldest
+    ``window_ticks`` or the newest ``lag_ticks``), that joint is reported; a non-finite value is
+    reported at once, full window or not. Memory is bounded: the window keeps ``W`` changes.
     """
 
     def __init__(
@@ -145,14 +161,19 @@ class StallMonitor:
         window_ticks: int = STALL_WINDOW_TICKS,
         min_travel_deg: float = STALL_MIN_TRAVEL_DEG,
         ratio: float = STALL_RATIO,
+        lag_ticks: int = _PROVISIONAL_LAG_TICKS,
     ) -> None:
         self._window_ticks: Final[int] = _count("window_ticks", window_ticks)
+        self._lag_ticks: Final[int] = _whole("lag_ticks", lag_ticks)
+        self._span: Final[int] = self._window_ticks + self._lag_ticks  # W
         self._min_travel: Final[int] = _exact(_positive("min_travel_deg", min_travel_deg))
         ratio_num, ratio_den = _positive("ratio", ratio).as_integer_ratio()
         self._ratio_num: Final[int] = ratio_num
         self._ratio_den: Final[int] = ratio_den
         self._previous: tuple[Joints, Joints] | None = None
-        # One entry per tick-to-tick change in the window: (cmd terms, moved terms, bad joints).
+        # One entry per tick-to-tick change in the window, oldest first: (cmd terms, moved terms,
+        # bad joints). ``_cmd`` sums the cmd terms of all but the newest ``lag_ticks`` entries,
+        # ``_moved`` the moved terms of all of them.
         self._terms: deque[tuple[tuple[int, ...], tuple[int, ...], int]] = deque()
         self._cmd = [0] * JOINT_COUNT
         self._moved = [0] * JOINT_COUNT
@@ -169,7 +190,7 @@ class StallMonitor:
         bad = _first_non_finite(generated, measured)
         if bad is not None:
             return bad
-        if len(self._terms) < self._window_ticks:
+        if len(self._terms) < self._span:
             return None
         for joint in range(JOINT_COUNT):
             if self._bad[joint]:
@@ -183,7 +204,8 @@ class StallMonitor:
         return None
 
     def _push(self, previous: tuple[Joints, Joints], generated: Joints, measured: Joints) -> None:
-        """Add the change from ``previous`` to the window; drop the oldest once it is full."""
+        """Add the change from ``previous`` to the window; drop the oldest once it is full. The
+        entry that thereby becomes ``lag_ticks`` old enters ``cmd``."""
         g_then, m_then = previous
         cmd_terms: list[int] = []
         moved_terms: list[int] = []
@@ -198,7 +220,8 @@ class StallMonitor:
                 cmd_terms.append(0)
                 moved_terms.append(0)
                 bad_mask |= 1 << joint
-        if len(self._terms) == self._window_ticks:
+        if len(self._terms) == self._span:
+            # The oldest entry is always inside cmd's span: span - lag_ticks >= 1.
             old_cmd, old_moved, old_bad = self._terms.popleft()
             for joint in range(JOINT_COUNT):
                 self._cmd[joint] -= old_cmd[joint]
@@ -207,10 +230,14 @@ class StallMonitor:
                     self._bad[joint] -= 1
         self._terms.append((tuple(cmd_terms), tuple(moved_terms), bad_mask))
         for joint in range(JOINT_COUNT):
-            self._cmd[joint] += cmd_terms[joint]
             self._moved[joint] += moved_terms[joint]
             if bad_mask >> joint & 1:
                 self._bad[joint] += 1
+        entering = len(self._terms) - 1 - self._lag_ticks  # the entry now lag_ticks old
+        if entering >= 0:
+            entering_cmd = self._terms[entering][0]
+            for joint in range(JOINT_COUNT):
+                self._cmd[joint] += entering_cmd[joint]
 
 
 class ToolSpeedMonitor:
