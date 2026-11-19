@@ -2076,7 +2076,9 @@ class RobotCore:
         """What the manager reads at the start of every cycle (its own thread, never under its
         lock; one short state-lock section). ``powered`` is false only when FRESH feedback shows
         mode 1 or 3: stale feedback keeps the master (BOARD.md ruling 120(b)). The dashboard
-        connection number changes at every reconnect."""
+        connection number changes at every reconnect. ``may_exchange`` is false during a Stop
+        sequence and true once it is at rest, latched or not: a read (the read-back of a write
+        that went out before the latch, ruling 123(b)) may then go; a write may not."""
         now_ns = _now_ns()
         with self._state_lock:
             control = self._control
@@ -2089,6 +2091,9 @@ class RobotCore:
                 stop_latched=control.stop.latched,
                 session_enabled=control.session_enabled,
                 dashboard_connection=self._dashboard_connections,
+                # Ruling 123(c): rises with every new latch, never repeats (Job.stop_latch), so
+                # a Stop set and cleared between two manager cycles is still seen.
+                stop_latch_number=self._stop_latches,
             )
 
     def _publish_end_effector(self, view: EndEffectorView) -> None:
