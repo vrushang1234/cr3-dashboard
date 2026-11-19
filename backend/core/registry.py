@@ -104,22 +104,32 @@ class DeviceRegistry:
         for unit in self._units.values():
             unit.start()
 
-    def stop(self, *, timeout_s: float = 3.0) -> None:
-        """Stop every unit in parallel; returns within ``timeout_s``."""
-        deadline = time.perf_counter() + timeout_s
+    def stop(self, *, timeout_s: float = 3.0) -> tuple[str, ...]:
+        """Stop every unit in parallel; returns within ``timeout_s``.
+
+        One deadline for all units, ``timeout_s`` from now. A unit's thread that has not ended
+        by its unit's share of it (still waiting for a reply, for example) is abandoned and
+        logged by the unit; every thread is a daemon thread, so none keeps the process alive.
+        Returns the ids of the units whose stop had not returned by the deadline (abandoned).
+        """
+        deadline = time.perf_counter() + max(timeout_s, 0.0)
         stoppers = [
-            threading.Thread(
-                target=unit.stop,
-                kwargs={"timeout_s": timeout_s * 0.95},
-                name=f"cr3-close-{robot_id}",  # cr3-stop-<id> is the reserved Stop connection
-                daemon=True,
+            (
+                robot_id,
+                threading.Thread(
+                    target=unit.stop,
+                    kwargs={"timeout_s": max(timeout_s, 0.0) * 0.95},
+                    name=f"cr3-close-{robot_id}",  # cr3-stop-<id> is the reserved Stop connection
+                    daemon=True,
+                ),
             )
             for robot_id, unit in self._units.items()
         ]
-        for thread in stoppers:
+        for _robot_id, thread in stoppers:
             thread.start()
-        for thread in stoppers:
+        for _robot_id, thread in stoppers:
             thread.join(max(deadline - time.perf_counter(), 0.0))
+        return tuple(robot_id for robot_id, thread in stoppers if thread.is_alive())
 
     def unit(self, robot_id: str) -> RobotUnit:
         """The unit of ``robot_id``; raises ``UnknownRobot``."""
