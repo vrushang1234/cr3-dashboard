@@ -8,6 +8,7 @@ import type { Refusal } from '../live/store.ts';
 import { DiagnosticsPanel } from '../panels/log/DiagnosticsPanel.tsx';
 import { LogPanel } from '../panels/log/LogPanel.tsx';
 import { SelfTestPanel } from '../panels/log/SelfTestPanel.tsx';
+import { GripperPanel } from '../panels/gripper/GripperPanel.tsx';
 import { PointsPanel } from '../panels/points/PointsPanel.tsx';
 import { PlotsPanel } from '../panels/plots/PlotsPanel.tsx';
 import { RecordPanel } from '../panels/record/RecordPanel.tsx';
@@ -238,6 +239,7 @@ function Dashboard({ bootstrap }: { bootstrap: Bootstrap }): ReactElement | null
       {hasJog(robot) && <JogPanel key={`jog-${robot.id}`} robot={robot} />}
       <ViewerPanel key={`viewer-${robot.id}`} robot={robot} />
       {hasPoints(robot) && <PointsPanel key={`points-${robot.id}`} robot={robot} />}
+      {robot.end_effector !== null && <GripperPanel key={`gripper-${robot.id}`} robot={robot} />}
       {hasCapability(robot, 'monitor') && <StatusPanel key={`status-${robot.id}`} robot={robot} />}
       <PlotsPanel key={`plots-${robot.id}`} robot={robot} />
       {hasCapability(robot, 'record') && <RecordPanel key={`record-${robot.id}`} robot={robot} />}

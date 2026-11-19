@@ -1,0 +1,31 @@
+/* The Gripper panel: 4 of 12 columns beside the Points panel (8). Rows wrap, so nothing overlaps
+   or is clipped from 1280 px wide upwards. */
+.gripper-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.gripper-status {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(7em, 1fr));
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+}
+
+.gripper-status dt {
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+}
+
+.gripper-status dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* The values are older than 2 s: dimmed and italic. */
+.gripper-status[data-stale='true'] dd {
+  opacity: 0.6;
+  font-style: italic;
+}
