@@ -4652,54 +4652,58 @@ class RobotCore:
         now_ns = _now_ns()
         idle_for: int | None = None
         records: list[dict[str, Any]] = []
-        with self._state_lock:
-            for port, go in go_events.items():
-                link = self._links[port]
-                due = link.next_attempt_ns
-                if link.state is LinkState.DOWN and due is not None and now_ns >= due:
-                    self._set_link_locked(
-                        port,
-                        LinkState.DOWN,
-                        link.reason,
-                        now_ns,
-                        attempts=link.attempts,
-                        next_ns=None,
-                    )
-                    go.set()
-            poll_ns = self._next_poll_ns
-            if (
-                poll_ns is not None
-                and now_ns >= poll_ns
-                and self._links["dashboard"].state is LinkState.UP
-            ):
-                self._jobs.put(Job(JobClass.POLL, get_error_id_command(), "poll"))
-                self._next_poll_ns = now_ns + self._poll_period_ns
-            stop_poll_ns = self._next_stop_poll_ns
-            if self._stop_channel_up and stop_poll_ns is not None and now_ns >= stop_poll_ns:
-                # The reserved Stop connection is polled like the main link (ruling 3), so a dead
-                # connection is found before a Stop needs it.
-                self._stop_jobs.put(Job(JobClass.POLL, robot_mode_command(), "poll"))
-                self._next_stop_poll_ns = now_ns + self._poll_period_ns
-            control_before = self._control
-            self._advance_operation_locked(now_ns)
-            if self._motion_enabled:
-                self._reconcile_motion_locked(now_ns, loop_streaming, records)
-                # Before external control: a settle time that ran out is our fault (ruling 59).
-                self._supervise_settle_locked(now_ns)
-            self._detect_external_locked(now_ns)
-            if self._motion_enabled:
-                self._supervise_motion_locked(now_ns)
-            if (
-                self._control is not control_before
-                or self._outbox
-                or self._at_rest_locked(self._view, self._control, now_ns)
-                is not (self._control_view is not None and self._control_view.at_rest)
-                or now_ns - self._last_publish_ns >= REPUBLISH_AFTER_S * _NS_PER_S
-            ):
-                self._publish_locked(now_ns)
-            idle_for = self._idle_due_locked(now_ns)
-        for row in records:
-            self._keep_motion_record(row)
+        try:
+            with self._state_lock:
+                for port, go in go_events.items():
+                    link = self._links[port]
+                    due = link.next_attempt_ns
+                    if link.state is LinkState.DOWN and due is not None and now_ns >= due:
+                        self._set_link_locked(
+                            port,
+                            LinkState.DOWN,
+                            link.reason,
+                            now_ns,
+                            attempts=link.attempts,
+                            next_ns=None,
+                        )
+                        go.set()
+                poll_ns = self._next_poll_ns
+                if (
+                    poll_ns is not None
+                    and now_ns >= poll_ns
+                    and self._links["dashboard"].state is LinkState.UP
+                ):
+                    self._jobs.put(Job(JobClass.POLL, get_error_id_command(), "poll"))
+                    self._next_poll_ns = now_ns + self._poll_period_ns
+                stop_poll_ns = self._next_stop_poll_ns
+                if self._stop_channel_up and stop_poll_ns is not None and now_ns >= stop_poll_ns:
+                    # The reserved Stop connection is polled like the main link (ruling 3), so a
+                    # dead connection is found before a Stop needs it.
+                    self._stop_jobs.put(Job(JobClass.POLL, robot_mode_command(), "poll"))
+                    self._next_stop_poll_ns = now_ns + self._poll_period_ns
+                control_before = self._control
+                self._advance_operation_locked(now_ns)
+                if self._motion_enabled:
+                    self._reconcile_motion_locked(now_ns, loop_streaming, records)
+                    # Before external control: a settle time that ran out is our fault (ruling 59).
+                    self._supervise_settle_locked(now_ns)
+                self._detect_external_locked(now_ns)
+                if self._motion_enabled:
+                    self._supervise_motion_locked(now_ns)
+                if (
+                    self._control is not control_before
+                    or self._outbox
+                    or self._at_rest_locked(self._view, self._control, now_ns)
+                    is not (self._control_view is not None and self._control_view.at_rest)
+                    or now_ns - self._last_publish_ns >= REPUBLISH_AFTER_S * _NS_PER_S
+                ):
+                    self._publish_locked(now_ns)
+                idle_for = self._idle_due_locked(now_ns)
+        finally:
+            # Ruling 114(c): a record made in this cycle is kept also when a later step of
+            # the cycle raised; outside the state lock (it is handed to the record writer).
+            for row in records:
+                self._keep_motion_record(row)
         self._flush_events()
         if idle_for is not None:
             self._idle_disable(idle_for)
