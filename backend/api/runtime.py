@@ -60,8 +60,7 @@ _STEP_JOIN_SLACK_S: Final = 0.02  # a step's worker returns at its own deadline,
 _RETRY_DISABLE_CODES: Final = frozenset({"busy", "stop_in_progress"})
 # Ruling 101 (N7): after a halt that overran, also while the state refuses the disable.
 _RETRY_AFTER_HALT_FAILED_CODES: Final = _RETRY_DISABLE_CODES | {"state_refused"}
-_REGISTRY_STOP_S: Final = 2.0
-_SIM_STOP_S: Final = 2.5
+THREADS_BUDGET_S: Final = 0.5  # step 6 of session.md 10.1
 _AWAKE_PERIOD_S: Final = 0.2
 _INTERRUPT_REASONS: Final = frozenset({"ctrl_c", "ctrl_break"})
 
@@ -373,6 +372,26 @@ class ServerRuntime:
         # 5. Release the Modbus master of every robot, in parallel (M6). No register write.
         self._release_modbus_all(deadline)
         # 6. Stop recordings and the robot threads, the fake robots, then flush and release.
+        self._stop_threads(deadline)
+        self.keep_awake.close()
+        for hook in self._hooks:
+            try:
+                hook()
+            except Exception:  # noqa: BLE001 - every hook must get its turn
+                _log.exception("a shutdown hook failed")
+
+    def _stop_threads(self, deadline: float) -> None:
+        """Step 6, its threads part: stop the recordings and the robot threads, closing their
+        sockets, and the simulator children, all within one deadline, ``THREADS_BUDGET_S``
+        from now and never later than the sequence's ``deadline`` (ruling 117(f)).
+
+        Nothing is sent to a robot here. A robot thread still waiting for a reply at its unit's
+        share of the deadline (the reply of a command an earlier step gave up on) is abandoned,
+        and its unit logs it; anything else still running at the deadline is abandoned and
+        logged here (``session.md`` 10.1). Every thread involved is a daemon thread, so none
+        keeps the process alive.
+        """
+        step_deadline = min(time.perf_counter() + THREADS_BUDGET_S, deadline)
         self._aux_stop.set()
         sims = [
             threading.Thread(target=sim.stop, name=f"cr3-simstop-{robot_id}", daemon=True)
@@ -380,17 +399,17 @@ class ServerRuntime:
         ]
         for thread in sims:
             thread.start()
-        self.registry.stop(
-            timeout_s=min(_REGISTRY_STOP_S, max(deadline - time.perf_counter(), 0.2))
-        )
+        late = [
+            f"robot {robot_id}"
+            for robot_id in self.registry.stop(
+                timeout_s=max(step_deadline - time.perf_counter(), 0.0)
+            )
+        ]
         for thread in sims:
-            thread.join(max(min(deadline - time.perf_counter(), _SIM_STOP_S), 0.0))
-        self.keep_awake.close()
-        for hook in self._hooks:
-            try:
-                hook()
-            except Exception:  # noqa: BLE001 - every hook must get its turn
-                _log.exception("a shutdown hook failed")
+            thread.join(max(step_deadline - time.perf_counter(), 0.0))
+        late.extend(thread.name for thread in sims if thread.is_alive())
+        if late:
+            _log.warning("shutdown step 6 overran its budget; abandoned: %s", ", ".join(late))
 
     # ------------------------------------------------------------------ shutdown steps 2 to 5
 
