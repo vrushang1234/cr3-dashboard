@@ -18,11 +18,11 @@ import itertools
 import math
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
 from backend.control.loop import START_TOL_DEG
-from backend.control.path import PathLimits
+from backend.control.path import JointPath, PathLimits
 from backend.control.profile import ProfileState
 from backend.safety.guard import Thresholds
 from backend.safety.monitors import REST_TICKS
@@ -346,3 +346,160 @@ def test_a_start_from_the_future_is_also_taken_as_now() -> None:
     assert stopping_ns is not None, "the jog never stopped"
     began_ms = (stopping_ns - started_ns) / MS
     assert 300.0 <= began_ms <= 300.0 + 3 * PERIOD_S * 1000, began_ms
+
+
+# -- ruling 122(b): a plan from beyond a soft limit, after the arm moved inward ----------------
+
+SOFT_UPPER = 168.0  # tests/looputil.py LIMITS: +-170 deg, margin 2 deg
+
+
+def violation(x: float) -> float:
+    """motion.md 8.1 for the rig's limits: ``max(0, soft_lower - x, x - soft_upper)``."""
+    return max(0.0, -SOFT_UPPER - x, x - SOFT_UPPER)
+
+
+def beyond_rig(measured_j1: float) -> Rig:
+    return Rig(q0=(measured_j1, *HOME[1:]))
+
+
+def inward_plan(rig: Rig, first_j1: float) -> None:
+    """A planned path whose first sample has J1 at ``first_j1``, running 8 deg toward the
+    middle of the range (the planner's limit rule holds between its samples)."""
+    direction = -1.0 if first_j1 > 0 else 1.0
+    start = (first_j1, *HOME[1:])
+    rig.plan(line_path(start, (8.0 * direction, 0, 0, 0, 0, 0), 4), kind="goto_joint")
+
+
+def _no_latch_nothing_sent(rig: Rig) -> None:
+    assert rig.sink.sent == []
+    assert rig.host.faults == [], "a fault was latched"
+
+
+@pytest.mark.parametrize("side", [1.0, -1.0])
+def test_a_plan_from_beyond_a_soft_limit_with_the_arm_still_there_runs_inward_and_arrives(
+    side: float,
+) -> None:
+    """Ruling 122(b): the first sample 0.3 deg beyond the soft limit, the arm at the same place:
+    admitted, every target sent is no further out than the one before (the limit rule), and the
+    motion arrives with no fault."""
+    rig = beyond_rig(side * 168.3)
+    inward_plan(rig, side * 168.3)
+    rig.run_until_ended(limit=2000)
+    assert rig.record["end_reason"] == "arrived", rig.record
+    assert rig.record["fault"] is None
+    assert rig.host.faults == []
+    levels = [violation(q[0]) for q in rig.targets]
+    assert levels
+    assert levels[0] <= 0.3 + 1e-6
+    assert all(b <= a + 1e-6 for a, b in itertools.pairwise(levels)), levels
+    assert abs(rig.targets[-1][0] - side * 160.3) < 1e-6
+
+
+@pytest.mark.parametrize("side", [1.0, -1.0])
+def test_a_plan_from_beyond_a_soft_limit_after_the_arm_moved_0_05_deg_inward_is_refused_arm_moved(
+    side: float,
+) -> None:
+    """Ruling 122(b): the arm now 0.05 deg further inside than the plan's first sample (within the
+    start tolerance, so the old admission let it through and the guard ended it with a
+    ``guard_violation`` latch): refused ``arm_moved`` at the first tick, nothing sent, nothing
+    latched, and the record says so, with both violations.
+
+    Proven by breaking the product: without the new check in ``MotionLoop._build_path`` this test
+    fails (the stream starts and ends with ``guard_violation``, latched)."""
+    rig = beyond_rig(side * 168.25)
+    inward_plan(rig, side * 168.3)
+    rig.run(5)
+    _no_latch_nothing_sent(rig)
+    record = rig.record
+    assert (record["end_reason"], record["fault"]) == ("fault", "arm_moved"), record
+    detail = record["fault_detail"]
+    assert detail["joint"] == 1
+    assert detail["violation_deg"] == pytest.approx(0.3, abs=1e-9)
+    assert detail["measured_violation_deg"] == pytest.approx(0.25, abs=1e-9)
+    assert detail["offset_deg"] == pytest.approx(0.05, abs=1e-9)
+    assert detail["offset_deg"] <= START_TOL_DEG
+
+
+@pytest.mark.parametrize("side", [1.0, -1.0])
+def test_a_plan_from_beyond_a_soft_limit_with_the_arm_further_outside_is_admitted(
+    side: float,
+) -> None:
+    """The arm 0.05 deg further OUT than the first sample: the first sample's violation (0.3) is
+    below the arm's (0.35), so the limit rule allows it: admitted, and it arrives."""
+    rig = beyond_rig(side * 168.35)
+    inward_plan(rig, side * 168.3)
+    rig.run_until_ended(limit=2000)
+    assert rig.record["end_reason"] == "arrived", rig.record
+    assert rig.host.faults == []
+
+
+@pytest.mark.parametrize(
+    ("measured_j1", "first_j1"),
+    [(167.9, 167.95), (168.05, 167.98), (100.0, 100.08), (-167.9, -167.99)],
+    ids=["both-inside", "arm-beyond-path-inside", "mid-range", "lower-inside"],
+)
+def test_a_plan_that_starts_inside_the_range_is_unaffected(
+    measured_j1: float, first_j1: float
+) -> None:
+    rig = beyond_rig(measured_j1)
+    inward_plan(rig, first_j1)
+    rig.run_until_ended(limit=2000)
+    assert rig.record["end_reason"] == "arrived", rig.record
+    assert rig.host.faults == []
+
+
+def test_a_jog_from_beyond_a_soft_limit_runs_inward_and_is_refused_outward_as_before() -> None:
+    """Ruling 122(b) touches planned paths only: from 0.3 deg beyond the upper soft limit a jog
+    inward runs (the arm moves toward the range), one outward has no room and ends ``arrived``
+    (``at_limit``) with nothing sent (motion.md 6, 8.1)."""
+    rig = beyond_rig(168.3)
+    rig.jog(0, -1)
+    rig.run(20, heartbeat="m1")
+    assert rig.sink.sent, "the inward jog sent nothing"
+    assert rig.arm.q[0] < 168.3
+    rig.loop.end("m1", "released")
+    rig.run_until_ended(limit=400)
+    assert rig.record["fault"] is None
+    rig = beyond_rig(168.3)
+    rig.jog(0, +1)
+    rig.run(3)
+    _no_latch_nothing_sent(rig)
+    assert rig.record["end_reason"] == "arrived"
+    assert rig.record["fault_detail"] == {"at_limit": True}
+
+
+@settings(max_examples=200)
+@given(
+    side=st.sampled_from([1.0, -1.0]),
+    arm_from_limit=st.floats(-0.5, 0.5),
+    offset=st.floats(-0.099, 0.099),
+    step=st.floats(-3.0, 3.0).filter(lambda x: abs(x) >= 0.01),
+)
+def test_a_plan_the_first_tick_admits_is_never_turned_away_by_the_guards_limit_rule(
+    side: float, arm_from_limit: float, offset: float, step: float
+) -> None:
+    """Around a soft limit: the arm anywhere within 0.5 deg of it, the plan's first sample within
+    the start tolerance of the arm, its second sample allowed after the first by the limit rule
+    (as the planner makes them). Refused ``arm_moved`` exactly when the first sample violates
+    the limit by more than the arm does (ruling 122(b), the formula of motion.md 8.1 written
+    here); otherwise the first tick sends a target that the limit rule allows after the measured
+    position, and no ``guard_violation`` is raised."""
+    measured = side * (SOFT_UPPER + arm_from_limit)
+    first_j1 = measured + offset
+    second = first_j1 + step
+    v_first = violation(first_j1)
+    assume(violation(second) == 0.0 or violation(second) <= v_first)
+    rig = beyond_rig(measured)
+    start = (first_j1, *HOME[1:])
+    end = (second, *HOME[1:])
+    rig.plan(JointPath(samples=(start, end)), kind="goto_joint")  # type: ignore[arg-type]
+    rig.run(3)
+    refused = not (v_first == 0.0 or v_first <= violation(measured))
+    if refused:
+        _no_latch_nothing_sent(rig)
+        assert rig.record["fault"] == "arm_moved", rig.record
+        return
+    assert "guard_violation" not in rig.fault_causes, rig.host.faults
+    assert rig.sink.sent, "an admitted plan sent nothing on its first tick"
+    target = rig.targets[0][0]
+    assert violation(target) == 0.0 or violation(target) <= violation(measured) + 1e-6

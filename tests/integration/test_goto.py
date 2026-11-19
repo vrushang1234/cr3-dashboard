@@ -509,6 +509,48 @@ def test_from_beyond_a_soft_limit_a_go_to_inward_runs_and_one_further_out_is_ref
     assert all(s.joints[0] <= beyond[0] + 1e-6 for s in run.samples)
 
 
+def test_a_plan_from_beyond_a_soft_limit_run_after_the_arm_moved_inward_is_void_arm_moved(
+    core_factory: CoreFactory,
+) -> None:
+    """Ruling 122(b) through the core: the go-to inward is planned with the arm 1 deg beyond J1's
+    soft limit; the arm is then moved 0.05 deg inward (within the start tolerance of 0.1 deg).
+    Running the plan is refused as the arm having moved: `plan_void` with `arm_moved`, no
+    `ServoJ` reaches the fake robot, and Stop is not latched (before the ruling, the guard ended
+    it on its first tick with a `guard_violation` latch). Whether the refusal comes back on
+    `run_plan` itself or at the stream's first tick, the plan ends void with `arm_moved`."""
+    limits = [list(pair) for pair in WIDE_LIMITS]
+    limits[0][1] = A[0] + 5.0  # soft limit A[0] + 2
+    beyond = (A[0] + 3.0, *A[1:])
+    inside = (A[0] - 10.0, A[1] + 5.0, *A[2:])
+    rig, (inner,) = taught(core_factory, inside, start=beyond, limits=limits)
+    plan = ready_goto(rig, inner, "joint")
+    moved_in = (beyond[0] - 0.05, *beyond[1:])
+    rig.fake.set_joints(moved_in)
+    wait_until(
+        lambda: snap(rig).feedback.packet.q_actual_deg[0] == pytest.approx(moved_in[0], abs=1e-9),
+        3.0,
+        "the core sees the arm 0.05 deg inward",
+    )
+    wait_until(lambda: snap(rig).control.at_rest, 3.0, "at rest")
+    before = int(rig.fake.snapshot().servoj_total)
+    result, motion_id = run_plan(rig, plan["plan_id"])
+    if result.accepted:  # admitted by the core: the loop refuses at the stream's first tick
+        wait_motion_over(rig, motion_id)
+        record = record_of(rig, motion_id)
+        assert (record["end_reason"], record["fault"]) == ("fault", "arm_moved"), record
+    else:
+        assert result.code == "plan_void", result
+        assert result.data is not None
+        assert result.data["reason"] == "arm_moved", result.data
+    time.sleep(0.2)
+    assert int(rig.fake.snapshot().servoj_total) == before, "a ServoJ reached the robot"
+    assert snap(rig).control.stop.latched is False
+    assert snap(rig).control.motion is None
+    after = rig.core.plan(plan["plan_id"])
+    assert after is not None
+    assert (after["status"], after["void_reason"]) == ("void", "arm_moved"), after
+
+
 # -- the record and the event --------------------------------------------------------------------
 
 

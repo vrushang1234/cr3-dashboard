@@ -4,7 +4,9 @@ rulings 42 and 45). Each monitor is also run against a counter model written her
 
 from __future__ import annotations
 
+import itertools
 import math
+from fractions import Fraction
 
 import pytest
 from hypothesis import given
@@ -187,8 +189,150 @@ def test_stall_boundaries() -> None:
     assert stall_case(0.5, math.nextafter(0.1, 0.0)) == 1  # just below: a stall
     assert stall_case(-0.5, -0.1) is None  # negative direction, followed
     assert stall_case(-0.5, -0.09) == 1
-    assert stall_case(0.5, -0.5) == 1  # moved the wrong way
-    assert stall_case(-0.5, 0.5) == 1
+    # Ruling 122(a): an arm that moved the wrong way is the tracking monitor's to fault; the stall
+    # monitor compares path lengths, and the arm's (0.5) is the command's (0.5).
+    assert stall_case(0.5, -0.5) is None
+    assert stall_case(-0.5, 0.5) is None
+    assert stall_case(0.5, -0.09) == 1  # the wrong way and too little: still a stall
+
+
+@pytest.mark.parametrize("j", range(6))
+@pytest.mark.parametrize("v_lim_deg_s", [0.0, 4.5, 18.0])
+def test_tracking_faults_an_arm_that_moves_the_wrong_way_on_the_tick_the_rule_gives(
+    j: int, v_lim_deg_s: float
+) -> None:
+    """Ruling 122(a) hands the wrong-way arm to the tracking monitor (motion.md 10): the target
+    moves at the joint's speed, the arm as fast the other way, so ``e`` grows by twice a tick's
+    travel per tick. The fault comes on the third consecutive tick with ``e > track``, which the
+    expected tick is computed from here; the stall monitor, fed the same ticks, says nothing."""
+    track = 1.0 + 0.2 * v_lim_deg_s  # TRACK_MARGIN_DEG + TRACK_LAG_S * v_lim
+    step = max(v_lim_deg_s, 1.0) * 0.030  # a joint "not meant to move" is pushed at 1 deg/s
+    window = tuple(track if k == j else 1.0 for k in range(6))
+    tracking = TrackingMonitor(window)
+    stall = StallMonitor()
+    first_over = next(n for n in range(1, 1000) if 2 * step * n > track)
+    expected = first_over + TRACK_TICKS - 1
+    for n in range(40):  # past the stall monitor's first decision (update 20)
+        g, m = six(step * n, j), six(-step * n, j)
+        result = tracking.update(g, m)
+        assert result == (j if n >= expected else None), (n, result)
+        assert stall.update(g, m) is None, n
+    # 4.5 deg/s, the go-to's usual joint speed: caught after 0.3 s, half the stall window.
+    if v_lim_deg_s == 4.5:
+        assert expected == 10
+
+
+def path_length(values: list[float]) -> Fraction:
+    """The path length of a series, summed exactly (an independent reference of motion.md 10)."""
+    return sum((Fraction(abs(b - a)) for a, b in itertools.pairwise(values)), Fraction(0))
+
+
+def stall_series(
+    g: list[float], m: list[float], j: int = 0, mon: StallMonitor | None = None
+) -> list[int | None]:
+    """Feed one joint's series (``g`` and ``m`` of equal length, 21 updates fill the window)."""
+    mon = mon or StallMonitor()
+    return [mon.update(six(a, j), six(b, j)) for a, b in zip(g, m, strict=True)]
+
+
+def padded(values: list[float]) -> list[float]:
+    """``values`` held at their last value to 21 updates (20 changes, one full window)."""
+    return values + [values[-1]] * (21 - len(values))
+
+
+B = 0.3 - 0.25  # exact (Sterbenz): 0.25 + B is exactly the double 0.3
+assert 0.25 - B == 0.2  # 0.25 up, then B down, ends on the double 0.2
+
+
+@pytest.mark.parametrize("j", range(6))
+def test_the_minimum_travel_is_a_path_length_exactly_at_and_just_below(j: int) -> None:
+    """``cmd >= STALL_MIN_TRAVEL_DEG`` on the path length: up 0.25 and back down to 0.2 is a path
+    of exactly the double 0.3 although the net change is only 0.2 (the old rule's net change
+    would not have armed). One unit in the last place less and the monitor is not armed."""
+    up_down = padded([0.0, 0.25, 0.2])
+    assert path_length(up_down) == Fraction(STALL_MIN_TRAVEL_DEG)
+    assert stall_series(up_down, [0.0] * 21, j) == [None] * 20 + [j]
+    short = padded([0.0, 0.25, math.nextafter(0.2, 1.0)])
+    assert path_length(short) < Fraction(STALL_MIN_TRAVEL_DEG)
+    assert stall_series(short, [0.0] * 21, j) == [None] * 21
+
+
+@pytest.mark.parametrize("j", range(6))
+def test_the_ratio_compares_path_lengths_exactly_at_and_just_below(j: int) -> None:
+    """``moved < STALL_RATIO * cmd`` on path lengths: the target goes up 0.25 and back (path 0.5,
+    net 0), the arm up 0.05 and back (path exactly 0.1 = 0.2 x 0.5, net 0): not a stall; one
+    unit in the last place less on the arm's way out and back: a stall."""
+    g = padded([0.0, 0.25, 0.0])
+    assert path_length(g) == Fraction(0.5)
+    at = padded([0.0, 0.05, 0.0])
+    assert path_length(at) == Fraction(STALL_RATIO) * path_length(g)
+    assert stall_series(g, at, j) == [None] * 21
+    below = padded([0.0, math.nextafter(0.05, 0.0), 0.0])
+    assert path_length(below) < Fraction(STALL_RATIO) * path_length(g)
+    assert stall_series(g, below, j) == [None] * 20 + [j]
+
+
+def test_nothing_is_decided_before_the_window_is_full_even_for_a_long_path() -> None:
+    """A target zigzagging 1 deg per tick (path length 20 deg in the window) with the arm still:
+    the first 20 updates (19 changes or fewer) decide nothing; the 21st faults."""
+    g = [float(k % 2) for k in range(22)]
+    results = stall_series(g, [0.0] * 22, 3)
+    assert results[:20] == [None] * 20
+    assert results[20:] == [3, 3]
+
+
+def test_each_joint_is_judged_on_its_own_paths() -> None:
+    """Joint 1 is stalled by itself; the other joints' travel never counts for it, and joint 4,
+    stalled too, is not named while joint 1 is (the first stalled joint is returned)."""
+    mon = StallMonitor()
+    out = []
+    for k in range(21):
+        zig = 0.25 * (k % 2)
+        g = (zig, zig, 0.0, 0.0, zig, 0.0)  # joints 0, 1 and 4 zigzag
+        m = (zig, 0.0, 5.0 * k, 0.0, 0.0, 0.0)  # joint 0 follows, 1 and 4 do not; 2 moves alone
+        out.append(mon.update(g, m))
+    assert out == [None] * 20 + [1]
+    mon = StallMonitor()
+    out = []
+    for k in range(21):
+        zig = 0.25 * (k % 2)
+        g = (zig, zig, 0.0, 0.0, zig, 0.0)
+        m = (zig, zig, 0.0, 0.0, 0.0, 0.0)  # only joint 4 stalled
+        out.append(mon.update(g, m))
+    assert out == [None] * 20 + [4]
+
+
+def test_a_change_leaves_the_window_after_exactly_twenty_more_updates() -> None:
+    """One 1 deg step of the target at change 1 and nothing after: it is in the window for the
+    updates 20 (the first decision) and not at update 21, so the stall is reported once."""
+    g = [0.0] + [1.0] * 22
+    assert stall_series(g, [0.0] * 23, 5) == [None] * 20 + [5, None, None]
+
+
+def test_a_non_finite_value_inside_the_window_as_built() -> None:
+    """Not stated by motion.md 10 (the module's own rule, as built): a value that is not finite
+    is reported at once; the changes it took part in stay in the window, and the joint is
+    reported again at every decision while they do (from update 20, when the window is first
+    full, to update 26, after which both changes have left it)."""
+    m = [0.0] * 30
+    m[6] = math.nan
+    results = stall_series([0.0] * 30, m, 2)
+    assert results[6] == 2  # at once
+    assert results[:6] == [None] * 6
+    assert results[7:20] == [None] * 13  # the window is not full yet
+    assert results[20:27] == [2] * 7  # changes 6 and 7 are in the window
+    assert results[27:] == [None] * 3
+
+
+def test_a_change_too_large_to_represent_is_reported_while_in_the_window() -> None:
+    """As built (not stated by the specification): two finite readings whose difference
+    overflows (``1e308`` to ``-1e308``) make a change that is not finite; the joint is reported
+    while that change is in a full window, not before."""
+    g = [0.0] * 3 + [1e308, -1e308] + [-1e308] * 20
+    results = stall_series(g, [0.0] * 25, 0)
+    assert results[:20] == [None] * 20
+    assert results[20:24] == [0] * 4  # change 4 (1e308 to -1e308) is in the window
+    assert results[24] is None
 
 
 def test_stall_names_the_first_stalled_joint() -> None:
