@@ -11,6 +11,8 @@ from tests.serverutil import ServerRig, request
 from tests.support import wait_until
 from tests.wsutil import control
 
+# The Phase 4 routes not built yet: the drag routes (M6 T6.12) and the end-effector routes (T6.15).
+# The points routes and `goto_point` plans are built (T6.10): see the tests further down.
 LATER_PHASE_ROUTES = [
     ("POST", "/robots/{id}/drag/start", 4, {"confirm_token": "x"}),
     ("POST", "/robots/{id}/drag/stop", 4, None),
@@ -64,9 +66,19 @@ def test_bootstrap_lists_every_robot_with_its_descriptor(server: ServerRig) -> N
             assert by_name[name]["unlocked"] is True
             assert by_name[name]["available"] is False
             assert by_name[name]["reason"] == "limits_not_configured"
-        for name in ("points", "goto", "drag", "gripper"):
-            assert by_name[name]["implemented"] is False
-            assert by_name[name]["reason"] == "not_implemented"
+        # Phase 4 (M6): points, go-to and drag mode are implemented (T6.8, T6.9); go-to and drag
+        # need the joint limits too (core.md 3.1). The gripper is not yet built into the core.
+        assert by_name["points"]["implemented"] is True
+        assert by_name["points"]["available"] is True
+        assert by_name["points"]["reason"] is None
+        for name in ("goto", "drag"):
+            assert by_name[name]["implemented"] is True
+            assert by_name[name]["unlocked"] is True
+            assert by_name[name]["available"] is False
+            assert by_name[name]["reason"] == "limits_not_configured"
+        assert by_name["gripper"]["available"] is False
+        assert by_name["gripper"]["implemented"] is False
+        assert by_name["gripper"]["reason"] == "not_implemented"
 
 
 def test_robots_and_one_robot(server: ServerRig) -> None:
@@ -256,6 +268,28 @@ def test_robot_before_lock_before_body(server: ServerRig) -> None:
     assert (unknown.status_code, error_of(unknown)["code"]) == (404, "unknown_robot")
     not_holder = request(server, "POST", "/robots/r0/points", json={}, client_id="c1")
     assert (not_holder.status_code, error_of(not_holder)["code"]) == (403, "not_lock_holder")
+
+
+def test_the_points_routes_are_built_and_change_points_only_for_the_lock_holder(
+    server: ServerRig,
+) -> None:
+    """Phase 4 (api.md 4, M6 9.1): the points routes answer; a robot has no points at first;
+    without the lock every change is refused and nothing reaches the robot."""
+    server.fakes[0].clear_received()
+    listed = request(server, "GET", "/robots/r0/points", client_id="c1")
+    assert (listed.status_code, listed.json()) == (200, [])
+    for method, path, body in (
+        ("POST", "/robots/r0/points", {"name": "a"}),
+        ("PATCH", "/robots/r0/points/pt1", {"name": "b"}),
+        ("DELETE", "/robots/r0/points/pt1", None),
+    ):
+        response = request(server, method, path, json=body, client_id="nobody")
+        assert (response.status_code, error_of(response)["code"]) == (403, "not_lock_holder"), (
+            method,
+            path,
+        )
+    time.sleep(0.05)
+    assert {r.name for r in server.fakes[0].received()} <= {"robotmode", "geterrorid"}
 
 
 # -- Phase 3 and 4 routes -------------------------------------------------------------------------
