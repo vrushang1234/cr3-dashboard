@@ -7,6 +7,7 @@ import math
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import NoReturn
 
 from backend.sim.faults import Faults, IkFailureMode
 from backend.sim.kinematics import ArmModel, KinematicsError, Pose
@@ -55,16 +56,7 @@ CANONICAL_NAMES: dict[str, str] = {
 }
 
 # Defined in protocol.md 4.2 to 4.4 but not implemented by this build of the fake robot.
-UNMODELLED_DASHBOARD: frozenset[str] = frozenset(
-    {
-        "startdrag",
-        "stopdrag",
-        "modbuscreate",
-        "modbusclose",
-        "getholdregs",
-        "setholdregs",
-    }
-)
+UNMODELLED_DASHBOARD: frozenset[str] = frozenset()
 
 _FLOAT = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
 _INT = re.compile(r"[+-]?\d+")
@@ -157,6 +149,12 @@ def _number(arg: str, k: int) -> float:
     if not _FLOAT.fullmatch(arg):
         raise _Reject(-(30000 + k))
     return float(arg)
+
+
+def _integer(arg: str, k: int) -> int:
+    if not _INT.fullmatch(arg):
+        raise _Reject(-(30000 + k))
+    return int(arg)
 
 
 def _index(arg: str, k: int) -> int:
@@ -263,6 +261,12 @@ class Dispatcher:
             "clearerror": self._clear_error,
             "resetrobot": self._reset_robot,
             "continue": self._continue,
+            "startdrag": self._start_drag,
+            "stopdrag": self._stop_drag,
+            "modbuscreate": self._modbus_create,
+            "modbusclose": self._modbus_close,
+            "getholdregs": self._get_hold_regs,
+            "setholdregs": self._set_hold_regs,
         }
 
     def knows(self, name: str) -> bool:
@@ -291,7 +295,7 @@ class Dispatcher:
 
     def _robot_mode(self, args: list[str]) -> str:
         self._no_args(args)
-        return str(self._state.mode())
+        return str(self._state.mode(drag_reported=not self._faults.drag_mode_not_reported))
 
     def _get_angle(self, args: list[str]) -> str:
         self._no_args(args)
@@ -433,6 +437,7 @@ class Dispatcher:
             unavailable = (
                 not state.powered
                 or state.powering_on
+                or state.dragging
                 or bool(state.controller_alarms or any(state.servo_alarms))
             )
         if unavailable:
@@ -483,3 +488,76 @@ class Dispatcher:
         self._no_args(args)
         self._state.set_queue(running=True, paused=False)
         return ""
+
+    # -- drag mode (fake-robot.md 9.1) --------------------------------------------------------
+
+    def _start_drag(self, args: list[str]) -> str:
+        self._no_args(args)
+        if self._faults.start_drag_ignored:
+            return ""
+        if not self._state.begin_drag(self._faults.start_drag_delay_s / self._time_scale):
+            raise _Reject(-1)
+        return ""
+
+    def _stop_drag(self, args: list[str]) -> str:
+        self._no_args(args)
+        if self._faults.stop_drag_ignored:
+            return ""
+        if not self._state.end_drag():
+            raise _Reject(-1)
+        return ""
+
+    # -- Modbus masters (fake-robot.md 9.2) ---------------------------------------------------
+
+    def _modbus_create(self, args: list[str]) -> str:
+        if len(args) not in (3, 4):
+            raise _Reject(-20000)
+        _integer(args[1], 2)
+        slave_id = _integer(args[2], 3)
+        if len(args) == 4:
+            _integer(args[3], 4)
+        if self._faults.modbus_create_fails:
+            raise _Reject(-1)
+        index = self._state.create_modbus_master(slave_id)
+        if index is None:
+            raise _Reject(-1)
+        return str(index)
+
+    def _modbus_close(self, args: list[str]) -> str:
+        if len(args) != 1:
+            raise _Reject(-20000)
+        self._state.close_modbus_master(_integer(args[0], 1))
+        return ""
+
+    def _get_hold_regs(self, args: list[str]) -> str:
+        if len(args) not in (3, 4):
+            raise _Reject(-20000)
+        _integer(args[0], 1)
+        _integer(args[1], 2)
+        count = _integer(args[2], 3)
+        if not 1 <= count <= 4:
+            raise _Reject(-40003)
+        self._no_gripper()
+
+    def _set_hold_regs(self, args: list[str]) -> str:
+        if len(args) not in (4, 5):
+            raise _Reject(-20000)
+        _integer(args[0], 1)
+        _integer(args[1], 2)
+        count = _integer(args[2], 3)
+        text = args[3]
+        if not (text.startswith("{") and text.endswith("}")):
+            raise _Reject(-30004)
+        inner = text[1:-1].strip()
+        values = [part.strip() for part in inner.split(",")] if inner else []
+        if not all(_INT.fullmatch(v) for v in values):
+            raise _Reject(-30004)
+        if not 1 <= count <= 4 or count != len(values):
+            raise _Reject(-40003)
+        self._no_gripper()
+
+    @staticmethod
+    def _no_gripper() -> NoReturn:
+        """Until the gripper exists (T6.4b) no address lies inside one of its register blocks, so
+        every register access fails with -1."""
+        raise _Reject(-1)

@@ -228,14 +228,17 @@ def test_received_is_recorded_even_for_unknown_commands(fake_robot: FakeRobot) -
     assert [r.name for r in fake_robot.received()] == ["nonsense"]
 
 
-def test_unmodelled_commands_from_the_specification_are_tracked(fake_robot: FakeRobot) -> None:
-    """Since M4 the six power commands are modelled; drag and Modbus commands still are not."""
+def test_drag_and_modbus_commands_are_modelled_and_other_unknown_names_are_not_tracked(
+    fake_robot: FakeRobot,
+) -> None:
+    """Since M6 (T6.4a) drag mode and the Modbus masters are modelled (test_sim_drag.py,
+    test_sim_modbus.py); an unknown dashboard name is answered -10000 and is not tracked."""
     assert fake_robot.snapshot().unmodelled_commands == ()
     with connect(fake_robot.host, fake_robot.dashboard_port) as sock:
-        assert exchange(sock, "StartDrag()") == b"-10000,{},StartDrag();"
-        assert exchange(sock, "ModbusClose(0)") == b"-10000,{},ModbusClose(0);"
-        assert exchange(sock, "StartDrag()") == b"-10000,{},StartDrag();"
-    assert fake_robot.snapshot().unmodelled_commands == ("startdrag", "modbusclose")
+        assert exchange(sock, "StartDrag()") == b"-1,{},StartDrag();"  # not enabled
+        assert exchange(sock, "ModbusClose(0)") == b"0,{},ModbusClose(0);"
+        assert exchange(sock, "Frobnicate()") == b"-10000,{},Frobnicate();"
+    assert fake_robot.snapshot().unmodelled_commands == ()
 
 
 # -- motion port (criterion 11) ---------------------------------------------------------------
