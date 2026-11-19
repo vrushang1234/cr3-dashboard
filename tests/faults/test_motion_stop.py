@@ -268,7 +268,11 @@ def _calibration(robot_id: str, **values: float) -> dict[str, Any]:
         "source_zip": "test.zip",
         "coverage": {},
         # ruling 95: measured at the configured joint speed cap (18 deg/s, the default)
-        "measured": {"v_cap_deg_s": 18.0},
+        "measured": {
+            "v_cap_deg_s": 18.0,
+            "payload": {"mass_kg": 1.3, "center_mm": [0.0, 0.0, 60.0]},
+            "tool_reach_mm": 0.0,
+        },
         "values": values,
         "applied_utc": "2026-11-18T10:05:00Z",
     }

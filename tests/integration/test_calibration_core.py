@@ -41,6 +41,8 @@ VALUES = {
     "STOP_PLANNED_TIMEOUT_S": 1.6,
     "HEARTBEAT_TIMEOUT_MS": 230.0,
 }
+# The setup of the configuration these cores are built with: the default payload, no end effector.
+SETUP = {"payload": {"mass_kg": 1.3, "center_mm": [0.0, 0.0, 60.0]}, "tool_reach_mm": 0.0}
 
 
 def calibration(
@@ -53,7 +55,13 @@ def calibration(
         "created_utc": "2026-11-18T10:00:00Z",
         "source_zip": "dashboard-test.zip",
         "coverage": {"complete": True, "missing": []},
-        "measured": {"tau_s": 0.12, "settle_s": 0.55, "d_cap_deg": 4.0, "v_cap_deg_s": cap_deg_s},
+        "measured": {
+            "tau_s": 0.12,
+            "settle_s": 0.55,
+            "d_cap_deg": 4.0,
+            "v_cap_deg_s": cap_deg_s,
+            **SETUP,
+        },
         "values": dict(VALUES if values is None else values),
         "applied_utc": "2026-11-18T11:00:00Z",
     }
@@ -66,10 +74,11 @@ def real_core(
     if document is not None:
         write_calibration(tmp_path / "data", document)
     extra = kwargs.pop("document_extra", None)
+    robot_extra = {"joint_limits_deg": [[-150, 150]] * 6, **kwargs.pop("robot_extra", {})}
     return core_factory(
         robot_id="r0",
         fake_config=fake_config(),
-        robot_extra={"joint_limits_deg": [[-150, 150]] * 6},
+        robot_extra=robot_extra,
         granted=grant_for(2, simulated=False),
         simulated=False,
         document_extra=extra,
@@ -254,3 +263,78 @@ def test_a_refused_calibration_shows_in_the_capabilities_and_the_commands_answer
     assert servoj_texts(rig) == []
     assert snap(rig).state is RobotState.ENABLED_IDLE  # the arm itself is untouched
     assert snap(rig).control.motion is None
+
+
+# -- ruling 117(c), M6 8.4 criterion 3: a calibration measured as another setup ------------------
+
+
+def _without_setup(document: dict[str, Any]) -> dict[str, Any]:
+    measured = {k: v for k, v in document["measured"].items() if k not in SETUP}
+    return {**document, "measured": measured}
+
+
+def _with_setup(**changes: Any) -> dict[str, Any]:
+    document = calibration()
+    document["measured"] = {**document["measured"], **changes}
+    return document
+
+
+@pytest.mark.parametrize(
+    ("document", "words"),
+    [
+        (_without_setup(calibration()), "does not record the payload and the tool reach"),
+        (
+            _with_setup(payload={"mass_kg": 2.0, "center_mm": [0.0, 0.0, 60.0]}),
+            (
+                "was measured with payload 2 kg at (0, 0, 60) mm and tool reach 0 mm, but the "
+                "configuration has payload 1.3 kg at (0, 0, 60) mm and tool reach 0 mm"
+            ),
+        ),
+        (
+            _with_setup(tool_reach_mm=200.0),
+            (
+                "and tool reach 200 mm, but the configuration has payload 1.3 kg at (0, 0, 60) mm "
+                "and tool reach 0 mm"
+            ),
+        ),
+        (
+            _with_setup(payload={"mass_kg": 1.3, "center_mm": [0.0, 0.0]}),
+            "does not record the payload and the tool reach",
+        ),
+    ],
+    ids=["no-setup", "other-mass", "other-reach", "two-coordinates"],
+)
+def test_a_calibration_of_another_setup_is_unusable_with_an_error_notice_and_provisional_timeout(
+    core_factory: CoreFactory, tmp_path: Path, document: dict[str, Any], words: str
+) -> None:
+    """Criterion 3 through RobotCore on a robot that is not simulated. Broken by removing the
+    setup check from `load_calibration`: the file is then applied and no notice is raised."""
+    rig = real_core(core_factory, tmp_path, document)
+    found = [n for n in notices(rig) if n.data.get("code") == "calibration_unusable"]
+    assert len(found) == 1
+    assert found[0].level == "error"
+    assert found[0].robot_id == "r0"
+    assert words in found[0].message
+    assert found[0].message.isascii()
+    assert health(rig)["calibration"]["provisional"] is True
+    control = snap(rig).control
+    assert control.calibration_applied is False
+    assert control.heartbeat_timeout_ms == 300.0  # the provisional value, not the file's 230
+    assert not [n for n in notices(rig) if n.data.get("code") == "calibration_inconsistent"]
+
+
+def test_a_calibration_measured_with_the_configured_other_payload_is_applied(
+    core_factory: CoreFactory, tmp_path: Path
+) -> None:
+    """The same setup check from the other side: the configuration's payload changed to the
+    document's, so the document matches and is applied."""
+    document = _with_setup(payload={"mass_kg": 2.0, "center_mm": [1.0, 2.0, 70.0]})
+    rig = real_core(
+        core_factory,
+        tmp_path,
+        document,
+        robot_extra={"payload": {"mass_kg": 2.0, "center_mm": [1.0, 2.0, 70.0]}},
+    )
+    assert snap(rig).control.calibration_applied is True
+    assert snap(rig).control.heartbeat_timeout_ms == 230.0
+    assert not [n for n in notices(rig) if n.data.get("code") == "calibration_unusable"]

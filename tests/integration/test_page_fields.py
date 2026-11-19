@@ -145,7 +145,14 @@ def test_an_applied_calibration_shows_on_the_page_and_sets_the_heartbeat_timeout
             "created_utc": "2026-11-18T10:00:00Z",
             "source_zip": "dashboard-test.zip",
             "coverage": {"complete": True, "missing": []},
-            "measured": {"tau_s": 0.12, "settle_s": 0.55, "d_cap_deg": 4.0, "v_cap_deg_s": 18.0},
+            "measured": {
+                "tau_s": 0.12,
+                "settle_s": 0.55,
+                "d_cap_deg": 4.0,
+                "v_cap_deg_s": 18.0,
+                "payload": {"mass_kg": 1.3, "center_mm": [0.0, 0.0, 60.0]},
+                "tool_reach_mm": 0.0,
+            },
             "values": {
                 "TRACK_LAG_S": 0.25,
                 "GUARD_LAG_S": 0.38,

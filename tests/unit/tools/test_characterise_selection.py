@@ -435,3 +435,293 @@ def test_the_account_says_which_run_was_used(
     assert "run-2" in used
     assert "run-1" not in used
     assert any("of an older server run" in r and c == 48 for c, r in _reason_counts(text))
+
+
+# -- ruling 117(c), M6 8.4: the payload and the tool reach the calibration was measured with ------
+
+CONFIGURED_SETUP = {
+    "payload": {"mass_kg": 1.3, "center_mm": [0.0, 0.0, 60.0]},
+    "tool_reach_mm": 0.0,
+}
+SETUP_LINE = "Setup: payload 1.3 kg at (0, 0, 60) mm, tool reach 0 mm."
+APPLY_WILL_REFUSE = (
+    "The records were made with another payload or tool reach than the configuration has: apply "
+    "will refuse this document."
+)
+
+
+def _setup_lines(text: str) -> list[str]:
+    return [line for line in text.splitlines() if line.startswith("Setup:")]
+
+
+def test_report_records_the_setup_of_its_records_and_prints_it(
+    env: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Criterion 1: the document holds the setup of the records, copied, and the line says it."""
+    rows = full_set(payload={"mass_kg": 1.3, "center_mm": [0.0, 0.0, 60.0]}, reach=0.0)
+    text = _ok_report(rows, env, monkeypatch, tmp_path)
+    measured = document_of(tmp_path / "s.zip")["measured"]
+    assert measured["payload"] == {"mass_kg": 1.3, "center_mm": [0.0, 0.0, 60.0]}
+    assert measured["tool_reach_mm"] == 0.0
+    assert _setup_lines(text) == [SETUP_LINE]
+    assert APPLY_WILL_REFUSE not in text
+
+
+def test_report_copies_the_setup_of_the_records_whatever_it_is_and_warns_when_it_differs(
+    env: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Criterion 1: records of a heavier payload and a tool of reach 200 against a configuration
+    without either: the document is still written, with their setup, and the apply line is
+    printed. The exit code is that of a complete coverage (the cap rule's own precedent)."""
+    payload = {"mass_kg": 2.5, "center_mm": [1.5, -2.0, 80.0]}
+    text = _ok_report(full_set(payload=payload, reach=200.0), env, monkeypatch, tmp_path)
+    measured = document_of(tmp_path / "s.zip")["measured"]
+    assert measured["payload"] == payload
+    assert measured["tool_reach_mm"] == 200.0
+    assert _setup_lines(text) == ["Setup: payload 2.5 kg at (1.5, -2, 80) mm, tool reach 200 mm."]
+    assert APPLY_WILL_REFUSE in text
+    assert (tmp_path / "s.motion-calibration.json").exists()
+
+
+@pytest.mark.parametrize("change", ["mass", "reach"])
+def test_report_prints_the_apply_line_for_each_part_of_the_setup_that_differs(
+    env: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, change: str
+) -> None:
+    kw: dict[str, Any] = {"payload": 1.5} if change == "mass" else {"reach": 120.0}
+    text = _ok_report(full_set(**kw), env, monkeypatch, tmp_path)
+    assert APPLY_WILL_REFUSE in text
+    assert len(_setup_lines(text)) == 1
+
+
+def test_a_report_from_two_setups_uses_the_newest_and_says_what_it_left_out(
+    env: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Criterion 1: the selection is unchanged (ruling 115(e): the last usable record in the file
+    is the newest). The older records are of another payload and another reach."""
+    old = full_set(payload=2.5, reach=200.0, recorded_utc=OLD, run="run-1", lag=0.9)
+    new = full_set(payload=1.3, reach=0.0, recorded_utc=NEW, run="run-1")
+    text = _ok_report(old + new, env, monkeypatch, tmp_path)
+    assert _used(text) == 48
+    assert any("payload" in why and n == 48 for n, why in _reason_counts(text)), text
+    measured = document_of(tmp_path / "s.zip")["measured"]
+    assert measured["payload"]["mass_kg"] == 1.3
+    assert measured["tool_reach_mm"] == 0.0
+    assert measured["tau_s"] == pytest.approx(0.1)  # the older, slower records are not in it
+    assert _setup_lines(text) == [SETUP_LINE]
+
+
+def test_the_derived_values_do_not_depend_on_the_setup(
+    env: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Criterion 1: the same records with another setup give the same four numbers and values."""
+    _ok_report(full_set(stop_dist=2.0), env, monkeypatch, tmp_path)
+    first = document_of(tmp_path / "s.zip")
+    again = _ok_report(
+        full_set(stop_dist=2.0, payload=2.5, reach=200.0), env, monkeypatch, tmp_path
+    )
+    second = document_of(tmp_path / "s.zip")
+    assert again
+    for key in ("tau_s", "settle_s", "d_cap_deg", "v_cap_deg_s"):
+        assert second["measured"][key] == first["measured"][key]
+    assert second["values"] == first["values"]
+
+
+def _setup_document(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **measured: Any
+) -> tuple[Path, Path]:
+    """A document made by `report` at the configured setup, with `measured` keys replaced (a value
+    `...` removes the key); returns (document path, the configuration's path)."""
+    config = _config_at_cap(tmp_path, 18.0)
+    document = _made_document(tmp_path, monkeypatch, 18.0)
+    content = json.loads(document.read_text(encoding="utf-8"))
+    content["measured"] = {
+        k: v for k, v in {**content["measured"], **measured}.items() if v is not ...
+    }
+    document.write_text(json.dumps(content, indent=2) + "\n", encoding="utf-8")
+    return document, config
+
+
+def _apply(
+    document: Path, config: Path, monkeypatch: pytest.MonkeyPatch, typed: str = "r0 calibration"
+) -> tuple[int, str]:
+    return run_tool(
+        ["apply", str(document), "--robot", "r0", "--config", str(config)], monkeypatch, typed
+    )
+
+
+def _refused(code: int, text: str, tmp_path: Path) -> list[str]:
+    """What every refusal on the setup has in common (criterion 2); returns the text's lines."""
+    assert code == EXIT_FAILED, text
+    lines = text.splitlines()
+    assert lines[-1] == "Nothing was changed."
+    assert "Type" not in text  # no confirmation was asked
+    assert "r0 calibration" not in text
+    assert _stored(tmp_path) == []  # no file was written
+    return lines
+
+
+NO_SETUP_WORDS = (
+    "m.motion-calibration.json does not record the payload and the tool reach it was measured "
+    "with (it was made before calibrations recorded them). Run characterise report again on the "
+    "diagnostics file of the characterisation run, then characterise apply."
+)
+
+
+def _other(was: tuple[str, str, str, str, str]) -> str:
+    m, x, y, z, r = was
+    return (
+        f"m.motion-calibration.json was measured with payload {m} kg at ({x}, {y}, {z}) mm and "
+        f"tool reach {r} mm, but the configuration has payload 1.3 kg at (0, 0, 60) mm and tool "
+        "reach 0 mm: the arm was measured as another setup. Run the characterisation again."
+    )
+
+
+@pytest.mark.parametrize(
+    ("measured", "was"),
+    [
+        (
+            {"payload": {"mass_kg": 1.302, "center_mm": [0.0, 0.0, 60.0]}},
+            ("1.302", "0", "0", "60", "0"),
+        ),
+        (
+            {"payload": {"mass_kg": 1.3, "center_mm": [0.02, 0.0, 60.0]}},
+            ("1.3", "0.02", "0", "60", "0"),
+        ),
+        (
+            {"payload": {"mass_kg": 1.3, "center_mm": [0.0, 0.02, 60.0]}},
+            ("1.3", "0", "0.02", "60", "0"),
+        ),
+        (
+            {"payload": {"mass_kg": 1.3, "center_mm": [0.0, 0.0, 60.02]}},
+            ("1.3", "0", "0", "60.02", "0"),
+        ),
+        ({"tool_reach_mm": 0.02}, ("1.3", "0", "0", "60", "0.02")),
+        ({"tool_reach_mm": 200.0}, ("1.3", "0", "0", "60", "200")),
+    ],
+    ids=["mass", "x", "y", "z", "reach", "reach-200-against-no-end-effector"],
+)
+def test_apply_refuses_a_setup_that_differs_by_more_than_the_tolerance(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    measured: dict[str, Any],
+    was: tuple[str, str, str, str, str],
+) -> None:
+    """Criterion 2, the exact words. Broken by removing the setup check from
+    `_validate_document`: the tool then asks for the confirmation and stores the file."""
+    monkeypatch.setenv("CR3_ROBOT_LOCK_PATH", str(tmp_path / "robot.lock"))
+    document, config = _setup_document(tmp_path, monkeypatch, **measured)
+    code, text = _apply(document, config, monkeypatch)
+    lines = _refused(code, text, tmp_path)
+    assert lines[:-1] == [_other(was)]
+
+
+@pytest.mark.parametrize(
+    "measured",
+    [
+        {"payload": ...},
+        {"tool_reach_mm": ...},
+        {"payload": ..., "tool_reach_mm": ...},
+        {"payload": "1.3 kg"},
+        {"payload": {"mass_kg": "1.3", "center_mm": [0.0, 0.0, 60.0]}},
+        {"payload": {"mass_kg": 1.3, "center_mm": [0.0, 60.0]}},
+        {"payload": {"mass_kg": float("nan"), "center_mm": [0.0, 0.0, 60.0]}},
+        {"payload": {"mass_kg": 1.3, "center_mm": [0.0, float("nan"), 60.0]}},
+        {"payload": {"mass_kg": True, "center_mm": [0.0, 0.0, 60.0]}},
+        {"payload": {"mass_kg": 1.3, "center_mm": [True, 0.0, 60.0]}},
+        {"tool_reach_mm": "0"},
+        {"tool_reach_mm": float("nan")},
+        {"tool_reach_mm": False},
+    ],
+    ids=[
+        "no-payload",
+        "no-reach",
+        "neither",
+        "string-payload",
+        "string-mass",
+        "two-coordinates",
+        "nan-mass",
+        "nan-coordinate",
+        "boolean-mass",
+        "boolean-coordinate",
+        "string-reach",
+        "nan-reach",
+        "boolean-reach",
+    ],
+)
+def test_apply_refuses_a_document_without_a_usable_setup(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, measured: dict[str, Any]
+) -> None:
+    """Criterion 2: the document of a calibration made before the setup was recorded, or with it
+    malformed."""
+    monkeypatch.setenv("CR3_ROBOT_LOCK_PATH", str(tmp_path / "robot.lock"))
+    document, config = _setup_document(tmp_path, monkeypatch, **measured)
+    code, text = _apply(document, config, monkeypatch)
+    assert _refused(code, text, tmp_path)[:-1] == [NO_SETUP_WORDS]
+
+
+@pytest.mark.parametrize(
+    "measured",
+    [
+        {},
+        {"payload": {"mass_kg": 1.3005, "center_mm": [0.005, -0.005, 60.005]}},
+        {"payload": {"mass_kg": 1.2995, "center_mm": [0.0, 0.0, 59.995]}},
+        {"tool_reach_mm": 0.005},
+    ],
+    ids=["exact", "above", "below", "reach"],
+)
+def test_apply_accepts_a_setup_that_matches_or_lies_inside_the_tolerances(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, measured: dict[str, Any]
+) -> None:
+    """Criterion 2: differences of 0.0005 kg and 0.005 mm are accepted; the confirmation shows the
+    setup among the values."""
+    monkeypatch.setenv("CR3_ROBOT_LOCK_PATH", str(tmp_path / "robot.lock"))
+    document, config = _setup_document(tmp_path, monkeypatch, **measured)
+    code, text = _apply(document, config, monkeypatch)
+    assert code == EXIT_OK, text
+    assert 'Type "r0 calibration" to confirm:' in text
+    assert "Measured with payload" in text
+    assert "tool reach" in text
+    assert len(_stored(tmp_path)) == 1
+
+
+def test_apply_shows_the_setup_among_the_values_it_asks_to_confirm(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("CR3_ROBOT_LOCK_PATH", str(tmp_path / "robot.lock"))
+    document, config = _setup_document(tmp_path, monkeypatch)
+    code, text = _apply(document, config, monkeypatch, typed="no")
+    assert code == EXIT_FAILED
+    lines = text.splitlines()
+    shown = next(i for i, line in enumerate(lines) if "payload 1.3 kg at (0, 0, 60) mm" in line)
+    assert "tool reach 0 mm" in lines[shown]
+    assert shown < next(i for i, line in enumerate(lines) if line.startswith("Type "))
+    assert _stored(tmp_path) == []
+
+
+def test_apply_checks_the_cap_then_the_setup_then_the_derivation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Order of `_validate_document`: the cap first, then the setup, then the derivation."""
+    monkeypatch.setenv("CR3_ROBOT_LOCK_PATH", str(tmp_path / "robot.lock"))
+    config = _config_at_cap(tmp_path, 36.0)
+    document, _ = _setup_document(tmp_path, monkeypatch, payload=..., v_cap_deg_s=18.0)
+    code, text = _apply(document, config, monkeypatch)
+    assert code == EXIT_FAILED
+    assert "joint speed cap of 18 deg/s" in text
+    assert "payload" not in text.replace("Nothing was changed.", "")
+    # right at the cap, the setup before the derivation: break a derived value as well
+    content = json.loads(document.read_text(encoding="utf-8"))
+    content["measured"]["v_cap_deg_s"] = 36.0
+    content["values"]["TRACK_LAG_S"] = 0.399
+    document.write_text(json.dumps(content), encoding="utf-8")
+    code, text = _apply(document, config, monkeypatch)
+    assert code == EXIT_FAILED
+    assert "does not record the payload" in text
+    assert "TRACK_LAG_S" not in text
+    content["measured"]["payload"] = CONFIGURED_SETUP["payload"]
+    content["measured"]["tool_reach_mm"] = 0.0
+    document.write_text(json.dumps(content), encoding="utf-8")
+    code, text = _apply(document, config, monkeypatch)
+    assert code == EXIT_FAILED
+    assert "TRACK_LAG_S" in text
+    assert _stored(tmp_path) == []

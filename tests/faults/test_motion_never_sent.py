@@ -210,7 +210,11 @@ def calibration_refused(factory: CoreFactory, tmp_path: Path) -> MotionRig:
             "created_utc": "2026-11-18T10:00:00Z",
             "source_zip": "test.zip",
             "coverage": {},
-            "measured": {"v_cap_deg_s": 36.0},
+            "measured": {
+                "v_cap_deg_s": 36.0,
+                "payload": {"mass_kg": 1.3, "center_mm": [0.0, 0.0, 60.0]},
+                "tool_reach_mm": 0.0,
+            },
             "values": {
                 "TRACK_LAG_S": 0.40,
                 "GUARD_LAG_S": 0.45,
