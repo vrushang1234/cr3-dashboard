@@ -1,0 +1,323 @@
+import { useId, useState, type ReactElement } from 'react';
+import { ApiError } from '../../api/client.ts';
+import type {
+  Accepted,
+  Confirmation,
+  Confirmed,
+  GripperForce,
+  GripperMove,
+  RobotDescriptor,
+} from '../../api/types.ts';
+import { ConfirmDialog } from '../../components/ConfirmDialog.tsx';
+import { Panel } from '../../components/display.tsx';
+import { useApi, useControl } from '../../live/hooks.ts';
+import { useNewEvents } from '../points/events.ts';
+import { PressButton, usePressedConfirm } from '../points/PressButton.tsx';
+import '../control/control.css';
+import '../jog/jog.css';
+import { useGripperAccess, useGripperView } from './access.ts';
+import { PositionSlider } from './PositionSlider.tsx';
+import {
+  commsWords,
+  GRIPPER_CONNECTING,
+  GRIPPER_HOMING,
+  GRIPPER_PAUSED,
+  GRIPPER_STOP_NOTE,
+  graspWords,
+  homeFailedWords,
+} from './text.ts';
+import './gripper.css';
+
+export interface GripperPanelProps {
+  robot: RobotDescriptor;
+}
+
+const FORCE_MIN_PERCENT = 20;
+const FORCE_MAX_PERCENT = 100;
+
+function messageOf(error: unknown): string {
+  return error instanceof ApiError ? error.body.message : 'The request failed.';
+}
+
+/** The force the box would send, or null when its text is not a whole number in range. */
+function parseForce(text: string): number | null {
+  if (!/^\d{1,3}$/.test(text.trim())) return null;
+  const value = Number(text);
+  return value >= FORCE_MIN_PERCENT && value <= FORCE_MAX_PERCENT ? value : null;
+}
+
+/**
+ * The gripper: Connect gripper, status, Home, Open, Close, a position slider and the force
+ * (`M6` 11). Nothing is sent to the gripper until Connect gripper has been pressed (ruling 117(a)),
+ * and the page never presses it by itself. Every control that changes the gripper reacts to a real
+ * pointer press only. Each request is sent once and never repeated.
+ */
+export function GripperPanel({ robot }: GripperPanelProps): ReactElement {
+  const api = useApi();
+  const view = useGripperView(robot.id);
+  const access = useGripperAccess(robot, view);
+  const control = useControl(robot.id);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  const [homeResult, setHomeResult] = useState<string | null>(null);
+  const [forceText, setForceText] = useState<string | null>(null);
+  const forceId = useId();
+  const pressedConfirm = usePressedConfirm(confirmation !== null);
+
+  const base = `/robots/${encodeURIComponent(robot.id)}/end-effector`;
+  const ee = view?.ee ?? null;
+
+  useNewEvents(robot.id, (event) => {
+    if (event.kind !== 'end_effector') return;
+    if (event.data.what === 'home_failed') setHomeResult(event.data.reason ?? '');
+    else if (event.data.what === 'homing' || event.data.what === 'homed') setHomeResult(null);
+  });
+
+  // A confirmation is dropped when control is lost under it.
+  if (confirmation !== null && control?.youHold !== true) setConfirmation(null);
+
+  const send = async <T,>(
+    method: 'POST' | 'PUT',
+    path: string,
+    body?: unknown,
+  ): Promise<T | null> => {
+    setPending(true);
+    setError(null);
+    try {
+      return await api.send<T>(method, path, body);
+    } catch (e) {
+      setError(messageOf(e));
+      return null;
+    } finally {
+      setPending(false);
+    }
+  };
+
+  const connect = (): void => {
+    void send<Accepted>('POST', `${base}/connect`);
+  };
+  const askHome = (): void => {
+    void send<Confirmation>('POST', '/robots/' + encodeURIComponent(robot.id) + '/confirmations', {
+      action: 'gripper_home',
+    }).then((c) => {
+      if (c !== null) setConfirmation(c);
+    });
+  };
+  const confirmHome = (): void => {
+    // Only a real pointer press on the confirm button confirms; a key does not.
+    if (!pressedConfirm()) return;
+    const token = confirmation?.token;
+    setConfirmation(null);
+    if (token === undefined) return;
+    setHomeResult(null);
+    const body: Confirmed = { confirm_token: token };
+    void send<Accepted>('POST', `${base}/home`, body);
+  };
+  const move = (opening_permille: number): void => {
+    const body: GripperMove = { opening_permille, force_percent: null };
+    void send<Accepted>('POST', `${base}/move`, body);
+  };
+  const forceValue = forceText ?? (ee?.force_percent == null ? '' : String(ee.force_percent));
+  const forceToSend = parseForce(forceValue);
+  const applyForce = (): void => {
+    if (forceToSend === null) return;
+    const body: GripperForce = { force_percent: forceToSend };
+    void send<Accepted>('PUT', `${base}/force`, body).then((accepted) => {
+      if (accepted !== null) setForceText(null);
+    });
+  };
+
+  const showConnect = ee?.comms !== 'ok';
+  const connecting = ee?.connecting === true;
+  const homing = ee?.homing === true;
+  const reading = ee?.comms === 'ok';
+  const dash = (value: string | number | null): string =>
+    !reading || value === null ? '-' : String(value);
+  const stale = ee?.stale === true;
+
+  const forceReason =
+    access.command ?? (forceToSend === null ? 'Enter a whole number from 20 to 100.' : null);
+  const reason = access.command ?? access.home ?? access.move;
+
+  return (
+    <Panel title="Gripper" className="span-4" data-testid="panel-gripper">
+      <div className="gripper-panel">
+        {showConnect && (
+          <div className="control-section" data-testid="gripper-connect-section">
+            <div className="control-row">
+              <PressButton
+                data-testid="gripper-connect"
+                variant="primary"
+                disabled={access.connect !== null || pending}
+                onPress={connect}
+              >
+                Connect gripper
+              </PressButton>
+            </div>
+            <p className="control-note" role="status" data-testid="gripper-connect-note">
+              {connecting ? GRIPPER_CONNECTING : commsWords(ee?.reason ?? null)}
+            </p>
+            {access.connect !== null && !connecting && (
+              <p className="control-hint" data-testid="gripper-connect-hint">
+                {access.connect}
+              </p>
+            )}
+          </div>
+        )}
+
+        <dl className="gripper-status" data-stale={String(stale)} data-testid="gripper-status">
+          <div>
+            <dt>Connection</dt>
+            <dd
+              data-testid="gripper-comms"
+              data-comms={ee?.comms ?? ''}
+              data-reason={ee?.reason ?? ''}
+              data-connecting={String(connecting)}
+            >
+              {ee === null ? '-' : ee.comms.replace(/_/g, ' ')}
+            </dd>
+          </div>
+          <div>
+            <dt>Homed</dt>
+            <dd data-testid="gripper-homed" data-value={String(ee?.homed ?? '')}>
+              {!reading || ee.homed == null ? '-' : ee.homed ? 'yes' : 'no'}
+            </dd>
+          </div>
+          <div>
+            <dt>Grip</dt>
+            <dd data-testid="gripper-grasp" data-value={ee?.grasp ?? ''}>
+              {reading ? graspWords(ee.grasp) : '-'}
+            </dd>
+          </div>
+          <div>
+            <dt>Opening</dt>
+            <dd data-testid="gripper-opening" data-value={String(ee?.opening_permille ?? '')}>
+              {dash(ee?.opening_permille ?? null)}
+            </dd>
+          </div>
+          <div>
+            <dt>Target</dt>
+            <dd data-testid="gripper-target" data-value={String(ee?.target_permille ?? '')}>
+              {dash(ee?.target_permille ?? null)}
+            </dd>
+          </div>
+          <div>
+            <dt>Force (%)</dt>
+            <dd data-testid="gripper-force-now" data-value={String(ee?.force_percent ?? '')}>
+              {dash(ee?.force_percent ?? null)}
+            </dd>
+          </div>
+        </dl>
+        {view?.motion === true && (
+          <p className="control-note" role="status" data-testid="gripper-paused">
+            {GRIPPER_PAUSED}
+          </p>
+        )}
+        {homing && (
+          <p className="control-note" role="status" data-testid="gripper-homing">
+            {GRIPPER_HOMING}
+          </p>
+        )}
+
+        <div className="control-section">
+          <div className="control-row">
+            <PressButton
+              data-testid="gripper-home"
+              disabled={access.home !== null || pending}
+              onPress={askHome}
+            >
+              Home
+            </PressButton>
+            <PressButton
+              data-testid="gripper-open"
+              disabled={access.move !== null || pending}
+              onPress={() => {
+                move(1000);
+              }}
+            >
+              Open
+            </PressButton>
+            <PressButton
+              data-testid="gripper-close"
+              disabled={access.move !== null || pending}
+              onPress={() => {
+                move(0);
+              }}
+            >
+              Close
+            </PressButton>
+          </div>
+          {homeResult !== null && (
+            <p
+              className="control-note jog-refusal"
+              role="alert"
+              data-testid="gripper-home-result"
+              data-reason={homeResult}
+            >
+              {homeFailedWords(homeResult === '' ? null : homeResult)}
+            </p>
+          )}
+          <PositionSlider
+            value={ee?.target_permille ?? ee?.opening_permille ?? 0}
+            disabled={access.move !== null}
+            onMove={move}
+          />
+          <div className="control-row">
+            <div className="text-field">
+              <label htmlFor={forceId}>Force (20 to 100 %)</label>
+              <input
+                id={forceId}
+                type="text"
+                inputMode="numeric"
+                data-testid="gripper-force"
+                value={forceValue}
+                autoComplete="off"
+                disabled={access.command !== null}
+                onChange={(e) => {
+                  setForceText(e.target.value);
+                }}
+              />
+            </div>
+            <PressButton
+              data-testid="gripper-force-apply"
+              disabled={forceReason !== null || pending}
+              onPress={applyForce}
+            >
+              Apply
+            </PressButton>
+          </div>
+        </div>
+
+        {reason !== null && (
+          <p className="control-hint" data-testid="gripper-hint">
+            {reason}
+          </p>
+        )}
+        <p className="control-note" data-testid="gripper-stop-note">
+          {GRIPPER_STOP_NOTE}
+        </p>
+        <p className="control-note">The mouse or touch operates these controls. Keys do not.</p>
+        {error !== null && (
+          <p className="control-note jog-refusal" role="alert" data-testid="gripper-error">
+            {error}
+          </p>
+        )}
+      </div>
+      <ConfirmDialog
+        open={confirmation !== null}
+        title="Home the gripper?"
+        tone="warning"
+        confirmLabel="Home the gripper"
+        onConfirm={confirmHome}
+        onCancel={() => {
+          setConfirmation(null);
+        }}
+      >
+        <div data-testid="confirm-gripper-home">
+          <p className="control-confirm-text">{confirmation?.message ?? ''}</p>
+        </div>
+      </ConfirmDialog>
+    </Panel>
+  );
+}

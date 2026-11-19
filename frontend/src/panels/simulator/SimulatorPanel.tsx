@@ -1,11 +1,16 @@
-import { useState, type ReactElement } from 'react';
+import { useId, useState, type ReactElement } from 'react';
 import { ApiError } from '../../api/client.ts';
 import type { RobotDescriptor, SimControl, SimResult } from '../../api/types.ts';
 import { Button, Toggle } from '../../components/controls.tsx';
 import { Banner, Panel } from '../../components/display.tsx';
 import { useApi } from '../../live/hooks.ts';
+import { hasPoints } from '../jog/access.ts';
 import { hasPower } from '../control/access.ts';
 import './simulator.css';
+
+/** The simulated hand's speeds in drag mode: a gentle push, and one past the drag speed rule. */
+const HAND_SLOW_DEG_S = 3;
+const HAND_FAST_DEG_S = 90;
 
 export interface SimulatorPanelProps {
   robot: RobotDescriptor;
@@ -22,6 +27,11 @@ export function SimulatorPanel({ robot }: SimulatorPanelProps): ReactElement | n
   const [feedbackPaused, setFeedbackPaused] = useState(false);
   const [drift, setDrift] = useState(false);
   const [stopIgnored, setStopIgnored] = useState(false);
+  const [gripperSilent, setGripperSilent] = useState(false);
+  const [handMove, setHandMove] = useState<'off' | 'slow' | 'fast'>('off');
+  const [toolFrameChanged, setToolFrameChanged] = useState(false);
+  const [objectText, setObjectText] = useState('400');
+  const objectId = useId();
 
   if (!robot.simulated) return null;
 
@@ -48,6 +58,16 @@ export function SimulatorPanel({ robot }: SimulatorPanelProps): ReactElement | n
   };
 
   const ports = ['dashboard', 'feedback'] as const;
+  const objectWidth = /^\d{1,4}$/.test(objectText.trim())
+    ? Math.min(1000, Number(objectText))
+    : null;
+  /** The hand's drift (`set_joint_speeds`): joint 1 only; all zeros stops it. */
+  const handSpeeds = (speedDegS: number): SimControl => ({
+    op: 'set_joint_speeds',
+    args: {
+      speeds_deg_s: Array.from({ length: robot.joint_count }, (_, i) => (i === 0 ? speedDegS : 0)),
+    },
+  });
 
   return (
     <Panel title="Simulator" className="span-12" data-testid="panel-simulator">
@@ -204,6 +224,104 @@ export function SimulatorPanel({ robot }: SimulatorPanelProps): ReactElement | n
                     { op: 'set_fault', args: { name: 'disable_ignored', value: on } },
                   ).then((ok) => {
                     if (ok) setStopIgnored(on);
+                  });
+                }}
+              />
+            </span>
+          </div>
+        )}
+        {robot.end_effector !== null && (
+          <div className="sim-row" data-testid="sim-gripper">
+            <div className="text-field">
+              <label htmlFor={objectId}>Object width (0 to 1000)</label>
+              <input
+                id={objectId}
+                type="text"
+                inputMode="numeric"
+                data-testid="sim-gripper-width"
+                value={objectText}
+                autoComplete="off"
+                onChange={(e) => {
+                  setObjectText(e.target.value);
+                }}
+              />
+            </div>
+            <Button
+              data-testid="sim-gripper-object"
+              disabled={objectWidth === null}
+              onClick={() => {
+                if (objectWidth === null) return;
+                void run({ op: 'set_gripper_object', args: { width_permille: objectWidth } });
+              }}
+            >
+              Place an object between the jaws
+            </Button>
+            <Button
+              data-testid="sim-gripper-remove"
+              onClick={() => {
+                void run({ op: 'set_gripper_object', args: { width_permille: null } });
+              }}
+            >
+              Remove the object
+            </Button>
+            <Button
+              data-testid="sim-gripper-reset"
+              onClick={() => {
+                void run({ op: 'reset_gripper', args: {} });
+              }}
+            >
+              Power-cycle the gripper
+            </Button>
+            <span data-testid="sim-gripper-silent">
+              <Toggle
+                label="Gripper does not answer"
+                checked={gripperSilent}
+                onChange={(on) => {
+                  void run({
+                    op: 'set_fault',
+                    args: { name: 'gripper_silent', value: on ? 'error' : 'off' },
+                  }).then((ok) => {
+                    if (ok) setGripperSilent(on);
+                  });
+                }}
+              />
+            </span>
+          </div>
+        )}
+        {hasPoints(robot) && (
+          <div className="sim-row" data-testid="sim-phase4">
+            <span data-testid="sim-hand-move">
+              <Toggle
+                label="Hand moves the arm slowly (drag mode)"
+                checked={handMove === 'slow'}
+                onChange={(on) => {
+                  void run(handSpeeds(on ? HAND_SLOW_DEG_S : 0)).then((ok) => {
+                    if (ok) setHandMove(on ? 'slow' : 'off');
+                  });
+                }}
+              />
+            </span>
+            <span data-testid="sim-hand-fast">
+              <Toggle
+                label="Hand moves the arm fast (drag mode)"
+                checked={handMove === 'fast'}
+                onChange={(on) => {
+                  void run(handSpeeds(on ? HAND_FAST_DEG_S : 0)).then((ok) => {
+                    if (ok) setHandMove(on ? 'fast' : 'off');
+                  });
+                }}
+              />
+            </span>
+            <span data-testid="sim-frame-change">
+              <Toggle
+                label="Change the active tool frame"
+                checked={toolFrameChanged}
+                onChange={(on) => {
+                  void run({
+                    op: 'select_frames',
+                    args: { user_index: 0, tool_index: on ? 1 : 0 },
+                  }).then((ok) => {
+                    if (ok) setToolFrameChanged(on);
                   });
                 }}
               />
