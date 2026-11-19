@@ -77,6 +77,14 @@ def figures(report_text: str) -> tuple[int, float, float, float]:
     return rows, float(mms[0]), float(mms[1]), percent
 
 
+def named_line(message: str) -> int:
+    """The file line a refusal names (ruling 119(c): the header is line 1). The word before the
+    number is not pinned, the number is."""
+    found = re.findall(r"\b(?:line|row) (\d+)\b", message)
+    assert len(found) == 1, message
+    return int(found[0])
+
+
 def drift_figures(report_text: str) -> tuple[float, float, int]:
     """tool movement (mm), largest joint change (deg), joint from a `drift` report."""
     mm = float(re.search(r"(\d+\.\d{3}) mm", report_text)[1])  # type: ignore[index]
@@ -180,7 +188,7 @@ def test_a_two_leg_path_is_not_a_line(tmp_path: Path) -> None:
     length=st.floats(20.5, 400.0),
     amplitude=st.floats(0.0, 3.0),
     move_s=st.floats(0.4, 4.0),
-    rest_s=st.floats(0.25, 1.0),
+    rest_s=st.floats(0.3, 1.0),  # the windows are 0.25 s; the margin covers a row 16 ms short
     step_ms=st.integers(4, 16),
     start_ms=st.sampled_from([0, 1_000_000, 1_700_000_000_000]),
     uneven=st.booleans(),
@@ -423,7 +431,7 @@ def test_a_negative_angle_change_counts_by_its_size(tmp_path: Path) -> None:
 
 
 def test_the_rest_limit_of_a_line_recording_is_0_05_mm_per_coordinate(tmp_path: Path) -> None:
-    """Step 1: at the start 0.2 s no tcp coordinate changes by more than 0.05 mm. A window whose
+    """Step 1: at the start 0.25 s no tcp coordinate changes by more than 0.05 mm. A window whose
     x spans 0.0 to 0.05 mm is at rest; one that spans 0.051 is not. Each coordinate, each end."""
     for axis in range(3):
         for end in ("start", "end"):
@@ -673,7 +681,7 @@ def test_rows_one_second_apart_are_refused_not_passed(tmp_path: Path) -> None:
 def test_a_rest_window_that_spans_less_than_0_19_s_is_refused(tmp_path: Path) -> None:
     """Guard of the tool (not in the specification): a window of two or more rows that spans
     under 0.19 s. The recording is straight and at rest at both ends, so the specification's own
-    rules would pass it; the tool refuses because 0.15 s of rest was seen, not 0.2 s."""
+    rules would pass it; the tool refuses because 0.15 s of rest was seen, not 0.25 s."""
     full = straight()
     # rows 0 and 152 ms, then a gap to the rows from 400 ms on: the first window has two rows
     start_ms = full[0][0]
@@ -687,20 +695,25 @@ def test_a_rest_window_that_spans_less_than_0_19_s_is_refused(tmp_path: Path) ->
 # ---------------------------------------------------------------- 5. refusals of `drift`
 
 
-def test_drag_mode_not_on_in_a_row_is_refused_with_the_words_and_the_row(tmp_path: Path) -> None:
+def test_drag_mode_not_on_in_a_row_is_refused_with_the_words_and_the_file_line(
+    tmp_path: Path,
+) -> None:
     for value in (0.0, 2.0, -1.0, 0.5):
-        rows = with_row(held_rows(12.0), 99, drag=value)
+        rows = with_row(held_rows(12.0), 99, drag=value)  # data row 100 is file line 101
         line = refused(["drift", str(line_file(tmp_path, rows))])
-        assert line == "Drag mode was not on for the whole recording (row 100)."
+        assert re.fullmatch(
+            r"Drag mode was not on for the whole recording \((line|row) 101\)\.", line
+        )
 
 
 def test_drag_mode_off_in_the_first_and_in_the_last_row_is_refused(tmp_path: Path) -> None:
+    """The first data row is file line 2; the last of N data rows is file line N + 1."""
     first = with_row(held_rows(12.0), 0, drag=0.0)
-    assert refused(["drift", str(line_file(tmp_path, first))]).endswith("(row 1).")
+    assert named_line(refused(["drift", str(line_file(tmp_path, first))])) == 2
     rows = held_rows(12.0)
     last = with_row(rows, len(rows) - 1, drag=0.0)
     line = refused(["drift", str(line_file(tmp_path, last))])
-    assert line.endswith(f"(row {len(rows)}).")
+    assert named_line(line) == len(rows) + 1
 
 
 def test_drag_mode_off_after_the_tenth_second_is_still_refused(tmp_path: Path) -> None:
@@ -711,7 +724,7 @@ def test_drag_mode_off_after_the_tenth_second_is_still_refused(tmp_path: Path) -
 
 def test_the_first_row_that_is_off_is_the_one_named(tmp_path: Path) -> None:
     rows = with_row(with_row(held_rows(12.0), 300, drag=0.0), 100, drag=0.0)
-    assert refused(["drift", str(line_file(tmp_path, rows))]).endswith("(row 101).")
+    assert named_line(refused(["drift", str(line_file(tmp_path, rows))])) == 102
 
 
 def test_a_drift_recording_with_drag_off_throughout_is_refused_not_measured(tmp_path: Path) -> None:
@@ -765,7 +778,8 @@ def test_a_clock_that_goes_back_is_refused_in_both_modes(tmp_path: Path) -> None
     for mode, rows in (("line", straight()), ("drift", held_rows(12.0))):
         back = with_row(rows, 200, ms=rows[199][0] - 1)
         line = refused([mode, str(line_file(tmp_path, back))])
-        assert re.fullmatch(r"The controller's clock went back at row \d+\.", line), line
+        assert re.fullmatch(r"The controller's clock went back at (line|row) \d+\.", line), line
+        assert named_line(line) == 202  # data row 201 (index 200) is file line 202
 
 
 def test_a_clock_that_goes_back_is_refused_before_anything_else_is_judged(tmp_path: Path) -> None:
@@ -807,15 +821,15 @@ def test_stamps_starting_at_zero_and_at_1_7e12_ms_give_identical_figures(tmp_pat
 
 
 def test_the_exact_window_edges_do_not_depend_on_where_the_stamps_start(tmp_path: Path) -> None:
-    """A row exactly 0.2 s after the first is the same row for every start: it is in the window
+    """A row exactly 0.25 s after the first is the same row for every start: it is in the window
     (see the interpretation test) and displaced 0.1 mm, so the recording is refused for all."""
     for start in (0, 1_700_000_000_000, 1_699_999_999_993):
-        rows = straight(start_ms=start)
-        index = next(i for i, r in enumerate(rows) if r[0] - rows[0][0] == 200)
+        rows = straight(start_ms=start, step_ms=10)
+        index = next(i for i, r in enumerate(rows) if r[0] - rows[0][0] == 250)
         x, y, z = rows[index][1]
         rows = with_row(rows, index, tcp=(x + 0.1, y, z))
         assert "moving at its start" in refused(["line", str(line_file(tmp_path, rows))])
-        later = next(i for i, r in enumerate(rows) if r[0] - rows[0][0] == 208)
+        later = next(i for i, r in enumerate(rows) if r[0] - rows[0][0] == 260)
         x, y, z = rows[later][1]
         rows = with_row(rows, index, tcp=(x, y, z))  # restore, then displace the next row
         rows = with_row(rows, later, tcp=(x + 0.1, y, z))
@@ -1017,15 +1031,14 @@ def test_the_bat_wrapper_calls_the_module_and_passes_arguments_through() -> None
 # Points where the specification is silent and the tool chose. Each test pins what the tool does.
 
 
-def test_interpretation_the_row_named_in_a_refusal_counts_data_rows_from_1(tmp_path: Path) -> None:
-    """Drag mode and the clock name a data row, the first data row being row 1 (the header is not
-    counted). The specification says "row {n}" and does not say how rows are numbered."""
+def test_the_row_named_in_a_refusal_is_the_files_line_with_the_header_as_line_1(
+    tmp_path: Path,
+) -> None:
+    """Ruling 119(c): drag mode and the clock name the file's line; data index 6 is line 8."""
     rows = with_row(held_rows(12.0), 6, drag=0.0)
-    assert refused(["drift", str(line_file(tmp_path, rows))]).endswith("(row 7).")
+    assert named_line(refused(["drift", str(line_file(tmp_path, rows))])) == 8
     rows = with_row(held_rows(12.0), 6, ms=held_rows(12.0)[5][0] - 1)
-    assert refused(["drift", str(line_file(tmp_path, rows))]) == (
-        "The controller's clock went back at row 7."
-    )
+    assert named_line(refused(["drift", str(line_file(tmp_path, rows))])) == 8
 
 
 def test_interpretation_a_bad_cell_names_its_line_of_the_file_with_the_header_as_line_1(
@@ -1072,21 +1085,21 @@ def test_interpretation_a_rest_window_is_judged_by_the_range_of_each_coordinate(
     assert "moving at its start" in refused(["line", str(line_file(tmp_path, rows))])
 
 
-def test_interpretation_the_first_and_last_0_2_s_include_the_row_exactly_0_2_s_away(
+def test_interpretation_the_first_and_last_0_25_s_include_the_row_exactly_0_25_s_away(
     tmp_path: Path,
 ) -> None:
-    rows = straight()
+    rows = straight(step_ms=10)
     start = rows[0][0]
-    at_200 = next(i for i, r in enumerate(rows) if r[0] - start == 200)
-    x, y, z = rows[at_200][1]
-    moved = with_row(rows, at_200, tcp=(x + 0.1, y, z))
+    at_250 = next(i for i, r in enumerate(rows) if r[0] - start == 250)
+    x, y, z = rows[at_250][1]
+    moved = with_row(rows, at_250, tcp=(x + 0.1, y, z))
     assert "moving at its start" in refused(["line", str(line_file(tmp_path, moved))])
-    after = with_row(rows, at_200 + 1, tcp=(x + 0.1, y, z))
+    after = with_row(rows, at_250 + 1, tcp=(x + 0.1, y, z))
     assert check(["line", str(line_file(tmp_path, after))]).result == "PASS"
     end = rows[-1][0]
-    at_end_200 = next(i for i, r in enumerate(rows) if end - r[0] == 200)
-    x, y, z = rows[at_end_200][1]
-    moved = with_row(rows, at_end_200, tcp=(x, y + 0.1, z))
+    at_end_250 = next(i for i, r in enumerate(rows) if end - r[0] == 250)
+    x, y, z = rows[at_end_250][1]
+    moved = with_row(rows, at_end_250, tcp=(x, y + 0.1, z))
     assert "moving at its end" in refused(["line", str(line_file(tmp_path, moved))])
 
 
@@ -1131,16 +1144,13 @@ def test_interpretation_drag_status_must_equal_1_exactly(tmp_path: Path) -> None
     assert check(["drift", str(path)]).result == "PASS"
 
 
-def test_interpretation_a_sparse_drift_recording_is_measured_on_the_rows_it_has(
-    tmp_path: Path,
-) -> None:
-    """Not stated: how densely a drift recording is sampled. Rows one second apart (11 rows over
-    10 s) are measured on those rows, and a `line` recording of the same density is refused. See
-    the report: a drift recording of two rows 10 s apart passes."""
+def test_a_sparse_drift_recording_is_refused_for_its_gap_not_measured(tmp_path: Path) -> None:
+    """Ruling 119(a): rows one second apart, and two rows 10 s apart, are refused with the gap
+    (the rule that this replaces measured them and passed them)."""
     rows = [(1_000_000 + 1000 * i, (100.0, 200.0, 300.0), 1.0, REST_Q) for i in range(11)]
-    assert check(["drift", str(line_file(tmp_path, rows))]).result == "PASS"
+    assert "gap of 1.000 s" in refused(["drift", str(line_file(tmp_path, rows))])
     two = [rows[0], rows[-1]]
-    assert check(["drift", str(line_file(tmp_path, two))]).result == "PASS"
+    assert "gap of 10.000 s" in refused(["drift", str(line_file(tmp_path, two))])
 
 
 def test_interpretation_a_drift_recording_of_zeros_with_drag_on_is_a_pass(tmp_path: Path) -> None:
@@ -1148,6 +1158,396 @@ def test_interpretation_a_drift_recording_of_zeros_with_drag_on_is_a_pass(tmp_pa
     pose of (0, 0, 0) and six zero angles, which no real arm reports. The tool passes it."""
     rows = [(8 * i, (0.0, 0.0, 0.0), 1.0, (0.0,) * 6) for i in range(1300)]
     assert check(["drift", str(line_file(tmp_path, rows))]).result == "PASS"
+
+
+# ---------------------------------------------------------------- 11. ruling 119 (T6.6b)
+
+GAP_WORDS = re.compile(
+    r"the recording has a gap of (\d+\.\d+) s at line (\d+); record again\.", re.IGNORECASE
+)
+
+
+def shifted_from(rows: Sequence[Row], index: int, extra_ms: int) -> list[Row]:
+    """`rows` with every row from `index` on later by `extra_ms`: the gap between the rows
+    `index - 1` and `index` is the step plus `extra_ms`."""
+    return [(ms + (extra_ms if i >= index else 0), p, d, q) for i, (ms, p, d, q) in enumerate(rows)]
+
+
+def gap_of(message: str) -> tuple[float, int]:
+    found = GAP_WORDS.fullmatch(message)
+    assert found, message
+    return float(found[1]), int(found[2])
+
+
+# -- item (a): a drift recording with rows more than 0.1 s apart is refused -------------------
+
+
+@pytest.mark.parametrize("start", [0, 1_000_000, 1_700_000_000_000])
+def test_a_10_s_drift_recording_at_8_ms_rows_passes(tmp_path: Path, start: int) -> None:
+    rows = held_rows(10.0, start_ms=start)
+    assert len(rows) == 1251
+    assert check(["drift", str(line_file(tmp_path, rows))]).result == "PASS"
+    assert check(["drift", str(line_file(tmp_path, held_rows(12.0, start_ms=start)))]).result == (
+        "PASS"
+    )
+
+
+@pytest.mark.parametrize("start", [0, 1_700_000_000_000])
+@pytest.mark.parametrize("extra_ms", [93, 96, 142, 392])
+@pytest.mark.parametrize("index", [1, 2, 625, 1200])
+def test_one_gap_just_over_0_1_s_anywhere_in_the_10_s_is_refused_with_the_gap_and_the_line(
+    tmp_path: Path, index: int, extra_ms: int, start: int
+) -> None:
+    """extra_ms of 93 makes the gap 0.101 s. The line named is the file's line of the row that
+    comes after the gap (data row `index` is file line `index` + 2), the way a clock that goes
+    back names the row it goes back at (interpretation: the ruling says only "at line {n}")."""
+    base = held_rows(30.0, start_ms=start)
+    assert base[index][0] - base[0][0] + extra_ms <= 10_000  # the later row is inside the 10 s
+    rows = shifted_from(base, index, extra_ms)
+    gap_s, line = gap_of(refused(["drift", str(line_file(tmp_path, rows))]))
+    assert gap_s == pytest.approx((8 + extra_ms) / 1000.0, abs=0.0006)
+    assert line == index + 2
+
+
+@pytest.mark.parametrize("start", [0, 1_700_000_000_000])
+@pytest.mark.parametrize("index", [1, 625, 1200])
+def test_a_gap_of_exactly_0_1_s_passes(tmp_path: Path, index: int, start: int) -> None:
+    rows = shifted_from(held_rows(12.0, start_ms=start), index, 92)
+    assert rows[index][0] - rows[index - 1][0] == 100
+    assert check(["drift", str(line_file(tmp_path, rows))]).result == "PASS"
+
+
+def test_a_gap_just_under_0_1_s_passes(tmp_path: Path) -> None:
+    rows = shifted_from(held_rows(12.0), 700, 91)  # 99 ms
+    assert check(["drift", str(line_file(tmp_path, rows))]).result == "PASS"
+
+
+@pytest.mark.parametrize("extra_ms", [92, 200, 5000])
+def test_a_gap_after_the_10_s_does_not_matter(tmp_path: Path, extra_ms: int) -> None:
+    """Rows from the one at 10.4 s on are late (even by 5 s): the first 10 s are dense, and the
+    figures are those of the first 10 s."""
+    rows = shifted_from(held_rows(14.0), 1300, extra_ms)
+    report = check(["drift", str(line_file(tmp_path, rows))])
+    assert report.result == "PASS"
+    assert drift_figures(report.text)[0] == 0.0
+
+
+def test_a_gap_that_starts_at_the_row_exactly_10_s_in_does_not_matter(tmp_path: Path) -> None:
+    """The gap from the row at 10.000 s to the next one lies after the first 10 s."""
+    rows = held_rows(14.0)
+    at_10 = next(i for i, r in enumerate(rows) if r[0] - rows[0][0] == 10_000)
+    shifted = shifted_from(rows, at_10 + 1, 500)
+    assert check(["drift", str(line_file(tmp_path, shifted))]).result == "PASS"
+
+
+def test_the_last_gap_inside_the_10_s_is_found(tmp_path: Path) -> None:
+    """A recording of exactly 10 s whose last row is 0.104 s after the one before it."""
+    rows = held_rows(10.0)
+    thinned = rows[:-13] + rows[-1:]
+    assert thinned[-1][0] - thinned[-2][0] == 104
+    gap_s, line = gap_of(refused(["drift", str(line_file(tmp_path, thinned))]))
+    assert gap_s == pytest.approx(0.104, abs=0.0006)
+    assert line == len(thinned) + 1
+
+
+def test_two_rows_10_s_apart_and_eleven_rows_1_s_apart_are_refused_with_the_gap(
+    tmp_path: Path,
+) -> None:
+    eleven = [(1_000_000 + 1000 * i, (100.0, 200.0, 300.0), 1.0, REST_Q) for i in range(11)]
+    gap_s, line = gap_of(refused(["drift", str(line_file(tmp_path, eleven))]))
+    assert (gap_s, line) == (1.0, 3)
+    two = [eleven[0], eleven[-1]]
+    gap_s, line = gap_of(refused(["drift", str(line_file(tmp_path, two))]))
+    assert (gap_s, line) == (10.0, 3)
+    moved = [eleven[0], (eleven[-1][0], (150.0, 200.0, 300.0), 1.0, REST_Q)]
+    assert "gap" in refused(["drift", str(line_file(tmp_path, moved))])
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_uneven_rows_that_never_exceed_0_1_s_pass_and_are_measured(
+    tmp_path: Path, seed: int
+) -> None:
+    rng = random.Random(seed)
+    stamps = [1_000_000]
+    while stamps[-1] - stamps[0] < 12_000:
+        stamps.append(stamps[-1] + rng.choice([0, 0, 1, 8, 16, 50, 99, 100, 100]))
+    rows: list[Row] = []
+    for ms in stamps:
+        shift = 0.0 if ms - stamps[0] < 5000 else 0.5  # a real drift, so the figures say something
+        rows.append((ms, (100.0 + shift, 200.0, 300.0), 1.0, REST_Q))
+    text = csv_text(rows)
+    path = tmp_path / "rec.csv"
+    path.write_bytes(text.encode("utf-8"))
+    report = check(["drift", str(path)])
+    assert report.result == "PASS"
+    assert drift_figures(report.text)[0] == pytest.approx(reference_drift(text).move_mm, abs=0.0006)
+
+
+def test_the_order_of_the_checks_of_drift_is_the_clock_then_drag_mode_then_the_gap(
+    tmp_path: Path,
+) -> None:
+    gap = shifted_from(held_rows(12.0), 300, 500)  # a gap of 0.508 s at data row 300
+    assert "gap" in refused(["drift", str(line_file(tmp_path, gap))])
+    off = with_row(gap, 900, drag=0.0)  # drag mode off later than the gap: named first
+    assert "Drag mode was not on" in refused(["drift", str(line_file(tmp_path, off))])
+    back = with_row(off, 1000, ms=off[999][0] - 1)  # the clock later than both: named first
+    assert "clock went back" in refused(["drift", str(line_file(tmp_path, back))])
+    over_gap = with_row(gap, 1000, ms=gap[999][0] - 1)
+    assert "clock went back" in refused(["drift", str(line_file(tmp_path, over_gap))])
+
+
+# -- item (b): the rest windows are the first and the last 0.25 s -------------------------------
+
+
+def window_rows(rows: Sequence[Row], offsets_ms: Sequence[int], *, at_start: bool) -> list[Row]:
+    """`rows` with every row of the first (or last) 0.25 s replaced by one row at rest at each of
+    the given offsets (ms from the first row, or before the last row), the rest unchanged."""
+    first, last = rows[0][0], rows[-1][0]
+    if at_start:
+        kept = [r for r in rows if r[0] - first > 250]
+        placed = [(first + o, A, 0.0, REST_Q) for o in sorted(offsets_ms)]
+        return placed + kept
+    kept = [r for r in rows if last - r[0] > 250]
+    placed = [(last - o, B, 0.0, REST_Q) for o in sorted(offsets_ms, reverse=True)]
+    return kept + placed
+
+
+@pytest.mark.parametrize("which", ["start", "end", "both"])
+def test_the_rows_at_192_and_200_ms_missing_from_a_good_recording_still_pass(
+    tmp_path: Path, which: str
+) -> None:
+    """The wrong refusal of the 0.2 s window: its rows then spanned 184 ms. With the 0.25 s window
+    the rows from 208 to 248 ms remain."""
+    rows = straight()
+    first, last = rows[0][0], rows[-1][0]
+    drop: set[int] = set()
+    if which in ("start", "both"):
+        drop |= {first + 192, first + 200}
+    if which in ("end", "both"):
+        drop |= {last - 192, last - 200}
+    kept = [r for r in rows if r[0] not in drop]
+    assert len(kept) == len(rows) - len(drop)
+    report = check(["line", str(line_file(tmp_path, kept))])
+    assert report.result == "PASS"
+    assert figures(report.text)[1] == 100.0
+
+
+@pytest.mark.parametrize("at_start", [True, False])
+def test_eight_consecutive_rows_missing_inside_a_rest_window_still_pass(
+    tmp_path: Path, at_start: bool
+) -> None:
+    rows = straight()
+    first, last = rows[0][0], rows[-1][0]
+    for from_ms in (24, 96, 176):
+        if at_start:
+            gone = {first + from_ms + 8 * k for k in range(8)}
+        else:
+            gone = {last - from_ms - 8 * k for k in range(8)}
+        kept = [r for r in rows if r[0] not in gone]
+        assert len(kept) == len(rows) - 8
+        assert check(["line", str(line_file(tmp_path, kept))]).result == "PASS", (at_start, from_ms)
+
+
+@pytest.mark.parametrize("at_start", [True, False])
+def test_a_window_left_with_one_row_is_refused(tmp_path: Path, at_start: bool) -> None:
+    rows = window_rows(straight(), [0], at_start=at_start)
+    line = refused(["line", str(line_file(tmp_path, rows))])
+    assert "nothing can be measured" in line
+
+
+@pytest.mark.parametrize("at_start", [True, False])
+def test_a_row_just_outside_the_window_does_not_count_as_a_second_row(
+    tmp_path: Path, at_start: bool
+) -> None:
+    """The window ends 0.25 s from the end row: a row at 0.251 s is not in it."""
+    rows = window_rows(straight(), [0, 251], at_start=at_start)
+    refused(["line", str(line_file(tmp_path, rows))])
+
+
+@pytest.mark.parametrize("at_start", [True, False])
+@pytest.mark.parametrize(
+    ("span_ms", "accepted"),
+    [(100, False), (150, False), (188, False), (189, False), (190, True), (191, True), (250, True)],
+)
+def test_a_window_spanning_under_0_19_s_is_refused_and_from_0_19_s_is_measured(
+    tmp_path: Path, at_start: bool, span_ms: int, accepted: bool
+) -> None:
+    """Rows spanning `span_ms` (two ends and one between): the window must span at least 0.19 s."""
+    rows = window_rows(straight(), [0, span_ms // 2, span_ms], at_start=at_start)
+    code, out, _ = run_tool(["line", str(line_file(tmp_path, rows))])
+    if accepted:
+        assert code == 0, out
+        assert out.splitlines()[-1] == "Result: PASS"
+    else:
+        assert code == 1, out
+        assert len(out.splitlines()) == 1
+        assert "nothing can be measured" in out
+
+
+@pytest.mark.parametrize("at_start", [True, False])
+def test_a_row_exactly_0_25_s_from_the_end_is_in_the_window(tmp_path: Path, at_start: bool) -> None:
+    """The window's end point is included (ruling 119): with rows at 0 and 250 ms only, the window
+    spans 0.25 s and is measured; and if the row at 250 ms is 0.1 mm off, the arm moved."""
+    rows = window_rows(straight(), [0, 250], at_start=at_start)
+    assert check(["line", str(line_file(tmp_path, rows))]).result == "PASS"
+    moved_row = 1 if at_start else len(rows) - 2
+    x, y, z = rows[moved_row][1]
+    moved = with_row(rows, moved_row, tcp=(x, y + 0.1, z))
+    end = "start" if at_start else "end"
+    assert f"moving at its {end}" in refused(["line", str(line_file(tmp_path, moved))])
+
+
+def test_a_row_at_the_edge_of_the_window_moved_by_the_limit_is_at_rest(tmp_path: Path) -> None:
+    rows = window_rows(straight(), [0, 250], at_start=True)
+    x, y, z = rows[1][1]
+    nudged = with_row(rows, 1, tcp=(x, y + 0.05, z))
+    assert check(["line", str(line_file(tmp_path, nudged))]).result == "PASS"
+
+
+def test_a_line_recording_shorter_than_two_rest_windows_is_refused_by_its_guard(
+    tmp_path: Path,
+) -> None:
+    """Interpretation (the guard is the tool's, not the ruling's): under 0.5 s the two 0.25 s
+    windows would overlap and the recording is refused for that, whatever it holds; at 0.5 s it
+    is judged on its rest rule instead."""
+    for seconds in (0.4, 0.45, 0.499):
+        held = held_rows(seconds)
+        half = len(held) // 2
+        rows = [(ms, A if i < half else B, d, q) for i, (ms, _, d, q) in enumerate(held)]
+        line = refused(["line", str(line_file(tmp_path, rows))])
+        assert "0.5" in line, line
+        assert "covers" in line, line
+    at_half = [*held_rows(0.5)[:-1], (1_000_500, A, 0.0, REST_Q)]
+    assert (at_half[-1][0] - at_half[0][0]) == 500
+    line = refused(["line", str(line_file(tmp_path, at_half))])
+    assert "covers" not in line, line
+
+
+# -- item (c): every refusal that names a line names the file's line -----------------------------
+
+
+def numbered_file(
+    tmp_path: Path,
+    rows: Sequence[Row],
+    *,
+    blanks_before: dict[int, int] | None = None,
+    bad_cell: tuple[int, str, str] | None = None,
+) -> tuple[Path, list[int]]:
+    """The recording as a file with blank lines placed before the given data rows (`blanks_before`
+    maps a data row to how many), a bad cell `(row, column, text)` when asked; returns the path and
+    the file line (header = 1) of every data row."""
+    lines = csv_text(rows).splitlines()
+    header, data = lines[0], lines[1:]
+    names = header.split(",")
+    if bad_cell is not None:
+        row, column, text = bad_cell
+        cells = data[row].split(",")
+        cells[names.index(column)] = text
+        data[row] = ",".join(cells)
+    out = [header]
+    file_lines: list[int] = []
+    for i, text_line in enumerate(data):
+        out.extend("" for _ in range((blanks_before or {}).get(i, 0)))
+        out.append(text_line)
+        file_lines.append(len(out))
+    path = tmp_path / "rec.csv"
+    path.write_bytes(("\n".join(out) + "\n").encode("utf-8"))
+    return path, file_lines
+
+
+BLANKS = [
+    pytest.param(None, id="no-blank-lines"),
+    pytest.param({0: 1}, id="a-blank-line-after-the-header"),
+    pytest.param({0: 2, 5: 1, 300: 3, 700: 1}, id="blank-lines-here-and-there"),
+]
+
+
+def blanks_for(spec: dict[int, int] | None, count: int) -> dict[int, int] | None:
+    """The blank-line map with rows beyond the recording left out, and two before the last row."""
+    if spec is None:
+        return None
+    return {**{k: v for k, v in spec.items() if k < count}, count - 1: 2}
+
+
+@pytest.mark.parametrize("spec", BLANKS)
+@pytest.mark.parametrize("where", ["first", "middle", "last"])
+def test_drag_mode_off_names_the_files_line(
+    tmp_path: Path, where: str, spec: dict[int, int] | None
+) -> None:
+    rows = held_rows(12.0)
+    index = {"first": 0, "middle": 777, "last": len(rows) - 1}[where]
+    off = with_row(rows, index, drag=0.0)
+    path, file_lines = numbered_file(tmp_path, off, blanks_before=blanks_for(spec, len(rows)))
+    if where == "first" and spec is None:
+        assert file_lines[index] == 2
+    assert named_line(refused(["drift", str(path)])) == file_lines[index]
+
+
+@pytest.mark.parametrize("spec", BLANKS)
+@pytest.mark.parametrize("where", ["second", "middle", "last"])
+@pytest.mark.parametrize("mode", ["line", "drift"])
+def test_a_clock_that_goes_back_names_the_files_line(
+    tmp_path: Path, mode: str, where: str, spec: dict[int, int] | None
+) -> None:
+    rows = held_rows(12.0) if mode == "drift" else straight()
+    index = {"second": 1, "middle": len(rows) // 2, "last": len(rows) - 1}[where]
+    back = with_row(rows, index, ms=rows[index - 1][0] - 1)
+    path, file_lines = numbered_file(tmp_path, back, blanks_before=blanks_for(spec, len(rows)))
+    line = refused([mode, str(path)])
+    assert "clock went back" in line
+    assert named_line(line) == file_lines[index]
+
+
+@pytest.mark.parametrize("spec", BLANKS)
+@pytest.mark.parametrize("where", ["first", "middle", "last"])
+def test_a_gap_names_the_files_line_of_the_row_after_it(
+    tmp_path: Path, where: str, spec: dict[int, int] | None
+) -> None:
+    rows = held_rows(10.0)
+    if where == "last":
+        gapped = rows[:-13] + rows[-1:]  # the last row, 0.104 s after the one before it
+        index, expected_gap_s = len(gapped) - 1, 0.104
+    else:
+        index = {"first": 1, "middle": 600}[where]
+        gapped = rows[:index] + rows[index + 13 :]  # 0.104 s between rows index - 1 and index
+        expected_gap_s = 0.112
+    path, file_lines = numbered_file(tmp_path, gapped, blanks_before=blanks_for(spec, len(gapped)))
+    gap_s, line = gap_of(refused(["drift", str(path)]))
+    assert gap_s == pytest.approx(expected_gap_s, abs=0.0006)
+    assert line == file_lines[index]
+
+
+@pytest.mark.parametrize("spec", BLANKS)
+@pytest.mark.parametrize("where", ["first", "middle", "last"])
+@pytest.mark.parametrize("mode", ["line", "drift"])
+@pytest.mark.parametrize("column", ["tcp_y_mm", "controller_time_ms", "drag_status"])
+def test_a_cell_that_is_not_a_number_names_the_files_line(
+    tmp_path: Path, mode: str, where: str, column: str, spec: dict[int, int] | None
+) -> None:
+    rows = held_rows(12.0) if mode == "drift" else straight()
+    index = {"first": 0, "middle": 321, "last": len(rows) - 1}[where]
+    path, file_lines = numbered_file(
+        tmp_path,
+        rows,
+        blanks_before=blanks_for(spec, len(rows)),
+        bad_cell=(index, column, "oops"),
+    )
+    line = refused([mode, str(path)])
+    assert column in line
+    assert named_line(line) == file_lines[index]
+    if spec is None and where == "first":
+        assert file_lines[index] == 2
+
+
+def test_a_row_with_too_few_cells_names_the_files_line_when_it_names_one(tmp_path: Path) -> None:
+    lines = csv_text(held_rows(12.0)).splitlines()
+    lines[50] = ",".join(lines[50].split(",")[:5])  # data row 50 is file line 51
+    path = tmp_path / "rec.csv"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    for mode in ("line", "drift"):
+        line = refused([mode, str(path)])
+        if re.search(r"\b(line|row) \d+\b", line):
+            assert named_line(line) == 51
 
 
 def test_times_ms_helper_makes_what_it_says() -> None:

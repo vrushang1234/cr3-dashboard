@@ -3,7 +3,7 @@ straight move and of a held pose, an independent reference measurement, a runner
 
 The reference measurement is written from `docs/architecture/tools.md` section 12 and does not
 use the tool's code. It reads the CSV text itself, and keeps the time stamps as exact integers of
-milliseconds, so that "the first 0.2 s" is an exact comparison.
+milliseconds, so that "the first 0.25 s" is an exact comparison.
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ REQUIRED = (
 )
 REST_Q = (10.0, 20.0, 30.0, 40.0, 50.0, 60.0)
 Vec = tuple[float, float, float]
+REST_WINDOW_MS = 250  # ruling 119(b): the rest windows are the first and the last 0.25 s
 
 # one row: controller time in ms, tool position, drag_status, six angles
 Row = tuple[float, Vec, float, Sequence[float]]
@@ -290,8 +291,8 @@ def reference_line(text: str) -> LineRef:
     """tools.md 12 `line`, steps 1 to 3, for a recording that is accepted (the rest rule of step 1
     is checked by the caller where it matters: here the recording is built to satisfy it)."""
     ms, tcp, _, _ = read_columns(text)
-    first = [tcp[i] for i in range(len(ms)) if ms[i] - ms[0] <= 200]
-    last = [tcp[i] for i in range(len(ms)) if ms[-1] - ms[i] <= 200]
+    first = [tcp[i] for i in range(len(ms)) if ms[i] - ms[0] <= REST_WINDOW_MS]
+    last = [tcp[i] for i in range(len(ms)) if ms[-1] - ms[i] <= REST_WINDOW_MS]
     a = mean3(first)
     b = mean3(last)
     ab = sub(b, a)
@@ -309,12 +310,12 @@ def reference_line(text: str) -> LineRef:
 
 
 def reference_rest_range_mm(text: str, *, start: bool) -> float:
-    """The largest range of any coordinate in the first (or last) 0.2 s (step 1)."""
+    """The largest range of any coordinate in the first (or last) 0.25 s (step 1)."""
     ms, tcp, _, _ = read_columns(text)
     if start:
-        window = [tcp[i] for i in range(len(ms)) if ms[i] - ms[0] <= 200]
+        window = [tcp[i] for i in range(len(ms)) if ms[i] - ms[0] <= REST_WINDOW_MS]
     else:
-        window = [tcp[i] for i in range(len(ms)) if ms[-1] - ms[i] <= 200]
+        window = [tcp[i] for i in range(len(ms)) if ms[-1] - ms[i] <= REST_WINDOW_MS]
     return max(max(p[k] for p in window) - min(p[k] for p in window) for k in range(3))
 
 
@@ -329,9 +330,9 @@ def reference_drift(text: str) -> DriftRef:
 
 
 def reference_window_spans_ms(text: str) -> list[int]:
-    """The time spanned by the rows of the first and of the last 0.2 s (0 for a window of one
-    row): the tool's guard refuses a window under 0.19 s."""
+    """The time spanned by the rows of the first and of the last 0.25 s (0 for a window of one
+    row): the tool's guard refuses a window under 0.19 s (ruling 119(b))."""
     ms, _, _, _ = read_columns(text)
-    first = [t for t in ms if t - ms[0] <= 200]
-    last = [t for t in ms if ms[-1] - t <= 200]
+    first = [t for t in ms if t - ms[0] <= REST_WINDOW_MS]
+    last = [t for t in ms if ms[-1] - t <= REST_WINDOW_MS]
     return [first[-1] - first[0], last[-1] - last[0]]
