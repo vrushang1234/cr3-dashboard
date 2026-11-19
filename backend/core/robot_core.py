@@ -27,7 +27,9 @@ connected, used and closed only by its owning thread. Every other thread reaches
 the state lock (held for microseconds, never across I/O, logging or a blocking call), the job
 queues' locks, the exchange lock, the rings lock or the motion sink's lock (held for one
 non-blocking write). Lock order: state lock, then a job-queue lock, the exchange lock, the rings
-lock or the motion sink's lock; no thread takes the state lock while holding another of them.
+lock, the motion sink's lock, the end-effector manager's lock (its ``connect``, ``home``, ``move``
+and ``set_force``, which never wait) or a gripper exchange's waiter lock; no thread takes the
+state lock while holding another of them.
 Control threads do no file, JSON or logging-handler work; events are handed to the event bus after
 the state lock is released, in publication order.
 
@@ -41,6 +43,14 @@ state lock after the table of core.md 7.3, which applies the phase lock. In drag
 gripper.md 11) the arm is moved by hand and the dashboard commands no motion: ``DragSupervisor``
 (one owner, the state lock) keeps ``drag_ours`` and decides when the server ends drag mode by
 itself; the drag commands are on a client's allow-list only when ``drag`` is granted.
+
+The gripper (M6, gripper.md 1 to 9) is run by ``EndEffectorManager`` on ``cr3-ee-<id>``. Every
+Modbus exchange is one job of the main dashboard worker, queued by ``_register_exchange`` under
+the state lock and checked once more just before it is written: none is started during a stream
+or a Stop sequence, no write while the Stop latch is set, and none ever goes to the reserved Stop
+connection, whose allow-list never holds the Modbus commands. The manager sends nothing before an
+accepted ``gripper_connect``; Stop, ``halt``, disable, the idle timer and shutdown never ask it
+for a write.
 """
 
 import logging
@@ -50,7 +60,7 @@ import time
 import uuid
 from collections import deque
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from enum import IntEnum
 from itertools import islice
@@ -107,6 +117,12 @@ from backend.core.drivers import (
     EndEffectorDescription,
     EndEffectorDriver,
 )
+from backend.core.end_effector import (
+    EE_EXCHANGE_WAIT_S,
+    EndEffectorFacts,
+    EndEffectorManager,
+    ExchangeOutcome,
+)
 from backend.core.events import EventBus, EventLevel
 from backend.core.external import ExternalDetector, ExternalFacts
 from backend.core.models import ROBOT_MODELS, RobotModelSpec
@@ -151,6 +167,7 @@ from backend.core.tracker import (
 from backend.robot.alarms import AlarmTable, DescribedAlarm
 from backend.robot.dashboard import (
     DRAG_COMMANDS,
+    MODBUS_COMMANDS,
     POWER_COMMANDS,
     ControlDashboard,
     ReadOnlyDashboard,
@@ -400,6 +417,15 @@ _DRAG_NOTICES: Final[Mapping[str, tuple[str, str]]] = MappingProxyType(
         ),
     }
 )
+# M6 section 8.3: the four commands handed to the end-effector manager after the table and guards.
+_GRIPPER_COMMANDS: Final[frozenset[CommandKind]] = frozenset(
+    {
+        CommandKind.GRIPPER_CONNECT,
+        CommandKind.GRIPPER_HOME,
+        CommandKind.GRIPPER_MOVE,
+        CommandKind.GRIPPER_SET_FORCE,
+    }
+)
 _IDLE_STATES: Final[frozenset[RobotState]] = frozenset(
     {RobotState.ENABLED_IDLE, RobotState.ENABLED_UNCLAIMED, RobotState.STOP_LATCHED}
 )
@@ -472,6 +498,65 @@ class QueryWaiter:
         return self._result
 
 
+_UNSENT: Final[ExchangeOutcome] = ExchangeOutcome("unsent")
+# A gripper exchange is written only if the worker takes it this soon after it was queued, so
+# that its reply (MODBUS_REPLY_TIMEOUT_S, 1.0 s) is in before the manager gives up: the 2.0 s of a
+# request in flight before it plus 0.25 s of EE_EXCHANGE_WAIT_S's spare (gripper.md 2).
+_REGISTER_CLAIM_S: Final[float] = 2.25
+# The manager's wait ends this much before EE_EXCHANGE_WAIT_S, for the coarse timer of Windows.
+_REGISTER_WAIT_MARGIN_S: Final[float] = 0.05
+
+
+class _RegisterWaiter:
+    """Where the dashboard worker hands the outcome of one gripper exchange (M6 section 8.3).
+
+    The end-effector thread waits in ``wait``; the worker ``claim``s the job just before it
+    writes it. A job that is not claimed by ``claim_by_ns``, or whose waiter gave up first, is
+    never written: claiming and giving up exclude each other under the waiter's lock, so an
+    exchange reported ``unsent`` was never sent.
+    """
+
+    __slots__ = ("_event", "_lock", "_outcome", "_state", "claim_by_ns", "write")
+
+    def __init__(self, *, write: bool, claim_by_ns: int) -> None:
+        self.write = write
+        self.claim_by_ns = claim_by_ns
+        self._lock = threading.Lock()
+        self._event = threading.Event()
+        self._state: Literal["queued", "claimed", "cancelled"] = "queued"
+        self._outcome: ExchangeOutcome | None = None
+
+    def claim(self, now_ns: int) -> bool:
+        """True when the job may be written now; False once it was given up or is too late."""
+        with self._lock:
+            if self._state != "queued" or now_ns > self.claim_by_ns:
+                return False
+            self._state = "claimed"
+            return True
+
+    def done(self, outcome: ExchangeOutcome) -> None:
+        """Record the outcome (the first one counts) and wake the waiting thread."""
+        with self._lock:
+            if self._outcome is None:
+                self._outcome = outcome
+        self._event.set()
+
+    def wait(self, deadline_ns: int) -> ExchangeOutcome:
+        """The outcome by ``deadline_ns``; ``unsent`` (and never written) if the job was not
+        taken by then. A job in flight past the deadline, which its reply timeout rules out,
+        counts as ``timeout``."""
+        remaining_ns = deadline_ns - time.perf_counter_ns()
+        if remaining_ns > 0:
+            self._event.wait(remaining_ns / _NS_PER_S)
+        with self._lock:
+            if self._outcome is not None:
+                return self._outcome
+            if self._state == "queued":
+                self._state = "cancelled"
+                return _UNSENT
+            return ExchangeOutcome("timeout")
+
+
 @dataclass(frozen=True, slots=True)
 class Job:
     """One request for the dashboard worker.
@@ -479,7 +564,8 @@ class Job:
     A job queued for an operation carries its ``operation_id``; it is dropped unsent once that
     operation has ended, and its reply is reported to that operation only. A planner query
     (M5) carries its ``waiter``, which receives the reply instead. A ``STOP`` job carries the
-    number of the Stop latch whose sequence queued it (``stop_latch``, BOARD.md ruling 86).
+    number of the Stop latch whose sequence queued it (``stop_latch``, BOARD.md ruling 86). A
+    gripper exchange (M6) carries its ``register`` waiter.
     """
 
     job_class: JobClass
@@ -488,6 +574,7 @@ class Job:
     operation_id: str | None = None
     waiter: QueryWaiter | None = field(default=None, compare=False)
     stop_latch: int | None = None
+    register: _RegisterWaiter | None = field(default=None, compare=False)
 
 
 JobPutResult = Literal["queued", "merged", "dropped", "busy"]
@@ -770,6 +857,19 @@ class _LoopHost:
     def fault(self, cause: str, detail: Mapping[str, Any]) -> None:
         """A fault of the loop: sets the Stop latch with ``cause``."""
         self._core._on_loop_fault(cause, detail)
+
+
+class _CoreRegisterLink:
+    """The ``RegisterLink`` the end-effector manager is given (M6 section 8.3)."""
+
+    __slots__ = ("_core",)
+
+    def __init__(self, core: RobotCore) -> None:
+        self._core = core
+
+    def exchange(self, command: str, *, write: bool, origin: ExchangeOrigin) -> ExchangeOutcome:
+        """One dashboard job; blocks at most ``EE_EXCHANGE_WAIT_S``; never raises."""
+        return self._core._register_exchange(command, write=write, origin=origin)
 
 
 class _StampedSink:
@@ -1090,6 +1190,8 @@ class RobotCore:
         motion_refused: bool = False,
         motion_records_path: Path | None = None,
         server_instance_id: str | None = None,
+        end_effector_driver: EndEffectorDriver | None = None,
+        data_dir: Path | None = None,
     ) -> None:
         """Build the unit; nothing is started and no socket is opened.
 
@@ -1105,6 +1207,9 @@ class RobotCore:
         ``server_instance_id`` is the server run's instance id; every motion record carries it
         with the robot's host, the simulated flag, the joint speed cap, the tool reach and the
         payload in force (BOARD.md ruling 94(a)). ``None`` outside a server.
+        ``end_effector_driver`` and ``data_dir``: with an end effector configured, the unit builds
+        its ``EndEffectorManager`` (M6 section 8.3), whose thread runs only with ``gripper``
+        granted; the manager sends nothing before an accepted ``gripper_connect``.
         """
         self.robot_id: str = robot.id
         self._robot = robot
@@ -1261,8 +1366,36 @@ class RobotCore:
                 opening_permille=None,
                 target_permille=None,
                 force_percent=None,
-                age_ms=None,
             )
+        )
+        # M6 section 8.3: one manager per robot with an end effector. Its thread runs, and the
+        # Modbus commands are on the main dashboard client's allow-list (never the reserved Stop
+        # connection's), only with ``gripper`` granted (the phase lock, core.md 3.1).
+        self._ee_manager: EndEffectorManager | None = None
+        if (
+            end_effector is not None
+            and end_effector_driver is not None
+            and robot.end_effector is not None
+            and data_dir is not None
+        ):
+            self._ee_manager = EndEffectorManager(
+                end_effector_driver,
+                robot.end_effector,
+                robot_id=robot.id,
+                host=robot.address.host,
+                simulated=simulated,
+                data_dir=data_dir,
+                link=_CoreRegisterLink(self),
+                facts=self._end_effector_facts,
+                publish=self._publish_end_effector,
+                events=events,
+            )
+        self._ee_driver = end_effector_driver if self._ee_manager is not None else None
+        self._gripper = (
+            self._power
+            and self._ee_manager is not None
+            and Capability.GRIPPER in granted
+            and Capability.GRIPPER in implemented
         )
         self._prev_up: dict[Port, bool] = {"dashboard": False, "feedback": False}
         self._last_publish_ns = now_ns
@@ -1361,6 +1494,8 @@ class RobotCore:
         # SETTLE_TIMEOUT_S has passed since its last ServoJ. All under the state lock.
         self._settle_timeout_ns = round(self._times.settle_timeout_s * _NS_PER_S)
         self._settle_from_ns: int | None = None  # the open window's last ServoJ; None: closed
+        # State lock: the open window was opened by the end of drag mode of ours (ruling 121(a)).
+        self._settle_after_drag = False
         self._settle_opened_for_ns: int | None = None  # the last-send time already windowed
         self._straight_lines = robot.straight_line_motion  # may be switched off (rulings on M4-M6)
         self._verifier = ConventionVerifier()
@@ -1447,6 +1582,16 @@ class RobotCore:
                             target=self._record_writer_main, name=f"cr3-mrec-{rid}", daemon=True
                         )
                     )
+            if self._gripper and self._ee_manager is not None:
+                # M6 section 8.3: only with ``gripper`` granted; stopped with the others.
+                threads.append(
+                    threading.Thread(
+                        target=self._ee_manager.run,
+                        args=(self._stopping,),
+                        name=f"cr3-ee-{rid}",
+                        daemon=True,
+                    )
+                )
             self._threads = tuple(threads)
             for thread in self._threads:
                 thread.start()
@@ -1529,8 +1674,13 @@ class RobotCore:
             if not verdict.allowed:
                 return CommandResult(False, verdict.code, state, None)
             control_before = self._control
+            ee_before = self._end_effector_view
             admission = self._admit_locked(command, now_ns)
-            if self._control is not control_before or self._outbox:
+            if (
+                self._control is not control_before
+                or self._outbox
+                or self._end_effector_view is not ee_before
+            ):
                 self._publish_locked(now_ns)
             state = self.snapshot().state
         self._flush_events()
@@ -1598,6 +1748,8 @@ class RobotCore:
             return self._drag_start_locked(command, now_ns)
         if kind is CommandKind.DRAG_STOP:
             return self._drag_stop_locked(command, now_ns)
+        if kind in _GRIPPER_COMMANDS:
+            return self._gripper_locked(command)
         operation_kind = _OPERATION_OF.get(kind)
         if operation_kind is None:
             # check_command refuses every command whose capability this build lacks;
@@ -1841,6 +1993,7 @@ class RobotCore:
         if decision.ended:
             # gripper.md 11.2: window (b) of core.md 6.2, from the first view showing it off.
             self._settle_from_ns = view.t_rx_ns if view is not None else now_ns
+            self._settle_after_drag = True
         if decision.latch is not None and not self._stop_sequencer.status.latched:
             limit_mm_s = DRAG_SPEED_LIMIT_FACTOR * self._tool_cap_mm_s
             self._pending_logs.append(
@@ -1875,6 +2028,135 @@ class RobotCore:
                 client_id=None,
             )
         )
+
+    # ------------------------------------------------------------------ Phase 4: the gripper
+
+    def _gripper_locked(self, command: Command) -> _Admission:
+        """``gripper_connect``, ``gripper_home``, ``gripper_move``, ``gripper_set_force`` after
+        the table and the guards (M6 section 8.3; core.md 7.3): the manager's call, whose refusal
+        string is the refusal code. A value that is not an integer, or is outside its range,
+        answers ``invalid_request``. The manager's calls take its own lock for microseconds and
+        never wait; the view they leave (``connecting``, ``homing``) is published at once."""
+        manager = self._ee_manager
+        if manager is None:
+            return _Admission(False, "not_implemented")
+        kind = command.kind
+        params = command.params
+        try:
+            if kind is CommandKind.GRIPPER_CONNECT:
+                code = manager.connect()
+            elif kind is CommandKind.GRIPPER_HOME:
+                code = manager.home()
+            elif kind is CommandKind.GRIPPER_MOVE:
+                opening = params.get("opening_permille")
+                force = params.get("force_percent")
+                if not _is_int(opening) or (force is not None and not _is_int(force)):
+                    return _Admission(False, "invalid_request")
+                code = manager.move(opening, force)
+            else:
+                force = params.get("force_percent")
+                if not _is_int(force):
+                    return _Admission(False, "invalid_request")
+                code = manager.set_force(force)
+        except ValueError:
+            return _Admission(False, "invalid_request")
+        self._end_effector_view = manager.view()
+        return _Admission(code is None, code)
+
+    def release_end_effector(self, timeout_s: float) -> bool:
+        """Shutdown step 5 (session.md 10.1; M6 section 8.3): the manager's one release
+        exchange, within ``timeout_s``; True when no master is held afterwards. Writes no
+        register; True at once without an end effector."""
+        manager = self._ee_manager
+        if manager is None:
+            return True
+        return manager.release(timeout_s)
+
+    def _end_effector_facts(self) -> EndEffectorFacts:
+        """What the manager reads at the start of every cycle (its own thread, never under its
+        lock; one short state-lock section). ``powered`` is false only when FRESH feedback shows
+        mode 1 or 3: stale feedback keeps the master (BOARD.md ruling 120(b)). The dashboard
+        connection number changes at every reconnect. ``may_exchange`` is false during a Stop
+        sequence and true once it is at rest, latched or not: a read (the read-back of a write
+        that went out before the latch, ruling 123(b)) may then go; a write may not."""
+        now_ns = _now_ns()
+        with self._state_lock:
+            control = self._control
+            view = self._view
+            fresh = self._fresh_locked(view, now_ns)
+            return EndEffectorFacts(
+                link_up=self._links["dashboard"].state is LinkState.UP,
+                powered=not (fresh and view is not None and view.packet.robot_mode in (1, 3)),
+                may_exchange=self._register_refusal_locked(write=False) is None,
+                stop_latched=control.stop.latched,
+                session_enabled=control.session_enabled,
+                dashboard_connection=self._dashboard_connections,
+                # Ruling 123(c): rises with every new latch, never repeats (Job.stop_latch), so
+                # a Stop set and cleared between two manager cycles is still seen.
+                stop_latch_number=self._stop_latches,
+            )
+
+    def _publish_end_effector(self, view: EndEffectorView) -> None:
+        """The manager's view becomes ``RobotSnapshot.end_effector`` (its thread, never under
+        its lock)."""
+        now_ns = _now_ns()
+        with self._state_lock:
+            self._end_effector_view = view
+            self._publish_locked(now_ns)
+        self._flush_events()
+
+    def _register_refusal_locked(self, *, write: bool) -> str | None:
+        """Why no gripper exchange may start now (gripper.md 4; core.md 4.4), or None: the
+        dashboard link is down, a stream of ours is active, a Stop sequence is in progress
+        (latched and not at rest), the unit is stopping, or, for a write, Stop is latched."""
+        control = self._control
+        if self._links["dashboard"].state is not LinkState.UP:
+            return "link_down"
+        if control.motion is not None:
+            return "stream"
+        if self._stop_jobs_wanted_locked():
+            return "stop_sequence"
+        if self._stopping.is_set():
+            return "stopping"
+        if write and control.stop.latched:
+            return "stop_latched"
+        return None
+
+    def _register_exchange(
+        self, command: str, *, write: bool, origin: ExchangeOrigin
+    ) -> ExchangeOutcome:
+        """``RegisterLink.exchange`` (M6 section 8.3): one dashboard job, ``COMMAND`` for a write,
+        a create or a close and ``QUERY`` for a read, so that a ``STOP`` job never waits behind
+        more than the one exchange already being written. Refused ``unsent`` under the state
+        lock when ``_register_refusal_locked`` says so or the class is full; otherwise queued,
+        and the outcome is awaited outside the lock. The worker checks the same conditions once
+        more just before it writes the job (``_run_register_job``). Blocks at most
+        ``EE_EXCHANGE_WAIT_S``; never raises (an unexpected error is logged, ``unsent``)."""
+        try:
+            driver = self._ee_driver
+            if driver is None:
+                return _UNSENT
+            job_class = JobClass.QUERY if driver.is_register_read(command) else JobClass.COMMAND
+            queued_ns = _now_ns()
+            waiter = _RegisterWaiter(
+                write=write, claim_by_ns=queued_ns + round(_REGISTER_CLAIM_S * _NS_PER_S)
+            )
+            job = Job(job_class, command, origin, register=waiter)
+            with self._state_lock:
+                if self._register_refusal_locked(write=write) is not None:
+                    return _UNSENT
+                if self._jobs.put(job) != "queued":
+                    return _UNSENT
+            return waiter.wait(
+                queued_ns + round((EE_EXCHANGE_WAIT_S - _REGISTER_WAIT_MARGIN_S) * _NS_PER_S)
+            )
+        except Exception:  # noqa: BLE001 - the manager's thread must always get an outcome
+            _log.exception(
+                "a gripper exchange of robot %s failed",
+                self.robot_id,
+                extra={"robot_id": self.robot_id},
+            )
+            return _UNSENT
 
     def plot_samples(self, after_seq: int, *, limit: int = 500) -> tuple[PlotSample, ...]:
         """The samples with ``packet_seq > after_seq``, oldest first, at most ``limit``."""
@@ -1918,6 +2200,7 @@ class RobotCore:
                 *(row for row in self._record_store.read_all() if record_key(row) not in kept),
                 *records,
             )
+        end_effector = self._end_effector_diagnostics()
         loop = self._loop
         if loop is None:
             return RobotDiagnostics(
@@ -1927,6 +2210,7 @@ class RobotCore:
                 timing=self._timing_json(),
                 status_bytes=status_bytes,
                 operations=operations,
+                end_effector=end_effector,
             )
         kept = self._plans.records()
         plans = [record.to_diagnostics() for record in kept]
@@ -1944,7 +2228,26 @@ class RobotCore:
             motion_records=records,
             motion_health=self._motion_health(loop),
             plans=tuple(plans),
+            end_effector=end_effector,
         )
+
+    def _end_effector_diagnostics(self) -> Mapping[str, Any] | None:
+        """``robots/<id>/end_effector.json`` (M6 section 8.3): the manager's view, master index,
+        stale indices, failure counts, whether Connect was pressed, the stored confirmation and
+        the last 100 exchanges with their durations; whether its thread runs. None without an
+        end effector."""
+        manager = self._ee_manager
+        if manager is None:
+            view = self._end_effector_view
+            if view is None:
+                return None
+            return {"view": asdict(view), "thread_running": False}
+        result = dict(manager.diagnostics())
+        result["thread_running"] = any(
+            thread.name == f"cr3-ee-{self.robot_id}" and thread.is_alive()
+            for thread in self._threads
+        )
+        return result
 
     def plan(self, plan_id: str) -> Mapping[str, Any] | None:
         """The plan ``plan_id`` as the api.md ``Plan`` in plain values, or None; never blocks.
@@ -2100,6 +2403,7 @@ class RobotCore:
             return
         self._settle_opened_for_ns = sent_ns
         self._settle_from_ns = sent_ns
+        self._settle_after_drag = False
 
     def _supervise_settle_locked(self, now_ns: int) -> None:
         """One supervisor cycle of window (b) (BOARD.md rulings 59 and 68).
@@ -2188,6 +2492,10 @@ class RobotCore:
             disable_ours=pending is not None and pending.operation.kind is OperationKind.DISABLE,
             at_rest=self._motionless_locked(now_ns) is True,
             drag_status=packet.drag_status if packet is not None else 0,
+            # Ruling 121(a): the window opened by the end of drag mode of ours, as D16's clause
+            # above (held open while drag mode is ours, ruling 121(b)), also for D12.
+            drag_settle=(self._settle_after_drag and self._in_settle_time_locked())
+            or control.drag_ours,
         )
 
     def _lost_feedback_detail(self, now_ns: int) -> dict[str, Any]:
@@ -2456,6 +2764,9 @@ class RobotCore:
         if kind in (CommandKind.JOG_START, CommandKind.RUN_PLAN):
             gate = self._gate_inputs_locked(now_ns)
             gate_ready = gate is not None and check_gate(gate, starting=True).ready
+        # M6 section 8.3: G10 from the manager's view's ``comms``, G11 from its ``homed``.
+        manager = self._ee_manager
+        ee_view = manager.view() if manager is not None else None
         return GuardFacts(
             dashboard_up=self._links["dashboard"].state is LinkState.UP,
             feedback_fresh=self._fresh_locked(view, now_ns),
@@ -2473,8 +2784,8 @@ class RobotCore:
             confirmation_ok=params.get("confirmation_ok") is True,
             plan_ok=params.get("plan_ok") is True,
             has_end_effector=self._end_effector is not None,
-            end_effector_ok=False,
-            gripper_homed=False,
+            end_effector_ok=ee_view is not None and ee_view.comms == "ok",
+            gripper_homed=ee_view is not None and ee_view.homed is True,
         )
 
     def _publish(self) -> None:
@@ -4373,6 +4684,9 @@ class RobotCore:
         ):
             keep_id = pending.operation.operation_id
         for job in self._jobs.clear(keep_stop=True):
+            if job.register is not None:  # a gripper exchange: never written
+                job.register.done(_UNSENT)
+                continue
             if job.waiter is not None:
                 job.waiter.done("error", "the dashboard link was lost before it was sent")
                 continue
@@ -4681,10 +4995,15 @@ class RobotCore:
 
     def _dashboard_client(self, channel: TextChannel) -> ReadOnlyDashboard:
         """``ControlDashboard`` with the power commands when ``power`` is granted (and the drag
-        commands when ``drag`` is too, M6), else the read-only client: the phase lock enforced
-        at the socket (core.md 3.1)."""
+        commands when ``drag`` is too, and the Modbus commands when ``gripper`` is and an end
+        effector is configured, M6), else the read-only client: the phase lock enforced at the
+        socket (core.md 3.1). The Modbus commands are on this main client's list only, never on
+        the reserved Stop connection's (M6 section 8.3)."""
         if self._power:
-            return ControlDashboard(channel, extra_commands=self._control_commands())
+            commands = self._control_commands()
+            if self._gripper:
+                commands |= MODBUS_COMMANDS
+            return ControlDashboard(channel, extra_commands=commands)
         return ReadOnlyDashboard(channel, reply_timeout_s=REPLY_TIMEOUT_S)
 
     def _control_commands(self) -> frozenset[str]:
@@ -4752,6 +5071,9 @@ class RobotCore:
         """
         if job.operation_id is not None and job.operation_id != self._live_operation_id:
             return None  # its operation has ended: nothing more is sent for it
+        if job.register is not None:
+            self._run_register_job(client, job, channel)
+            return None
         if job.waiter is not None:
             return self._run_query_job(client, job, channel)
         name = command_name(job.command)
@@ -4834,6 +5156,55 @@ class RobotCore:
             raise
         waiter.done("ok", reply.body)
         return None
+
+    def _run_register_job(
+        self, client: ReadOnlyDashboard, job: Job, channel: DashboardChannel
+    ) -> None:
+        """A gripper exchange (M6 section 8.3), checked once more just before it is written:
+        under the state lock the conditions of ``_register_refusal_locked`` and the waiter's
+        claim, so that no exchange queued before a stream was admitted or Stop was pressed is
+        started during it, and none the manager gave up on is sent. The outcome is handed to the
+        waiter: ErrorID other than 0 ``rejected``; no reply in time ``timeout``; a connection
+        that closed or a malformed reply ``closed``; never written ``unsent``. A link failure is
+        raised for the worker, which marks the link down; the job is not queued again."""
+        waiter = job.register
+        assert waiter is not None
+        with self._state_lock:
+            claimed = self._register_refusal_locked(write=waiter.write) is None and waiter.claim(
+                _now_ns()
+            )
+        if not claimed:
+            waiter.done(_UNSENT)
+            return
+        self._local.last_outcome = None
+        try:
+            reply = self._exchange(lambda: client.send(job.command), job.origin, channel)
+        except CommandRejected as exc:
+            waiter.done(ExchangeOutcome("rejected", error_id=exc.error_id))
+            return
+        except CommandNotAllowed:
+            # Never sent: the client's allow-list (the phase lock at the socket) refused it.
+            _log.warning(
+                "robot %s: the dashboard client refused %s; nothing was sent",
+                self.robot_id,
+                job.command,
+                extra={"robot_id": self.robot_id},
+            )
+            waiter.done(_UNSENT)
+            return
+        except NotInTcpMode, TransportError, ProtocolError:
+            outcome = getattr(self._local, "last_outcome", None)
+            if outcome in (None, "send_failed"):
+                waiter.done(_UNSENT)
+            elif outcome == "timeout":
+                waiter.done(ExchangeOutcome("timeout"))
+            else:
+                waiter.done(ExchangeOutcome("closed"))
+            raise
+        except BaseException:
+            waiter.done(ExchangeOutcome("closed"))
+            raise
+        waiter.done(ExchangeOutcome("ok", body=reply.body))
 
     def _report_reply(self, job: Job, name: str, result: ReplyResult) -> None:
         if job.operation_id is not None:
@@ -5386,8 +5757,9 @@ class DobotCrV3Driver:
         return MappingProxyType({"CR3": ROBOT_MODELS["CR3"]})
 
     def implemented(self) -> frozenset[Capability]:
-        """Monitoring, recording, power, joint jog, Cartesian steps, saved points, go-to and
-        drag mode; the gripper arrives with the rest of Phase 4."""
+        """Monitoring, recording, power, joint jog, Cartesian steps, saved points, go-to, drag
+        mode and the gripper (for a robot, ``create`` takes ``gripper`` away when its configured
+        end-effector driver does not implement it, M6 section 8.3)."""
         return frozenset(
             {
                 Capability.MONITOR,
@@ -5398,6 +5770,7 @@ class DobotCrV3Driver:
                 Capability.POINTS,
                 Capability.GOTO,
                 Capability.DRAG,
+                Capability.GRIPPER,
             }
         )
 
@@ -5495,6 +5868,8 @@ class DobotCrV3Driver:
             motion_refused=calibration.refusal is not None,
             motion_records_path=motion_records_path(data_dir, robot.id, simulated=simulated),
             server_instance_id=server_instance_id,
+            end_effector_driver=end_effector if description is not None else None,
+            data_dir=data_dir,
         )
 
 

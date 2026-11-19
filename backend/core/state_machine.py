@@ -109,6 +109,10 @@ class StateInputs:
     at_rest: bool = False
     # M6 (gripper.md 11.1): the newest packet's drag flag; D10 reads it beside the mode.
     drag_status: int = 0
+    # BOARD.md ruling 121(a): the settle window opened by the end of OUR drag mode is running (or
+    # drag mode is still ours, ruling 121(b)); D12 then does not take the arm's own coming to
+    # rest for motion from elsewhere.
+    drag_settle: bool = False
 
 
 _TCP_MODE_REASONS: Final[frozenset[str]] = frozenset({"tcp_mode_closed", "tcp_mode_reply"})
@@ -169,9 +173,9 @@ def derive_state(inputs: StateInputs) -> tuple[RobotState, str | None]:
     # D11
     if mode == 10 or (inputs.session_enabled and inputs.run_queued_cmd == 0):
         return RobotState.PAUSED, None
-    # D12
+    # D12 (ruling 121(a): the settling after drag mode of ours is not motion from elsewhere)
     if not inputs.session_enabled:
-        if mode == 5 or _running_is_our_disable(inputs):
+        if mode == 5 or inputs.drag_settle or _running_is_our_disable(inputs):
             return RobotState.ENABLED_UNCLAIMED, None
         return RobotState.EXTERNAL_CONTROL, "moved_elsewhere"
     # D13
