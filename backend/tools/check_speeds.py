@@ -91,6 +91,13 @@ def has_window(controller_time_s: Sequence[float]) -> bool:
     return any(start >= 0 for start in _window_starts(controller_time_s)[0])
 
 
+def covered_s(controller_time_s: Sequence[float]) -> float:
+    """The time the recording covers by the controller's clock: the sum of its forward steps, so
+    that a clock that was set back in the middle does not shorten (or make negative) what was
+    recorded. Pure."""
+    return sum(b - a for a, b in itertools.pairwise(controller_time_s) if b > a)
+
+
 def _median_interval_s(controller_time_s: Sequence[float]) -> float:
     steps = [b - a for a, b in itertools.pairwise(controller_time_s) if b > a]
     return statistics.median(steps) if steps else 0.0
@@ -330,7 +337,7 @@ def _check_speeds(argv: Sequence[str] | None) -> int:
     except _Refused as refusal:
         say(str(refusal))
         return EXIT_FAILED
-    controller_s = recording.controller_time_s[-1] - recording.controller_time_s[0]
+    controller_s = covered_s(recording.controller_time_s)
     name = options.recording.name
     if controller_s < MIN_RECORDING_S:
         say(

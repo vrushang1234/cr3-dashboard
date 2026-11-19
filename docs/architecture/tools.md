@@ -430,8 +430,9 @@ no server, no lock, and it may run while the dashboard runs.
 `host_time_s`, and for j = 1 to 6 `q_actual_deg_j{j}` and `qd_actual_deg_s_j{j}`. A file that
 cannot be read, lacks a column, has a cell that is not a finite number, or has fewer than two rows
 is refused with one line naming the problem (exit 1). So is a recording in which nothing can be
-measured: one that covers less than 1.0 s by the controller's clock, or that has no window (below)
-at all. A check that passed because there was nothing to look at would be a wrong pass.
+measured: one that covers less than 1.0 s by the controller's clock (the sum of the clock's forward
+steps, so that a clock set back in the middle does not count against it), or that has no window
+(below) at all. A check that passed because there was nothing to look at would be a wrong pass.
 
 **Windows**, the same for both modes. Time is the controller's own stamp
 (`controller_time_ms / 1000`); the host's time is not used, because the dashboard reads packets in
