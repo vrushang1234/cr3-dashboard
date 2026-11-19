@@ -45,6 +45,7 @@ from types import MappingProxyType
 from typing import Any, Final, Literal
 
 from backend.control.loop import (
+    MAX_SEND_GAP_S,
     PLAN_SPEED_FACTOR,
     START_TOL_DEG,
     LoopSample,
@@ -215,6 +216,10 @@ _RATE_WINDOW_NS: Final[int] = 1 * _NS_PER_S
 # counted only from two tick periods after the motion was admitted.
 _RECONCILE_CYCLES: Final[int] = 2
 _RECONCILE_GRACE_NS: Final[int] = 2 * round(TICK_PERIOD_S * _NS_PER_S)
+# Ruling 114(e): the supervisor's watch on the motion thread. An active stream that has written
+# nothing for longer than the loop's own limit for a gap between sends plus two supervisor
+# cycles is ``loop_stalled``.
+_LOOP_WATCH_NS: Final[int] = round((MAX_SEND_GAP_S + 2 * SUPERVISOR_PERIOD_S) * _NS_PER_S)
 _IDLE_RETRY_AFTER_NS: Final[int] = round(IDLE_RETRY_AFTER_S * _NS_PER_S)
 
 # --- rings (core.md 4.3, 4.4, 5, 12) -----------------------------------------------------------
@@ -3418,8 +3423,9 @@ class RobotCore:
         row["recorded_utc"] = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         with self._state_lock:
             if row.get("motion_id") == self._core_ended_id:
-                # Ruling 89 (A8): the core already ended this motion (fault ``internal``) and
-                # published its end; the loop's late record is kept, nothing else happens.
+                # Rulings 89 (A8) and 114(e): the core already ended this motion (fault
+                # ``internal`` or ``loop_stalled``) and published its end; the loop's late
+                # record is kept, nothing else happens.
                 self._core_ended_id = None
                 row["superseded_by_core"] = True
             else:
@@ -4657,6 +4663,73 @@ class RobotCore:
             {"code": "motion_state_mismatch"},
         )
 
+    def _watch_motion_thread_locked(
+        self, now_ns: int, loop_streaming: bool, records: list[dict[str, Any]]
+    ) -> None:
+        """Ruling 114(e): the motion thread watched from outside.
+
+        The loop finds its own lateness only when it runs again. If the loop has an active
+        stream, the motion sink is not fenced (a fenced sink writes nothing by design: a Stop is
+        already in hand), the core shows a motion, and nothing was written to the motion
+        connection for longer than ``_LOOP_WATCH_NS`` (measured from the sink's stamp of the
+        last ``ServoJ``, or from the admission for a stream that has not sent yet), the motion
+        is ended in the core as the reconciliation ends one (ruling 89), with fault
+        ``loop_stalled``, and Stop is latched as a fault with that cause (the fence, then
+        ``ResetRobot()``). The loop's own report, when it runs again, is the late record of that
+        motion (``superseded_by_core``). Attribute reads only; never waits for the motion thread.
+        """
+        loop = self._loop
+        sink = self._servo_sink
+        motion = self._control.motion
+        admitted_ns = self._motion_admitted_ns
+        if (
+            not loop_streaming
+            or loop is None
+            or not loop.stream_active  # a stream the loop has ended since the cycle began
+            or sink is None
+            or sink.fenced
+            or motion is None
+            or admitted_ns is None
+        ):
+            return
+        sent_ns = sink.last_send_ns
+        since_ns = admitted_ns if sent_ns is None or sent_ns < admitted_ns else sent_ns
+        gap_ns = now_ns - since_ns
+        if gap_ns <= _LOOP_WATCH_NS:
+            return
+        self._core_ended_id = motion.motion_id
+        self._abort_stream_locked("loop_stalled", motion)  # a start still in the mailbox too
+        detail: dict[str, Any] = {
+            "reason": "the motion loop wrote nothing to the motion connection",
+            "gap_s": gap_ns / _NS_PER_S,
+            "limit_s": _LOOP_WATCH_NS / _NS_PER_S,
+        }
+        row: dict[str, Any] = {
+            "motion_id": motion.motion_id,
+            "kind": motion.kind,
+            "owner_client_id": motion.owner_client_id,
+            "end_reason": "fault",
+            "fault": "loop_stalled",
+            "fault_detail": detail,
+            "aborted": True,
+            "ended_ns": now_ns,
+            "robot_id": self.robot_id,
+            "recorded_by": "core",
+        }
+        self._motion_ended_locked(row, now_ns)
+        records.append(row)
+        self._latch_locked(
+            "loop_stalled",
+            "Stop latched: the motion loop wrote nothing to the robot for longer than its limit "
+            "(loop_stalled).",
+            now_ns,
+            client_id=None,
+            fault=True,
+        )
+        self._pending_logs.append(
+            (logging.WARNING, "motion fault loop_stalled", {"cause": "loop_stalled", **detail})
+        )
+
     def _supervise(self) -> None:
         """One supervisor cycle: links, polls, the operation, Stop, external control, idle."""
         go_events: Mapping[Port, threading.Event] = {
@@ -4702,6 +4775,7 @@ class RobotCore:
                 self._advance_operation_locked(now_ns)
                 if self._motion_enabled:
                     self._reconcile_motion_locked(now_ns, loop_streaming, records)
+                    self._watch_motion_thread_locked(now_ns, loop_streaming, records)
                     # Before external control: a settle time that ran out is our fault (ruling 59).
                     self._supervise_settle_locked(now_ns)
                 self._detect_external_locked(now_ns)
