@@ -881,21 +881,51 @@ def check_outcome(outcome: Outcome) -> list[str]:
         last_fresh=outcome.last_fresh,
         alive_limit_ns=outcome.alive_limit_ns,
     )
-    problems += check_stops(outcome.rig, outcome.stream_ticks, outcome.leads)
+    problems += check_stops(outcome.rig, outcome.stream_ticks, outcome.leads, outcome.windows)
     return problems
 
 
+def guard_moved_target_ticks(rig: Rig, windows: Mapping[int, Joints]) -> set[int]:
+    """The ticks on which the guard had to move the target: the measured position of that tick
+    lies farther than the guard window from the target sent before it, so no target equal to the
+    generator's could have been inside the window.
+
+    A ``guard_violation`` in the host's faults names only some of them: the loop reports the
+    FIRST fault of a motion, so a clamp that comes after another fault (the arm displaced during
+    the stop that followed a stalled loop, say) is not in that list."""
+    ticks: set[int] = set()
+    previous: Joints | None = None
+    for entry in rig.log:
+        window = windows.get(entry.no)
+        if previous is not None and window is not None and entry.sample is not None:
+            measured = entry.sample.q_actual_deg
+            if any(
+                abs(p - m) > w + WIRE_TOL
+                for p, m, w in zip(previous, measured, window, strict=True)
+            ):
+                ticks.add(entry.no)
+        previous = entry.sent[-1] if entry.sent else None
+    return ticks
+
+
 def check_stops(
-    rig: Rig, stream_ticks: Mapping[str, Sequence[int]], leads: Mapping[str, tuple[int, int]]
+    rig: Rig,
+    stream_ticks: Mapping[str, Sequence[int]],
+    leads: Mapping[str, tuple[int, int]],
+    windows: Mapping[int, Joints] | None = None,
 ) -> list[str]:
     """I6: after a stop begins the leading joint never goes back, travels at most the stop
     distance for its speed at that moment, and the motion never returns to ``running``.
 
     Judged on the targets sent, which are the generator's own unless the guard changed them; a
-    motion with a ``guard_violation`` is therefore left out (the stop test has none)."""
+    motion in which the guard changed a target is therefore left out: one with a
+    ``guard_violation``, and one in which the measured position left the guard window around the
+    previous target (``guard_moved_target_ticks``; needs ``windows``)."""
     problems: list[str] = []
     sent = {entry.no: entry.sent[-1] for entry in rig.log if entry.sent}
     clamped = {no for no, cause, _ in rig.host.faults if cause == "guard_violation"}
+    if windows is not None:
+        clamped |= guard_moved_target_ticks(rig, windows)
     for motion_id, ticks in stream_ticks.items():
         if clamped & set(ticks):
             continue  # the guard changed the targets: they are not the generator's any more

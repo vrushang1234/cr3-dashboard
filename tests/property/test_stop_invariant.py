@@ -24,6 +24,7 @@ from tests.looputil import (
     StartSpec,
     check_outcome,
     check_stops,
+    guard_moved_target_ticks,
     run_script,
     scripts,
     stop_bound_deg,
@@ -148,3 +149,30 @@ def test_the_heartbeat_checker_reports_a_motion_running_too_long() -> None:
     tick = max(limits)
     limits[tick] = outcome.rig.log[tick].now_ns - 1  # type: ignore[attr-defined]
     assert any(p.startswith("I7") for p in check_outcome(outcome))  # type: ignore[arg-type]
+
+
+def test_a_target_the_guard_moved_after_another_fault_is_not_judged_as_the_generators() -> None:
+    """A case hypothesis once found (BOARD.md ruling 113). A jog starts; the next tick comes
+    160 ms late, so the loop reports `loop_stalled` and begins its stop; then the arm is displaced
+    by 11 deg. The guard pulls the target to the edge of its window around the new measured
+    position, 0.75 deg on, which is the guard's work and not the generator's. The loop reports
+    only a motion's FIRST fault, so no `guard_violation` is in the host's list, and the checker
+    must recognise the guard's hand from the measured position itself."""
+    script = [
+        Event(),
+        Event(),
+        Event(),
+        Event(),
+        Event(start=StartSpec(kind="jog", joint=2, direction=1, fraction=1.0, hold=True)),
+        Event(dt_ms=160),
+        Event(move=(2, 11.0)),
+    ]
+    outcome = run_script(script)
+    rig = outcome.rig
+    assert [cause for _, cause, _ in rig.host.faults] == ["loop_stalled"]
+    moved = guard_moved_target_ticks(rig, outcome.windows)
+    assert moved, "precondition: the arm left the guard window around the previous target"
+    sent = [entry.sent[-1][2] for entry in rig.log if entry.sent]
+    assert max(sent) - sent[0] > 0.5, "precondition: the guard moved the target on"
+    # the target never leaves the guard window (I2), and the stop check does not blame the stop
+    assert check_outcome(outcome) == []

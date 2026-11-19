@@ -42,7 +42,8 @@ COMMAND = "ServoJ(1,2,3,4,5,6,t=0.03)"
 
 def _sink(client: StandInMotionClient | None = None) -> tuple[_StampedSink, StandInMotionClient]:
     client = client or StandInMotionClient()
-    return _StampedSink(client), client  # type: ignore[arg-type]
+    # the second argument takes late error replies (ruling 112(c)); none arise in these tests
+    return _StampedSink(client, lambda _reply, _count: None), client  # type: ignore[arg-type]
 
 
 def _gated(sink: _StampedSink, *names: str) -> GatedLock:
