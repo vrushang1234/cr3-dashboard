@@ -576,7 +576,9 @@ it may run while the dashboard runs. It sends nothing anywhere.
 `tcp_y_mm`, `tcp_z_mm`, `drag_status`, and for j = 1 to 6 `q_actual_deg_j{j}`. A file that cannot
 be read, is empty, lacks a column, has a cell that is not a finite number, or has fewer than two
 rows is refused with one line naming the problem (exit 1). Time is the controller's own stamp;
-where it goes backwards the recording is refused ("the controller's clock went back at row {n}").
+where it goes backwards the recording is refused ("The controller's clock went back at line {n}.").
+Every message that names a place in the file names the FILE's line, the header being line 1 (the
+first row is line 2), as `check_speeds` does; equal time stamps are accepted (BOARD.md ruling 119).
 
 **What the positions are.** The `tcp_*` columns are the controller's own pose of the active tool
 frame, computed by the controller from its measured joints. The tool therefore measures the path
@@ -587,8 +589,8 @@ checklist says so.
 
 | Step | Rule | Refusal (exit 1) |
 |---|---|---|
-| 1 | the first 0.2 s and the last 0.2 s are at rest: in each, no `tcp` coordinate changes by more than 0.05 mm | "The recording must start before the move and end after it (the arm was moving at its {start or end})." |
-| 2 | the start point `A` is the mean position of the first 0.2 s, the end point `B` that of the last 0.2 s; `|B - A|` is at least 20.0 mm | "The move is shorter than 20 mm ({d} mm); nothing can be measured." |
+| 1 | the first 0.25 s and the last 0.25 s (the rest windows; a window's end point is included) each hold at least two rows spanning at least 0.19 s, and are at rest: in each, the range of every `tcp` coordinate is at most 0.05 mm | "The recording must start before the move and end after it (the arm was moving at its {start or end})." |
+| 2 | the start point `A` is the mean position of the first rest window, the end point `B` that of the last; `|B - A|` is at least 20.0 mm | "The move is shorter than 20 mm ({d} mm); nothing can be measured." |
 | 3 | for every row with position `P`: `u = clamp(((P - A) . (B - A)) / |B - A|^2, 0, 1)` and the deviation is `|P - (A + u (B - A))|` | |
 
 It prints the number of rows, the length of the move in mm, the largest deviation in mm to three
@@ -596,12 +598,20 @@ decimals, and where it occurred (the row's `u` as a percentage of the way from s
 `Result: PASS` when the largest deviation is at most `--max-mm` (default 1.0, range 0.1 to 10.0),
 else `Result: FAIL`.
 
+A recording too short to hold two rest windows (under 0.5 s), or with too few rows in a rest
+window, is refused with a line saying so. The rest rule here (0.05 mm per coordinate) is about
+seven times stricter than the product's own rest rule at a 400 mm reach, so an arm the dashboard
+already shows at rest can be refused as moving at its end: the checklist tells the operator to
+wait three seconds before stopping the recording, and to record again when refused. Every limit
+is compared with 1e-9 of slack (BOARD.md ruling 119).
+
 **`drift`.** The recording must hold only hands-off time in drag mode:
 
 | Step | Rule | Refusal (exit 1) |
 |---|---|---|
-| 1 | every row has `drag_status` 1 | "Drag mode was not on for the whole recording (row {n})." |
+| 1 | every row has `drag_status` exactly 1 | "Drag mode was not on for the whole recording (line {n})." |
 | 2 | the recording covers at least 10.0 s by the controller's clock | "The recording covers {t} s; 10 s are needed." |
+| 2a | within the first 10.0 s no two consecutive rows are more than 0.1 s apart | "The recording has a gap of {t} s at line {n}; record again." |
 | 3 | over the first 10.0 s: the largest distance of the tool position from its first row, and for each joint the largest change of its angle from its first row | |
 
 It prints both figures (mm to three decimals, deg to four, with the joint). `Result: PASS` when the
