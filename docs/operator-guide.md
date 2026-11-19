@@ -408,10 +408,19 @@ were driving the arm stop arriving, and the arm is expected to come to rest by i
 real arm does is measured in `docs/robot-day.md` (checks 16 and 17), and the physical E-stop is
 the answer if it does not. A killed server does not disable the arm (section 13). A server that
 was frozen and runs again finds that its motion loop was held up and sets Stop
-(`loop_stalled`, section 19).
+(`loop_stalled`, section 19). While the server is frozen the page cannot reach it: about a third
+of a second into the freeze the page's data go stale, which greys out the jog button, and the page
+sends its own stop, which the server reads when it runs again. If the server stays frozen or
+gone, the physical E-stop is the answer if the arm moves.
+
+A stop that the page sends for a motion it started is read first: the dashboard ends the motion
+even when the reason the page gave is not one it knows. (The hold-to-run signal and these stops
+are conveniences, not safety functions.)
 
 After a Stop, press **Clear Stop** once the arm is at rest (section 10). A refused press (the arm
-did not move) is not a fault.
+did not move) is not a fault. After a fault (section 19), Clear Stop can be refused with "the arm
+is still stopping" until the dashboard has sent its reset (`ResetRobot()`) to the robot: wait a
+moment and press again.
 
 ## 19. When a motion ends in a fault
 
@@ -436,7 +445,11 @@ is still not at rest about a second later, `DisableRobot()` follows. The Stop st
 it.
 
 Press Clear Stop only when the arm is at rest and you know why it happened. If the cause is not
-clear, or it happens again, save diagnostics first. The causes, as the page shows them after
+clear, or it happens again, save diagnostics first. Right after a fault, Clear Stop is refused with
+"the arm is still stopping" until the dashboard has sent its reset to the robot (the Log line that
+begins with `ResetRobot()`): wait a moment and press again. If it stays refused, the dashboard's
+link to the robot is down: wait for the dashboard to reconnect (the top bar says so), and if it
+does not, see `docs/troubleshooting.md`, section 8, "Refusals". The causes, as the page shows them after
 "Stop is set because":
 
 | The page says | Name in the Log | Plain meaning | What to do |

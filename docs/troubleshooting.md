@@ -140,7 +140,7 @@ A refusal is shown next to the control, and nothing was sent to the robot.
 | the dashboard link to the robot is down | | Wait for the dashboard to reconnect. Stop cannot reach the robot while it is down: use the physical E-stop if needed. |
 | the robot is not reporting fresh data | No data, or old data, from the robot. Stale data never counts as at rest. | Check the cable; wait. |
 | the arm is not at rest | Enable, Clear Stop, Take Over and others need every reported joint speed below 0.5 deg/s and no joint angle changed by more than 0.05 deg in 200 ms. | Wait a moment. If the arm is really still and this stays, save diagnostics. |
-| the arm is still stopping | The Stop sequence has not finished. | Wait. If the red "Press the emergency stop button" message appears, press the physical E-stop. |
+| the arm is still stopping | The Stop sequence has not finished. After a fault, the dashboard also keeps Clear Stop refused until it has sent its reset (`ResetRobot()`) to the robot. | Wait a moment and press again. If the red "Press the emergency stop button" message appears, press the physical E-stop. If Clear Stop stays refused with this message, the dashboard link to the robot is probably down, so the reset cannot be sent: see "the dashboard link to the robot is down" above, wait for the dashboard to reconnect, and press again. If it still stays refused, save diagnostics and report it. |
 | Stop is not set | Clear Stop with nothing to clear. | Nothing. |
 | nothing needs acknowledging | Acknowledge with no banner. | Nothing. |
 | the confirmation is no longer valid | The Enable dialog was open more than 30 seconds, was already used, was opened in another tab, or the arm moved, or the robot's session was reset (link lost, alarm, disable) after it was opened. | Press Enable again and confirm within 30 seconds. |
@@ -229,7 +229,7 @@ Shown as the motion status ("The motion was refused." or the sentence below). No
 | The motion calibration of this robot does not fit the configured joint speed cap; motion is unavailable. (`calibration_inconsistent`) | As above. | As above. |
 | The arm is not ready to move. (`not_ready`) | A check before a move failed: the arm is not enabled, has an alarm, is in the wrong mode, its command queue is stopped, the motion connection is down, the data is stale or Stop is set. | Read the top bar and the Log. |
 | The arm is not at rest. (`not_at_rest`) / The robot's feedback is not fresh. (`feedback_not_fresh`) | Planning a step needs a still arm and live data. | Wait; check the cable. |
-| A Stop is in progress. (`stop_in_progress`) | | Wait; press Clear Stop when it is at rest. |
+| A Stop is in progress. (`stop_in_progress`) | | Wait a moment; press Clear Stop when it is at rest. After a fault it stays refused until the dashboard has sent its reset to the robot; if it stays refused, the dashboard link to the robot is down (section 8, Refusals). |
 | The robot's present state does not allow this. (`state_refused`) | | Read the top bar. |
 | The robot is busy with another request. (`busy`) / The robot already has a motion. (`motion_active`) | Only one motion or operation at a time. | Wait for the result. |
 | The dashboard connection to the robot is down. (`dashboard_down`) | | Wait for reconnection. |
@@ -335,7 +335,8 @@ the mouse, and if the arm does not stop at once press the physical E-stop.
 
 | Notice | What to do |
 |---|---|
-| Internal error: the server showed a motion that the motion loop was not running. The motion was ended and Stop was set. | Save diagnostics and report it (cause `internal`). |
+| Internal error: the server showed a motion that the motion loop was not running. The motion was ended and Stop was set. | The notice is `motion_state_mismatch`; the cause of the Stop is `internal`. Save diagnostics and report it. |
+| The robot refused a motion command of a motion that had already ended; its reply arrived after that motion was over: ... | The notice is `motion_late_reply`. The robot answered a motion command with an error after the motion it belonged to had already ended (for example one ended by `servoj_rejected`, where several refusals can arrive together). Nothing was stopped for this notice. Write it down, with the time and the Log lines around it, save diagnostics and report it. |
 | The robot's angle convention is verified: xyz_fixed. (or zyx_fixed) | Nothing; turning and gripper-frame steps now plan. |
 | The robot's angle convention is unverified. ... / is unavailable. ... | See `orientation_unverified` above. |
 | The robot's orientation quaternion contradicts the angle convention; steps that turn the tool or follow its axes are refused for this run. | Restart the dashboard; if it returns, save diagnostics. If a step was running it ends with `orientation_check`. |
@@ -370,7 +371,7 @@ unusable; 5 a dashboard is running; 70 unexpected error.
 |---|---|
 | {zip} has no robots/{id}/motion_records.jsonl. | The zip is not from a Phase 3 dashboard, or holds no records for that robot id. Check `--robot` and that diagnostics were saved after the jogs. |
 | {zip} cannot be read as a diagnostics zip: ... | Use a zip written by Save diagnostics. |
-| Coverage: INCOMPLETE, n cell(s) have no usable record: / J{n} + at {f}: needs a released joint jog with at least 1 s at cruise. | That jog is missing or was not usable (it ended at a limit, by a fault, by Stop, or before one second at full speed). Repeat the missing jogs in a single run of the dashboard, with all 48 in the same zip, and run `report` again. Nothing is applied. |
+| Coverage: INCOMPLETE, n cell(s) have no usable record: / J{n} + at {f}: needs a released joint jog with at least 1 s at cruise. | That jog is missing or was not usable (it ended at a limit, by a fault, by Stop, or before one second at full speed). A jog that was let go of too early can be repeated only during the run, before the diagnostics are saved (`docs/robot-day.md`, check 22). Otherwise write it down and report it; do not redo single jogs afterwards and mix them in. `report` uses the records of the newest run of the dashboard (the run of the last record in the file) by default, and with `--since` and a UTC time every record made at or after that time, which can span a restart. Nothing is applied. |
 | config.yaml could not be used, so no calibration document was written. | Fix `config.yaml` or give `--config PATH`. |
 | There is no robot "{id}" in the configuration; no document written. / There is no robot "{id}" in config.yaml. | Use the id from `config.yaml` (`cr3`). |
 | No usable record at all; no calibration document was written. | None of the records was usable: they were made on the simulator, at another host, ended in a fault, or have no run or setup fields (an older record format). Read the "Left out:" lines above it. Repeat the run, or use `--since`. |
@@ -410,12 +411,16 @@ Refusals (nothing was sent):
 | Not confirmed. Nothing was sent. | Type `cr3 reset` exactly. |
 | The command ResetRobot() could not be written. Nothing was sent. | The connection broke before the write. Check the cable and run it again. |
 
+If it refuses ("Nothing was sent.") during part B of "Before the first motion", the arm is enabled
+with no dashboard running. Start the dashboard, press **Enable** and confirm, press **Disable**,
+deal with the cause the message names, and do part B again from its first step.
+
 After the command is sent the tool prints five lines, then `Result file:` with the path under
 `data\reset-check\` and a `Result:` line:
 
 | Line | What a failure says | What to do |
 |---|---|---|
-| `R01` | "no reply within {n} s" or "Unexpected reply: ..." (`[PASS]` is "The reply names ResetRobot with ErrorID 0") | `[FAIL]`: do not start Phase 3 (or stop it). Report the result file. |
+| `R01` | "no reply within {n} s", "Unexpected reply: ..." or "The command may have been sent; no reply." (`[PASS]` is "The reply names ResetRobot with ErrorID 0") | `[FAIL]`: do not start Phase 3 (or stop it). Report the result file. "The command may have been sent; no reply." means the tool cannot know whether `ResetRobot()` left the PC: the result file then says `sent` `unknown`. Treat it as sent, never as "nothing was sent": check the arm and the top bar, and report the file. Do not run the tool a second time to find out. |
 | `R02` | "J{n} moved {x} deg from its angle before the command." or "no feedback arrived after the command" (`[PASS]`: the arm held its position) | `[FAIL]`: the arm moved when the controller was told to forget its target. Press the physical E-stop if it is still moving. Stop; report the file. |
 | `R03` | "The mode was {a} before the command and ends as {b}. Modes seen: ..." (`[FAIL]`), or "The mode changed and returned to {a}: ..." (`[WARN]`) (`[PASS]`: the mode stayed) | The robot's mode changed (for example the command disabled the arm). Stop; report the file, also for a `[WARN]`. |
 | `R04` | "Alarms after the command: ..." or "GetErrorID() failed: ..." / "GetErrorID() was not read." | Read the alarm; stop; report the file. |
@@ -433,21 +438,37 @@ screen showed and fix the folder before going on.
 
 `scripts\suspend_server.bat --after SECONDS --for SECONDS` freezes the running dashboard server
 for a few seconds and lets it run again (`docs/robot-day.md`, Phase 3 check 17). It sends nothing
-to the robot. `--after` is from 0 to 60 and `--for` from 0.5 to 10; both are required. Exit codes:
-0 done; 1 refused or failed; 2 wrong options; 3 wrong Python; 4 `config.yaml` unusable; 70
-unexpected error; 130 interrupted.
+to the robot and opens no connection to it. `--after` is from 0 to 60 and `--for` from 0.5 to 4;
+both are required (a control socket that hears nothing for 5 seconds is closed, and the check
+must not lose the tab's control). Exit codes: 0 done; 1 refused or failed; 2 wrong options; 3
+wrong Python; 4 `config.yaml` unusable; 70 unexpected error; 130 interrupted.
+
+It lets the server run again after the time, by a part of its own that prints nothing, and also
+when you press Ctrl+C in its window or close its window. It cannot do that if it is killed outright
+(End task, `taskkill /F`) or the PC loses power while the server is frozen: then see the paragraph
+after the table, "`RUNNING AGAIN` does not appear".
 
 | Message | What to do |
 |---|---|
 | No dashboard server is running. Start the dashboard first. | Start it with `scripts\start.bat`, open the page, then run the tool again. |
+| The dashboard server named in data/state/server.json does not answer as that server. Nothing was changed. | The file names a process that is not the running dashboard server (for example a server that was killed, whose process number may now belong to another program). Nothing was frozen. Close the `start.bat` window, start the dashboard again, and run the tool again. |
+| The server process cannot be frozen: its process id is not known (data/state/server.json cannot be read). Nothing was changed. | The tool cannot tell which process to freeze, so it froze none. Close the `start.bat` window, start the dashboard again, and run the tool again. If it repeats, write "not done" and report it. |
+| The server process (pid {n}) cannot be frozen: {reason}. Nothing was changed. | The server was not frozen. The reason says why (the process is gone, or this user may not suspend it). Close the dashboard's window, start it again from `start.bat` as the same user, and run the tool again. |
 | Freezing the dashboard server (pid {n}) in {a} s for {b} s. Ctrl+C cancels. | Not a problem: the countdown has begun. Do the jog the check asks for. |
 | FROZEN | The server is stopped on purpose, so the page and the Log do not move. Wait. |
 | RUNNING AGAIN after {n} s | The server runs again. Carry on with the check. |
-| The server process (pid {n}) cannot be frozen: {reason}. Nothing was changed. | The server was not frozen. The reason says why (the process is gone, or this user may not suspend it). Close the dashboard's window, start it again from `start.bat` as the same user, and run the tool again. |
-| The server process (pid {n}) could not be let run again: {reason}. Close the dashboard's window and start it again. | The server is still frozen. Close the dashboard's window (this ends the process), start `scripts\start.bat` again, and write down that the check was cut short. The arm stays as it was until someone acts (`PLAN.md` item 21). |
 | Interrupted. Nothing was changed. | Ctrl+C was pressed before the freeze. Run the tool again if the check is still wanted. |
-| Interrupted. (after `RUNNING AGAIN`) | Ctrl+C was pressed while the server was frozen. The server has been let run again (exit code 130). Treat the check as cut short. |
-| error: argument --after: ... / error: argument --for: ... / the following arguments are required | Give both options, inside their ranges. |
+| `RUNNING AGAIN after {n} s` followed by `Interrupted.` | Ctrl+C was pressed (or the window was closed) while the server was frozen. The server was let run again at once (exit code 130). Treat the check as cut short and write it down. |
+| The server process (pid {n}) could not be let run again: {reason}. Close the dashboard's window and start it again. | The release failed for 3 seconds. The server is still frozen. If the arm moves, the physical E-stop. Close the dashboard's window (this ends the process), start `scripts\start.bat` again, press Enable and confirm if the top bar says the arm is enabled but not by this session, then Disable. Write down that the check was cut short. |
+| error: argument --after: ... / error: argument --for: ... / the following arguments are required | Give both options, inside their ranges (`--for` at most 4). |
+
+**`RUNNING AGAIN` does not appear within about 5 seconds of `FROZEN`, or the tool's window has
+gone.** The server may still be frozen. If the arm moves, press the physical E-stop. Close the
+`start.bat` window (or end the server's task in Task Manager). The arm is then enabled with no
+dashboard running, the state of Phase 2 check 16. Start the dashboard again, press **Enable** and
+confirm when it says the arm is enabled but not by this session, then press **Disable**. Save
+diagnostics, write down what happened, and do not repeat the check before the person leading the
+test has read it.
 
 ### `check_speeds` messages
 
@@ -457,7 +478,7 @@ robot reports agree with how its reported angles change. The tool reads one file
 robot, no lock, and may run while the dashboard runs. Exit codes: 0 `PASS`; 1 `FAIL` or a file it
 refused; 2 wrong options; 3 wrong Python; 70 unexpected error.
 
-Refusals (no verdict is given):
+Refusals (no verdict is given, exit code 1):
 
 | Message | What to do |
 |---|---|
@@ -466,21 +487,35 @@ Refusals (no verdict is given):
 | {file} has no column {name}. Use a file made with the Record panel. | The file is not a recording, or was edited. Record again. |
 | {file} line {n}: {column} is '{text}', not a number. / ... is not finite. | The file was edited or is damaged. Record again. |
 | {file} has fewer than two rows. Record for longer. | Record for several seconds. |
+| {file} covers only {t} s by the controller's clock: nothing can be measured. Record for at least 1 s. | The recording is too short. Record for the whole jog and the 3 seconds of stillness after it. |
+| {file} has no stretch of 0.19 to 0.2 s between rows to measure over: nothing can be measured. Check the recording. | The rows are too far apart in the controller's time to compare any. Check that the file is a whole recording; record again. If it repeats, save diagnostics and report it. |
 | error: argument --joint: ... | `--joint` is a whole number from 1 to 6 and is required with `moving`. |
 
 The tool prints the number of rows and the length of the recording by the controller's clock and
-by the host's, then one line per joint, `J{n}: reported up to ... deg/s, measured up to ... deg/s,
-largest difference ... deg/s, typical ratio ..., opposite {n}: {verdict}`, then `Result: PASS` or
-`Result: FAIL`.
+by the host's, then one line per joint, then `Result: PASS` or `Result: FAIL`. A joint line is
+
+`J{n}: reported up to {a} deg/s, measured up to {b} deg/s, largest difference {c} deg/s, typical
+ratio {r}, opposite {k}, {delay}: {verdict}`
+
+"Reported up to" is the largest speed the robot reported for the joint, and "measured up to" the
+largest speed worked out from how its angle changed, each over windows of 0.2 s by the
+controller's own clock. "Largest difference" is the largest gap between the two once the delay is
+allowed for. "Typical ratio" is reported speed divided by measured speed (1.00 is a match).
+"Opposite" is how many windows had a reported speed of at least 0.15 deg/s with the opposite sign
+to the measured motion. The delay is `trails by {n} ms` (the reported speed is behind the motion)
+or `leads by {n} ms` (it is ahead; a controller that reports its commanded speed looks like
+this), or `delay not found`. A joint that did not move shows `n/a` for the ratio, the count and
+the delay.
 
 | Verdict | Mode | What it means and what to do |
 |---|---|---|
 | `ok` | both | This joint agrees. |
 | `NOT STILL` | `still` | The joint reported a speed above 0.25 deg/s, or its angle changed faster than that, during a recording of an arm at rest. Check that nothing touched the arm and that the arm was not enabled and drifting, then record again. If it repeats, do not go on: the product's rest rule depends on this. Save diagnostics and report it. |
-| `DIFFERENT` | `moving` | The joint moved, but its reported speed disagrees with its angle (a difference above 0.25 deg/s, a typical ratio outside 0.8 to 1.25, or a speed of the opposite sign). Do not go on to the next speed or joint. Save diagnostics and report it, with the figures printed. |
-| `DID NOT MOVE` | `moving` | The joint named with `--joint` did not move at 0.3 deg/s or more in any 0.2 s window. Check that the recording covers the jog and that `--joint` names the joint that was jogged. |
-| `MOVED` | `moving` | A joint other than the one named moved. Check the joint number, or whether something else moved the arm. |
-| `did not move` | `moving` | A joint other than the one named stayed still, as it should. |
+| `DIFFERENT` | `moving` | The joint named with `--joint` moved, but one of four things holds: the typical ratio is outside 0.8 to 1.25; `opposite` is not 0; the delay is more than 200 ms (`trails by` or `leads by`) or is `delay not found` (the best fit was at the edge of the 0.4 s that was searched, so the delay could not be measured); or the largest difference is above 0.25 deg/s plus a quarter of the joint's "measured up to". Do not go on to the next speed or joint. Save diagnostics and report it, with the whole output. |
+| `DID NOT MOVE` | `moving` | The joint named with `--joint` did not move at 0.3 deg/s or more in any 0.2 s window. Check that the recording covers the jog and that `--joint` names the joint that was jogged. In the robot test this is written down; the check is not done for that joint. |
+| `MOVED` | `moving` | A joint other than the one named moved. This fails the check. Check the joint number, or whether something else moved the arm. |
+| `REPORTS SPEED` | `moving` | A joint other than the one named did not move but reported a speed above 0.25 deg/s. This fails the check: the product's rest rule reads all six reported speeds. Save diagnostics and report it. |
+| `did not move` | `moving` | A joint other than the one named stayed still and reported no speed above 0.25 deg/s, as it should. |
 
 ## 10. When asking for help
 

@@ -721,6 +721,12 @@ and nothing else, and only after you type a confirmation.
   or `[WARN]`, or Enable no longer reaches "Ready.": press the physical E-stop if the arm is not
   at rest; otherwise start the dashboard, press Disable, save diagnostics, and stop. Phase 3 does
   not continue: what the dashboard does on a fault has to be changed first.
+- **If `reset_check` refuses in step 3** (it prints "Nothing was sent."): nothing reached the
+  robot, but the arm is still **enabled with no dashboard running**. Do not leave it like that.
+  Start the dashboard (`scripts\start.bat`, as in step 4), press **Enable** and confirm when it
+  says the arm is enabled but not by this session, and then press **Disable** and wait for
+  "disabled". Then read the message (`docs/troubleshooting.md`, section 9, "`reset_check`
+  messages"), deal with the cause it names, and do part B again from its first step.
 - **If the arm does anything else:** the list in "Rules for the whole phase".
 
 ### Run
@@ -816,28 +822,32 @@ the arm first.
      It prints the row count and the length of the recording by the two clocks (they agree within
      a few percent), then one line for each joint, then `Result: PASS` or `Result: FAIL`. The line
      of the joint you named gives the largest reported speed, the largest measured speed, the
-     typical ratio of reported to measured speed, in how many windows the reported speed had the
-     opposite sign to the measured motion, by how many milliseconds the reported speed trails the
-     measured motion (a controller may smooth the speed it reports, which makes it a little late;
-     that is measured, not counted as a difference), and the largest difference that remains. It
-     ends in `ok` only if the typical ratio is between 0.8 and 1.25, no window has the opposite
-     sign, the reported speed trails or leads by at most 200 ms, and the largest difference is at
-     most 0.25 deg/s plus a quarter of the joint's largest measured speed; otherwise in
-     `DIFFERENT` (also when it says "delay not found"), or in `DID NOT MOVE`.
-     Every other joint must end in `did not move`; `MOVED` means a joint moved that you did not
-     hold. Those limits are this guide's own; if the result is FAIL, do not argue with it, report
-     it.
+     largest difference between them, the typical ratio of reported to measured speed, in how
+     many windows the reported speed had the opposite sign to the measured motion (only windows
+     in which the reported speed is at least 0.15 deg/s count), and `trails by N ms` or `leads by
+     N ms`: by how many milliseconds the reported speed is behind the measured motion, or ahead
+     of it (a controller may smooth the speed it reports, which makes it a little late; that is
+     measured, not counted as a difference). It ends in `ok` only if the typical ratio is between
+     0.8 and 1.25, no window has the opposite sign, the reported speed trails or leads by at most
+     200 ms, and the largest difference is at most 0.25 deg/s plus a quarter of the joint's
+     largest measured speed; otherwise in `DIFFERENT` (also when it says `delay not found`, which
+     is a failure), or in `DID NOT MOVE`.
+     Every other joint must end in `did not move`. `MOVED` (a joint you did not hold moved) or
+     `REPORTS SPEED` (a joint you did not hold did not move but reported a speed above 0.25
+     deg/s) on any of them fails the check. Those limits are this guide's own; if the result is
+     FAIL, do not argue with it, report it.
 - **You must see:** while you held the button, J6 moved and nothing else; it stopped when you let
   go; the Status panel's J6 angle rose; the Log shows "Motion started (joint jog)." and then
   "Motion ended (released)."; "Ready." returned; the motion status read "Stopped: the button was
   released." The speed check prints `did not move` for J1 to J5, for J6 a line ending in `ok` with
   reported and measured speeds both near 0.9 deg/s and a typical ratio near 1.00, and
   `Result: PASS`.
-- **Write down:** the whole output of the speed check, the "trails by" figure of J6 on its own
-  line (the review uses it), and the file name of the recording.
+- **Write down:** the whole output of the speed check, the delay figure of J6 on its own line,
+  and whether it says `trails by` or `leads by` (the review uses it), and the file name of the
+  recording.
 - **If not:** `Result: FAIL` (a `DIFFERENT` line: a ratio outside 0.8 to 1.25, opposite signs, a
-  delay over 200 ms or too large a difference; or a `MOVED` line for a joint you did not hold)
-  means the speeds
+  delay over 200 ms or `delay not found`, or too large a difference; or a `MOVED` or `REPORTS
+  SPEED` line for a joint you did not hold) means the speeds
   the robot reports cannot be trusted for a moving arm. Do not continue. Keep the recording, save
   diagnostics, upload both, and do not mark Phase 3 as passed. Anything else in the list "You must
   see" that did not happen: the same.
@@ -915,18 +925,20 @@ the test.
      and copy the file's path.
   5. Run `scripts\check_speeds.bat moving data\recordings\NAME.csv --joint N` on that
      recording, with N the joint you held. The lines of the other five joints in that recording
-     must say `did not move`.
+     must say `did not move`; `MOVED` or `REPORTS SPEED` on any of them fails the check.
 
   For J6, check 3 recorded the plus direction only; record J6 again here, so that all six
   recordings are made the same way and both directions are covered.
 - **You must see:** for each recording `Result: PASS`: the line of the joint you held ends in
   `ok`, with a reported and a measured speed that agree, a typical ratio between 0.8 and 1.25,
-  "opposite 0" and a delay of at most 200 ms; the other five lines end in `did not move`. J1 and J2, and a long tool, turn more
+  "opposite 0" and `trails by` or `leads by` at most 200 ms (never `delay not found`); the other
+  five lines end in `did not move`. J1 and J2, and a long tool, turn more
   slowly than the other joints at the same setting, so their speeds are lower than the joint
   figure in the readout under the slider; the line must still end in `ok`.
-- **Write down:** the whole output of the speed check for each joint, each joint's "trails by"
-  figure, and the six recording names.
-- **If not:** `Result: FAIL` with a `DIFFERENT` or `MOVED` line for any joint: do not continue. Keep all recordings, save diagnostics, upload them, and do not mark Phase 3 as
+- **Write down:** the whole output of the speed check for each joint, each joint's delay figure
+  and whether it says `trails by` or `leads by`, and the six recording names.
+- **If not:** `Result: FAIL` with a `DIFFERENT`, `MOVED` or `REPORTS SPEED` line for any joint
+  (`delay not found` is a `DIFFERENT`): do not continue. Keep all recordings, save diagnostics, upload them, and do not mark Phase 3 as
   passed. A line ending in `DID NOT MOVE` for the joint you held means the joint was too slow to measure or
   the press did not move it: write that down; the check is not done for that joint, and the
   reviewer decides. Anything else in the list "You must see" that did not happen: the same.
@@ -1083,14 +1095,13 @@ seconds at the lowest speed you narrow one joint's limits for this check.
 
 #### 16. The server is killed mid-jog
 
-This is the freeze test: a jog that is being held, and the dashboard process disappears. The arm
-must come to rest by itself, because the stream of commands that was moving it has stopped. This
-check does not test the watchdog that ends a jog when the dashboard keeps running but stops
-hearing the held button (`heartbeat_lost`). That cannot be provoked safely at the robot: it needs
-the page or the server to be frozen while the connection stays open, and it is covered by the
-automated tests (the kill test, with the frozen-process variant on Linux, and the browser tests).
-Your keyboard cannot be used while the mouse holds the button (Alt+Tab ends the jog), so the kill
-is started on a timer.
+This is the kill test: a jog that is being held, and the dashboard process disappears. The arm
+must come to rest by itself, because the stream of commands that was moving it has stopped. The
+connections to the robot are closed when the process is killed. Check 17 is the other case: the
+server frozen, not killed, so that its connections stay open. This check does not test the
+watchdog that ends a jog when the dashboard keeps running but stops hearing the held button
+(`heartbeat_lost`); it is covered by the automated tests. Your keyboard cannot be used while the
+mouse holds the button (Alt+Tab ends the jog), so the kill is started on a timer.
 
 - **Robot changes. The arm moves.** Hand near the E-stop. Speed 5 %.
 - **Do:** open a second Command Prompt in the `cr3-dashboard` folder. Run `type
@@ -1127,9 +1138,20 @@ measurement for the known limit in `PLAN.md`, section 8, item 7. Do this check o
 The server is frozen by a tool on a timer, `scripts\suspend_server.bat`, as check 16 kills it on
 a timer. Resource Monitor is not used: clicking in another window takes the focus from the
 browser, and the page ends a jog when its window loses focus (check 9), so the jog would be over
-before the server was frozen. The tool finds the server's process by itself, sends nothing to the
-robot, and always lets the server run again: after the time, and also if you press Ctrl+C in its
-window. No second person is needed. The browser keeps running while the server is frozen.
+before the server was frozen. The tool finds the server's process by itself and sends nothing to the
+robot. It lets the server run again after the time, by a part of its own that does not depend on
+what the window prints. Ctrl+C in its window lets the server run again at once, and so does
+closing its window. What it cannot do: if the tool is killed outright (End task in Task Manager,
+`taskkill /F`) or the PC loses power while the server is frozen, nothing lets the server run
+again. The instructions for that are under "If not". No second person is needed. The browser
+keeps running while the server is frozen.
+
+The page does not wait for the server. About a third of a second into the freeze, its data go
+stale, which disables the jog button, and the page then sends its own stop, which the frozen
+server cannot read until it runs again. So you may see the jog button go grey while you are still
+holding the mouse button. That is expected: keep the mouse button down until the page shows that
+Stop is set, as the steps say. When the server runs again, it finds that its motion loop was held
+up.
 
 - **Robot changes. The arm moves.** Hand near the E-stop. Speed 5 %. The arm is enabled and
   "Ready.". Use J6; it needs at least 10 degrees of room in the plus direction (the jog moves it
@@ -1139,11 +1161,12 @@ window. No second person is needed. The browser keeps running while the server i
   2. In the browser, read J6's angle in the Status panel and **write it down** as "before".
   3. In the Command Prompt run `scripts\suspend_server.bat --after 10 --for 3` and press Enter. It
      prints "Freezing the dashboard server (pid ...) in 10 s for 3 s. Ctrl+C cancels.": after 10
-     seconds it freezes the server for 3 seconds. If it prints anything else, it has changed
-     nothing: read the message (`docs/troubleshooting.md`, section 9) and do not go on.
+     seconds it freezes the server for 3 seconds (`--for` can be at most 4 seconds; the check uses 3). If it prints
+     anything else, it has changed nothing: read the message (`docs/troubleshooting.md`, section 9)
+     and do not go on.
   4. Switch to the browser at once. When about 6 seconds have passed, press and hold **J6 +**.
-     Keep holding through the freeze and after it, and watch the arm. The Command Prompt prints
-     "FROZEN" and "RUNNING AGAIN after ... s". **Write down what the arm did while the server was
+     Keep holding through the freeze and after it, even if the button goes grey, and watch the arm.
+     The Command Prompt prints "FROZEN" and "RUNNING AGAIN after ... s". **Write down what the arm did while the server was
      frozen** (for example "kept turning for about 1 s, then stood still", or "stood still at
      once", or "kept turning the whole time"). Keep holding until the page shows that Stop is set
      and the arm is at rest, then let go. If the arm is still turning when the server runs again,
@@ -1157,7 +1180,8 @@ window. No second person is needed. The browser keeps running while the server i
   - **While the server was frozen:** no new values on the page (the numbers may go faded, with the
     word "stale"); that is the server being frozen, not the robot. What the arm does is the result
     of the check, not something that must happen in one particular way.
-  - **After the server ran again:** the top bar reads "Stopped. Press Clear Stop to allow motion
+  - **After the server ran again:** `RUNNING AGAIN` appeared within about 5 seconds of `FROZEN`.
+    The top bar reads "Stopped. Press Clear Stop to allow motion
     again." and the Stop status reads "Stop is set because the motion loop paused for too long."
     (the cause `loop_stalled`). The Log shows "Stop latched by the motion loop: loop_stalled
     (gap_s ..., limit_s 0.15)." with the length of the pause after `gap_s`, a line "Motion ended
@@ -1188,11 +1212,24 @@ window. No second person is needed. The browser keeps running while the server i
   - A `DisableRobot()` line in the Log, or the top bar reading "The arm is disabled; its brakes
     are on.": write down the time, press Enable and confirm if the arm is needed again, and report
     it.
-  - The tool refuses ("No dashboard server is running." or "The server process ... cannot be
-    frozen"): nothing was changed. Do not freeze the server by other means. Write "not done" and
-    why.
-  - The tool says it could not let the server run again: close the `start.bat` window, start the
-    dashboard again, press Disable if the arm is enabled and not needed, and report it.
+  - The tool refuses: nothing was changed. The refusals are "No dashboard server is running. Start
+    the dashboard first.", "The dashboard server named in data/state/server.json does not answer
+    as that server. Nothing was changed.", "The server process cannot be frozen: its process id
+    is not known (data/state/server.json cannot be read). Nothing was changed." and "The server
+    process (pid ...) cannot be frozen: ... Nothing was changed.". Do not freeze the server by
+    other means. Write "not done" and why, and read `docs/troubleshooting.md`, section 9,
+    "`suspend_server` messages".
+  - **`RUNNING AGAIN` does not appear within about 5 seconds of `FROZEN`, or the tool's window has
+    gone:** the server may still be frozen. If the arm moves: physical E-stop. Then close the
+    `start.bat` window (or end the server's task in Task Manager). The arm is now enabled with no
+    dashboard running, the state Phase 2 check 16 already met. Start the dashboard again
+    (`scripts\start.bat`), press **Enable** and confirm when it says the arm is enabled but not
+    by this session, and then press **Disable**. Save diagnostics and write down what happened.
+    Do not repeat the check before the person leading the test has read it.
+  - The tool says it could not let the server run again ("The server process (pid ...) could not
+    be let run again: ... Close the dashboard's window and start it again."): do the same, close
+    the `start.bat` window, start the dashboard again, press **Disable** if the arm is enabled
+    and not needed, and report it.
   - The page stays "not connected" after "RUNNING AGAIN": close the `start.bat` window, start the
     dashboard again, and report it.
 - **If the arm does anything else:** the list in "Rules for the whole phase".
