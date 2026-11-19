@@ -7,8 +7,11 @@ ready, with ``used`` when its motion ended short of the end, with ``other_action
 orientation convention it relied on is withdrawn, with ``arm_moved`` when a start was refused
 because the arm is no longer where the plan begins, and with ``tool_changed`` when a start was
 refused because the active tool frame is no longer the one recorded with the plan (BOARD.md
-ruling 92). The last ``PLANS_KEPT`` plans are kept;
-every plan is forgotten at a session reset.
+ruling 92). The last ``PLANS_KEPT`` plans are kept; every plan is forgotten at a session reset.
+
+A Cartesian step's plan is ``cartesian_step`` with ``run_mode`` ``click``. A go-to's (M6 section
+8.1) is ``goto_joint`` or ``goto_linear`` with ``run_mode`` ``hold``; its ``request`` is
+``{"kind": "goto_point", "point_id", "path"}``, and it also records the point's id and revision.
 
 Records are immutable. ``PlanBook`` is written only under the robot core's state lock; its
 readers (``get``, ``records``) take one reference read of the present mapping and never wait.
@@ -73,6 +76,10 @@ class PlanRecord:
     # definition); a start with another tool active voids the plan with ``tool_changed``.
     tool_index: int | None = None
     tool_frame: tuple[float, ...] | None = None
+    # M6 section 8.1: a go-to plan's point, its id and the revision it was planned for (for the
+    # diagnostics; the session layer compares the revision at ``motion_start``). None for a step.
+    point_id: str | None = None
+    point_revision: int | None = None
 
     def tool_matches(self, tool_index: int, tool_frame: tuple[float, ...]) -> bool:
         """The active tool (index and definition) is the one recorded; true if none was."""
@@ -125,6 +132,8 @@ class PlanRecord:
             "motion_id": self.motion_id,
             "tool_index": self.tool_index,
             "tool_frame": None if self.tool_frame is None else list(self.tool_frame),
+            "point_id": self.point_id,
+            "point_revision": self.point_revision,
             "kinematics_calls": None if planned is None else planned.kinematics_calls,
             "call_ms_median": None if planned is None else planned.call_ms_median,
         }

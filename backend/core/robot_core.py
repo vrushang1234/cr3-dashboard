@@ -11,9 +11,18 @@ Threads of one unit and what each owns (core.md 4.1):
 ``cr3-stop-<id>``           with ``reserve_stop_connection`` and ``power``: a second dashboard
                             ``TextChannel`` that carries ``STOP`` jobs only (M4 section 7.1)
 ``cr3-recinfo-<id>``        no socket; refreshes the active recording's figures (file stat)
+``cr3-motion-<id>``         the motion channel (port 30003); the motion loop (motion.md 4)
+``cr3-plan-<id>``           no socket; makes plans, steps and go-to (motion.md 13); waits on
+                            ``QUERY`` jobs of the dashboard worker
+``cr3-mrec-<id>``           the motion-records file; appends each finished motion's record
+``cr3-ee-<id>``             no socket; the gripper's manager (gripper.md 1), only with
+                            ``gripper`` granted and an end effector configured (M6, T6.11)
 ==========================  ===================================================================
 
-The recorder's own writer thread (``cr3-rec-<id>``) belongs to ``Recorder``. A socket is
+The recorder's own writer thread (``cr3-rec-<id>``) belongs to ``Recorder``. The motion, planner
+and motion-records threads exist only when a motion capability (``jog``, ``step``, ``goto``) is
+granted and implemented, ``power`` is too, the joint limits are configured and the calibration
+was not refused; otherwise the motion port is never opened. A socket is
 connected, used and closed only by its owning thread. Every other thread reaches the unit through
 the state lock (held for microseconds, never across I/O, logging or a blocking call), the job
 queues' locks, the exchange lock, the rings lock or the motion sink's lock (held for one
@@ -26,7 +35,9 @@ The pure decision objects of Phase 2, ``Operation``, ``StopSequencer`` and ``Ext
 each have one owner; here that owner is the state lock: every call to them is made while holding
 it. Robot-changing commands reach a dashboard client only as jobs queued by admission (core.md
 7.3, which applies the phase lock) or by those objects, and the client itself carries the phase
-lock's allow-list (core.md 3.1). The motion port is never opened in this build.
+lock's allow-list (core.md 3.1). The arm moves only by the motion loop's ``ServoJ`` stream on
+the motion port: a joint jog, a Cartesian step or a go-to (motion.md 6), each admitted under the
+state lock after the table of core.md 7.3, which applies the phase lock.
 """
 
 import logging
@@ -62,6 +73,7 @@ from backend.control.planner import (
     Planner,
     PlanRefused,
     PlanStart,
+    PointTarget,
     Pose6,
 )
 from backend.control.profile import TICK_PERIOD_S, profile_duration_s
@@ -667,17 +679,23 @@ class _CoreRecorder(Recorder):
 
 @dataclass(frozen=True, slots=True)
 class _PlanJob:
-    """One plan request for the planning thread (M5 section 7.1)."""
+    """One plan request for the planning thread (M5 section 7.1; M6 section 8.1).
+
+    A Cartesian step has ``frame``, ``axis``, ``direction`` and ``step``; a go-to has ``point``
+    and ``path`` (``joint`` or ``linear``) instead.
+    """
 
     plan_id: str
     generation: int  # the request counter at admission; a newer request cancels this one
     epoch: int  # the session epoch at admission
     start: PlanStart
-    frame: str
-    axis: str
-    direction: int
-    step: float
     lever_mm: tuple[float, float, float, float, float, float]
+    frame: str = ""
+    axis: str = ""
+    direction: int = 0
+    step: float = 0.0
+    point: PointTarget | None = None
+    path: Literal["joint", "linear"] | None = None
 
 
 class _LoopHost:
@@ -1490,6 +1508,10 @@ class RobotCore:
             return self._plan_step_locked(command, now_ns)
         if kind is CommandKind.RUN_PLAN:
             return self._run_plan_locked(command, now_ns)
+        if kind is CommandKind.PLAN_GOTO:
+            return self._plan_goto_locked(command, now_ns)
+        if kind is CommandKind.SAVE_POINT:
+            return self._save_point_locked(now_ns)
         if kind is CommandKind.SET_SPEED:
             fraction = params.get("fraction")
             if (
@@ -2757,9 +2779,9 @@ class RobotCore:
     ) -> Capability | None:
         """For ``run_plan``: the capability of the plan it names (``step`` or ``goto``).
 
-        A plan this core does not know (never made, forgotten at a reset) is taken as a step,
-        the only kind Phase 3 makes, so that its refusal is ``plan_void`` rather than the
-        ``not_implemented`` of the Phase 4 ``goto`` capability.
+        A plan this core does not know (never made, forgotten at a reset) is taken as a step, so
+        that its refusal is ``plan_void``. A go-to plan can only have been made with ``goto``
+        granted and implemented, so its run is checked against ``goto`` (phase 4).
         """
         if kind is not CommandKind.RUN_PLAN:
             return None
@@ -2906,6 +2928,7 @@ class RobotCore:
                 "release_reason": None,
                 "client_id": request.owner_client_id,
                 "stale_feedback": None,
+                "arrival_error_deg": None,
             },
         )
         jog = request.jog
@@ -2977,20 +3000,7 @@ class RobotCore:
         client_id = params.get("client_id")
         if not isinstance(client_id, str):
             client_id = command.client_id
-        for record in self._plans.records():
-            if record.status == "planning":
-                self._refuse_plan_locked(
-                    record,
-                    {
-                        "code": "cancelled",
-                        "message": "Planning was cancelled by a newer request.",
-                        "sample_index": None,
-                        "joint": None,
-                        "pose": None,
-                    },
-                    now_ns,
-                )
-        self._plan_generation += 1
+        self._cancel_planning_locked(now_ns)
         epoch = self._control.session_epoch
         record = PlanRecord(
             plan_id=plan_id,
@@ -3028,6 +3038,131 @@ class RobotCore:
         )
         self._plan_wake.set()
         return _Admission(True, data={"plan_id": plan_id})
+
+    def _cancel_planning_locked(self, now_ns: int) -> None:
+        """A new plan request: a plan still being made is refused ``cancelled``, and the
+        planning thread's next query for it is cancelled (motion.md 13)."""
+        for record in self._plans.records():
+            if record.status == "planning":
+                self._refuse_plan_locked(
+                    record,
+                    {
+                        "code": "cancelled",
+                        "message": "Planning was cancelled by a newer request.",
+                        "sample_index": None,
+                        "joint": None,
+                        "pose": None,
+                    },
+                    now_ns,
+                )
+        self._plan_generation += 1
+
+    def _plan_goto_locked(self, command: Command, now_ns: int) -> _Admission:
+        """``plan_goto`` (motion.md 13.3, 14.4; M6 section 8.1), the sibling of ``plan_step``:
+        validate the parameters, take the view, build the ``PointTarget``, record the plan and
+        wake the planner. A plan still being made is cancelled (``refused``, ``cancelled``).
+
+        The point's fields arrive in ``params`` (the caller read them from the points store);
+        the core never reads the points file.
+        """
+        view = self._view
+        if self._loop is None or self._joint_limits is None or view is None:
+            return _Admission(False, "not_implemented")
+        params = command.params
+        plan_id = params.get("plan_id")
+        path = params.get("path")
+        point_id = params.get("point_id")
+        revision = params.get("point_revision")
+        point = params.get("point")
+        if (
+            not isinstance(plan_id, str)
+            or not plan_id
+            or self._plans.get(plan_id) is not None
+            or path not in ("joint", "linear")
+            or not isinstance(point_id, str)
+            or not point_id
+            or not _is_int(revision)
+            or revision < 1
+            or not isinstance(point, Mapping)
+        ):
+            return _Admission(False, "invalid_request")
+        try:
+            target = PointTarget(
+                joints_deg=point["joints_deg"],
+                pose=point["pose"],
+                user_index=point["user_index"],
+                tool_index=point["tool_index"],
+                user_frame=point["user_frame"],
+                tool_frame=point["tool_frame"],
+            )
+        except KeyError, TypeError, ValueError:
+            return _Admission(False, "invalid_request")
+        packet = view.packet
+        try:
+            start = PlanStart(
+                joints_deg=packet.q_actual_deg,
+                pose=packet.tool_vector_actual,
+                user_index=packet.user_index,
+                tool_index=packet.tool_index,
+                user_frame=packet.user_frame,
+                tool_frame=packet.tool_frame,
+            )
+            lever = self._lever_mm(packet)
+        except ValueError:
+            return _Admission(False, "not_ready")
+        client_id = params.get("client_id")
+        if not isinstance(client_id, str):
+            client_id = command.client_id
+        self._cancel_planning_locked(now_ns)
+        epoch = self._control.session_epoch
+        record = PlanRecord(
+            plan_id=plan_id,
+            robot_id=self.robot_id,
+            kind="goto_joint" if path == "joint" else "goto_linear",
+            request=MappingProxyType({"kind": "goto_point", "point_id": point_id, "path": path}),
+            status="planning",
+            run_mode="hold",
+            progress=0.0,
+            client_id=client_id,
+            epoch=epoch,
+            created_ns=now_ns,
+            tool_index=start.tool_index,
+            tool_frame=tuple(start.tool_frame),
+            point_id=point_id,
+            point_revision=revision,
+        )
+        self._put_plan_locked(record, now_ns)
+        self._plan_request = _PlanJob(
+            plan_id=plan_id,
+            generation=self._plan_generation,
+            epoch=epoch,
+            start=start,
+            lever_mm=lever,
+            point=target,
+            path="joint" if path == "joint" else "linear",
+        )
+        self._plan_wake.set()
+        return _Admission(True, data={"plan_id": plan_id})
+
+    def _save_point_locked(self, now_ns: int) -> _Admission:
+        """``save_point`` after the table and guard G9 (core.md 7.4; M6 section 8.1): the
+        admitted view's joints, pose, frame indices and frame definitions, as plain values (the
+        ``PointCapture`` of ``backend.core.points``). The caller writes the file."""
+        view = self._view
+        if view is None or not self._fresh_locked(view, now_ns):
+            return _Admission(False, "feedback_not_fresh")  # G9 has passed; never reached
+        packet = view.packet
+        return _Admission(
+            True,
+            data={
+                "joints_deg": list(packet.q_actual_deg),
+                "pose": list(packet.tool_vector_actual),
+                "user_index": packet.user_index,
+                "tool_index": packet.tool_index,
+                "user_frame": list(packet.user_frame),
+                "tool_frame": list(packet.tool_frame),
+            },
+        )
 
     def _run_plan_locked(self, command: Command, now_ns: int) -> _Admission:
         """``run_plan`` after the table and guards (motion.md 6): the plan's own checks, then
@@ -3450,6 +3585,7 @@ class RobotCore:
         copies; nothing slow).
         """
         row.setdefault("release_reason", None)  # a late record the core superseded (ruling 89)
+        row.setdefault("arrival_error_deg", None)
         setup = self._record_setup
         row.update(setup)
         row["payload"] = {
@@ -3493,14 +3629,20 @@ class RobotCore:
         plan = self._motion_plan
         plan_id = plan[1] if plan is not None and plan[0] == motion_id else None
         row["plan_id"] = plan_id
+        arrival_error_deg: float | None = None
         if plan_id is not None:
             self._motion_plan = None
             kept = self._plans.get(plan_id)
             if kept is not None and kept.status == "running" and kept.motion_id == motion_id:
+                if end_reason == "arrived" and kept.planned is not None:
+                    arrival_error_deg = self._arrival_error_locked(
+                        kept.planned.path.samples[-1], now_ns
+                    )
                 if end_reason == "arrived":
                     self._put_plan_locked(kept.with_status("done", planned=None), now_ns)
                 else:
                     self._void_plan_locked(kept, "used", now_ns)
+        row["arrival_error_deg"] = arrival_error_deg
         control = self._control
         if control.motion is not None and control.motion.motion_id == motion_id:
             self._control = replace(control, motion=None)
@@ -3524,9 +3666,20 @@ class RobotCore:
                 "release_reason": release_reason,
                 "client_id": row.get("owner_client_id"),
                 "stale_feedback": _stale_info(fault, row.get("fault_detail")),
+                "arrival_error_deg": arrival_error_deg,
             },
         )
         self._pending_logs.append((logging.INFO, f"motion {motion_id} ended: {end_reason}", row))
+
+    def _arrival_error_locked(self, last_sample: tuple[float, ...], now_ns: int) -> float | None:
+        """motion.md 6 and 18: the largest joint difference between the measured position of
+        the newest view and ``last_sample`` (the path's last sample), deg; None when that view
+        is not fresh. Six subtractions under the state lock."""
+        view = self._view
+        if view is None or not self._fresh_locked(view, now_ns):
+            return None
+        measured = view.packet.q_actual_deg
+        return max(abs(measured[j] - last_sample[j]) for j in range(6))
 
     def _on_loop_fault(self, cause: str, detail: Mapping[str, Any]) -> None:
         """A fault of the loop (motion thread): the latch with that cause (motion.md 6)."""
@@ -3628,9 +3781,19 @@ class RobotCore:
             progress=lambda fraction: self._plan_progress(job, fraction),
         )
         try:
-            planned = planner.plan_step(
-                job.start, frame=job.frame, axis=job.axis, direction=job.direction, step=job.step
-            )
+            point = job.point
+            if point is None:
+                planned = planner.plan_step(
+                    job.start,
+                    frame=job.frame,
+                    axis=job.axis,
+                    direction=job.direction,
+                    step=job.step,
+                )
+            elif job.path == "joint":
+                planned = planner.plan_goto_joint(job.start, point)  # M6 section 8.1
+            else:
+                planned = planner.plan_goto_linear(job.start, point)
         except PlanRefused as exc:
             self._plan_refused(
                 job,
@@ -4992,8 +5155,8 @@ class DobotCrV3Driver:
         return MappingProxyType({"CR3": ROBOT_MODELS["CR3"]})
 
     def implemented(self) -> frozenset[Capability]:
-        """Monitoring, recording, power, joint jog and Cartesian steps; the other capabilities
-        arrive with Phase 4."""
+        """Monitoring, recording, power, joint jog, Cartesian steps, saved points and go-to;
+        drag mode and the gripper arrive with the rest of Phase 4."""
         return frozenset(
             {
                 Capability.MONITOR,
@@ -5001,6 +5164,8 @@ class DobotCrV3Driver:
                 Capability.POWER,
                 Capability.JOG,
                 Capability.STEP,
+                Capability.POINTS,
+                Capability.GOTO,
             }
         )
 
