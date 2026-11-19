@@ -417,7 +417,7 @@ The plan was checked line by line against the vendor guide and for ways it can f
 4. **Motion client.** Sends never block the loop; replies are drained, not waited for; an error reply is a fault.
 5. **One explicit state machine.** A single table defines every state (disconnected, not in TCP mode, powered off, disabled, enabled idle, streaming, queue move, drag, paused, error, stop-latched, externally controlled) and the commands each allows.
 6. **External control.** A change the server did not cause (mode, enable, speed ratio) puts it into read-only with an explanation, since two controllers at once cannot be prevented, only detected.
-7. **Reconnect resets the session:** Enable is required again, the gripper's Modbus master is re-created, and the motion state is re-anchored.
+7. **Reconnect resets the session:** Enable is required again and the motion state is re-anchored. The gripper's Modbus master is not re-created by the dashboard on its own: the operator presses Connect gripper again (`docs/tasks/BOARD.md`, ruling 117).
 
 **Motion**
 

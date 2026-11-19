@@ -15,7 +15,7 @@ Status values: `todo`, `in progress`, `in review`, `done`, `blocked`.
 | M3 | Phase 1 UI: status, plots, 3D view, recording, log | `phase-1` | done on the simulator; tagged `phase-1`; browser tests E01-E19 green on Windows and Linux |
 | M4 | Phase 2: power, enable/disable, errors, Stop, control lock, confirmations | `phase-2` | done on the simulator; tagged `phase-2` after four reviews (rulings 1-32); browser tests E20-E29 green on Windows and Linux; not yet run on the robot |
 | M5 | Phase 3: motion loop, jog, plan check, Cartesian steps | `phase-3` (not tagged yet) | built, reviewed twice, every finding ruled on and fixed (rulings 33 to 116); the whole local gate is green at commit 056d503 (Python 6,058 and 275 passed, frontend 291, browser 52). NOT yet run on Windows and not on the robot: the tag waits for `scripts\test.bat` on the bench PC (ruling 70). Open follow-ups: F1 (preflight and the robot lock), F17 (a `ui.md`), F18 (pairing `ServoJ` replies by their echo, after the robot test) |
-| M6 | Phase 4: points, hold-to-run go-to, drag mode, gripper | `phase-4` | specified before Phase 3 was built; the specification is being revised against Phase 3 as built (T6.0b) before any package starts |
+| M6 | Phase 4: points, hold-to-run go-to, drag mode, gripper | `phase-4` | specification revised against Phase 3 as built (T6.0b, T6.0c, ruling 117): 19 packages in waves A to D, `docs/tasks/M6-phase4-points-gripper.md` section 1; wave A in progress |
 | M7 | Hardening: two-robot CI, soak test, guides, robot-day runbook, full review | — | todo |
 
 ## Tasks
