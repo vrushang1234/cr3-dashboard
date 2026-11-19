@@ -74,6 +74,26 @@ local configuration; it is not part of the code and updates never overwrite it.
    default 200) is the distance from the centre of the flange to the farthest point of the tool, in
    millimetres. It is an estimate and is used only to limit how fast the tool tip can move when a
    joint turns. Measure your tool; read at start.
+3a2. **The end effector (Phase 4).** The gripper is configured under `robots:` then
+   `end_effector:`. Without this block the dashboard shows no Gripper panel and sends no Modbus
+   command. Its keys:
+   - `driver: dh_ag145` (required; the only driver).
+   - `name` (optional text, default "DH AG-105-145").
+   - `slave_id` (1 to 247, default 1): the gripper's Modbus address, as set with the maker's
+     software. The dashboard sends it in `ModbusCreate(127.0.0.1,60000,<slave_id>,1)`.
+   - `reach_mm` (0 to 500, default 200): see 3a. The tool reach is part of the setup the motion
+     calibration is bound to (below).
+   - `open_at_1000` (`true` or `false`, default `true`): whether the gripper's position register
+     reads 1000 at its fully open end. The dashboard's own Open is 1000 and Close is 0 whichever way
+     the register runs; only this key converts. The robot test (`docs/robot-day.md`, Phase 4, check
+     17) shows by eye whether it is right: if the page says "homed" but the jaws are shut, or the page
+     says "The gripper's position register runs the other way from the configuration", set it to the
+     other value, restart, press Connect gripper and Home again. The software cannot know which way
+     the jaws really move. Changing it also needs a new Home.
+   The gripper is on the flange's RS485 connector, not on digital outputs. The dashboard never
+   writes the gripper's own configuration registers (address, baud rate, direction, saving to flash,
+   I/O mode): set those once with the maker's software. The dashboard sends no Modbus command until
+   you press **Connect gripper**.
 3b. `limits:` holds the two speed caps, `joint_speed_cap_deg_s` (default 18, at most 36) and
    `tool_speed_cap_mm_s` (default 250, at most 250). Leave them. Lowering a cap is allowed; the
    applied motion calibration must still fit it, or motion is unavailable for that robot (the
@@ -87,6 +107,25 @@ local configuration; it is not part of the code and updates never overwrite it.
    robot with every Enable. They describe the tool mounted on the arm's flange alone, not what it
    holds. If your tool is different, correct them before the first Enable. (They can also be
    changed in the dashboard's Payload section; the change takes effect at the next start.)
+4a. **The gripper's mass is an open question for the owner.** `PLAN.md` and the default in
+   `config.yaml` say 1.3 kg; the maker's manual for the AG-145 says 1.2 kg. Which is right for this
+   gripper is not decided, and neither this guide nor the dashboard picks one. Settle it with the
+   owner **before Phase 4** (`docs/robot-day.md`, Phase 4, Prepare step 4); the drift check of
+   Phase 4 (check 11) shows whether the configured value is right. The mass of an object the gripper
+   holds is not added.
+4b. **The calibration is bound to the payload and the tool reach.** The motion calibration of
+   Phase 3 (`scripts\characterise.bat`) records the payload (mass and centre) and the tool reach
+   (`reach_mm`, or 0 for a robot without an end effector) of the records it was made from.
+   `characterise apply` refuses a document whose payload or reach differs from `config.yaml`
+   (the mass by more than 0.001 kg, any centre coordinate or the reach by more than 0.01 mm). At
+   start the dashboard treats such a file, and a file made before calibrations recorded these
+   values, as unusable: it uses the assumed (provisional) values and shows the error notice "The
+   motion calibration cannot be used (...); the provisional values are in use." with the cause.
+   **So when you change the payload or `reach_mm`, or add or remove the gripper, repeat the
+   characterisation run** (`docs/robot-day.md`, Phase 3, checks 22 and 23) with the new values. A
+   calibration applied in Phase 3 before this was recorded is made usable by running
+   `scripts\characterise.bat report` on the diagnostics zip of that run and then `apply` again, which
+   sends nothing to the robot (`docs/robot-day.md`, Phase 4, Prepare step 5).
 5. From Phase 2 on, `server:` has `idle_disable_s` (default `600`, allowed 60 to 3600): how many
    seconds with no browser connected before the dashboard disables an enabled arm. Leave it at the
    default except for the idle-timeout check in `docs/robot-day.md`, and put it back afterwards.
@@ -95,7 +134,12 @@ local configuration; it is not part of the code and updates never overwrite it.
    same PC cannot starve it. Leave it at the default; it is ignored on other systems.
 6. Leave `reserve_stop_connection: false` unless the Phase 0 preflight reported
    `multi.dashboard.both_work`. When it is `true` the dashboard keeps a second connection to the
-   robot that is used only for Stop commands.
+   robot that is used only for Stop commands (and `StopDrag()`; never for Modbus). **Where a gripper
+   is configured, set it to `true` when the preflight allows it:** without it, a Stop pressed while
+   the arm is at rest can wait up to 1.3 seconds behind one gripper exchange that is already under
+   way; with it, about 1 millisecond. If the preflight did not report `multi.dashboard.both_work`,
+   leave it `false` and know about the delay (`docs/operator-guide.md`, section 10). The physical
+   E-stop is the quick way in any case. It is read when the dashboard starts.
 7. Save the file. A changed `config.yaml` is read when the dashboard starts: close the dashboard
    first (disable the arm before closing it).
 
@@ -181,6 +225,11 @@ one file per robot (`cr3.json`; the tool prints where it keeps the backup of the
 only, is read when the dashboard starts, and is not changed or removed by an update or a rollback.
 A version without Phase 3 ignores it. Marks of passed phases and calibration files are never part
 of the tracked code and are not overwritten by an update.
+
+**Other files kept in `data\`** (never changed by an update): the saved points (`data\points.json`;
+a simulated robot's in `data\sim\points.json`), and the gripper's direction confirmation, written
+by a passed Home (`data\state\end-effector\cr3.json`; the simulator's under `sim\`). A calibration
+applied in Phase 3 may have to be made again for Phase 4 (4b above).
 
 ## Checking a new version on this PC
 
