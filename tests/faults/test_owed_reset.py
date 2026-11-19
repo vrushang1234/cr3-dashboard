@@ -1,0 +1,547 @@
+"""The reset of a fault latch is owed until it has been written (BOARD.md ruling 114(a)), through
+the real core against the fake robot.
+
+Ruling 114(a): while the `ResetRobot()` of the current FAULT latch has not been written,
+`clear_stop` is refused with `stop_in_progress`, and that reset is kept across a reconnect and a
+hand-over from the reserved Stop connection to the main one for as long as its latch is the
+current one, at rest or not. Rulings 8 and 19 (dropped once the sequence is at rest) stay as they
+are for an operator's Stop and for `DisableRobot()`. Rulings 74, 84 and 86 say what a fault latch
+is, that a fault during an operator's planned stop goes to the reset rung, and that a Stop
+command is written only while the latch that queued it is still the current one.
+
+- Every way a fault latch arises during a jog (a rejected `ServoJ`; a tracking error with the arm
+  held back; a fault during an operator Stop's planned stop), with the reset held back (a slow
+  exchange on the reserved Stop connection; the dashboard link down): Clear Stop is refused
+  `stop_in_progress` until the fake robot has received the reset, and accepted after it; the
+  reset is written exactly once.
+- The owed reset survives the hand-over from the reserved connection to the main one at rest.
+- A reset written whose reply never came does not hold Clear Stop.
+- Without the `power` grant nothing is queued, so nothing is owed: the latch clears itself.
+- A latch cleared and set again while an older reset waits: the old reset is never written under
+  the new latch; the new latch's own reset is.
+- Clear Stop arriving inside the wait of up to one tick period before the reset is written.
+- Rulings 8 and 19 still drop an operator Stop's reset and `DisableRobot()`, and a fault latch's
+  `DisableRobot()`, once the sequence is at rest.
+
+Real time throughout: the serial pass.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections.abc import Iterator
+from typing import Literal
+
+import pytest
+
+import backend.core.robot_core as robot_core_module
+from backend.core.capabilities import ALL_CAPABILITIES, Capability
+from backend.core.drivers import Command
+from backend.core.events import Event
+from backend.core.snapshot import LinkState, StopPhase
+from backend.core.state_machine import CommandKind
+from backend.sim.records import ReceivedCommand
+from tests.conftest import CoreFactory
+from tests.motionrig import (
+    MotionRig,
+    build,
+    clear_stop_until_accepted,
+    enabled_rig,
+    ms,
+    reject_one,
+    reserved_stop_rig,
+)
+from tests.support import wait_until
+
+pytestmark = pytest.mark.serial
+
+SLOW_S = 1.8  # below the 2.0 s reply timeout, so the connection with the slow exchange stays up
+DRIFT = [3.0, 0.0, 0.0, 0.0, 0.0, 0.0]  # the arm moved by something other than a stream of ours
+REFUSALS_BEFORE_UNDO = 5
+
+FaultWay = Literal["servoj_rejected", "held_back", "during_operator_stop"]
+Delay = Literal["reserved_slow", "dashboard_down"]
+FAULT_WAYS: list[FaultWay] = ["servoj_rejected", "held_back", "during_operator_stop"]
+DELAYS: list[Delay] = ["reserved_slow", "dashboard_down"]
+RECORD_FAULTS: dict[FaultWay, frozenset[str]] = {
+    "servoj_rejected": frozenset({"servoj_rejected"}),
+    "held_back": frozenset({"tracking_error", "stalled"}),
+    "during_operator_stop": frozenset({"servoj_rejected"}),
+}
+
+
+def _resets(rig: MotionRig, after_ns: int) -> list[ReceivedCommand]:
+    return rig.dashboard_named("resetrobot", after_ns)
+
+
+def _hold_dashboard_exchange(rig: MotionRig, name: str, conn: int | None) -> ReceivedCommand:
+    """Make every `name` exchange slow and return the first one in flight from now on (on the
+    connection `conn` if given): a job queued behind it waits until its reply."""
+    rig.fake.faults.reply_delay_by_command = {name: SLOW_S}
+    t_slow = time.perf_counter_ns()
+
+    def in_flight() -> ReceivedCommand | None:
+        for r in rig.dashboard_named(name, t_slow):
+            if conn is None or r.connection_id == conn:
+                return r
+        return None
+
+    wait_until(lambda: in_flight() is not None, 2.0, f"a slow {name} in flight")
+    found = in_flight()
+    assert found is not None
+    return found
+
+
+def _reset_rung_event(rig: MotionRig, way: FaultWay, t0: int) -> Event:
+    """The `stop` event at which the sequence went to the reset rung for the fault."""
+    if way == "during_operator_stop":
+        escalated = rig.wait_stop_event("escalated", t0, "reset_robot", 3.0)
+        assert escalated.data["fault"] == "servoj_rejected", escalated.data
+        assert rig.snap().control.stop.cause == "operator", "ruling 84: the first cause stays"
+        return escalated
+    latched = rig.wait_stop_event("latched", t0, timeout_s=3.0)
+    assert latched.data["phase"] == "reset_robot", latched.data
+    return latched
+
+
+def _jog_and_fault(rig: MotionRig, way: FaultWay, hold: Delay, conn: int | None) -> tuple[int, int]:
+    """Jog J1, hold the dashboard exchanges back, make the fault. Returns (t0, the moment the
+    sequence went to the reset rung)."""
+    faults = rig.fake.faults
+    if way == "during_operator_stop":
+        faults.follower_tau_factor = 2.0  # the planned stop lasts long enough to fault inside it
+    t0 = time.perf_counter_ns()
+    motion_id, result = rig.jog(1, 1)
+    assert result.accepted, result
+    rig.wait_fake_moving(1, 3.0)
+    time.sleep(0.2)
+    name = "robotmode" if hold == "reserved_slow" else "geterrorid"
+    _hold_dashboard_exchange(rig, name, conn)
+    try:
+        if way == "servoj_rejected":
+            reject_one(rig)
+        elif way == "held_back":
+            faults.follower_frozen = True
+        else:
+            assert rig.stop().accepted
+            wait_until(
+                lambda: (m := rig.snap().control.motion) is not None and m.status == "stopping",
+                1.0,
+                "the operator's planned stop",
+            )
+            reject_one(rig)
+        end = rig.wait_motion_end(motion_id, 3.0)
+    finally:
+        rig.stop_heartbeats()
+    faults.servoj_error_after = None
+    record = rig.record(motion_id)
+    assert record["fault"] in RECORD_FAULTS[way], (way, record["fault"], end.data)
+    rung = _reset_rung_event(rig, way, t0)
+    if hold == "dashboard_down":
+        # the link goes while the reset waits behind the slow exchange on the main connection
+        rig.fake.set_listening("dashboard", False)
+        rig.fake.drop_connections("dashboard")
+        wait_until(
+            lambda: rig.link_down_event("dashboard", rung.t_ns) is not None,
+            2.0,
+            "the dashboard link down",
+        )
+    return t0, rung.t_ns
+
+
+@pytest.mark.parametrize("hold", DELAYS)
+@pytest.mark.parametrize("way", FAULT_WAYS)
+def test_clear_stop_is_refused_until_the_fault_latchs_reset_has_reached_the_robot(
+    core_factory: CoreFactory, way: FaultWay, hold: Delay
+) -> None:
+    """Ruling 114(a), (1) and (2): the sequence comes to rest with the reset unwritten; Clear Stop
+    is refused `stop_in_progress` (also while the robot is disconnected) until the reset has
+    reached the fake robot, then accepted; the reset is written exactly once, after the
+    reconnect when the link was down. An arm held back does not move once freed (ruling 74)."""
+    if hold == "reserved_slow":
+        rig, conn = reserved_stop_rig(core_factory)
+    else:
+        rig, conn = enabled_rig(core_factory), None
+    try:
+        t0, rung_ns = _jog_and_fault(rig, way, hold, conn)
+        wait_until(
+            lambda: rig.snap().control.stop.phase is StopPhase.AT_REST, 4.0, "the sequence at rest"
+        )
+        assert not _resets(rig, t0), "precondition: the reset was held back until at rest"
+        dropped = {r.connection_id for r in rig.dashboard_received() if r.time_ns <= rung_ns}
+
+        def undo(n: int) -> None:
+            if hold == "dashboard_down" and n == REFUSALS_BEFORE_UNDO:
+                rig.fake.set_listening("dashboard", True)  # the product reconnects
+
+        tries = clear_stop_until_accepted(rig, SLOW_S + 6.0, while_refused=undo)
+        assert tries.codes() == {"stop_in_progress"}, tries.refused
+        resets = _resets(rig, t0)
+        assert len(resets) == 1, [ms(r.time_ns - rung_ns) for r in resets]
+        reset = resets[0]
+        early = [t for t, _ in tries.refused if t < reset.time_ns]
+        assert len(early) >= REFUSALS_BEFORE_UNDO, "precondition: refused at rest before the reset"
+        assert reset.time_ns < tries.accepted_ns, (
+            f"Clear Stop accepted {ms(reset.time_ns - tries.accepted_ns):.1f} ms before the "
+            "fault latch's ResetRobot() reached the robot (ruling 114(a))"
+        )
+        if hold == "dashboard_down":
+            assert reset.connection_id not in dropped, "the reset went on the lost connection"
+        assert not rig.servojs(reset.time_ns), "a ServoJ after the reset"
+        wait_until(lambda: not rig.snap().control.stop.latched, 2.0, "latch cleared")
+        if way == "held_back":
+            held = rig.wait_fake_at_rest(2.0)
+            rig.fake.faults.follower_frozen = False
+            time.sleep(0.3)
+            freed = rig.wait_fake_at_rest(2.0)
+            moved = max(abs(a - b) for a, b in zip(freed, held, strict=True))
+            assert moved <= 0.01, f"the held-back arm moved {moved:.3f} deg once freed"
+        time.sleep(0.3)
+        assert len(_resets(rig, t0)) == 1, "the reset was written again"
+    finally:
+        rig.fake.faults.reply_delay_by_command = {}
+        rig.fake.faults.follower_frozen = False
+        rig.fake.set_listening("dashboard", True)
+
+
+def test_the_owed_reset_is_handed_over_to_the_main_connection_at_rest(
+    core_factory: CoreFactory,
+) -> None:
+    """Ruling 114(a), (2): the reset waits on the reserved Stop connection behind a slow
+    exchange; the sequence comes to rest; the reserved connection is lost. The reset is handed
+    to the main connection and written there once (ruling 19 would have dropped it at rest);
+    Clear Stop is refused until then."""
+    rig, conn = reserved_stop_rig(core_factory)
+    try:
+        t0, rung_ns = _jog_and_fault(rig, "servoj_rejected", "reserved_slow", conn)
+        wait_until(
+            lambda: rig.snap().control.stop.phase is StopPhase.AT_REST, 4.0, "the sequence at rest"
+        )
+        assert not _resets(rig, t0), "precondition: the reset waits on the reserved connection"
+
+        def lose_reserved(n: int) -> None:
+            if n == REFUSALS_BEFORE_UNDO:
+                rig.fake.drop_connection("dashboard", conn)
+
+        tries = clear_stop_until_accepted(rig, 4.0, while_refused=lose_reserved)
+        assert tries.codes() == {"stop_in_progress"}, tries.refused
+        resets = _resets(rig, t0)
+        assert len(resets) == 1, [(r.connection_id, ms(r.time_ns - rung_ns)) for r in resets]
+        assert resets[0].connection_id != conn, "precondition: written after the hand-over"
+        assert resets[0].time_ns < tries.accepted_ns
+        time.sleep(0.5)
+        assert len(_resets(rig, t0)) == 1, "the reset was written again"
+    finally:
+        rig.fake.faults.reply_delay_by_command = {}
+
+
+def test_a_reset_written_whose_reply_never_came_does_not_hold_clear_stop(
+    core_factory: CoreFactory,
+) -> None:
+    """Ruling 114(a), (3): the reset reaches the robot on the reserved connection and is never
+    answered (the controller reads it and does nothing). It has been written, so once the
+    sequence is at rest Clear Stop is accepted at once, without waiting for the reply's
+    timeout; the reset is not written again at rest after that connection is given up."""
+    rig, conn = reserved_stop_rig(core_factory)
+    faults = rig.fake.faults
+    t0 = time.perf_counter_ns()
+    motion_id, result = rig.jog(1, 1)
+    assert result.accepted, result
+    rig.wait_fake_moving(1, 3.0)
+    time.sleep(0.2)
+    faults.silent_commands = frozenset({"resetrobot"})
+    try:
+        reject_one(rig)
+        try:
+            rig.wait_motion_end(motion_id, 3.0)
+        finally:
+            rig.stop_heartbeats()
+        faults.servoj_error_after = None
+        reset = rig.wait_dashboard("resetrobot", t0, 2.0)
+        assert reset.connection_id == conn, "precondition: written on the reserved connection"
+        wait_until(
+            lambda: rig.snap().control.stop.phase is StopPhase.AT_REST, 3.0, "the sequence at rest"
+        )
+        at_rest_ns = time.perf_counter_ns()
+        tries = clear_stop_until_accepted(rig, 4.0)
+        held_ms = ms(tries.accepted_ns - max(at_rest_ns, reset.time_ns))
+        assert not tries.refused, (
+            f"Clear Stop was refused {len(tries.refused)} times "
+            f"({sorted(tries.codes(), key=str)}) for {held_ms:.0f} ms after the sequence was at "
+            f"rest and {ms(tries.accepted_ns - reset.time_ns):.0f} ms after the reset had reached "
+            "the robot: a reset written whose reply never came was still held as owed "
+            "(ruling 114(a))"
+        )
+    finally:
+        faults.silent_commands = frozenset()
+    time.sleep(2.5)  # the reply timeout gives the reserved connection up
+    resets = _resets(rig, t0)
+    assert len(resets) == 1, [(r.connection_id, ms(r.time_ns - reset.time_ns)) for r in resets]
+
+
+def test_without_power_nothing_is_owed_and_the_latch_clears_itself_at_rest(
+    core_factory: CoreFactory,
+) -> None:
+    """Ruling 114(a), (4): without the `power` grant no Stop command is queued, so no reset is
+    owed. A fault latch (the server's own `halt_failed`, the only fault latch a robot without
+    motion can get) starts at the reset rung, sends nothing, and the server clears the latch
+    itself once the arm is at rest, as before. (Clear Stop needs `power` and is refused
+    `phase_locked` whatever is owed; that the core records nothing as owed has no other
+    effect that can be seen from outside.)"""
+    granted = ALL_CAPABILITIES - {Capability.POWER}
+    rig = build(core_factory, limits=None, granted=granted)
+    t0 = time.perf_counter_ns()
+    result = rig.core.submit(
+        Command(
+            rig.robot_id, CommandKind.STOP, {"reason": "t", "cause": "halt_failed"}, "server", None
+        )
+    )
+    assert result.accepted, result
+    latched = rig.wait_stop_event("latched", t0, timeout_s=2.0)
+    assert (latched.data["cause"], latched.data["phase"]) == ("halt_failed", "reset_robot")
+    cleared = rig.wait_stop_event("cleared", t0, timeout_s=3.0)
+    assert not rig.snap().control.stop.latched
+    refused = rig.submit(CommandKind.CLEAR_STOP)
+    assert (refused.accepted, refused.code) == (False, "phase_locked"), refused
+    time.sleep(0.2)
+    assert not _resets(rig, t0), "a Stop command was written without the power grant"
+    assert ms(cleared.t_ns - latched.t_ns) < 2000.0
+
+
+def _server_stop(rig: MotionRig) -> Event:
+    """A fault latch the server itself asks for (`halt_failed`, ruling 114(b))."""
+    t = time.perf_counter_ns()
+    result = rig.core.submit(
+        Command(
+            rig.robot_id, CommandKind.STOP, {"reason": "t", "cause": "halt_failed"}, "server", None
+        )
+    )
+    assert result.accepted, result
+    latched = rig.wait_stop_event("latched", t, timeout_s=2.0)
+    assert (latched.data["cause"], latched.data["phase"]) == ("halt_failed", "reset_robot")
+    return latched
+
+
+def test_an_old_latchs_reset_is_never_written_under_a_new_latch(
+    core_factory: CoreFactory,
+) -> None:
+    """Rulings 86 and 114(a), (5): an operator Stop on an arm moved from elsewhere reaches its
+    reset rung; that reset (not owed: the operator's Stop is no fault) waits behind a slow
+    exchange on the reserved connection; the arm comes to rest; Clear Stop clears that latch; a
+    new FAULT latch is set at once, whose own reset is queued behind the old one. When the
+    exchange ends, the old reset is dropped and the new latch's reset is written, once; Clear
+    Stop is refused until it has been written."""
+    rig, conn = reserved_stop_rig(core_factory)
+    fake = rig.fake
+    try:
+        fake.set_joint_speeds(DRIFT)
+        wait_until(lambda: not rig.snap().control.at_rest, 3.0, "the arm seen moving")
+        t0 = time.perf_counter_ns()
+        assert rig.stop().accepted
+        first = rig.wait_stop_event("latched", t0, timeout_s=1.0)
+        assert (first.data["cause"], first.data["phase"]) == ("operator", "planned_stop")
+        # the reserved connection is polled every 0.5 s: the first slow poll from 0.85 s on comes
+        # before the reset rung at 1.5 s, and the reset is queued behind it
+        time.sleep(max(0.0, (t0 + 0.85e9 - time.perf_counter_ns()) / 1e9))
+        slow = _hold_dashboard_exchange(rig, "robotmode", conn)
+        escalated = rig.wait_stop_event("escalated", t0, "reset_robot", 2.0)
+        assert slow.time_ns < escalated.t_ns, "precondition: the slow exchange came first"
+        fake.set_joint_speeds([0.0] * 6)
+        wait_until(
+            lambda: rig.snap().control.stop.phase is StopPhase.AT_REST, 3.0, "the sequence at rest"
+        )
+        assert not _resets(rig, t0), "precondition: the old reset is still waiting"
+        cleared = rig.submit(CommandKind.CLEAR_STOP)
+        assert cleared.accepted, f"an operator Stop's reset is not owed (ruling 114(a)): {cleared}"
+        wait_until(lambda: not rig.snap().control.stop.latched, 1.0, "the old latch cleared")
+        second = _server_stop(rig)
+        assert not _resets(rig, t0), "precondition: both resets still wait"
+        tries = clear_stop_until_accepted(rig, SLOW_S + 2.0)
+        assert tries.codes() == {"stop_in_progress"}, tries.refused
+        time.sleep(0.3)
+        resets = _resets(rig, t0)
+        assert len(resets) == 1, (
+            f"{len(resets)} ResetRobot() written; the old latch's reset was written under the "
+            f"new latch: {[ms(r.time_ns - second.t_ns) for r in resets]} ms after it"
+        )
+        assert resets[0].time_ns > second.t_ns
+        assert resets[0].time_ns < tries.accepted_ns
+        assert resets[0].time_ns >= slow.time_ns + int(SLOW_S * 1e9) - int(0.05e9)
+    finally:
+        fake.set_joint_speeds([0.0] * 6)
+        fake.faults.reply_delay_by_command = {}
+
+
+class ResetWaitGate:
+    """Stands in for the core's `_sleep_until_ns` (the wait of up to one tick period between
+    the fence and the writing of a reset, rulings 77 and 83): once armed, the next call stops
+    until the test releases it, then sleeps as the real one does."""
+
+    def __init__(self) -> None:
+        self.real = robot_core_module._sleep_until_ns
+        self.armed = False
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def __call__(self, deadline_ns: int) -> None:
+        if self.armed:
+            self.armed = False
+            self.entered.set()
+            self.release.wait(5.0)  # a bound only; the test releases it
+        self.real(deadline_ns)
+
+
+@pytest.fixture
+def reset_wait_gate(monkeypatch: pytest.MonkeyPatch) -> Iterator[ResetWaitGate]:
+    gate = ResetWaitGate()
+    monkeypatch.setattr(robot_core_module, "_sleep_until_ns", gate)
+    try:
+        yield gate
+    finally:
+        gate.release.set()
+
+
+def test_clear_stop_inside_the_wait_before_the_reset_is_refused_and_the_reset_is_written(
+    core_factory: CoreFactory, reset_wait_gate: ResetWaitGate
+) -> None:
+    """Rulings 86 and 114(a), (6): Clear Stop arrives while the fault latch's reset is in its
+    wait of up to one tick period after the fence (between the two checks that the sequence
+    still wants it). The only consistent outcome under ruling 114(a) is: refused
+    `stop_in_progress`, the reset written, Clear Stop accepted after it; never accepted with the
+    reset then written into the cleared state.
+
+    Reaches inside the core: the sequence can be at rest only after the rest rule's 200 ms of
+    measured rest, which never fits inside a wait of at most 30 ms, so the core's sleep function
+    for that wait is replaced by one that holds it until the test lets it go."""
+    rig = enabled_rig(core_factory)
+    t0 = time.perf_counter_ns()
+    motion_id, result = rig.jog(1, 1)
+    assert result.accepted, result
+    rig.wait_fake_moving(1, 3.0)
+    time.sleep(0.2)
+    reset_wait_gate.armed = True
+    reject_one(rig)
+    try:
+        rig.wait_motion_end(motion_id, 3.0)
+    finally:
+        rig.stop_heartbeats()
+    rig.fake.faults.servoj_error_after = None
+    assert reset_wait_gate.entered.wait(2.0), "precondition: the reset is in its wait"
+    wait_until(
+        lambda: rig.snap().control.stop.phase is StopPhase.AT_REST, 3.0, "the sequence at rest"
+    )
+    sink = rig.core._servo_sink
+    assert sink is not None
+    assert sink.fenced
+    inside = rig.submit(CommandKind.CLEAR_STOP)
+    inside_ns = time.perf_counter_ns()
+    assert not _resets(rig, t0), "precondition: Clear Stop came before the reset was written"
+    reset_wait_gate.release.set()
+    time.sleep(0.3)
+    resets = _resets(rig, t0)
+    if inside.accepted:
+        assert not resets, (
+            "Clear Stop was accepted inside the wait and the reset was then written "
+            f"{ms(resets[0].time_ns - inside_ns):.1f} ms later into the cleared state"
+        )
+    assert (inside.accepted, inside.code) == (False, "stop_in_progress"), (
+        f"Clear Stop inside the wait: {inside}; resets written after it: {len(resets)} "
+        "(ruling 114(a): refused while the fault's reset is unwritten)"
+    )
+    assert len(resets) == 1, [ms(r.time_ns - inside_ns) for r in resets]
+    tries = clear_stop_until_accepted(rig, 2.0)
+    assert resets[0].time_ns < tries.accepted_ns
+
+
+# -- rulings 8 and 19 are unchanged for an operator's Stop and for DisableRobot() ---------------
+
+
+def _drop_dashboard(rig: MotionRig, after_ns: int) -> set[int]:
+    """The robot stops listening on its dashboard port and its connections are dropped; waits
+    until the product has seen the link go. Returns the ids of the dropped connections."""
+    dropped = {r.connection_id for r in rig.dashboard_received()}
+    rig.fake.set_listening("dashboard", False)
+    rig.fake.drop_connections("dashboard")
+    wait_until(
+        lambda: rig.link_down_event("dashboard", after_ns) is not None,
+        3.0,
+        "the dashboard link down",
+    )
+    return dropped
+
+
+def _reconnect(rig: MotionRig, dropped: set[int]) -> None:
+    rig.fake.set_listening("dashboard", True)
+    wait_until(
+        lambda: (
+            rig.snap().dashboard.state is LinkState.UP
+            and any(r.connection_id not in dropped for r in rig.dashboard_received())
+        ),
+        8.0,
+        "the dashboard reconnect",
+    )
+    time.sleep(0.5)  # a Stop command kept through the reconnect would have been written by now
+
+
+def test_an_operator_stops_reset_and_disable_are_still_dropped_once_at_rest(
+    core_factory: CoreFactory,
+) -> None:
+    """Rulings 8, 19 and 85, unchanged by 114(a): an operator's Stop on an arm moved from
+    elsewhere, with the dashboard link down, reaches its reset rung and then its disable rung;
+    both commands are queued. The arm then comes to rest; at the reconnect neither is written."""
+    rig = enabled_rig(core_factory)
+    fake = rig.fake
+    try:
+        fake.set_joint_speeds(DRIFT)
+        wait_until(lambda: not rig.snap().control.at_rest, 3.0, "the arm seen moving")
+        t0 = time.perf_counter_ns()
+        assert rig.stop().accepted
+        dropped = _drop_dashboard(rig, t0)
+        rig.wait_stop_event("escalated", t0, "reset_robot", 3.0)
+        rig.wait_stop_event("escalated", t0, "disable_robot", 3.0)
+        fake.set_joint_speeds([0.0] * 6)
+        rig.wait_stop_event("at_rest", t0, timeout_s=3.0)
+        _reconnect(rig, dropped)
+        written = {r.name for r in rig.dashboard_received(t0)} & {"resetrobot", "disablerobot"}
+        assert not written, f"{sorted(written)} written after the sequence was at rest (ruling 8)"
+    finally:
+        fake.set_joint_speeds([0.0] * 6)
+        fake.set_listening("dashboard", True)
+
+
+def test_a_fault_latchs_disable_is_dropped_at_rest_and_its_reset_written(
+    core_factory: CoreFactory,
+) -> None:
+    """Rulings 8, 76 and 114(a): the dashboard link is lost during a jog whose arm then drifts
+    on (`dashboard_down`, a fault latch); the reset and, 1.0 s later, the disable are queued.
+    The arm comes to rest before the reconnect: the owed reset is written once, the disable is
+    not (ruling 8 still drops it)."""
+    rig = enabled_rig(core_factory)
+    faults = rig.fake.faults
+    motion_id, result = rig.jog(1, 1)
+    assert result.accepted, result
+    rig.wait_fake_moving(1, 3.0)
+    time.sleep(0.2)
+    t0 = time.perf_counter_ns()
+    try:
+        faults.follower_ignores_stop_hold = True
+        dropped = _drop_dashboard(rig, t0)
+        try:
+            rig.wait_motion_end(motion_id, 3.0)
+        finally:
+            rig.stop_heartbeats()
+        latched = rig.wait_stop_event("latched", t0, timeout_s=2.0)
+        assert (latched.data["cause"], latched.data["phase"]) == ("dashboard_down", "reset_robot")
+        rig.wait_stop_event("escalated", t0, "disable_robot", 3.0)
+        faults.follower_ignores_stop_hold = False
+        rig.fake.set_joint_speeds([0.0] * 6)  # the drifting arm stops (nothing reached it)
+        rig.wait_stop_event("at_rest", t0, timeout_s=4.0)
+        _reconnect(rig, dropped)
+        resets = _resets(rig, t0)
+        assert len(resets) == 1, [ms(r.time_ns - latched.t_ns) for r in resets]
+        assert resets[0].connection_id not in dropped
+        assert not rig.dashboard_named("disablerobot", t0), "DisableRobot() written at rest"
+    finally:
+        faults.follower_ignores_stop_hold = False
+        rig.fake.set_listening("dashboard", True)

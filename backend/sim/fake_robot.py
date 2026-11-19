@@ -148,6 +148,14 @@ class FakeRobot:
         """
         self._server.drop_connections(port, connection_id)
 
+    def send_unsolicited(self, port: Literal["dashboard", "motion"], data: bytes) -> int:
+        """Write `data` as it is, unasked, to every open connection on `port` (a stray or
+        malformed reply); returns how many connections it reached.
+
+        A test aid beyond fake-robot.md section 2 (in-process only, no control-API operation).
+        """
+        return self._server.send_unsolicited(port, data)
+
     # -- state ---------------------------------------------------------------------------------
 
     def set_joints(self, joints_deg: Sequence[float]) -> None:

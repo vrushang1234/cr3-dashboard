@@ -102,6 +102,9 @@ class Faults:
         self.servoj_error_after: int | None = None
         # how many ServoJ in a row get the error from `servoj_error_after` on (None: all)
         self.servoj_error_count: int | None = None
+        # an error reply of `servoj_error_after` is sent this long after its ServoJ was read, by a
+        # thread of its own; the port goes on reading meanwhile (replies that come late)
+        self.servoj_error_reply_delay_s: float = 0.0
         self.follower_tau_factor: float = 1.0
         self.follower_delay_s: float = 0.0
         self.follower_frozen: bool = False

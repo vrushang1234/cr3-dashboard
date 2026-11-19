@@ -516,3 +516,185 @@ def test_a_servoj_being_written_when_the_reset_comes_is_waited_for(
     assert stamp >= released_ns
     assert written_ns - stamp >= TICK_NS, ms(written_ns - stamp)
     assert written_ns - stamp <= TICK_NS + WAIT_SLACK_NS, ms(written_ns - stamp)
+
+
+# -- ruling 114(d): after a lift, nothing until the loop has begun a new stream -------------------
+
+
+class StandInLoop:
+    """What the sink reads of the loop it serves (``streams_total``, ``stream_active``)."""
+
+    def __init__(self, streams_total: int = 1) -> None:
+        self.streams_total = streams_total
+        self.stream_active = True
+
+
+def _served_sink() -> tuple[_StampedSink, StandInMotionClient, StandInLoop]:
+    sink, client = _sink()
+    loop = StandInLoop()
+    sink.serve(loop)  # type: ignore[arg-type]
+    return sink, client, loop
+
+
+def test_after_a_lift_a_send_of_the_old_stream_writes_nothing_and_the_new_stream_sends() -> None:
+    """Ruling 114(d): the fence is set and lifted (a new admission) while the loop is still on
+    its old stream (its stream count has not advanced): a send of that old stream writes
+    nothing and is counted in ``fenced_sends``; once the loop has begun the new stream its first
+    send goes out.
+
+    Reaches inside the core (ruling 112(d), extended by ruling 114(d) to the sink's stream
+    count): the sink is driven as a unit with a stand-in loop."""
+    sink, client, loop = _served_sink()
+    sink.send("ServoJ(old-1)")
+    stamp = sink.last_send_ns
+    assert client.count() == 1
+    sink.fence()
+    sink.lift_fence()  # the next stream is admitted; the loop has not begun it yet
+    assert sink.fenced is False
+    sink.send("ServoJ(old-2)")
+    assert client.count() == 1, f"a send of the old stream was written: {client.writes[1:]}"
+    assert sink.fenced_sends == 1
+    assert sink.last_send_ns == stamp
+    loop.streams_total += 1  # the loop begins the new stream before its first send
+    sink.send("ServoJ(new-1)")
+    assert client.count() == 2
+    last = client.last()
+    assert last is not None
+    assert last.command == "ServoJ(new-1)"
+    sink.send("ServoJ(new-2)")
+    assert client.count() == 3
+    assert sink.fenced_sends == 1
+
+
+def test_an_old_tick_stalled_through_fence_clear_stop_and_a_new_admission_never_writes() -> None:
+    """Ruling 114(d) with real threads: the motion thread has read its mailbox for the old
+    stream and stalls right before the sink's ``send``; meanwhile the fence is set (the fault's
+    reset), the sequence comes to rest and Clear Stop is accepted (nothing at the sink), and the
+    next stream is admitted (``lift_fence``). The stalled tick is let go: it writes nothing and
+    is counted. The same thread then begins the new stream, whose first send is written.
+
+    Reaches inside the core (rulings 112(d) and 114(d)): a motion thread stalled across a whole
+    Stop cannot be produced through the core, the API or the fake robot."""
+    sink, client, loop = _served_sink()
+    sink.send("ServoJ(old-1)")
+    at_send = threading.Event()
+    go = threading.Event()
+
+    def motion_thread() -> None:
+        at_send.set()  # the old stream's target is computed
+        assert go.wait(WAIT_S)
+        sink.send("ServoJ(old-stalled)")
+        loop.streams_total += 1  # the next tick takes the new start
+        sink.send("ServoJ(new-1)")
+
+    worker = Worker("cr3-motion-test", motion_thread).start()
+    try:
+        wait_event(at_send, "the motion thread right before send")
+        sink.fence()
+        time.sleep(0.05)  # the reset, the sequence at rest, Clear Stop: nothing at the sink
+        sink.lift_fence()
+    finally:
+        go.set()
+    worker.join()
+    commands = [w.command for w in client.writes]
+    assert "ServoJ(old-stalled)" not in commands, (
+        "the stalled tick of the old stream wrote into the new admission (ruling 114(d))"
+    )
+    assert commands == ["ServoJ(old-1)", "ServoJ(new-1)"], commands
+    assert sink.fenced_sends == 1
+
+
+RACES = 1000
+
+
+def test_racing_an_old_send_against_a_fence_and_a_lift_over_1000_pairs() -> None:
+    """Ruling 114(d) under real threads: in each pair the motion thread sends once for the old
+    stream while another thread fences and at once lifts the fence (a reset, then the next
+    admission), released together with a small random head start to either side. A write may
+    only have happened before the fence: none may end after ``fence()`` returned. Both
+    outcomes (written before the fence, refused after it) must occur.
+
+    Reaches inside the core (rulings 112(d) and 114(d)): the race cannot be produced through
+    the core, the API or the fake robot."""
+    client = StandInMotionClient(yield_in_write=True)
+    sink, _ = _sink(client)
+    loop = StandInLoop()
+    sink.serve(loop)  # type: ignore[arg-type]
+    rng = random.Random(114)
+    spins = [(rng.randrange(0, 600), rng.randrange(0, 600)) for _ in range(RACES)]
+    start = threading.Barrier(3)
+    done = threading.Barrier(3)
+    fenced_at: list[int] = [0] * RACES
+    errors: list[BaseException] = []
+
+    def spin(n: int) -> None:
+        for _ in range(n):
+            pass
+
+    def run_motion() -> None:
+        try:
+            for n in range(RACES):
+                start.wait(WAIT_S)
+                spin(spins[n][0])
+                sink.send(f"ServoJ({n})")
+                done.wait(WAIT_S)
+        except BaseException as exc:  # noqa: BLE001 - handed to the test
+            errors.append(exc)
+            start.abort()
+            done.abort()
+
+    def run_core() -> None:
+        try:
+            for n in range(RACES):
+                start.wait(WAIT_S)
+                spin(spins[n][1])
+                sink.fence()
+                fenced_at[n] = time.perf_counter_ns()
+                sink.lift_fence()
+                done.wait(WAIT_S)
+        except BaseException as exc:  # noqa: BLE001 - handed to the test
+            errors.append(exc)
+            start.abort()
+            done.abort()
+
+    threads = [
+        threading.Thread(target=run_motion, name="tick-A", daemon=True),
+        threading.Thread(target=run_core, name="fence-B", daemon=True),
+    ]
+    for thread in threads:
+        thread.start()
+    wrote = refused = 0
+    violations: list[str] = []
+    try:
+        for n in range(RACES):
+            loop.streams_total += 1  # a stream begun before this pair, as after every admission
+            sink.lift_fence()
+            loop.streams_total += 1
+            before = client.count()
+            fenced_before = sink.fenced_sends
+            start.wait(WAIT_S)
+            done.wait(WAIT_S)
+            new = client.writes[before:]
+            if new:
+                wrote += 1
+                if new[-1].end_ns > fenced_at[n]:
+                    violations.append(
+                        f"pair {n}: written {ms(new[-1].end_ns - fenced_at[n]):.4f} ms after "
+                        "the fence"
+                    )
+            elif sink.fenced_sends == fenced_before + 1:
+                refused += 1
+            else:
+                violations.append(f"pair {n}: neither written nor counted")
+    except BaseException:
+        start.abort()
+        done.abort()
+        raise
+    finally:
+        for thread in threads:
+            thread.join(WAIT_S)
+    assert not errors, errors
+    assert not violations, f"{len(violations)} of {RACES} pairs broke 114(d): {violations[:5]}"
+    both = f"precondition: both outcomes occurred (wrote {wrote}, refused {refused})"
+    assert wrote > 0, both
+    assert refused > 0, both

@@ -577,7 +577,28 @@ class RobotServer:
         if faults.servoj_reply is ServoJReply.NONE and not fault_error:
             return True
         echo = format_echo(text, normalised=faults.echo_style is EchoStyle.NORMALISED)
-        return self._send(conn, f"{error_id},{{}},{echo};".encode("latin-1", "replace"))
+        reply = f"{error_id},{{}},{echo};".encode("latin-1", "replace")
+        delay_s = faults.servoj_error_reply_delay_s
+        if fault_error and delay_s > 0.0:
+            self._spawn(
+                self._send_later, f"fake-robot-late-reply-{conn.conn_id}", conn, reply, delay_s
+            )
+            return True
+        return self._send(conn, reply)
+
+    def _send_later(self, conn: _Conn, data: bytes, delay_s: float) -> None:
+        """Send `data` on `conn` `delay_s` after now, unless the robot stops or the connection
+        has closed first (`servoj_error_reply_delay_s`)."""
+        if self._sleep_until(time.perf_counter() + delay_s) or conn.closed:
+            return
+        self._send(conn, data)
+
+    def send_unsolicited(self, port: PortName, data: bytes) -> int:
+        """Write `data` as it is to every open connection on the text port `port`; returns how
+        many connections it was written to."""
+        with self._lock:
+            conns = [c for c in self._listeners[port].conns if not c.closed]
+        return sum(1 for conn in conns if self._send(conn, data))
 
     def _drain_servo(self, now_s: float) -> None:
         """Let every delayed ServoJ whose time has come take effect (callers hold the state lock
