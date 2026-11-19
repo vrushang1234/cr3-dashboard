@@ -1516,13 +1516,15 @@ class RobotCore:
     def _stop_locked(self, command: Command, now_ns: int) -> _Admission:
         """``stop``: latch now, before ``submit`` returns (core.md 7.4, motion.md 12).
 
-        With ``cause`` ``halt_failed`` in its parameters (set only by the server: a take-over or
-        the shutdown's halt that did not stop the arm, rulings 100 N3, 101 N7 and 105) the latch
-        is a FAULT with that cause: the stream is aborted and ``ResetRobot()`` sent at once
-        (ruling 74). Otherwise it is the operator's Stop, cause ``operator``, planned stop first.
+        With ``cause`` ``halt_failed`` in its parameters and origin ``server`` (a command the
+        server built itself: a take-over or the shutdown's halt that did not stop the arm,
+        rulings 100 N3, 101 N7, 105 and 114(b)) the latch is a FAULT with that cause: the stream
+        is aborted and ``ResetRobot()`` sent at once (ruling 74). A ``cause`` from any other
+        origin is ignored. Otherwise it is the operator's Stop, cause ``operator``, planned stop
+        first.
         """
         reason = command.params.get("reason")
-        cause = command.params.get("cause")
+        cause = command.params.get("cause") if command.origin == "server" else None
         if isinstance(cause, str) and cause in _STOP_FAULT_WORDS:
             words = f"Stop latched: {_STOP_FAULT_WORDS[cause]} ({cause})"
             if isinstance(reason, str) and reason:
