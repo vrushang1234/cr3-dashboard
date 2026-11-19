@@ -816,10 +816,14 @@ the arm first.
      It prints the row count and the length of the recording by the two clocks (they agree within
      a few percent), then one line for each joint, then `Result: PASS` or `Result: FAIL`. The line
      of the joint you named gives the largest reported speed, the largest measured speed, the
-     largest difference in any window, the typical ratio of reported to measured speed, and in how
-     many windows the reported speed had the opposite sign to the measured motion. It ends in `ok`
-     only if the largest difference is at most 0.25 deg/s, the typical ratio is between 0.8 and
-     1.25, and no window has the opposite sign; otherwise in `DIFFERENT`, or in `DID NOT MOVE`.
+     typical ratio of reported to measured speed, in how many windows the reported speed had the
+     opposite sign to the measured motion, by how many milliseconds the reported speed trails the
+     measured motion (a controller may smooth the speed it reports, which makes it a little late;
+     that is measured, not counted as a difference), and the largest difference that remains. It
+     ends in `ok` only if the typical ratio is between 0.8 and 1.25, no window has the opposite
+     sign, the reported speed trails or leads by at most 200 ms, and the largest difference is at
+     most 0.25 deg/s plus a tenth of the joint's largest measured speed; otherwise in `DIFFERENT`,
+     or in `DID NOT MOVE`.
      Every other joint must end in `did not move`; `MOVED` means a joint moved that you did not
      hold. Those limits are this guide's own; if the result is FAIL, do not argue with it, report
      it.
@@ -829,9 +833,11 @@ the arm first.
   released." The speed check prints `did not move` for J1 to J5, for J6 a line ending in `ok` with
   reported and measured speeds both near 0.9 deg/s and a typical ratio near 1.00, and
   `Result: PASS`.
-- **Write down:** the whole output of the speed check, and the file name of the recording.
-- **If not:** `Result: FAIL` (a `DIFFERENT` line, a ratio outside 0.8 to 1.25, opposite signs, or
-  a `MOVED` line for a joint you did not hold) means the speeds
+- **Write down:** the whole output of the speed check, the "trails by" figure of J6 on its own
+  line (the review uses it), and the file name of the recording.
+- **If not:** `Result: FAIL` (a `DIFFERENT` line: a ratio outside 0.8 to 1.25, opposite signs, a
+  delay over 200 ms or too large a difference; or a `MOVED` line for a joint you did not hold)
+  means the speeds
   the robot reports cannot be trusted for a moving arm. Do not continue. Keep the recording, save
   diagnostics, upload both, and do not mark Phase 3 as passed. Anything else in the list "You must
   see" that did not happen: the same.
@@ -914,11 +920,12 @@ the test.
   For J6, check 3 recorded the plus direction only; record J6 again here, so that all six
   recordings are made the same way and both directions are covered.
 - **You must see:** for each recording `Result: PASS`: the line of the joint you held ends in
-  `ok`, with a reported and a measured speed that agree, a typical ratio between 0.8 and 1.25, and
-  "opposite 0"; the other five lines end in `did not move`. J1 and J2, and a long tool, turn more
+  `ok`, with a reported and a measured speed that agree, a typical ratio between 0.8 and 1.25,
+  "opposite 0" and a delay of at most 200 ms; the other five lines end in `did not move`. J1 and J2, and a long tool, turn more
   slowly than the other joints at the same setting, so their speeds are lower than the joint
   figure in the readout under the slider; the line must still end in `ok`.
-- **Write down:** the whole output of the speed check for each joint, and the six recording names.
+- **Write down:** the whole output of the speed check for each joint, each joint's "trails by"
+  figure, and the six recording names.
 - **If not:** `Result: FAIL` with a `DIFFERENT` or `MOVED` line for any joint: do not continue. Keep all recordings, save diagnostics, upload them, and do not mark Phase 3 as
   passed. A line ending in `DID NOT MOVE` for the joint you held means the joint was too slow to measure or
   the press did not move it: write that down; the check is not done for that joint, and the
