@@ -75,6 +75,10 @@ def test_config_fields_and_defaults() -> None:
         "time_scale",
         "joint_limits_deg",
         "servo_speed_limit_deg_s",
+        "gripper_open_at_1000",
+        "gripper_init_direction",
+        "gripper_slave_id",
+        "gripper_initialised",
     ]
     config = FakeRobotConfig()
     assert (config.host, config.dashboard_port, config.motion_port, config.feedback_port) == (
@@ -141,6 +145,14 @@ def test_record_fields() -> None:
         "servoj_ignored_total",
         "last_servoj_outcome",
         "modbus_masters",
+        "gripper_opening_permille",
+        "gripper_initialised",
+        "gripper_state",
+        "gripper_force",
+        "gripper_reference",
+        "gripper_object_permille",
+        "gripper_writes_total",
+        "gripper_forbidden_writes",
     ]
     assert ReceivedCommand.__dataclass_params__.frozen  # type: ignore[attr-defined]
     assert FakeRobotSnapshot.__dataclass_params__.frozen  # type: ignore[attr-defined]

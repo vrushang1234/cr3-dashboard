@@ -1,6 +1,6 @@
 """T6.4a: the fake robot's Modbus masters (fake-robot.md 9.2), driven over raw sockets.
 
-The register commands answer -1 for every address until the gripper exists (T6.4b).
+The registers themselves are tested in test_sim_gripper.py (T6.4b).
 """
 
 from __future__ import annotations
@@ -193,23 +193,19 @@ def test_masters_survive_disable_estop_and_set_power(robot: FakeRobot, dash: Dia
     assert allocated(robot) == (True, False, False, False, False)
 
 
-# -- the register commands (-1 everywhere until the gripper exists) --------------------------------
+# -- register commands outside the gripper's registers ---------------------------------------------
 
 
 @pytest.mark.parametrize(
     "command",
     [
-        "GetHoldRegs(0,256,1)",
-        "GetHoldRegs(0,256,1,U16)",
         "GetHoldRegs(0,0,4)",
-        "GetHoldRegs(0,513,1,U16)",
         "GetHoldRegs(0,259,1,U32)",
-        "SetHoldRegs(0,259,1,{500})",
-        "SetHoldRegs(0,256,1,{1},U16)",
         "SetHoldRegs(0,0,2,{1,2})",
+        "SetHoldRegs(0,259,1,{500},U32)",
     ],
 )
-def test_register_commands_on_an_allocated_master_answer_minus_one_for_every_address(
+def test_register_commands_on_an_allocated_master_answer_minus_one_outside_the_gripper(
     robot: FakeRobot, dash: Dial, command: str
 ) -> None:
     sock = dash(robot)

@@ -15,6 +15,9 @@ __all__ = [
 ]
 
 
+GRIPPER_SILENT_MODES = ("off", "error", "timeout")
+
+
 class TcpModeFault(Enum):
     """How the dashboard port behaves when the controller is "not in TCP mode"."""
 
@@ -144,10 +147,19 @@ class Faults:
         self.start_drag_delay_s: float = 0.0
         self.drag_mode_not_reported: bool = False
         self.modbus_create_fails: bool = False
+        # the gripper (fake-robot.md 9.3)
+        self.gripper_first_transaction_fails: bool = False
+        self.gripper_silent: str = "off"  # "off", "error" (-1 after 0.2 s) or "timeout" (no reply)
+        self.gripper_write_ignored: bool = False
+        self.gripper_home_stops_at: int | None = None
+        self.gripper_home_never_finishes: bool = False
+        self.gripper_home_instant: bool = False
         # field name (as in protocol.md 6.2) -> value written into every packet instead
         self.feedback_field_overrides: dict[str, object] = {}
 
     def __setattr__(self, name: str, value: object) -> None:
+        if name == "gripper_silent" and value not in GRIPPER_SILENT_MODES:
+            raise ValueError(f"gripper_silent is one of {GRIPPER_SILENT_MODES}")
         object.__setattr__(self, name, value)
         if name == "ik_fail_after_calls":
             # "the n-th InverseSolution since the value was set": restart the count.

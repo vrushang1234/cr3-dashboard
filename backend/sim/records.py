@@ -44,6 +44,12 @@ class FakeRobotConfig:
     # the URDF limits.
     joint_limits_deg: tuple[tuple[float, float], ...] | None = None
     servo_speed_limit_deg_s: float = 180.0  # ServoJ overspeed: alarm 48 + (joint - 1)
+    # The gripper (fake-robot.md 9.3). The jaws' physical opening runs from 0 (closed) to 1000
+    # (open); the position registers hold it, or 1000 minus it when `gripper_open_at_1000` is false.
+    gripper_open_at_1000: bool = True
+    gripper_init_direction: int = 0  # register 769: 0 initialises toward open, 1 toward closed
+    gripper_slave_id: int = 1  # the Modbus slave id the gripper answers to
+    gripper_initialised: bool = False  # its state at start
 
 
 @dataclass(frozen=True)
@@ -114,3 +120,15 @@ class FakeRobotSnapshot:
     # Phase 4 (fake-robot.md 9.2): which of the five Modbus master slots are allocated, by index.
     # They belong to the controller and outlive every connection.
     modbus_masters: tuple[bool, bool, bool, bool, bool] = (False, False, False, False, False)
+    # Phase 4 (fake-robot.md 9.3): the gripper. `gripper_opening_permille` is the jaws' physical
+    # opening (0 closed .. 1000 open); `gripper_state` is register 513 (0 moving or initialising,
+    # 1 at the reference, 2 caught, 3 dropped); `gripper_initialised` is register 512 (false while
+    # initialising); `gripper_reference` is register 259 as last written.
+    gripper_opening_permille: int = 0
+    gripper_initialised: bool = False
+    gripper_state: int = 1
+    gripper_force: int = 50
+    gripper_reference: int = 0
+    gripper_object_permille: int | None = None
+    gripper_writes_total: int = 0  # SetHoldRegs that reached the gripper
+    gripper_forbidden_writes: int = 0  # register writes other than 256 (with 1), 257 and 259
