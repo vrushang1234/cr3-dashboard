@@ -427,7 +427,7 @@ class ServerRuntime:
                     robot_id=robot_id,
                     kind=CommandKind.STOP,
                     params=MappingProxyType({"reason": "shutdown", "cause": "halt_failed"}),
-                    origin="shutdown",
+                    origin="server",  # ruling 114(b): only the server's own stop has a cause
                     client_id=None,
                 )
             )

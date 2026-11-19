@@ -34,6 +34,8 @@ __all__ = [
     "robot_driver",
 ]
 
+# "server": a command the server built itself; only such a ``stop`` may carry a ``cause``
+# (BOARD.md ruling 114(b)).
 CommandOrigin = Literal["operator", "idle_timer", "shutdown", "server"]
 EndEffectorFeature = Literal["home", "position", "force", "grasp_status"]
 

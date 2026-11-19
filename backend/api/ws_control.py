@@ -38,7 +38,7 @@ from backend.api.routes_motion import (
 from backend.api.routes_server import control_settings
 from backend.api.routes_views import lock_info
 from backend.api.ws_telemetry import ConnectionClosing, WsConn, handshake, parse_frame
-from backend.core.drivers import Command
+from backend.core.drivers import Command, CommandOrigin
 from backend.core.selftest import WebProbeResults
 from backend.core.state_machine import CommandKind, RobotState
 from backend.session.clients import ClientRegistry, ClockOffset
@@ -334,6 +334,7 @@ class ControlHub:
                     CommandKind.STOP,
                     {"reason": "take over", "cause": "halt_failed"},
                     requester,
+                    origin="server",  # ruling 114(b): only the server's own stop has a cause
                 )
             await self._send_to(
                 requester,
@@ -344,7 +345,13 @@ class ControlHub:
             )
 
     def _submit_for(
-        self, robot_id: str, kind: CommandKind, params: dict[str, Any], client_id: str
+        self,
+        robot_id: str,
+        kind: CommandKind,
+        params: dict[str, Any],
+        client_id: str,
+        *,
+        origin: CommandOrigin = "operator",
     ) -> bool:
         try:
             result = self._ctx.runtime.registry.submit(
@@ -352,7 +359,7 @@ class ControlHub:
                     robot_id=robot_id,
                     kind=kind,
                     params=params,
-                    origin="operator",
+                    origin=origin,
                     client_id=client_id,
                 )
             )

@@ -45,6 +45,7 @@ from types import MappingProxyType
 from typing import Any, Final, Literal
 
 from backend.control.loop import (
+    MAX_SEND_GAP_S,
     PLAN_SPEED_FACTOR,
     START_TOL_DEG,
     LoopSample,
@@ -215,6 +216,10 @@ _RATE_WINDOW_NS: Final[int] = 1 * _NS_PER_S
 # counted only from two tick periods after the motion was admitted.
 _RECONCILE_CYCLES: Final[int] = 2
 _RECONCILE_GRACE_NS: Final[int] = 2 * round(TICK_PERIOD_S * _NS_PER_S)
+# Ruling 114(e): the supervisor's watch on the motion thread. An active stream that has written
+# nothing for longer than the loop's own limit for a gap between sends plus two supervisor
+# cycles is ``loop_stalled``.
+_LOOP_WATCH_NS: Final[int] = round((MAX_SEND_GAP_S + 2 * SUPERVISOR_PERIOD_S) * _NS_PER_S)
 _IDLE_RETRY_AFTER_NS: Final[int] = round(IDLE_RETRY_AFTER_S * _NS_PER_S)
 
 # --- rings (core.md 4.3, 4.4, 5, 12) -----------------------------------------------------------
@@ -708,19 +713,25 @@ class _StampedSink:
     BOARD.md ruling 83: the sink has a lock and a ``fenced`` flag. A send checks the flag, writes
     and stamps the time all under the lock, and writes nothing while fenced. Before a
     ``ResetRobot()`` is written the core sets the fence and reads the stamp under the same lock
-    (``fence``), then sleeps to one tick period after the stamp: a tick that stalled between
-    reading its mailbox and sending can therefore never write after the reset, however long it
-    stalled. The fence is lifted only when the next stream is admitted (``lift_fence``).
+    (``fence``, in the same state-lock section as the check of ruling 86), then sleeps to one
+    tick period after the stamp: a tick that stalled between reading its mailbox and sending
+    can therefore not write after the reset. The fence is lifted only when the next stream is
+    admitted (``lift_fence``), and the loop's stream count is noted then: until the loop has
+    begun a stream after that count nothing is written either (ruling 114(d)), so a tick of an
+    old stream that stalled through a whole Stop and Clear Stop never writes into the new
+    admission, however long it stalled. Every send refused this way is counted
+    (``fenced_sends``).
 
     The socket is non-blocking (``MotionClient``), so the lock is held for one buffered write
     at most. Lock order: the state lock, then this lock; the motion thread takes no other lock
     while holding it.
 
     ``last_send_ns`` is ``time.perf_counter_ns()`` taken right after a send returned, so it is
-    the moment the last ``ServoJ`` went out (ruling 59: window (b) runs from there). It is
-    written under the lock by the motion thread only; other threads may read it without the lock
-    (one attribute read) and never wait for the motion thread. A send that raised (a partial
-    command is never executed, ruling 33) or was fenced does not count.
+    the moment the last ``ServoJ`` went out (ruling 59: window (b) runs from there; ruling
+    114(e): the supervisor's watch on the motion thread measures from it). It is written under
+    the lock by the motion thread only; other threads may read it without the lock (one
+    attribute read) and never wait for the motion thread. A send that raised (a partial command
+    is never executed, ruling 33) or was refused does not count.
 
     Ruling 112(c): replies on the motion port are not paired with the commands they answer, so
     a reply that is waiting when a stream begins belongs to no stream. At the first send of
@@ -739,6 +750,7 @@ class _StampedSink:
         "_client",
         "_discarded_for",
         "_fenced",
+        "_lifted_at",
         "_lock",
         "_loop",
         "_on_late_error",
@@ -752,6 +764,8 @@ class _StampedSink:
         self._client = client
         self._lock = threading.Lock()
         self._fenced = False
+        # Under the lock: the loop's stream count when the fence was last lifted (ruling 114(d)).
+        self._lifted_at: int | None = None
         self._loop: MotionLoop | None = None
         self._discarded_for = 0  # the loop's stream count at the last discard (motion thread)
         self._on_late_error = on_late_error
@@ -776,7 +790,8 @@ class _StampedSink:
         return self._fenced
 
     def send(self, command: str) -> None:
-        """Under the lock: nothing if fenced, else ``MotionClient.send`` and the time stamp.
+        """Under the lock: nothing if fenced, or if the loop has not begun a stream since the
+        fence was last lifted (ruling 114(d)); else ``MotionClient.send`` and the time stamp.
 
         At the first send of a stream, before the lock: what is waiting on the port is read and
         discarded (ruling 112(c)). A connection that fails during that read is closed by the
@@ -784,6 +799,7 @@ class _StampedSink:
         """
         late: tuple[Reply, ...] = ()
         loop = self._loop
+        streams: int | None = None
         if loop is not None:
             streams = loop.streams_total
             if streams != self._discarded_for:
@@ -798,7 +814,11 @@ class _StampedSink:
                         ) from exc
         try:
             with self._lock:
-                if self._fenced:
+                lifted = self._lifted_at
+                # ``streams`` is current: only this thread (the motion thread) changes it.
+                if self._fenced or (
+                    lifted is not None and streams is not None and streams <= lifted
+                ):
                     self.fenced_sends += 1
                     return
                 self._client.send(command)
@@ -843,9 +863,17 @@ class _StampedSink:
             return self.last_send_ns
 
     def lift_fence(self) -> None:
-        """Allow sends again: called when the next stream is admitted, never before."""
+        """Allow sends again: called when the next stream is admitted, never before.
+
+        The loop's stream count is noted, and nothing is written until the loop has begun a
+        stream after it (ruling 114(d)): a tick of an old stream that was stalled through a
+        whole Stop and Clear Stop can never write into the new admission. The loop raises its
+        count before the first send of a stream, so that send goes out.
+        """
+        loop = self._loop
         with self._lock:
             self._fenced = False
+            self._lifted_at = None if loop is None else loop.streams_total
 
 
 class _MotionTicker:
@@ -1112,6 +1140,9 @@ class RobotCore:
         self._calibration_source = calibration_source
         self._stop_sequencer = StopSequencer(planned_timeout_s=self._times.stop_planned_timeout_s)
         self._stop_latches = 0  # state lock: +1 per Stop latch set (ruling 86)
+        # State lock: the number of the latch whose fault ResetRobot() is queued and not yet
+        # written (ruling 114(a)); owed only while that latch is the current one.
+        self._reset_owed_latch: int | None = None
         self._external = ExternalDetector()
         self._pending: _PendingOperation | None = None
         self._live_operation_id: str | None = None  # read by the workers without the lock
@@ -1242,6 +1273,9 @@ class RobotCore:
         self._motion_admitted_ns: int | None = None  # state lock: when the motion was admitted
         self._no_stream_cycles = 0  # supervisor: cycles in a row with a motion but no stream
         self._core_ended_id: str | None = None  # state lock: a motion the core ended itself
+        # Written under the state lock; the motion thread reads it (one attribute read) for the
+        # wording of a late error reply's notice (ruling 114(f)).
+        self._last_ended_fault: str | None = None
         # State lock: the page's reason for releasing the active motion, (motion_id, reason), the
         # first one given (ruling 99); recorded as ``release_reason`` when it ends ``released``.
         self._release_reason: tuple[str, str] | None = None
@@ -1513,13 +1547,15 @@ class RobotCore:
     def _stop_locked(self, command: Command, now_ns: int) -> _Admission:
         """``stop``: latch now, before ``submit`` returns (core.md 7.4, motion.md 12).
 
-        With ``cause`` ``halt_failed`` in its parameters (set only by the server: a take-over or
-        the shutdown's halt that did not stop the arm, rulings 100 N3, 101 N7 and 105) the latch
-        is a FAULT with that cause: the stream is aborted and ``ResetRobot()`` sent at once
-        (ruling 74). Otherwise it is the operator's Stop, cause ``operator``, planned stop first.
+        With ``cause`` ``halt_failed`` in its parameters and origin ``server`` (a command the
+        server built itself: a take-over or the shutdown's halt that did not stop the arm,
+        rulings 100 N3, 101 N7, 105 and 114(b)) the latch is a FAULT with that cause: the stream
+        is aborted and ``ResetRobot()`` sent at once (ruling 74). A ``cause`` from any other
+        origin is ignored. Otherwise it is the operator's Stop, cause ``operator``, planned stop
+        first.
         """
         reason = command.params.get("reason")
-        cause = command.params.get("cause")
+        cause = command.params.get("cause") if command.origin == "server" else None
         if isinstance(cause, str) and cause in _STOP_FAULT_WORDS:
             words = f"Stop latched: {_STOP_FAULT_WORDS[cause]} ({cause})"
             if isinstance(reason, str) and reason:
@@ -2217,7 +2253,9 @@ class RobotCore:
             at_rest=self._at_rest_locked(view, control, now_ns),
             enable_status=view.packet.enable_status if view is not None else 0,
             stop_latched=control.stop.latched,
-            stop_at_rest=control.stop.phase is StopPhase.AT_REST,
+            # Ruling 114(a): Clear Stop waits for a fault's reset that has not been written.
+            stop_at_rest=control.stop.phase is StopPhase.AT_REST
+            and not (kind is CommandKind.CLEAR_STOP and self._reset_owed_locked()),
             external_latched=control.external_latched,
             operation_pending=self._pending is not None,
             limits_configured=self._robot.joint_limits_deg is not None,
@@ -2320,8 +2358,9 @@ class RobotCore:
 
         Queued whenever ``power`` is granted, also while the dashboard link is known to be down
         (BOARD.md ruling 85): whether it is still written at the reconnect is decided there
-        (rulings 8 and 19: dropped once the sequence is at rest), and again just before it is
-        written (ruling 86). Without ``power`` nothing is queued.
+        (rulings 8 and 19: dropped once the sequence is at rest, except a fault's reset that is
+        still owed, ruling 114(a)), and again just before it is written (ruling 86). Without
+        ``power`` nothing is queued.
         """
         if not self._power:
             return
@@ -2338,11 +2377,16 @@ class RobotCore:
 
         ``abort_cause`` is the cause of a fault latch (ruling 74), whose ``ABORT_STREAM`` comes
         with the latch: the aborted motion's record names it as its fault. ``None`` for the
-        escalation of the operator's Stop.
+        escalation of the operator's Stop. The ``ResetRobot()`` queued for a fault (a fault latch,
+        or a fault during an operator's planned stop, ruling 84) is owed until it has been
+        written (ruling 114(a)); without ``power`` nothing is queued and nothing is owed.
         """
         for action in actions:
             if action is StopAction.SEND_RESET:
                 self._queue_stop_job_locked(reset_robot_command())
+                if abort_cause is not None and self._power:
+                    # Ruling 114(a): a fault's reset is owed until it has been written.
+                    self._reset_owed_latch = self._stop_latches
             elif action is StopAction.SEND_DISABLE:
                 # The disable rung is also a session reset (motion.md 12); the latch is set.
                 self._control = self._session_reset_locked(
@@ -3388,8 +3432,9 @@ class RobotCore:
         row["recorded_utc"] = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         with self._state_lock:
             if row.get("motion_id") == self._core_ended_id:
-                # Ruling 89 (A8): the core already ended this motion (fault ``internal``) and
-                # published its end; the loop's late record is kept, nothing else happens.
+                # Rulings 89 (A8) and 114(e): the core already ended this motion (fault
+                # ``internal`` or ``loop_stalled``) and published its end; the loop's late
+                # record is kept, nothing else happens.
                 self._core_ended_id = None
                 row["superseded_by_core"] = True
             else:
@@ -3463,6 +3508,7 @@ class RobotCore:
             self._streaming_id = None
         self._open_settle_window_locked()  # ruling 59 (b), from the last ServoJ
         fault = row.get("fault")
+        self._last_ended_fault = fault if isinstance(fault, str) else None
         words = str(end_reason).replace("_", " ")
         if fault:
             words += f": {fault}"
@@ -3502,7 +3548,9 @@ class RobotCore:
 
         The controller refused a command of a motion that had already ended. Only a notice is
         queued (no lock, no I/O); the supervisor's next cycle publishes it. Nothing is faulted,
-        refused or latched.
+        refused or latched. When the motion that ended just before was ended by
+        ``servoj_rejected``, the notice says so instead of saying that no motion was stopped
+        (ruling 114(f)).
         """
         frame = reply.frame
         text = _ascii(frame[:_LATE_REPLY_TEXT_MAX]) + (
@@ -3511,11 +3559,22 @@ class RobotCore:
         more = (
             f" ({errors} error replies arrived together; this is the first.)" if errors > 1 else ""
         )
+        if self._last_ended_fault == "servoj_rejected":
+            # Ruling 114(f): replies carry no number, so a reply of an earlier motion that came
+            # after the next motion's first send is taken for that motion's and ends it
+            # (known limit, follow-up F18). Do not claim that no motion was stopped.
+            tail = (
+                " The motion that ended just before was itself ended by a refused motion command "
+                "(servoj_rejected). Replies on the motion port are not numbered, so that refusal "
+                "and this one may belong to that motion or to an earlier one."
+            )
+        else:
+            tail = " No motion was stopped for it."
         self._event(
             "notice",
             "warning",
             "The robot refused a motion command of a motion that had already ended; its reply "
-            f"arrived after that motion was over: {text}.{more} No motion was stopped for it.",
+            f"arrived after that motion was over: {text}.{more}{tail}",
             {"code": "motion_late_reply"},
         )
 
@@ -3949,6 +4008,32 @@ class RobotCore:
         stop = self._control.stop
         return stop.latched and stop.phase is not StopPhase.AT_REST
 
+    def _reset_owed_locked(self) -> bool:
+        """Ruling 114(a): the ``ResetRobot()`` of the current fault latch has not been written.
+
+        It is owed from the moment it is queued (only with ``power``) until it has been written,
+        on either connection; one written whose reply did not come counts as written. It stays
+        owed only while its latch is the current one.
+        """
+        owed = self._reset_owed_latch
+        return owed is not None and self._control.stop.latched and owed == self._stop_latches
+
+    def _owed_reset_job_locked(self, job: Job) -> bool:
+        """``job`` is the owed ``ResetRobot()`` (ruling 114(a)): kept across a reconnect and a
+        hand-over at rest or not; rulings 8 and 19 apply to every other Stop job."""
+        return (
+            job.job_class is JobClass.STOP
+            and job.stop_latch == self._reset_owed_latch
+            and command_name(job.command) == self._reset_name
+            and self._reset_owed_locked()
+        )
+
+    def _note_reset_written(self, job: Job) -> None:
+        """The owed ``ResetRobot()`` of ``job``'s latch has been written (ruling 114(a))."""
+        with self._state_lock:
+            if job.stop_latch is not None and job.stop_latch == self._reset_owed_latch:
+                self._reset_owed_latch = None
+
     def _stop_write_wanted_locked(self, job: Job) -> bool:
         """Ruling 86: the sequence that queued ``job`` still wants it: the Stop latch that
         queued it is still set (not cleared by Clear Stop, and no later latch since).
@@ -4240,9 +4325,12 @@ class RobotCore:
         now_ns = _now_ns()
         with self._state_lock:
             # Stop jobs kept through the reconnect are sent only if the Stop sequence has not
-            # reached at rest (BOARD.md, rulings after the Phase 1 and 2 review, ruling 8).
+            # reached at rest (BOARD.md, rulings after the Phase 1 and 2 review, ruling 8),
+            # except the owed reset of the current fault latch (ruling 114(a)).
             if not self._stop_jobs_wanted_locked():
-                self._jobs.drop_class(JobClass.STOP)
+                for job in self._jobs.drop_class(JobClass.STOP):
+                    if self._owed_reset_job_locked(job):
+                        self._jobs.put(job)  # the class was just emptied: order is kept
             self._set_link_locked("dashboard", LinkState.UP, None, now_ns, attempts=0, next_ns=None)
             self._jobs.put(Job(JobClass.QUERY, get_error_id_command(), "server"))
             self._next_poll_ns = now_ns + self._poll_period_ns
@@ -4284,6 +4372,7 @@ class RobotCore:
         if job.job_class is JobClass.STOP and not self._stop_write_ready(job, name, channel):
             return None  # ruling 86: the sequence no longer wants it; nothing is written
         self._local.last_outcome = None
+        stop_reset = job.job_class is JobClass.STOP and name == self._reset_name
         try:
             if name == self._error_id_name:
                 error_ids = self._exchange(client.get_error_ids, job.origin, channel)
@@ -4321,6 +4410,15 @@ class RobotCore:
             else:
                 self._report_reply(job, reply_name, "no_reply")
             raise
+        finally:
+            # Ruling 114(a): a Stop's reset that reached the connection is no longer owed, also
+            # when its reply did not come; one never written (no exchange, or the write
+            # failed) stays owed.
+            if stop_reset and getattr(self._local, "last_outcome", None) not in (
+                None,
+                "send_failed",
+            ):
+                self._note_reset_written(job)
         self._report_reply(job, reply_name, "ok")
         return None
 
@@ -4588,8 +4686,80 @@ class RobotCore:
             {"code": "motion_state_mismatch"},
         )
 
+    def _watch_motion_thread_locked(
+        self, now_ns: int, loop_streaming: bool, records: list[dict[str, Any]]
+    ) -> None:
+        """Ruling 114(e): the motion thread watched from outside.
+
+        The loop finds its own lateness only when it runs again. If the loop has an active
+        stream, the motion sink is not fenced (a fenced sink writes nothing by design: a Stop is
+        already in hand), the core shows a motion, and nothing was written to the motion
+        connection for longer than ``_LOOP_WATCH_NS`` (measured from the sink's stamp of the
+        last ``ServoJ``, or from the admission for a stream that has not sent yet), the motion
+        is ended in the core as the reconciliation ends one (ruling 89), with fault
+        ``loop_stalled``, and Stop is latched as a fault with that cause (the fence, then
+        ``ResetRobot()``). The loop's own report, when it runs again, is the late record of that
+        motion (``superseded_by_core``). Attribute reads only; never waits for the motion thread.
+        """
+        loop = self._loop
+        sink = self._servo_sink
+        motion = self._control.motion
+        admitted_ns = self._motion_admitted_ns
+        if (
+            not loop_streaming
+            or loop is None
+            or not loop.stream_active  # a stream the loop has ended since the cycle began
+            or sink is None
+            or sink.fenced
+            or motion is None
+            or admitted_ns is None
+        ):
+            return
+        sent_ns = sink.last_send_ns
+        since_ns = admitted_ns if sent_ns is None or sent_ns < admitted_ns else sent_ns
+        gap_ns = now_ns - since_ns
+        if gap_ns <= _LOOP_WATCH_NS:
+            return
+        self._core_ended_id = motion.motion_id
+        self._abort_stream_locked("loop_stalled", motion)  # a start still in the mailbox too
+        detail: dict[str, Any] = {
+            "reason": "the motion loop wrote nothing to the motion connection",
+            "gap_s": gap_ns / _NS_PER_S,
+            "limit_s": _LOOP_WATCH_NS / _NS_PER_S,
+        }
+        row: dict[str, Any] = {
+            "motion_id": motion.motion_id,
+            "kind": motion.kind,
+            "owner_client_id": motion.owner_client_id,
+            "end_reason": "fault",
+            "fault": "loop_stalled",
+            "fault_detail": detail,
+            "aborted": True,
+            "ended_ns": now_ns,
+            "robot_id": self.robot_id,
+            "recorded_by": "core",
+        }
+        self._motion_ended_locked(row, now_ns)
+        records.append(row)
+        self._latch_locked(
+            "loop_stalled",
+            "Stop latched: the motion loop wrote nothing to the robot for longer than its limit "
+            "(loop_stalled).",
+            now_ns,
+            client_id=None,
+            fault=True,
+        )
+        self._pending_logs.append(
+            (logging.WARNING, "motion fault loop_stalled", {"cause": "loop_stalled", **detail})
+        )
+
     def _supervise(self) -> None:
-        """One supervisor cycle: links, polls, the operation, Stop, external control, idle."""
+        """One supervisor cycle after the Stop sequence's own guarded step (``_supervise_stop``,
+        ruling 89 A7): links, polls, the operation; with motion, the reconciliation of the
+        core's motion with the loop (ruling 89 A8), the watch on the motion thread (ruling
+        114(e)) and the settle window; external control; the motion link and plans; publication;
+        idle; the orientation verifier. The records of motions the core ended are kept after
+        the state lock is released, also when a later step raised (ruling 114(c))."""
         go_events: Mapping[Port, threading.Event] = {
             "dashboard": self._dashboard_go,
             "feedback": self._feedback_go,
@@ -4600,54 +4770,59 @@ class RobotCore:
         now_ns = _now_ns()
         idle_for: int | None = None
         records: list[dict[str, Any]] = []
-        with self._state_lock:
-            for port, go in go_events.items():
-                link = self._links[port]
-                due = link.next_attempt_ns
-                if link.state is LinkState.DOWN and due is not None and now_ns >= due:
-                    self._set_link_locked(
-                        port,
-                        LinkState.DOWN,
-                        link.reason,
-                        now_ns,
-                        attempts=link.attempts,
-                        next_ns=None,
-                    )
-                    go.set()
-            poll_ns = self._next_poll_ns
-            if (
-                poll_ns is not None
-                and now_ns >= poll_ns
-                and self._links["dashboard"].state is LinkState.UP
-            ):
-                self._jobs.put(Job(JobClass.POLL, get_error_id_command(), "poll"))
-                self._next_poll_ns = now_ns + self._poll_period_ns
-            stop_poll_ns = self._next_stop_poll_ns
-            if self._stop_channel_up and stop_poll_ns is not None and now_ns >= stop_poll_ns:
-                # The reserved Stop connection is polled like the main link (ruling 3), so a dead
-                # connection is found before a Stop needs it.
-                self._stop_jobs.put(Job(JobClass.POLL, robot_mode_command(), "poll"))
-                self._next_stop_poll_ns = now_ns + self._poll_period_ns
-            control_before = self._control
-            self._advance_operation_locked(now_ns)
-            if self._motion_enabled:
-                self._reconcile_motion_locked(now_ns, loop_streaming, records)
-                # Before external control: a settle time that ran out is our fault (ruling 59).
-                self._supervise_settle_locked(now_ns)
-            self._detect_external_locked(now_ns)
-            if self._motion_enabled:
-                self._supervise_motion_locked(now_ns)
-            if (
-                self._control is not control_before
-                or self._outbox
-                or self._at_rest_locked(self._view, self._control, now_ns)
-                is not (self._control_view is not None and self._control_view.at_rest)
-                or now_ns - self._last_publish_ns >= REPUBLISH_AFTER_S * _NS_PER_S
-            ):
-                self._publish_locked(now_ns)
-            idle_for = self._idle_due_locked(now_ns)
-        for row in records:
-            self._keep_motion_record(row)
+        try:
+            with self._state_lock:
+                for port, go in go_events.items():
+                    link = self._links[port]
+                    due = link.next_attempt_ns
+                    if link.state is LinkState.DOWN and due is not None and now_ns >= due:
+                        self._set_link_locked(
+                            port,
+                            LinkState.DOWN,
+                            link.reason,
+                            now_ns,
+                            attempts=link.attempts,
+                            next_ns=None,
+                        )
+                        go.set()
+                poll_ns = self._next_poll_ns
+                if (
+                    poll_ns is not None
+                    and now_ns >= poll_ns
+                    and self._links["dashboard"].state is LinkState.UP
+                ):
+                    self._jobs.put(Job(JobClass.POLL, get_error_id_command(), "poll"))
+                    self._next_poll_ns = now_ns + self._poll_period_ns
+                stop_poll_ns = self._next_stop_poll_ns
+                if self._stop_channel_up and stop_poll_ns is not None and now_ns >= stop_poll_ns:
+                    # The reserved Stop connection is polled like the main link (ruling 3), so a
+                    # dead connection is found before a Stop needs it.
+                    self._stop_jobs.put(Job(JobClass.POLL, robot_mode_command(), "poll"))
+                    self._next_stop_poll_ns = now_ns + self._poll_period_ns
+                control_before = self._control
+                self._advance_operation_locked(now_ns)
+                if self._motion_enabled:
+                    self._reconcile_motion_locked(now_ns, loop_streaming, records)
+                    self._watch_motion_thread_locked(now_ns, loop_streaming, records)
+                    # Before external control: a settle time that ran out is our fault (ruling 59).
+                    self._supervise_settle_locked(now_ns)
+                self._detect_external_locked(now_ns)
+                if self._motion_enabled:
+                    self._supervise_motion_locked(now_ns)
+                if (
+                    self._control is not control_before
+                    or self._outbox
+                    or self._at_rest_locked(self._view, self._control, now_ns)
+                    is not (self._control_view is not None and self._control_view.at_rest)
+                    or now_ns - self._last_publish_ns >= REPUBLISH_AFTER_S * _NS_PER_S
+                ):
+                    self._publish_locked(now_ns)
+                idle_for = self._idle_due_locked(now_ns)
+        finally:
+            # Ruling 114(c): a record made in this cycle is kept also when a later step of
+            # the cycle raised; outside the state lock (it is handed to the record writer).
+            for row in records:
+                self._keep_motion_record(row)
         self._flush_events()
         if idle_for is not None:
             self._idle_disable(idle_for)
@@ -4717,15 +4892,19 @@ class RobotCore:
                     # Under the state lock, so no Stop job is queued here after this point. The
                     # failed job goes first, then the ones that were waiting; polls are dropped.
                     # None is handed over once the sequence is at rest or the latch is clear
-                    # (BOARD.md, rulings after the second Phase 2 review, ruling 19).
+                    # (BOARD.md, rulings after the second Phase 2 review, ruling 19), except the
+                    # owed reset of the current fault latch (ruling 114(a)).
                     self._stop_channel_up = False
                     self._next_stop_poll_ns = None
                     waiting = self._stop_jobs.clear(keep_stop=False)
-                    if self._stop_jobs_wanted_locked():
-                        for job in waiting:
-                            if job.job_class is JobClass.STOP:
-                                self._jobs.put(job)
-                        for job in reversed(failed):
+                    wanted = self._stop_jobs_wanted_locked()
+                    for job in waiting:
+                        if job.job_class is JobClass.STOP and (
+                            wanted or self._owed_reset_job_locked(job)
+                        ):
+                            self._jobs.put(job)
+                    for job in reversed(failed):
+                        if wanted or self._owed_reset_job_locked(job):
                             self._jobs.put_front(job)
             if reason is None or self._stopping.is_set():
                 break
