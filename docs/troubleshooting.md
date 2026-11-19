@@ -429,6 +429,59 @@ the file and run the tool again once the arm is at rest. "The result file could 
 ..." means `data\reset-check` cannot be written; the command was sent, so write down what the
 screen showed and fix the folder before going on.
 
+### `suspend_server` messages
+
+`scripts\suspend_server.bat --after SECONDS --for SECONDS` freezes the running dashboard server
+for a few seconds and lets it run again (`docs/robot-day.md`, Phase 3 check 17). It sends nothing
+to the robot. `--after` is from 0 to 60 and `--for` from 0.5 to 10; both are required. Exit codes:
+0 done; 1 refused or failed; 2 wrong options; 3 wrong Python; 4 `config.yaml` unusable; 70
+unexpected error; 130 interrupted.
+
+| Message | What to do |
+|---|---|
+| No dashboard server is running. Start the dashboard first. | Start it with `scripts\start.bat`, open the page, then run the tool again. |
+| Freezing the dashboard server (pid {n}) in {a} s for {b} s. Ctrl+C cancels. | Not a problem: the countdown has begun. Do the jog the check asks for. |
+| FROZEN | The server is stopped on purpose, so the page and the Log do not move. Wait. |
+| RUNNING AGAIN after {n} s | The server runs again. Carry on with the check. |
+| The server process (pid {n}) cannot be frozen: {reason}. Nothing was changed. | The server was not frozen. The reason says why (the process is gone, or this user may not suspend it). Close the dashboard's window, start it again from `start.bat` as the same user, and run the tool again. |
+| The server process (pid {n}) could not be let run again: {reason}. Close the dashboard's window and start it again. | The server is still frozen. Close the dashboard's window (this ends the process), start `scripts\start.bat` again, and write down that the check was cut short. The arm stays as it was until someone acts (`PLAN.md` item 21). |
+| Interrupted. Nothing was changed. | Ctrl+C was pressed before the freeze. Run the tool again if the check is still wanted. |
+| Interrupted. (after `RUNNING AGAIN`) | Ctrl+C was pressed while the server was frozen. The server has been let run again (exit code 130). Treat the check as cut short. |
+| error: argument --after: ... / error: argument --for: ... / the following arguments are required | Give both options, inside their ranges. |
+
+### `check_speeds` messages
+
+`scripts\check_speeds.bat still FILE` and `scripts\check_speeds.bat moving FILE --joint N` read one
+recording made with the Record panel (`data\recordings\NAME.csv`) and say whether the speeds the
+robot reports agree with how its reported angles change. The tool reads one file only: it needs no
+robot, no lock, and may run while the dashboard runs. Exit codes: 0 `PASS`; 1 `FAIL` or a file it
+refused; 2 wrong options; 3 wrong Python; 70 unexpected error.
+
+Refusals (no verdict is given):
+
+| Message | What to do |
+|---|---|
+| {file} cannot be read: {reason}. | Check the path and that the file is not open in another program. |
+| {file} is empty. | Use a file made with the Record panel. |
+| {file} has no column {name}. Use a file made with the Record panel. | The file is not a recording, or was edited. Record again. |
+| {file} line {n}: {column} is '{text}', not a number. / ... is not finite. | The file was edited or is damaged. Record again. |
+| {file} has fewer than two rows. Record for longer. | Record for several seconds. |
+| error: argument --joint: ... | `--joint` is a whole number from 1 to 6 and is required with `moving`. |
+
+The tool prints the number of rows and the length of the recording by the controller's clock and
+by the host's, then one line per joint, `J{n}: reported up to ... deg/s, measured up to ... deg/s,
+largest difference ... deg/s, typical ratio ..., opposite {n}: {verdict}`, then `Result: PASS` or
+`Result: FAIL`.
+
+| Verdict | Mode | What it means and what to do |
+|---|---|---|
+| `ok` | both | This joint agrees. |
+| `NOT STILL` | `still` | The joint reported a speed above 0.25 deg/s, or its angle changed faster than that, during a recording of an arm at rest. Check that nothing touched the arm and that the arm was not enabled and drifting, then record again. If it repeats, do not go on: the product's rest rule depends on this. Save diagnostics and report it. |
+| `DIFFERENT` | `moving` | The joint moved, but its reported speed disagrees with its angle (a difference above 0.25 deg/s, a typical ratio outside 0.8 to 1.25, or a speed of the opposite sign). Do not go on to the next speed or joint. Save diagnostics and report it, with the figures printed. |
+| `DID NOT MOVE` | `moving` | The joint named with `--joint` did not move at 0.3 deg/s or more in any 0.2 s window. Check that the recording covers the jog and that `--joint` names the joint that was jogged. |
+| `MOVED` | `moving` | A joint other than the one named moved. Check the joint number, or whether something else moved the arm. |
+| `did not move` | `moving` | A joint other than the one named stayed still, as it should. |
+
 ## 10. When asking for help
 
 Keep: the text of the message, what you were doing, and the diagnostics zip. Upload the zip by
