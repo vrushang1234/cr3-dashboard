@@ -131,6 +131,15 @@ from `third_party/dobot/ros-6axis/cr3_robot.urdf`.
   with requests). Counters `sends_total`, `replies_total`, `error_replies_total` are kept; "the
   controller answers `ServoJ`" is true once `replies_total > 0` (the Phase 3 record).
 - The loop calls `drain()` once per tick after sending, and once per second while idle.
+- **Late replies.** Because replies are not paired with requests, a reply can arrive after the
+  stream whose command it answers has ended. Such a reply belongs to no stream. Before the first
+  send of every stream the sink reads once, without waiting, whatever is waiting on the
+  connection and discards it; the replies read by the idle drain are of the same kind. Both are
+  counted (`late_replies`, and `late_error_replies` for those that are error replies), and a late
+  error reply publishes a `notice` at level `warning` with code `motion_late_reply` and the
+  reply's text (cut at 120 characters): the robot refused a command of a motion that has already
+  ended. A late reply never faults or refuses the stream being admitted and never sets Stop
+  (BOARD.md ruling 112(c)). A reply read during a stream, after its first send, is that stream's.
 - **The sink and its fence.** The loop does not call `MotionClient.send` itself; it sends through
   a sink that the core owns. The sink has a lock and a `fenced` flag. A send checks the flag,
   writes and stamps the time of the write (`perf_counter_ns`, taken right after the write
@@ -969,8 +978,9 @@ The queue-command fallback (`MovL`, `RelMovLUser`, `RelMovLTool`) is **not built
 - **Motion health:** loop interval statistics since start (count, late fraction, maximum, skips);
   `servoj_replies` (`none_seen` or `seen`); the calibration in use and its source; the verifier's
   status and counts; kinematics call statistics; `ik_failure_raises_alarm` count; and
-  `motion_port`: `sends_total`, `replies_total`, `error_replies_total` and `fenced_sends` (the
-  `ServoJ` commands that the fence of section 12 kept off the connection).
+  `motion_port`: `sends_total`, `replies_total`, `error_replies_total`, `fenced_sends` (the
+  `ServoJ` commands that the fence of section 12 kept off the connection), `late_replies` and
+  `late_error_replies` (section 3).
 - The diagnostics zip (`core.md` 12) gains `robots/<id>/motion_tail.jsonl`,
   `motion_records.jsonl`, `motion_health.json` and `plans.jsonl` (the kept plans without their
   samples, plus the last refused plan with its refusal).

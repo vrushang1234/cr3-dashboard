@@ -44,8 +44,12 @@ pytestmark = pytest.mark.serial
 
 RUNS = 50
 # The fake robot stamps an arrival when its connection thread has read it; the reset and the
-# ServoJ are read by two threads, so the gap can read short of the written gap by a little.
-ARRIVAL_TOL_S = 0.002
+# ServoJ are read by two threads of one Python process, and a thread that is ready can wait up to
+# one interpreter switch interval (5 ms) for its turn. So the gap read here can be short of the
+# written gap by up to that much (27.08 ms was seen once, with no stall of the process). The
+# written gap itself, at least one tick after the stamp, is checked exactly in
+# `tests/unit/core/test_motion_sink.py`; what this file adds is the order of arrival.
+ARRIVAL_TOL_S = 0.005
 FENCE_BOUND_S = TICK_S + SLACK_S  # ruling 83: the wait is at most one tick period
 
 
