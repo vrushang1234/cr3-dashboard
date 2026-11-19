@@ -515,9 +515,16 @@ def test_a_plan_from_beyond_a_soft_limit_run_after_the_arm_moved_inward_is_void_
     """Ruling 122(b) through the core: the go-to inward is planned with the arm 1 deg beyond J1's
     soft limit; the arm is then moved 0.05 deg inward (within the start tolerance of 0.1 deg).
     Running the plan is refused as the arm having moved: `plan_void` with `arm_moved`, no
-    `ServoJ` reaches the fake robot, and Stop is not latched (before the ruling, the guard ended
-    it on its first tick with a `guard_violation` latch). Whether the refusal comes back on
-    `run_plan` itself or at the stream's first tick, the plan ends void with `arm_moved`."""
+    `ServoJ` reaches the fake robot, and Stop is not latched (before ruling 122, the guard ended
+    it on its first tick with a `guard_violation` latch). Ruling 125(b): the refusal comes back on
+    `run_plan` itself, at admission (the core applies the loop's own first-tick rule), no motion
+    is started, and the plan is void with `arm_moved`, not `used`.
+
+    Proven by breaking the product: with the core's admission skipping the limit rule (the
+    tolerance check alone, as before ruling 125(b)) the run is admitted and this test fails.
+    The arm moving between admission and the stream's first tick cannot be produced on purpose
+    through the core (the two read the feedback about one tick apart, with no hook between
+    them); the loop's first-tick refusal is tested in `tests/unit/control/test_loop_review.py`."""
     limits = [list(pair) for pair in WIDE_LIMITS]
     limits[0][1] = A[0] + 5.0  # soft limit A[0] + 2
     beyond = (A[0] + 3.0, *A[1:])
@@ -534,16 +541,15 @@ def test_a_plan_from_beyond_a_soft_limit_run_after_the_arm_moved_inward_is_void_
     wait_until(lambda: snap(rig).control.at_rest, 3.0, "at rest")
     before = int(rig.fake.snapshot().servoj_total)
     result, motion_id = run_plan(rig, plan["plan_id"])
-    if result.accepted:  # admitted by the core: the loop refuses at the stream's first tick
-        wait_motion_over(rig, motion_id)
-        record = record_of(rig, motion_id)
-        assert (record["end_reason"], record["fault"]) == ("fault", "arm_moved"), record
-    else:
-        assert result.code == "plan_void", result
-        assert result.data is not None
-        assert result.data["reason"] == "arm_moved", result.data
+    assert not result.accepted, f"admitted by the core (ruling 125(b)): {result}"
+    assert result.code == "plan_void", result
+    assert result.data is not None
+    assert result.data["reason"] == "arm_moved", result.data
     time.sleep(0.2)
     assert int(rig.fake.snapshot().servoj_total) == before, "a ServoJ reached the robot"
+    rows = rig.core.diagnostics_view().motion_records
+    records = [r for r in rows if r.get("motion_id") == motion_id]
+    assert records == [], "a motion was started"
     assert snap(rig).control.stop.latched is False
     assert snap(rig).control.motion is None
     after = rig.core.plan(plan["plan_id"])

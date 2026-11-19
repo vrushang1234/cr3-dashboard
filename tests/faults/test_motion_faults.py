@@ -15,12 +15,16 @@ Every test measures real time (the one-tick bound), so the file runs in the seri
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import time
+from collections.abc import Mapping
+from typing import Any
 
 import pytest
 
 from backend.core.state_machine import CommandKind
+from tests import faultcases
 from tests.conftest import CoreFactory
 from tests.faultcases import (
     ALARM,
@@ -46,6 +50,7 @@ from tests.motionrig import (
     HEARTBEAT_TIMEOUT_S,
     ONE_TICK_S,
     TICK_S,
+    MotionRig,
     enabled_rig,
     ms,
     parse_servoj,
@@ -68,7 +73,8 @@ MID_JOG = [
     DASHBOARD_AT_REST,
     LOCK_LOST,
 ]
-MID_STEP = [FROZEN, MOTION_LINK, SERVOJ_ERROR, ALARM, ESTOP, DISABLED, QUEUE, DASHBOARD, LOCK_LOST]
+# The frozen follower mid-step has its own two tests below (rulings 125(a) and (e)).
+MID_STEP = [MOTION_LINK, SERVOJ_ERROR, ALARM, ESTOP, DISABLED, QUEUE, DASHBOARD, LOCK_LOST]
 FIRST_TICK = [FROZEN, MOTION_LINK, SERVOJ_ERROR, NOT_READ, ALARM, DISABLED, QUEUE]
 STOPPING = [MOTION_LINK, SERVOJ_ERROR, ALARM, ESTOP, DISABLED, QUEUE, DASHBOARD]
 
@@ -98,6 +104,83 @@ def test_a_fault_mid_jog(core_factory: CoreFactory, case: FaultCase) -> None:
 @pytest.mark.parametrize("case", MID_STEP, ids=str)
 def test_a_fault_mid_step(core_factory: CoreFactory, case: FaultCase) -> None:
     run_case(enabled_rig(core_factory), case, "mid_step")
+
+
+# A 10 mm step at 5 % of the speed caps takes about 2 s, at 10 % about 1 s (`faultcases.py`).
+LONG_STEP_FRACTION = 0.05
+
+
+def step_record(rig: MotionRig, after_ns: int) -> Mapping[str, Any]:
+    """The motion record of the Cartesian step started after ``after_ns``."""
+    return next(
+        r
+        for r in rig.core.diagnostics_view().motion_records
+        if r.get("kind") == "cartesian_step" and (r.get("started_ns") or 0) >= after_ns
+    )
+
+
+def test_a_frozen_follower_early_in_a_long_step_is_faulted_before_the_profile_ends(
+    core_factory: CoreFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The frozen follower mid-step, as `test_a_fault_mid_step` meant it: the arm freezes as soon
+    as it is seen moving, in a 10 mm step at 5 % (about 2 s), so the stall monitor's window
+    (`W = 27` ticks, 0.81 s, at the provisional lag; ruling 125(a)) has room to report it well
+    before the profile reaches its last sample. The record ends `fault` (`stalled`, or
+    `tracking_error` if that monitor is first), Stop is latched with that cause and the full
+    fault-latch sequence of `faultcases.run_case` follows. Only the step's speed and the moment
+    of the freeze differ from the other mid-step cases."""
+    monkeypatch.setattr(faultcases, "STEP_FRACTION", LONG_STEP_FRACTION)
+    monkeypatch.setattr(faultcases, "INJECT_AFTER_S", 0.0)
+    rig = enabled_rig(core_factory)
+    t0 = time.perf_counter_ns()
+    run_case(rig, FROZEN, "mid_step")
+    step = step_record(rig, t0)
+    assert step["end_reason"] == "fault", step
+    assert step["fault"] in ("stalled", "tracking_error"), step
+
+
+# Ruling 125(e) for this case: a fault reported after the profile has reached its last sample.
+LATE_FROZEN = dataclasses.replace(
+    FROZEN, name="frozen_follower_late", faults=frozenset({"stalled"}), end_reason="arrived"
+)
+
+
+def test_a_frozen_follower_late_in_a_short_step_is_stalled_after_the_last_sample(
+    core_factory: CoreFactory,
+) -> None:
+    """The frozen follower of `test_a_fault_mid_step` as it now ends (rulings 57(c), 125(a) and
+    (e)): the arm freezes about 0.3 s into a 10 mm step of about 1 s; with the lag allowance the
+    stall monitor reports it 0.81 s after the freeze at the earliest, after the profile has
+    reached its last sample, while the loop waits for the arm to settle. The record says
+    `end_reason` `arrived` with `fault` `stalled`; Stop is latched with the stall's cause and the
+    full fault-latch sequence follows (`faultcases.run_case`). Ruling 125(e): a motion with a
+    fault is a faulted motion to everything that reads its end, so the plan is void (`used`),
+    never `done`; `arrival_error_deg` is null in the record and in the `motion` event; and the
+    `motion` event that ends it is a warning."""
+    rig = enabled_rig(core_factory)
+    t0 = time.perf_counter_ns()
+    run_case(rig, LATE_FROZEN, "mid_step")
+    step = step_record(rig, t0)
+    assert (step["end_reason"], step["fault"]) == ("arrived", "stalled"), step
+    latched = rig.stop_event("latched", t0)
+    assert latched is not None
+    assert latched.data["cause"] == "stalled"
+    ended = rig.motion_event(step["motion_id"], "ended")
+    assert ended is not None
+    assert ended.data["end_reason"] == "arrived"
+    # -- ruling 125(e), all four checked before the test fails --
+    problems = []
+    plan = rig.core.plan(step["plan_id"]) if step.get("plan_id") else None
+    state = None if plan is None else (plan["status"], plan.get("void_reason"))
+    if state != ("void", "used"):
+        problems.append(f"the plan is {state}, not ('void', 'used')")
+    if step["arrival_error_deg"] is not None:
+        problems.append(f"the record's arrival_error_deg is {step['arrival_error_deg']}")
+    if ended.data.get("arrival_error_deg") is not None:
+        problems.append(f"the event's arrival_error_deg is {ended.data['arrival_error_deg']}")
+    if ended.level != "warning":
+        problems.append(f"the motion event's level is {ended.level!r}")
+    assert problems == [], f"ruling 125(e): {problems}"
 
 
 @pytest.mark.parametrize("case", FIRST_TICK, ids=str)

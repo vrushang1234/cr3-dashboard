@@ -23,9 +23,12 @@ import statistics
 import threading
 import time
 import tracemalloc
+from fractions import Fraction
 from typing import Any
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from backend.control.loop import (
     HEARTBEAT_TIMEOUT_MS,
@@ -36,6 +39,7 @@ from backend.control.loop import (
     TICK_RING_SIZE,
     LoopSample,
     MotionLoop,
+    stall_lag_ticks,
 )
 from backend.control.path import JointPath, PathLimits, path_limits, path_metrics
 from backend.control.profile import PathProfile, ProfileState
@@ -770,6 +774,69 @@ def test_an_arm_that_does_not_move_stalls_or_trips_tracking_within_one_second(
     assert cause in ("stalled", "tracking_error")
     assert (tick + 1) * PERIOD_S <= 1.0 + 1e-9
     assert all(no <= tick + 1 or rig.last_status() != "running" for no, _ in rig.sends)
+
+
+def decimal_lag_ticks(track_lag_s: float) -> int:
+    """``L = ceil(track_lag_s / TICK_PERIOD_S)`` (motion.md 10) on the decimal values the numbers
+    are written as, so that 0.27 s is exactly 9 ticks of 0.030 s."""
+    return math.ceil(Fraction(repr(track_lag_s)) / Fraction("0.030"))
+
+
+@pytest.mark.parametrize(
+    ("track_lag_s", "ticks"),
+    [(0.03, 1), (0.05, 2), (0.20, 7), (0.21, 7), (0.27, 9), (0.39, 13), (0.40, 14)],
+)
+def test_the_stall_lag_is_the_tracking_lag_in_ticks_rounded_up(
+    track_lag_s: float, ticks: int
+) -> None:
+    """Ruling 125(a): ``L = ceil(track_lag_s / TICK_PERIOD_S)``, robust to floating point: in
+    doubles 0.27 / 0.03 is 9.000000000000002 and 0.39 / 0.03 is 13.000000000000002, where a plain
+    ``ceil`` gives 10 and 14; 0.21 s is 7 ticks exactly; 0.40 s is 13.3 ticks, so 14."""
+    assert math.ceil(0.27 / 0.03) == 10, "precondition: the floating-point trap is real"
+    assert decimal_lag_ticks(track_lag_s) == ticks
+    assert stall_lag_ticks(track_lag_s) == ticks
+
+
+@settings(max_examples=400)
+@given(st.floats(0.05, 0.40))
+def test_the_stall_lag_covers_the_tracking_lag_by_less_than_one_tick(track_lag_s: float) -> None:
+    """Over the allowed range of ``track_lag_s`` (0.05 to 0.40 s): ``L`` ticks cover the lag (to
+    within 1e-12 s, the floating-point allowance) and ``L - 1`` ticks do not."""
+    lag = stall_lag_ticks(track_lag_s)
+    assert lag * PERIOD_S >= track_lag_s - 1e-12
+    assert (lag - 1) * PERIOD_S < track_lag_s
+
+
+@given(st.integers(50, 400))
+def test_the_stall_lag_of_every_whole_millisecond_lag_is_the_decimal_ceiling(ms_: int) -> None:
+    assert stall_lag_ticks(ms_ / 1000) == math.ceil(Fraction(ms_, 30))
+
+
+@pytest.mark.parametrize("track_lag_s", [0.05, 0.20, 0.27, 0.39, 0.40])
+def test_the_loop_gives_the_stall_monitor_the_lag_of_its_own_thresholds(
+    track_lag_s: float,
+) -> None:
+    """A loop built with these thresholds, a frozen follower jogged at about 1 deg/s (so the
+    tracking monitor, ``1.0 + track_lag x v`` deg, is far from tripping): the stall monitor's
+    first decision is update ``W = 20 + L`` of the stream (the oldest 20 changes then hold
+    0.5 deg or more of command), so ``stalled`` comes exactly ``20 + L`` ticks after the first
+    tick, with ``L`` from these thresholds (2, 7, 9, 13, 14). Proven by breaking the product: the
+    loop building the monitor without ``L`` (the default 7), or ``L`` taken as the floor or as a
+    plain ``ceil`` of the quotient, each fails here."""
+    thresholds = Thresholds(
+        track_lag_s=track_lag_s,
+        guard_lag_s=max(0.30, track_lag_s + 0.05),
+        joint_speed_cap_deg_s=18.0,
+    )
+    rig = Rig(thresholds=thresholds)
+    rig.arm.frozen = True
+    rig.jog(0, +1, fraction=1.0 / JOG_CAPS[0])
+    rig.run(20 + 14 + 5, heartbeat="m1")
+    first_tick = rig.sends[0][0]
+    assert rig.host.faults, "nothing reported"
+    tick, cause, detail = rig.host.faults[0]
+    assert (cause, detail.get("joint")) == ("stalled", 1)
+    assert tick - first_tick == 20 + decimal_lag_ticks(track_lag_s)
 
 
 def test_a_still_joint_drifting_by_1_5_deg_trips_tracking_within_three_ticks() -> None:
