@@ -96,6 +96,8 @@ class EndEffectorConfig(BaseModel):
     slave_id: Annotated[Int, Field(ge=1, le=247)] = 1
     # motion.md 2: flange centre to the farthest point of the end effector (lever arms only).
     reach_mm: Annotated[Float, Field(ge=0.0, le=500.0)] = 200.0
+    # gripper.md 2: whether register value 1000 is the fully open end (M6).
+    open_at_1000: Bool = True
 
 
 class RobotConfig(BaseModel):
