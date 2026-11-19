@@ -118,7 +118,9 @@ export function GripperPanel({ robot }: GripperPanelProps): ReactElement {
     const body: GripperMove = { opening_permille, force_percent: null };
     void send<Accepted>('POST', `${base}/move`, body);
   };
-  const forceValue = forceText ?? (ee?.force_percent == null ? '' : String(ee.force_percent));
+  // Nothing is shown that was not read or typed: with the connection not `ok` the box is empty.
+  const readForce = ee?.comms === 'ok' && ee.force_percent != null ? String(ee.force_percent) : '';
+  const forceValue = forceText ?? readForce;
   const forceToSend = parseForce(forceValue);
   const applyForce = (): void => {
     if (forceToSend === null) return;
@@ -259,7 +261,7 @@ export function GripperPanel({ robot }: GripperPanelProps): ReactElement {
             </p>
           )}
           <PositionSlider
-            value={ee?.target_permille ?? ee?.opening_permille ?? 0}
+            value={reading ? (ee.target_permille ?? ee.opening_permille ?? null) : null}
             disabled={access.move !== null}
             onMove={move}
           />
@@ -272,6 +274,7 @@ export function GripperPanel({ robot }: GripperPanelProps): ReactElement {
                 inputMode="numeric"
                 data-testid="gripper-force"
                 value={forceValue}
+                placeholder="-"
                 autoComplete="off"
                 disabled={access.command !== null}
                 onChange={(e) => {

@@ -29,3 +29,11 @@
   opacity: 0.6;
   font-style: italic;
 }
+
+/* No opening was read: the thumb is hidden, so the slider does not show a position it was not told. */
+.slider[data-empty='true'] .slider__input::-webkit-slider-thumb {
+  visibility: hidden;
+}
+.slider[data-empty='true'] .slider__input::-moz-range-thumb {
+  visibility: hidden;
+}

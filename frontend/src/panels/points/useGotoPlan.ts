@@ -27,6 +27,11 @@ export interface GotoPlan {
   request: (pointId: string, path: GotoPath, continued?: boolean) => void;
   /** Forgets the card without sending anything. */
   clear: () => void;
+  /**
+   * A motion was started from this plan, so the server has used it up (`session.md` 7) and answers
+   * a DELETE for it "not found": the page does not ask.
+   */
+  started: (planId: string) => void;
 }
 
 function fromPlan(plan: Plan, pointId: string, path: GotoPath, continued: boolean): PlanCard {
@@ -57,6 +62,7 @@ export function useGotoPlan(robot: RobotDescriptor): GotoPlan {
   const [card, setCard] = useState<PlanCard | null>(null);
   const cardRef = useRef<PlanCard | null>(null);
   const requestSeq = useRef(0);
+  const usedPlans = useRef(new Set<string>());
   const alive = useRef(true);
   useEffect(() => {
     cardRef.current = card;
@@ -81,7 +87,11 @@ export function useGotoPlan(robot: RobotDescriptor): GotoPlan {
 
   const request = (pointId: string, path: GotoPath, continued = false): void => {
     const shown = cardRef.current?.plan ?? null;
-    if (shown !== null && (shown.status === 'planning' || shown.status === 'ready')) {
+    if (
+      shown !== null &&
+      !usedPlans.current.has(shown.plan_id) &&
+      (shown.status === 'planning' || shown.status === 'ready')
+    ) {
       void api.send('DELETE', planPath(shown.plan_id)).catch(() => {
         /* the plan expires by itself */
       });
@@ -173,5 +183,9 @@ export function useGotoPlan(robot: RobotDescriptor): GotoPlan {
     if (event.kind === 'plan') apply(event.data.plan);
   });
 
-  return { card, request, clear };
+  const started = (planId: string): void => {
+    usedPlans.current.add(planId);
+  };
+
+  return { card, request, clear, started };
 }

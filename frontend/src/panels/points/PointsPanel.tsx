@@ -10,7 +10,7 @@ import { usePointsAccess, usePointsView, type PointsView } from './access.ts';
 import { DragSection } from './DragSection.tsx';
 import { useNewEvents } from './events.ts';
 import { GotoSection } from './GotoSection.tsx';
-import { PLAN_FRAMES_DIFFER, PLAN_OUTSIDE_LIMITS } from './text.ts';
+import { NAME_TOO_LONG, PLAN_FRAMES_DIFFER, PLAN_OUTSIDE_LIMITS, POINT_NAME_MAX } from './text.ts';
 import type { GotoPath, PointView } from './types.ts';
 import { useGotoPlan } from './useGotoPlan.ts';
 import '../control/control.css';
@@ -31,8 +31,25 @@ const POSE_LABELS = ['X', 'Y', 'Z', 'Rx', 'Ry', 'Rz'] as const;
 
 const fixed = (value: number): string => value.toFixed(2);
 
+/** The server names a name that is too long as the field problem `too_long`, with any message. */
+function isNameTooLong(error: ApiError): boolean {
+  const fields = (error.body.details as { fields?: unknown } | null | undefined)?.fields;
+  return (
+    error.body.code === 'invalid_request' &&
+    Array.isArray(fields) &&
+    fields.some(
+      (f: unknown) =>
+        typeof f === 'object' &&
+        f !== null &&
+        (f as { path?: unknown }).path === 'name' &&
+        (f as { problem?: unknown }).problem === 'too_long',
+    )
+  );
+}
+
 function messageOf(error: unknown): string {
-  return error instanceof ApiError ? error.body.message : 'The request failed.';
+  if (!(error instanceof ApiError)) return 'The request failed.';
+  return isNameTooLong(error) ? NAME_TOO_LONG : error.body.message;
 }
 
 function isHere(point: PointView, view: PointsView | null): boolean {
@@ -113,6 +130,20 @@ export function PointsPanel({ robot }: PointsPanelProps): ReactElement {
     if (event.kind === 'point') load();
   });
 
+  // `frames_match` is the server's, computed from the active frames: the list is read again once
+  // when an active frame's index or definition changes (the `state` message carries both).
+  const framesKey =
+    view?.userIndex == null
+      ? null
+      : JSON.stringify([view.userIndex, view.toolIndex, view.userFrame, view.toolFrame]);
+  const seenFrames = useRef<string | null>(null);
+  useEffect(() => {
+    if (framesKey === null) return;
+    if (seenFrames.current !== null && seenFrames.current !== framesKey) load();
+    seenFrames.current = framesKey;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [framesKey]);
+
   // The plan card is cleared when the state becomes drag, stop_latched, error or disconnected.
   if (view !== null && CLEARING_STATES.includes(view.state) && goto.card !== null) goto.clear();
 
@@ -151,6 +182,10 @@ export function PointsPanel({ robot }: PointsPanelProps): ReactElement {
   const confirmSave = (): void => {
     const wanted = name;
     closeDialog();
+    if (wanted.trim().length > POINT_NAME_MAX) {
+      setError(NAME_TOO_LONG);
+      return;
+    }
     void act('POST', base, { name: wanted }).then((result) => {
       if (result === null) return;
       replace(result.value);
@@ -163,6 +198,10 @@ export function PointsPanel({ robot }: PointsPanelProps): ReactElement {
     const wanted = renameValue.trim();
     if (wanted === '' || wanted === dialog.point.name) {
       setDialogProblem(wanted === '' ? 'Type a name.' : 'The name is the same as before.');
+      return;
+    }
+    if (wanted.length > POINT_NAME_MAX) {
+      setDialogProblem(NAME_TOO_LONG);
       return;
     }
     const target = dialog.point;
@@ -197,7 +236,9 @@ export function PointsPanel({ robot }: PointsPanelProps): ReactElement {
   };
 
   const goReason = hasGoto ? (gotoAccess.blocked ?? gotoAccess.busy) : null;
-  const hint = access.blocked ?? access.notAtRest ?? goReason;
+  // Under Save only what prevents saving; the reason a path cannot be checked is shown with the list.
+  const saveHint = access.blocked ?? access.notAtRest;
+  const listHint = saveHint === null ? goReason : null;
   const saveDisabled =
     pending || access.blocked !== null || access.notAtRest !== null || name.trim() === '';
   const editDisabled = pending || access.blocked !== null;
@@ -237,9 +278,9 @@ export function PointsPanel({ robot }: PointsPanelProps): ReactElement {
               Save
             </Button>
           </div>
-          {hint !== null && (
+          {saveHint !== null && (
             <p className="control-hint" data-testid="points-hint">
-              {hint}
+              {saveHint}
             </p>
           )}
           {error !== null && (
@@ -259,6 +300,11 @@ export function PointsPanel({ robot }: PointsPanelProps): ReactElement {
           {points !== null && points.length === 0 && (
             <p className="control-note" data-testid="point-empty">
               No points are saved yet.
+            </p>
+          )}
+          {listHint !== null && (
+            <p className="control-hint" data-testid="points-hint">
+              {listHint}
             </p>
           )}
           <ul className="points-list" data-testid="point-list">

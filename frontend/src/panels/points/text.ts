@@ -22,6 +22,10 @@ export function voidWords(reason: string | null): string {
   return `The plan is void: ${words ?? 'it is no longer valid'}.`;
 }
 
+/** The name rule (`M6` 4): the server's own words for a name over `POINT_NAME_MAX` after trimming. */
+export const POINT_NAME_MAX = 40;
+export const NAME_TOO_LONG = `A point name is at most ${String(POINT_NAME_MAX)} characters.`;
+
 export const HINT_NOT_AT_REST = 'The arm is not at rest.';
 export const HINT_DRAG_STATE = 'Drag mode needs the arm enabled and idle.';
 
