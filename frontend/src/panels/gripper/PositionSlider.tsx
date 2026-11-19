@@ -13,8 +13,8 @@ import { isRealPress } from '../points/PressButton.tsx';
 export const SLIDER_MIN_INTERVAL_MS = 250;
 
 export interface PositionSliderProps {
-  /** The opening to show while no pointer holds the slider, 0 to 1000. */
-  value: number;
+  /** The opening to show while no pointer holds the slider, 0 to 1000; null: none was read. */
+  value: number | null;
   disabled: boolean;
   /** Called with a position: at most four a second while dragged, and the final one on release. */
   onMove: (permille: number) => void;
@@ -88,15 +88,19 @@ export function PositionSlider({ value, disabled, onMove }: PositionSliderProps)
   }, [disabled, onUp]);
 
   const shown = dragValue ?? value;
-  const fraction = Math.min(1, Math.max(0, shown / 1000));
+  const fraction = Math.min(1, Math.max(0, (shown ?? 0) / 1000));
   return (
-    <div className="slider" data-disabled={disabled ? 'true' : 'false'}>
+    <div
+      className="slider"
+      data-disabled={disabled ? 'true' : 'false'}
+      data-empty={shown === null ? 'true' : 'false'}
+    >
       <div className="slider__head">
         <label htmlFor={id} className="field-label">
           Position (0 closed, 1000 open)
         </label>
         <output htmlFor={id} className="slider__value num" data-testid="gripper-slider-value">
-          {shown}
+          {shown ?? '-'}
         </output>
       </div>
       <input
@@ -107,9 +111,9 @@ export function PositionSlider({ value, disabled, onMove }: PositionSliderProps)
         min={0}
         max={1000}
         step={1}
-        value={shown}
+        value={shown ?? 0}
         disabled={disabled}
-        aria-valuetext={String(shown)}
+        aria-valuetext={shown === null ? 'no value' : String(shown)}
         style={{ '--fill': `${String(fraction * 100)}%` } as CSSProperties}
         onPointerDown={(e) => {
           if (disabled || dragging.current) return;

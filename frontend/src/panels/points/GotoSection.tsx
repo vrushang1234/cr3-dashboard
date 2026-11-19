@@ -129,6 +129,7 @@ export function GotoSection({
       abortAllHolds();
       return;
     }
+    goto.started(planId);
     const id = store.startMotion(robot.id, { kind: 'plan', plan_id: planId });
     holdId.current = id;
     if (id === null) {
@@ -154,6 +155,9 @@ export function GotoSection({
   };
 
   const ready = card?.status === 'ready';
+  // "continue" belongs only to the plan asked for after a motion ended short of the point; once
+  // that plan has been run (running, done) the button is the plain one again.
+  const continuing = card?.continued === true && (ready || card.status === 'running');
   const stateOk = access.state === 'enabled_idle' || access.state === 'streaming';
   const runDisabled =
     access.blocked !== null ||
@@ -178,7 +182,7 @@ export function GotoSection({
           onHeartbeat={onHeartbeat}
           onStop={onStop}
         >
-          {card?.continued === true ? 'Hold to continue' : 'Hold to run'}
+          {continuing ? 'Hold to continue' : 'Hold to run'}
         </HoldButton>
       </div>
       {hint !== null && card !== null && (

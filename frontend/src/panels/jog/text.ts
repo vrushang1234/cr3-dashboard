@@ -30,5 +30,6 @@ export const END_REASON_WORDS: Record<NonNullable<MotionState['end_reason']>, st
 };
 
 export function stateWords(state: string): string {
+  if (state === 'drag') return 'in drag mode';
   return state.replace(/_/g, ' ');
 }

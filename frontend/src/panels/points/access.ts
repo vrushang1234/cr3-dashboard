@@ -15,8 +15,15 @@ export interface PointsView {
   pose: number[] | null;
   userIndex: number | null;
   toolIndex: number | null;
+  /** The active frames' definitions: the server's `frames_match` depends on them. */
+  userFrame: number[] | null;
+  toolFrame: number[] | null;
 }
 
+/**
+ * Joints and pose are kept to 6 places, far finer than anything shown, so a value is formatted
+ * from (practically) the number the controller reported and reads the same in every place.
+ */
 const round = (values: number[], places: number): number[] =>
   values.map((v) => Math.round(v * 10 ** places) / 10 ** places);
 
@@ -28,10 +35,12 @@ function viewKey(s: RobotState | null): string {
     reason: s.reason,
     atRest: s.control.at_rest,
     fresh: f?.fresh ?? false,
-    joints: f === null ? null : round(f.joints_deg, 3),
-    pose: f === null ? null : round(f.tcp_pose, 3),
+    joints: f === null ? null : round(f.joints_deg, 6),
+    pose: f === null ? null : round(f.tcp_pose, 6),
     userIndex: f?.user_index ?? null,
     toolIndex: f?.tool_index ?? null,
+    userFrame: f === null ? null : round(f.user_frame, 3),
+    toolFrame: f === null ? null : round(f.tool_frame, 3),
   } satisfies PointsView);
 }
 
