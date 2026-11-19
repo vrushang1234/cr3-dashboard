@@ -1,11 +1,12 @@
 """Check the reported joint speeds of a recording: ``python -m backend.tools.check_speeds``.
 
-Specified in ``docs/architecture/tools.md`` section 11 (BOARD.md rulings 72 and 107). The tool
+Specified in ``docs/architecture/tools.md`` section 11 (BOARD.md rulings 72, 107 and 109). The tool
 reads one CSV file made with the Record panel and nothing else: no robot, no server, no lock.
 """
 
 import argparse
 import csv
+import itertools
 import math
 import statistics
 import sys
@@ -28,12 +29,18 @@ __all__ = ["JointFigures", "main", "measure"]
 JOINTS: Final = 6
 STILL_LIMIT_DEG_S: Final = 0.25  # the rest rule: 0.05 deg in 200 ms
 MOVING_MIN_RATE_DEG_S: Final = 0.3  # a window at or above this rate counts as movement
-DIFFERENCE_LIMIT_DEG_S: Final = 0.25
+DIFFERENCE_BASE_DEG_S: Final = 0.25  # largest difference allowed: this plus the fraction below
+DIFFERENCE_FRACTION: Final = 0.10  # ... of the joint's "measured up to"
 RATIO_MIN: Final = 0.8
 RATIO_MAX: Final = 1.25
 WINDOW_S: Final = 0.2
 WINDOW_MIN_S: Final = 0.19
+MIN_RECORDING_S: Final = 1.0  # a shorter recording is refused
+SHIFT_MIN_ROWS: Final = -25  # the shift search runs from here ...
+SHIFT_MAX_ROWS: Final = 50  # ... to here, in whole rows
+DELAY_LIMIT_MS: Final = 200.0  # the length of the rest rule's own window
 _MS_PER_S: Final = 1000.0
+_DELAY_EPSILON_MS: Final = 1e-6  # float slack when comparing a delay with its limit
 
 _COLUMNS: Final = (
     "controller_time_ms",
@@ -53,6 +60,79 @@ class JointFigures:
     typical_ratio: float | None  # None when the joint did not move
     opposite_windows: int
     moved: bool
+    delay_ms: float | None  # shift times the median row interval; None when it did not move
+    shift_rows: int | None  # the best shift; positive when the reported speed trails
+
+
+def _window_starts(controller_time_s: Sequence[float]) -> tuple[list[int], list[int]]:
+    """For every row, the first row of its window (-1 where it has none) and its stretch number
+    (the count of backward steps of the controller's clock before it)."""
+    count = len(controller_time_s)
+    starts = [-1] * count
+    stretch = [0] * count
+    first = 0  # the first row of the current stretch
+    start = 0
+    number = 0
+    for i in range(count):
+        if i > 0 and controller_time_s[i] < controller_time_s[i - 1]:
+            first = i
+            number += 1
+        stretch[i] = number
+        start = max(start, first)
+        while controller_time_s[i] - controller_time_s[start] > WINDOW_S:
+            start += 1
+        if controller_time_s[i] - controller_time_s[start] >= WINDOW_MIN_S:
+            starts[i] = start
+    return starts, stretch
+
+
+def has_window(controller_time_s: Sequence[float]) -> bool:
+    """Whether the recording holds at least one measurement window. Pure."""
+    return any(start >= 0 for start in _window_starts(controller_time_s)[0])
+
+
+def _median_interval_s(controller_time_s: Sequence[float]) -> float:
+    steps = [b - a for a, b in itertools.pairwise(controller_time_s) if b > a]
+    return statistics.median(steps) if steps else 0.0
+
+
+def _best_shift(
+    speed: list[float],
+    rate: list[float],
+    moving: list[bool],
+    valid: list[bool],
+    stretch: list[int],
+) -> tuple[int, float]:
+    """The shift with the smallest cost, and the largest difference at it (tools.md 11)."""
+    count = len(speed)
+    rows = [i for i in range(count) if valid[i]]
+    best_key: tuple[float, int] | None = None
+    best_shift = 0
+    for k in range(SHIFT_MIN_ROWS, SHIFT_MAX_ROWS + 1):
+        total = 0.0
+        used = 0
+        for i in rows:
+            m = i + k
+            if m < 0 or m >= count or not valid[m] or stretch[m] != stretch[i]:
+                continue
+            if not (moving[i] or moving[m]):
+                continue
+            total += abs(speed[m] - rate[i])
+            used += 1
+        if used == 0:
+            continue
+        key = (total / used, abs(k))
+        if best_key is None or key < best_key:
+            best_key = key
+            best_shift = k
+    largest = 0.0
+    for i in rows:
+        m = i + best_shift
+        if m < 0 or m >= count or not valid[m] or stretch[m] != stretch[i]:
+            continue
+        if moving[i] or moving[m]:
+            largest = max(largest, abs(speed[m] - rate[i]))
+    return best_shift, largest
 
 
 def measure(
@@ -63,46 +143,53 @@ def measure(
     """The figures of the six joints. ``q_deg[j][i]`` and ``qd_deg_s[j][i]`` are joint ``j``
     (0 to 5) in row ``i``. Pure: no I/O."""
     count = len(controller_time_s)
-    reported_up_to = [0.0] * JOINTS
-    measured_up_to = [0.0] * JOINTS
-    largest_diff = [0.0] * JOINTS
-    ratios: list[list[float]] = [[] for _ in range(JOINTS)]
-    opposite = [0] * JOINTS
-    segment = 0  # the first row of the current run of non-decreasing controller time
-    start = 0
-    for i in range(count):
-        if i > 0 and controller_time_s[i] < controller_time_s[i - 1]:
-            segment = i
-        start = max(start, segment)
-        while controller_time_s[i] - controller_time_s[start] > WINDOW_S:
-            start += 1
-        span_s = controller_time_s[i] - controller_time_s[start]
-        if span_s < WINDOW_MIN_S:
-            continue
-        for j in range(JOINTS):
-            speeds = qd_deg_s[j][start : i + 1]
-            mean_v = sum(abs(v) for v in speeds) / len(speeds)
-            signed = sum(speeds) / len(speeds)
-            delta_deg = q_deg[j][i] - q_deg[j][start]
-            rate = abs(delta_deg) / span_s
-            reported_up_to[j] = max(reported_up_to[j], mean_v)
-            measured_up_to[j] = max(measured_up_to[j], rate)
-            largest_diff[j] = max(largest_diff[j], abs(mean_v - rate))
-            if rate >= MOVING_MIN_RATE_DEG_S:
-                ratios[j].append(mean_v / rate)
-                if signed * delta_deg < 0:
-                    opposite[j] += 1
-    return tuple(
-        JointFigures(
-            reported_up_to_deg_s=reported_up_to[j],
-            measured_up_to_deg_s=measured_up_to[j],
-            largest_difference_deg_s=largest_diff[j],
-            typical_ratio=statistics.median(ratios[j]) if ratios[j] else None,
-            opposite_windows=opposite[j],
-            moved=bool(ratios[j]),
+    starts, stretch = _window_starts(controller_time_s)
+    windows = [i for i in range(count) if starts[i] >= 0]
+    interval_s = _median_interval_s(controller_time_s)
+    figures: list[JointFigures] = []
+    for j in range(JOINTS):
+        prefix = [0.0] * (count + 1)
+        for i in range(count):
+            prefix[i + 1] = prefix[i] + qd_deg_s[j][i]
+        speed = [0.0] * count
+        rate = [0.0] * count
+        moving = [False] * count
+        valid = [False] * count
+        ratios: list[float] = []
+        opposite = 0
+        for i in windows:
+            s = starts[i]
+            speed[i] = (prefix[i + 1] - prefix[s]) / (i - s + 1)
+            rate[i] = (q_deg[j][i] - q_deg[j][s]) / (controller_time_s[i] - controller_time_s[s])
+            valid[i] = True
+            if abs(rate[i]) >= MOVING_MIN_RATE_DEG_S:
+                moving[i] = True
+                ratios.append(abs(speed[i]) / abs(rate[i]))
+                if speed[i] * rate[i] < 0:
+                    opposite += 1
+        reported = max((abs(speed[i]) for i in windows), default=0.0)
+        measured = max((abs(rate[i]) for i in windows), default=0.0)
+        if ratios:
+            shift, largest = _best_shift(speed, rate, moving, valid, stretch)
+            delay: float | None = shift * interval_s * _MS_PER_S
+            shift_rows: int | None = shift
+        else:
+            largest = max((abs(speed[i] - rate[i]) for i in windows), default=0.0)
+            delay = None
+            shift_rows = None
+        figures.append(
+            JointFigures(
+                reported_up_to_deg_s=reported,
+                measured_up_to_deg_s=measured,
+                largest_difference_deg_s=largest,
+                typical_ratio=statistics.median(ratios) if ratios else None,
+                opposite_windows=opposite,
+                moved=bool(ratios),
+                delay_ms=delay,
+                shift_rows=shift_rows,
+            )
         )
-        for j in range(JOINTS)
-    )
+    return tuple(figures)
 
 
 def _joint_number(text: str) -> int:
@@ -193,11 +280,16 @@ def _read(path: Path) -> _Recording:
 
 def _line(joint: int, figures: JointFigures, verdict: str) -> str:
     ratio = "n/a" if figures.typical_ratio is None else f"{figures.typical_ratio:.2f}"
+    if figures.delay_ms is None:
+        delay = "n/a"
+    else:
+        whole_ms = round(figures.delay_ms)
+        delay = f"leads by {-whole_ms} ms" if whole_ms < 0 else f"trails by {whole_ms} ms"
     return (
         f"J{joint}: reported up to {figures.reported_up_to_deg_s:.3f} deg/s, "
         f"measured up to {figures.measured_up_to_deg_s:.3f} deg/s, "
         f"largest difference {figures.largest_difference_deg_s:.3f} deg/s, "
-        f"typical ratio {ratio}, opposite {figures.opposite_windows}: {verdict}"
+        f"typical ratio {ratio}, opposite {figures.opposite_windows}, {delay}: {verdict}"
     )
 
 
@@ -215,11 +307,15 @@ def _moving_verdict(figures: JointFigures, is_target: bool) -> str:
     if not figures.moved:
         return "DID NOT MOVE"
     ratio = figures.typical_ratio
+    delay = figures.delay_ms
+    difference_limit = DIFFERENCE_BASE_DEG_S + DIFFERENCE_FRACTION * figures.measured_up_to_deg_s
     ok = (
-        figures.largest_difference_deg_s <= DIFFERENCE_LIMIT_DEG_S
-        and ratio is not None
+        ratio is not None
         and RATIO_MIN <= ratio <= RATIO_MAX
         and figures.opposite_windows == 0
+        and delay is not None
+        and abs(delay) <= DELAY_LIMIT_MS + _DELAY_EPSILON_MS
+        and figures.largest_difference_deg_s <= difference_limit
     )
     return "ok" if ok else "DIFFERENT"
 
@@ -234,8 +330,21 @@ def _check_speeds(argv: Sequence[str] | None) -> int:
     except _Refused as refusal:
         say(str(refusal))
         return EXIT_FAILED
-    figures = measure(recording.controller_time_s, recording.q_deg, recording.qd_deg_s)
     controller_s = recording.controller_time_s[-1] - recording.controller_time_s[0]
+    name = options.recording.name
+    if controller_s < MIN_RECORDING_S:
+        say(
+            f"{name} covers only {controller_s:.3f} s by the controller's clock: nothing can "
+            f"be measured. Record for at least {MIN_RECORDING_S:.0f} s."
+        )
+        return EXIT_FAILED
+    if not has_window(recording.controller_time_s):
+        say(
+            f"{name} has no stretch of {WINDOW_MIN_S} to {WINDOW_S} s between rows to measure "
+            "over: nothing can be measured. Check the recording."
+        )
+        return EXIT_FAILED
+    figures = measure(recording.controller_time_s, recording.q_deg, recording.qd_deg_s)
     host_s = recording.host_time_s[-1] - recording.host_time_s[0]
     say(
         f"{len(recording.controller_time_s)} rows, {controller_s:.3f} s by the controller's "
