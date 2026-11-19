@@ -71,10 +71,10 @@ from typing import Any, Final, Literal
 from backend.control.loop import (
     MAX_SEND_GAP_S,
     PLAN_SPEED_FACTOR,
-    START_TOL_DEG,
     LoopSample,
     MotionLoop,
     MotionRequest,
+    plan_start_refusal,
 )
 from backend.control.orientation import ConventionVerifier
 from backend.control.path import MIN_PATH_DEG, path_limits
@@ -1672,7 +1672,13 @@ class RobotCore:
                 plan_capability=plan_capability,
             )
             if not verdict.allowed:
-                return CommandResult(False, verdict.code, state, None)
+                code = verdict.code
+                if code == "not_homed":
+                    # gripper.md 7, ruling 125(c): a home in progress is checked before G11.
+                    manager = self._ee_manager
+                    if manager is not None and manager.view().homing:
+                        code = "busy"
+                return CommandResult(False, code, state, None)
             control_before = self._control
             ee_before = self._end_effector_view
             admission = self._admit_locked(command, now_ns)
@@ -3697,7 +3703,8 @@ class RobotCore:
         the start. Refusals are ``plan_void`` with a session.md 7 reason in ``data``."""
         loop = self._loop
         view = self._view
-        if loop is None or view is None:
+        limits = self._joint_limits  # the loop's own limits (it was built with them)
+        if loop is None or view is None or limits is None:
             return _Admission(False, "not_implemented")
         params = command.params
         motion_id = params.get("motion_id")
@@ -3726,10 +3733,9 @@ class RobotCore:
         elif record.epoch != self._control.session_epoch:
             reason = "session_reset"
         else:
-            first = planned.path.samples[0]
             packet = view.packet
-            measured = packet.q_actual_deg
-            if not all(abs(first[j] - measured[j]) <= START_TOL_DEG for j in range(6)):
+            # Rulings 122(b) and 125(b): the loop's own first-tick rule, on the same two values.
+            if plan_start_refusal(limits, planned.path.samples[0], packet.q_actual_deg) is not None:
                 reason = "arm_moved"
             elif not record.tool_matches(
                 packet.tool_index, tuple(float(v) for v in packet.tool_frame)
@@ -4169,6 +4175,10 @@ class RobotCore:
                     )
                 if end_reason == "arrived":
                     self._put_plan_locked(kept.with_status("done", planned=None), now_ns)
+                elif end_reason == "fault" and row.get("fault") == "arm_moved":
+                    # Ruling 125(b): the loop refused the plan at its first tick (nothing was
+                    # sent): the arm moved after admission.
+                    self._void_plan_locked(kept, "arm_moved", now_ns)
                 else:
                     self._void_plan_locked(kept, "used", now_ns)
         row["arrival_error_deg"] = arrival_error_deg

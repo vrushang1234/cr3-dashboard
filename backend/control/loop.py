@@ -92,6 +92,8 @@ __all__ = [
     "MotionLoop",
     "MotionRequest",
     "ServoSink",
+    "plan_start_refusal",
+    "stall_lag_ticks",
 ]
 
 SERVOJ_T_S: Final = 0.100  # motion.md 2: ``t`` of every ServoJ
@@ -299,6 +301,57 @@ def _joints(values: Any) -> Joints:
     return (a, b, c, d, e, f)
 
 
+def stall_lag_ticks(track_lag_s: float) -> int:
+    """``L = ceil(track_lag_s / TICK_PERIOD_S)`` of the stall rule (motion.md 10; ruling 125).
+
+    A lag that is a whole number of ticks gives that number: the quotient of two doubles can land
+    a hair above it (0.27 / 0.03 is 9.000000000000002), so a quotient within 1e-9 of its nearest
+    whole number (relative; far below a nanosecond of lag) is taken as that whole number, and only
+    otherwise rounded up. Raises ``ValueError`` for a lag that is not finite or is negative.
+    """
+    if (
+        isinstance(track_lag_s, bool)
+        or not isinstance(track_lag_s, (int, float))
+        or not math.isfinite(track_lag_s)
+        or track_lag_s < 0.0
+    ):
+        raise ValueError("track_lag_s must be a finite number, 0 or more.")
+    quotient = float(track_lag_s) / TICK_PERIOD_S
+    nearest = round(quotient)
+    if math.isclose(quotient, nearest, rel_tol=1e-9, abs_tol=0.0):
+        return nearest
+    return math.ceil(quotient)
+
+
+def plan_start_refusal(
+    limits: JointLimits, first_deg: Joints, measured_deg: Joints
+) -> dict[str, Any] | None:
+    """Why a planned path whose first sample is ``first_deg`` cannot start from the measured
+    position ``measured_deg``, or ``None`` when it can (motion.md 8.1, 8.3; rulings 122(b), 125(b)).
+
+    The one rule for both the core's admission of a run (``plan_void``, reason ``arm_moved``) and
+    the loop's first tick (end ``fault``, ``arm_moved``), so that the two cannot disagree. Refused
+    when some joint's first sample is more than ``START_TOL_DEG`` from the measured angle (a value
+    that is not finite is never within it), or when the first sample lies further beyond a soft
+    limit than the measured angle does (the guard's limit rule, the first target following the
+    measured position). The result is the refusal's detail.
+    """
+    off = [abs(first_deg[j] - measured_deg[j]) for j in range(6)]
+    if not all(value <= START_TOL_DEG for value in off):
+        worst = max(range(6), key=lambda j: off[j] if math.isfinite(off[j]) else math.inf)
+        return {"joint": worst + 1, "offset_deg": off[worst], "tolerance_deg": START_TOL_DEG}
+    for j in range(6):
+        if not step_allowed(limits, j, measured_deg[j], first_deg[j]):
+            return {
+                "joint": j + 1,
+                "offset_deg": off[j],
+                "tolerance_deg": START_TOL_DEG,
+                "violation_deg": limits.violation(j, first_deg[j]),
+                "measured_violation_deg": limits.violation(j, measured_deg[j]),
+            }
+    return None
+
+
 def _lag_put(stream: _Stream, lag: float) -> None:
     """Put one lag in the stream's window, overwriting the oldest once the window is full."""
     window = stream.lag_window
@@ -405,6 +458,8 @@ class MotionLoop:
         # period of the profile. So the first target of a stream may differ from the anchor by
         # the start tolerance plus one step bound.
         self._first_step_max_deg = START_TOL_DEG + self._step_max_deg
+        # Ruling 125(a): the stall monitor's lag allowance, from these thresholds.
+        self._stall_lag_ticks = stall_lag_ticks(thresholds.track_lag_s)
         self._heartbeat_timeout_ns = round(float(heartbeat_timeout_ms) * 1e6)
         self._settle_timeout_ns = round(float(settle_timeout_s) * 1e9)
         # Rulings 50 and 63: a stopping phase longer than this ends the stream (stop_overrun).
@@ -817,32 +872,11 @@ class MotionLoop:
             metrics = planned.metrics
             if not isinstance(path, JointPath) or not isinstance(metrics, PathMetrics):
                 raise ValueError("the plan has no usable path")
-            first = path.samples[0]
-            off = [abs(first[j] - measured[j]) for j in range(6)]
-            if not all(value <= START_TOL_DEG for value in off):
-                worst = max(range(6), key=lambda j: off[j] if math.isfinite(off[j]) else math.inf)
-                return (
-                    "fault",
-                    "arm_moved",
-                    {"joint": worst + 1, "offset_deg": off[worst], "tolerance_deg": START_TOL_DEG},
-                )
-            # Ruling 122(b): a first sample further beyond a soft limit than the arm now is
-            # would be turned away by the guard's limit rule (the first target follows the
-            # measured position, motion.md 8.1), so the arm moved inward since the plan was
-            # made: refused the same way, with the guard's own rule.
-            for j in range(6):
-                if not step_allowed(self._limits, j, measured[j], first[j]):
-                    return (
-                        "fault",
-                        "arm_moved",
-                        {
-                            "joint": j + 1,
-                            "offset_deg": off[j],
-                            "tolerance_deg": START_TOL_DEG,
-                            "violation_deg": self._limits.violation(j, first[j]),
-                            "measured_violation_deg": self._limits.violation(j, measured[j]),
-                        },
-                    )
+            # Rulings 122(b) and 125(b): the same rule as the core's admission; the arm can
+            # have moved since then.
+            refusal = plan_start_refusal(self._limits, path.samples[0], measured)
+            if refusal is not None:
+                return ("fault", "arm_moved", refusal)
             tool_cap = float(request.tool_cap_mm_s)
             factor = PLAN_SPEED_FACTOR
         if not metrics.d_deg >= MIN_PATH_DEG:
@@ -862,7 +896,7 @@ class MotionLoop:
         stream.window = guard_window_deg(limits.v_lim_deg_s, self._thresholds)
         stream.track = track_window_deg(limits.v_lim_deg_s, self._thresholds)
         stream.tracking = TrackingMonitor(stream.track)
-        stream.stall = StallMonitor()
+        stream.stall = StallMonitor(lag_ticks=self._stall_lag_ticks)
         stream.tool = ToolSpeedMonitor(request.tool_cap_mm_s)
         stream.lead = max(range(6), key=lambda j: metrics.dj_deg[j])
         stream.lag_window = array("d", bytes(8 * _LAG_WINDOW))
