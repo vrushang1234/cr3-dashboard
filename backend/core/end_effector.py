@@ -106,6 +106,7 @@ _FORMAT_VERSION: Final = 1
 _STORAGE_KIND: Final = "end_effector"
 _STAMP_FORMAT: Final = "%Y%m%dT%H%M%SZ"  # as backend/core/storage.py names a corrupt file
 _SET_ASIDE_CODE: Final = "end_effector_confirmation_set_aside"
+_NOT_STORED_CODE: Final = "end_effector_confirmation_not_stored"
 
 ExchangeOrigin = Literal["operator", "server", "poll"]
 _ProcKind = Literal["connect", "home", "move", "force", "poll"]
@@ -172,6 +173,9 @@ class EndEffectorFacts:
     stop_latched: bool
     session_enabled: bool
     dashboard_connection: int  # the dashboard connection number; a change means the link was lost
+    # The core's Stop latch number; it rises with every new latch. A change between two cycles
+    # is a latch, even one already cleared (BOARD.md ruling 123(c)).
+    stop_latch_number: int = 0
 
 
 def confirmation_path(data_dir: Path, robot_id: str, *, simulated: bool) -> Path:
@@ -285,6 +289,8 @@ class EndEffectorManager:
         self._proc: _Procedure | None = None
         self._step: _Step | None = None
         self._advancing = False
+        self._cut_after_step = False  # a latch: the procedure ends after its read-back
+        self._latch_number: int | None = None  # the latch number last seen; None before a cycle
         self._bound_connection: int | None = None
         self._connect_started_ns = 0
         self._failures = 0  # consecutive rejected exchanges
@@ -448,7 +454,11 @@ class EndEffectorManager:
                 if self._pending_close is not None:  # never sent on another connection
                     self._stale.add(self._pending_close)
                     self._pending_close = None
-        if facts.stop_latched:
+        latch_number = self._latch_number
+        self._latch_number = facts.stop_latch_number
+        if facts.stop_latched or (
+            latch_number is not None and latch_number != facts.stop_latch_number
+        ):
             self._latched()
         if self._active == "connect" and now - self._connect_started_ns >= round(
             CONNECT_TIMEOUT_S * _NS
@@ -462,14 +472,20 @@ class EndEffectorManager:
                 self._end_home("timeout")
 
     def _latched(self) -> None:
-        """At the Stop latch: the waiting move and force are discarded; no write starts."""
+        """At the Stop latch: what has not been written is discarded (the waiting move and
+        force, the rest of a move or force in progress); no write starts. A write that has gone
+        out is still followed by its read-back, and by nothing after it (ruling 123(b))."""
         with self._lock:
             self._move_slot = None
             self._force_request = None
             home_waiting = self._home_requested
             self._home_requested = False
         if self._active in ("move", "force"):
-            self._cancel_proc()
+            step = self._step
+            if isinstance(step, _Request) and not step.write:  # the read-back of a sent write
+                self._cut_after_step = True
+            else:
+                self._cancel_proc()
         elif home_waiting or (self._active == "home" and self._home is None):
             # The write of register 256 has not gone out; it never will after this latch.
             self._end_home("not_started")
@@ -489,7 +505,8 @@ class EndEffectorManager:
         if not (facts.link_up and facts.may_exchange):
             return now + round(EE_WAKE_SLICE_S * _NS)
         if pending_close is not None:
-            self._close_own(pending_close)
+            if not self._close_own(pending_close):  # unsent: tried again after a wake slice
+                return self._clock_ns() + round(EE_WAKE_SLICE_S * _NS)
             return self._clock_ns()
         step = self._step
         if isinstance(step, _Wait):
@@ -515,6 +532,8 @@ class EndEffectorManager:
         self._after(step, result)
         if self._proc is proc:
             self._advance(result)
+            if self._cut_after_step and self._proc is proc:  # the read-back is made: no more
+                self._cancel_proc()
         return self._clock_ns()
 
     def _idle_due(self, now: int) -> int:
@@ -552,17 +571,19 @@ class EndEffectorManager:
         elif now >= self._poll_due_ns:
             self._start("poll", self._poll_procedure())
 
-    def _close_own(self, index: int) -> None:
-        """The ``ModbusClose`` of this manager's own master (after a failure or a power-off)."""
+    def _close_own(self, index: int) -> bool:
+        """The ``ModbusClose`` of this manager's own master (after a failure or a power-off);
+        False when it came back unsent (it stays pending)."""
         outcome = self._exchange(
             _Request(self._driver.close_master(index), write=False, origin="server")
         )
         if outcome.kind == "unsent":
-            return
+            return False
         with self._lock:
             self._pending_close = None
             if outcome.kind != "ok":
                 self._stale.add(index)
+        return True
 
     def _exchange(self, request: _Request) -> ExchangeOutcome:
         start_ns = self._clock_ns()
@@ -624,10 +645,11 @@ class EndEffectorManager:
         if self._view.comms == "ok":
             changes["homed"] = status.initialised and self._confirmed
         self._update(**changes)
-        if previous is not None and previous != status.grasp:
+        # No grasp event from the read of the open procedure (the first read after Connect).
+        if self._active != "connect" and previous is not None and previous != status.grasp:
             if status.grasp == "holding":
                 self._event("object_caught", "The gripper caught an object.")
-            elif previous == "holding" and status.grasp == "dropped":
+            elif status.grasp == "dropped":  # whatever was read before (ruling 123(d))
                 self._event("object_dropped", "The gripper dropped an object.", level="warning")
 
     # -- procedures ----------------------------------------------------------------------------
@@ -665,6 +687,7 @@ class EndEffectorManager:
     def _clear_proc(self) -> None:
         self._proc = None
         self._step = None
+        self._cut_after_step = False
         with self._lock:
             self._active = None
 
@@ -958,8 +981,18 @@ class EndEffectorManager:
         try:
             aside = self._set_aside_if_in_the_way()
             write_atomic(self._path, text.encode("utf-8"))
-        except StorageError as exc:
+        except StorageError as exc:  # homed for this run only (ruling 123(e))
             _log.error("the gripper's direction confirmation could not be stored: %s", exc)
+            self._events.publish(
+                kind="notice",
+                level="warning",
+                robot_id=self._robot_id,
+                message=(
+                    "The gripper is homed, but its direction confirmation could not be stored "
+                    f"({exc}). Home will be needed again after a restart of the server."
+                ),
+                data={"code": _NOT_STORED_CODE},
+            )
             return
         if aside is not None:
             name, why = aside
