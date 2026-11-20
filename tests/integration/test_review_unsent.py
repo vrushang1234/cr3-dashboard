@@ -220,7 +220,8 @@ def test_a_stop_disable_rung_that_cannot_be_written_on_the_reserved_connection_g
     wait_until(lambda: not rig.fake.snapshot().enabled, 5.0, "arm disabled")
 
 
-# -- ruling 19: a Stop command handed over is sent only if the sequence is not at rest -----------
+# -- ruling 19: a Stop command that goes back to the queue, from either connection, is sent only
+# if the sequence is not at rest (as BOARD.md ruling 127 reads it) ---------------------------------
 
 
 def stop_with_reset_in_flight_on_the_reserved_connection(rig: CoreRig) -> None:
@@ -251,7 +252,7 @@ def reserved_core(core_factory: CoreFactory) -> CoreRig:
     )
 
 
-def test_a_stop_command_handed_over_from_the_reserved_connection_is_not_sent_at_rest(
+def test_a_stop_command_back_in_the_queue_from_the_reserved_connection_is_not_sent_at_rest(
     core_factory: CoreFactory,
 ) -> None:
     rig = reserved_core(core_factory)
@@ -265,7 +266,7 @@ def test_a_stop_command_handed_over_from_the_reserved_connection_is_not_sent_at_
     assert "disablerobot" not in names(rig)
 
 
-def test_a_stop_command_handed_over_from_the_reserved_connection_is_sent_when_not_at_rest(
+def test_a_stop_command_back_in_the_queue_from_the_reserved_connection_is_sent_when_not_at_rest(
     core_factory: CoreFactory,
 ) -> None:
     rig = reserved_core(core_factory)
@@ -275,7 +276,7 @@ def test_a_stop_command_handed_over_from_the_reserved_connection_is_sent_when_no
     wait_until(
         lambda: any(r.name == "resetrobot" and r.connection_id == 1 for r in rig.fake.received()),
         8.0,
-        "ResetRobot handed to the main connection",
+        "ResetRobot written again on the main connection",
     )
 
 

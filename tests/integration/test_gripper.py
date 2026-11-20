@@ -1007,14 +1007,52 @@ def test_no_modbus_exchange_during_a_go_to(rigs: GripperRigs) -> None:
     assert _polls_resume(rig, end, 1.0) <= 1.0
 
 
+def _modbus_started_from(
+    rig: GripperRig, t0: int, admitted_ns: int, until_ns: int
+) -> tuple[list[str], list[str]]:
+    """The Modbus commands that arrived at the fake robot in (`t0`, `until_ns`], each with the
+    time its exchange was written (`t_send_ns` of the core's own record of the exchange,
+    `diagnostics_view().exchanges`): (those whose write began at or after `admitted_ns`, a
+    description of every one, in ms from the admission)."""
+    exchanges = rig.core.diagnostics_view().exchanges
+    started: list[str] = []
+    described: list[str] = []
+    for r in rig.modbus(t0, until_ns):
+        sends = [
+            int(e["t_send_ns"])
+            for e in exchanges
+            if e["command"] == r.text and int(e["t_send_ns"]) <= r.time_ns
+        ]
+        send_ns = max(sends) if sends else None
+        sent = "?" if send_ns is None else f"{(send_ns - admitted_ns) / 1e6:.2f}"
+        arrived = (r.time_ns - admitted_ns) / 1e6
+        described.append(f"{r.text} written at {sent} ms, arrived at {arrived:.2f} ms")
+        if send_ns is None or send_ns >= admitted_ns:
+            started.append(described[-1])
+    return started, described
+
+
 @pytest.mark.serial
 def test_no_modbus_exchange_during_a_stop_sequence_held_open(rigs: GripperRigs) -> None:
     """Criterion 4: a fault Stop during a jog (a `stop` built by the server, with a cause: the
     stream is fenced at once), the sequence held open by `follower_ignores_stop_hold` (the arm
     drifts on at its speed when the targets stop) while the fake ignores `ResetRobot()` and
     `DisableRobot()` (which would stop the drift) for 2 s: from the jog's admission until the
-    sequence is at rest the fake robot receives no Modbus command; polls resume within 1 s of
-    `at_rest` (reads are allowed while latched at rest).
+    sequence is at rest no Modbus exchange is started; polls resume within 1 s of `at_rest`
+    (reads are allowed while latched at rest).
+
+    "Started" is measured, not inferred from arrival. The admission's time is that of the
+    `state` event `streaming`, which the core stamps in the admission's own state-lock section;
+    the write's time is `t_send_ns` of the core's record of the exchange. A poll written before
+    the admission may arrive at the fake robot a moment after it, and is allowed (at most one:
+    one request is in flight at a time); a Modbus command whose write began at or after the
+    admission is a failure, and the message gives every Modbus arrival from the submit on with
+    its write and arrival times (T6.20: a `GetHoldRegs` arrival after the admission was seen once
+    in nine runs before this was recorded, and in none of 60 runs since).
+
+    Clear Stop then follows BOARD.md ruling 127(g): refused `stop_in_progress` while the
+    sequence's `DisableRobot()` is outstanding (the arm still reads enabled: the fake ignored
+    it), accepted 1.5 s after it was written.
 
     Proven by breaking the product: the Stop-sequence condition removed from
     `_register_refusal_locked` (`if self._stop_jobs_wanted_locked(): return "stop_sequence"`)
@@ -1025,7 +1063,7 @@ def test_no_modbus_exchange_during_a_stop_sequence_held_open(rigs: GripperRigs) 
     faults.follower_ignores_stop_hold = True
     faults.reset_ignored = True
     faults.disable_ignored = True
-    t0 = time.perf_counter_ns()
+    t0 = time.perf_counter_ns()  # just before the jog is submitted
     motion_id = rig.jog(1, 1)
     try:
         wait_until(lambda: rig.snap().state is RobotState.STREAMING, 2.0, "streaming")
@@ -1042,11 +1080,35 @@ def test_no_modbus_exchange_during_a_stop_sequence_held_open(rigs: GripperRigs) 
     at_rest = rig.stop_event("at_rest", t_stop)
     assert at_rest is not None
     assert (at_rest.t_ns - t_stop) / 1e9 >= 2.0
-    during = rig.modbus_texts(t0, at_rest.t_ns)
-    assert during == [], f"Modbus commands during the stream and the Stop sequence: {during}"
+    admitted_ns = next(
+        e.t_ns for e in rig.events_of("state", t0) if e.data["current"] == "streaming"
+    )
+    started, described = _modbus_started_from(rig, t0, admitted_ns, at_rest.t_ns)
+    assert not started, (
+        f"Modbus exchanges started during the stream and the Stop sequence: {started}; every "
+        f"Modbus arrival from the jog's submit to at rest (ms from the admission): {described}"
+    )
+    assert len(described) <= 1, described
     assert _polls_resume(rig, at_rest.t_ns, 1.0) <= 1.0
     assert rig.snap().control.stop.latched is True
-    rig.clear_stop()
+    disable = next(
+        r for r in rig.fake.received() if r.name == "disablerobot" and r.time_ns > t_stop
+    )
+    refused: set[str | None] = set()
+    deadline = time.perf_counter() + 4.0
+    while True:
+        assert time.perf_counter() < deadline, f"Clear Stop never accepted: {refused}"
+        tried_ns = time.perf_counter_ns()
+        result = rig.submit(CommandKind.CLEAR_STOP)
+        if result.accepted:
+            break
+        refused.add(result.code)
+        time.sleep(0.02)
+    assert refused <= {"stop_in_progress"}, refused
+    accepted_s = (tried_ns - disable.time_ns) / 1e9
+    assert accepted_s >= 1.5 - 0.1, f"Clear Stop accepted {accepted_s:.3f} s after the disable"
+    rig.wait_no_operation()
+    wait_until(lambda: not rig.snap().control.stop.latched, 3.0, "latch cleared")
 
 
 # -- release_end_effector (shutdown step 5) --------------------------------------------------------

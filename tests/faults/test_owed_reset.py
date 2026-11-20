@@ -3,18 +3,21 @@ the real core against the fake robot.
 
 Ruling 114(a): while the `ResetRobot()` of the current FAULT latch has not been written,
 `clear_stop` is refused with `stop_in_progress`, and that reset is kept across a reconnect and a
-hand-over from the reserved Stop connection to the main one for as long as its latch is the
-current one, at rest or not. Rulings 8 and 19 (dropped once the sequence is at rest) stay as they
+return to the queue (BOARD.md ruling 127) for as long as its latch is the current one, at rest or
+not. Rulings 8 and 19 (dropped once the sequence is at rest) stay as they
 are for an operator's Stop and for `DisableRobot()`. Rulings 74, 84 and 86 say what a fault latch
 is, that a fault during an operator's planned stop goes to the reset rung, and that a Stop
 command is written only while the latch that queued it is still the current one.
 
 - Every way a fault latch arises during a jog (a rejected `ServoJ`; a tracking error with the arm
-  held back; a fault during an operator Stop's planned stop), with the reset held back (a slow
-  exchange on the reserved Stop connection; the dashboard link down): Clear Stop is refused
+  held back; a fault during an operator Stop's planned stop), with the reset held back (slow
+  exchanges on both connections, the reserved Stop connection's poll and the main connection's
+  `GetErrorID()`: since ruling 127 a slow exchange on one of them alone no longer holds a Stop
+  command, the other writes it at once; or the dashboard link down): Clear Stop is refused
   `stop_in_progress` until the fake robot has received the reset, and accepted after it; the
   reset is written exactly once.
-- The owed reset survives the hand-over from the reserved connection to the main one at rest.
+- The owed reset, held on both connections until the sequence is at rest, with the reserved
+  connection lost meanwhile, is written once, by the first connection that is free, at rest.
 - A reset written whose reply never came does not hold Clear Stop.
 - Without the `power` grant nothing is queued, so nothing is owed: the latch clears itself.
 - A latch cleared and set again while an older reset waits: the old reset is never written under
@@ -52,6 +55,7 @@ from tests.motionrig import (
     reject_one,
     reserved_stop_rig,
 )
+from tests.stopcarryutil import Held, hold_both
 from tests.support import wait_until
 
 pytestmark = pytest.mark.serial
@@ -105,9 +109,12 @@ def _reset_rung_event(rig: MotionRig, way: FaultWay, t0: int) -> Event:
     return latched
 
 
-def _jog_and_fault(rig: MotionRig, way: FaultWay, hold: Delay, conn: int | None) -> tuple[int, int]:
-    """Jog J1, hold the dashboard exchanges back, make the fault. Returns (t0, the moment the
-    sequence went to the reset rung)."""
+def _jog_and_fault(
+    rig: MotionRig, way: FaultWay, hold: Delay, conn: int | None
+) -> tuple[int, int, Held | None]:
+    """Jog J1, hold the dashboard exchanges back (with `reserved_slow` both connections, the
+    reserved one `conn`), make the fault. Returns (t0, the moment the sequence went to the reset
+    rung, what holds both connections)."""
     faults = rig.fake.faults
     if way == "during_operator_stop":
         faults.follower_tau_factor = 2.0  # the planned stop lasts long enough to fault inside it
@@ -116,8 +123,12 @@ def _jog_and_fault(rig: MotionRig, way: FaultWay, hold: Delay, conn: int | None)
     assert result.accepted, result
     rig.wait_fake_moving(1, 3.0)
     time.sleep(0.2)
-    name = "robotmode" if hold == "reserved_slow" else "geterrorid"
-    _hold_dashboard_exchange(rig, name, conn)
+    held: Held | None = None
+    if hold == "reserved_slow":
+        assert conn is not None
+        held = hold_both(rig, conn, SLOW_S)
+    else:
+        _hold_dashboard_exchange(rig, "geterrorid", None)
     try:
         if way == "servoj_rejected":
             reject_one(rig)
@@ -147,7 +158,7 @@ def _jog_and_fault(rig: MotionRig, way: FaultWay, hold: Delay, conn: int | None)
             2.0,
             "the dashboard link down",
         )
-    return t0, rung.t_ns
+    return t0, rung.t_ns, held
 
 
 @pytest.mark.parametrize("hold", DELAYS)
@@ -164,7 +175,7 @@ def test_clear_stop_is_refused_until_the_fault_latchs_reset_has_reached_the_robo
     else:
         rig, conn = enabled_rig(core_factory), None
     try:
-        t0, rung_ns = _jog_and_fault(rig, way, hold, conn)
+        t0, rung_ns, _ = _jog_and_fault(rig, way, hold, conn)
         wait_until(
             lambda: rig.snap().control.stop.phase is StopPhase.AT_REST, 4.0, "the sequence at rest"
         )
@@ -205,20 +216,23 @@ def test_clear_stop_is_refused_until_the_fault_latchs_reset_has_reached_the_robo
         rig.fake.set_listening("dashboard", True)
 
 
-def test_the_owed_reset_is_handed_over_to_the_main_connection_at_rest(
+def test_the_owed_reset_is_written_once_by_the_first_connection_free_at_rest(
     core_factory: CoreFactory,
 ) -> None:
-    """Ruling 114(a), (2): the reset waits on the reserved Stop connection behind a slow
-    exchange; the sequence comes to rest; the reserved connection is lost. The reset is handed
-    to the main connection and written there once (ruling 19 would have dropped it at rest);
+    """Rulings 114(a) and 127: the reset waits while both connections are busy with slow
+    exchanges; the sequence comes to rest; the reserved connection is then lost (its slow poll
+    ends with the connection, and its reconnect waits for a slow `RobotMode()`). The reset is
+    written once, by the first connection that is free, the main one, as soon as its slow
+    exchange is answered (rulings 8 and 19 would have dropped an operator's reset at rest);
     Clear Stop is refused until then."""
     rig, conn = reserved_stop_rig(core_factory)
     try:
-        t0, rung_ns = _jog_and_fault(rig, "servoj_rejected", "reserved_slow", conn)
+        t0, rung_ns, held = _jog_and_fault(rig, "servoj_rejected", "reserved_slow", conn)
+        assert held is not None
         wait_until(
             lambda: rig.snap().control.stop.phase is StopPhase.AT_REST, 4.0, "the sequence at rest"
         )
-        assert not _resets(rig, t0), "precondition: the reset waits on the reserved connection"
+        assert not _resets(rig, t0), "precondition: the reset waits, both connections busy"
 
         def lose_reserved(n: int) -> None:
             if n == REFUSALS_BEFORE_UNDO:
@@ -228,7 +242,11 @@ def test_the_owed_reset_is_handed_over_to_the_main_connection_at_rest(
         assert tries.codes() == {"stop_in_progress"}, tries.refused
         resets = _resets(rig, t0)
         assert len(resets) == 1, [(r.connection_id, ms(r.time_ns - rung_ns)) for r in resets]
-        assert resets[0].connection_id != conn, "precondition: written after the hand-over"
+        assert resets[0].connection_id != conn, "written on the lost reserved connection"
+        free_ms = ms(resets[0].time_ns - held.main_free_ns)
+        assert -5.0 <= free_ms <= 100.0, (
+            f"the reset arrived {free_ms:.1f} ms after the main connection was free"
+        )
         assert resets[0].time_ns < tries.accepted_ns
         time.sleep(0.5)
         assert len(_resets(rig, t0)) == 1, "the reset was written again"
@@ -335,8 +353,9 @@ def test_an_old_latchs_reset_is_never_written_under_a_new_latch(
 ) -> None:
     """Rulings 86 and 114(a), (5): an operator Stop on an arm moved from elsewhere reaches its
     reset rung; that reset (not owed: the operator's Stop is no fault) waits behind a slow
-    exchange on the reserved connection; the arm comes to rest; Clear Stop clears that latch; a
-    new FAULT latch is set at once, whose own reset is queued behind the old one. When the
+    exchanges on both connections (ruling 127: one connection busy alone no longer holds it); the
+    arm comes to rest; Clear Stop clears that latch (the old reset is queued, not claimed); a new
+    FAULT latch is set at once, whose own reset is queued behind the old one. When the first
     exchange ends, the old reset is dropped and the new latch's reset is written, once; Clear
     Stop is refused until it has been written."""
     rig, conn = reserved_stop_rig(core_factory)
@@ -348,12 +367,14 @@ def test_an_old_latchs_reset_is_never_written_under_a_new_latch(
         assert rig.stop().accepted
         first = rig.wait_stop_event("latched", t0, timeout_s=1.0)
         assert (first.data["cause"], first.data["phase"]) == ("operator", "planned_stop")
-        # the reserved connection is polled every 0.5 s: the first slow poll from 0.85 s on comes
-        # before the reset rung at 1.5 s, and the reset is queued behind it
+        # both connections are polled every 0.5 s: the first slow polls from 0.85 s on come
+        # before the reset rung at 1.5 s, and the reset is queued while both are busy
         time.sleep(max(0.0, (t0 + 0.85e9 - time.perf_counter_ns()) / 1e9))
-        slow = _hold_dashboard_exchange(rig, "robotmode", conn)
+        held = hold_both(rig, conn, SLOW_S)
         escalated = rig.wait_stop_event("escalated", t0, "reset_robot", 2.0)
-        assert slow.time_ns < escalated.t_ns, "precondition: the slow exchange came first"
+        assert max(held.reserved_ns, held.main_ns) < escalated.t_ns, (
+            "precondition: both slow exchanges came first"
+        )
         fake.set_joint_speeds([0.0] * 6)
         wait_until(
             lambda: rig.snap().control.stop.phase is StopPhase.AT_REST, 3.0, "the sequence at rest"
@@ -374,7 +395,7 @@ def test_an_old_latchs_reset_is_never_written_under_a_new_latch(
         )
         assert resets[0].time_ns > second.t_ns
         assert resets[0].time_ns < tries.accepted_ns
-        assert resets[0].time_ns >= slow.time_ns + int(SLOW_S * 1e9) - int(0.05e9)
+        assert resets[0].time_ns >= held.first_free_ns - int(0.05e9)
     finally:
         fake.set_joint_speeds([0.0] * 6)
         fake.faults.reply_delay_by_command = {}
