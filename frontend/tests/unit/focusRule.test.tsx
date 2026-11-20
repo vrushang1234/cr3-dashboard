@@ -569,39 +569,45 @@ describe('every control of the application is guarded or marked, and the marked 
   });
 
   /** Every guarded control that is enabled gets no event from a press without focus. */
-  it('a press without focus on every enabled guarded control of the page reaches none of them', async () => {
-    const { store, sent } = await openEverything(fullState());
-    let tried = 0;
-    for (const el of document.querySelectorAll(CONTROLS)) {
-      if (isExempt(el) || (el as HTMLButtonElement).disabled) continue;
-      const seen = watchEvents(el);
-      fullPress(el, false);
-      expect(seen, keyOf(el)).toEqual([]);
-      tried += 1;
-    }
-    expect(tried).toBeGreaterThan(20);
-    expect(sent).toEqual([]);
-    expect(store.lockCalls).toEqual([]);
-    expect(store.motionCalls).toEqual([]);
-  });
+  it.each(['enabled_idle', 'disabled'] as const)(
+    'a press without focus on every enabled guarded control of the page (%s) reaches none of them',
+    async (state) => {
+      const { store, sent } = await openEverything(fullState(state));
+      let tried = 0;
+      for (const el of document.querySelectorAll(CONTROLS)) {
+        if (isExempt(el) || (el as HTMLButtonElement).disabled) continue;
+        const seen = watchEvents(el);
+        fullPress(el, false);
+        expect(seen, keyOf(el)).toEqual([]);
+        tried += 1;
+      }
+      expect(tried).toBeGreaterThan(20);
+      expect(sent).toEqual([]);
+      expect(store.lockCalls).toEqual([]);
+      expect(store.motionCalls).toEqual([]);
+    },
+  );
 
-  it('a press without focus on an exempt control (not Stop, not Disable) sends and changes nothing', async () => {
-    const { store, sent } = await openEverything(fullState());
-    let pressed = 0;
-    for (const el of document.querySelectorAll(CONTROLS)) {
-      const key = keyOf(el);
-      if (!isExempt(el) || key === 'stop-button' || key === 'disable') continue;
-      if ((el as HTMLButtonElement).disabled) continue;
-      const seen = watchEvents(el);
-      fullPress(el, false);
-      expect(seen, `${key} gets its first press`).toEqual([...EVENTS]);
-      pressed += 1;
-    }
-    expect(pressed).toBeGreaterThan(2);
-    expect(sent, 'an exempt control sent a request').toEqual([]);
-    expect(store.lockCalls).toEqual([]);
-    expect(store.motionCalls).toEqual([]);
-  });
+  it.each(['enabled_idle', 'disabled'] as const)(
+    'a press without focus on an exempt control (not Stop, not Disable) sends and changes nothing (%s)',
+    async (state) => {
+      const { store, sent } = await openEverything(fullState(state));
+      let pressed = 0;
+      for (const el of document.querySelectorAll(CONTROLS)) {
+        const key = keyOf(el);
+        if (!isExempt(el) || key === 'stop-button' || key === 'disable') continue;
+        if ((el as HTMLButtonElement).disabled) continue;
+        const seen = watchEvents(el);
+        fullPress(el, false);
+        expect(seen, `${key} gets its first press`).toEqual([...EVENTS]);
+        pressed += 1;
+      }
+      expect(pressed).toBeGreaterThan(2);
+      expect(sent, 'an exempt control sent a request').toEqual([]);
+      expect(store.lockCalls).toEqual([]);
+      expect(store.motionCalls).toEqual([]);
+    },
+  );
 
   it('Disable and Stop work at the first press without focus', async () => {
     const { sent } = await openEverything(fullState());
