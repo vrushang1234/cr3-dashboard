@@ -10,7 +10,15 @@ import { ApiError, type ApiClient } from '../../../src/api/client.ts';
 import type { EndEffectorState, RobotDescriptor, RobotState } from '../../../src/api/types.ts';
 import { ApiProvider, LiveStoreProvider } from '../../../src/live/hooks.ts';
 import type { ControlView } from '../../../src/live/store.ts';
+import { HINT_OTHER_TAB } from '../../../src/panels/control/text.ts';
 import { GripperPanel } from '../../../src/panels/gripper/GripperPanel.tsx';
+import { HINT_GRIPPER_STATE } from '../../../src/panels/gripper/text.ts';
+import { HINT_STOP_LATCHED, stateWords } from '../../../src/panels/jog/text.ts';
+import {
+  CONFIRM_CONTROL_LOST,
+  CONFIRM_EXPIRED,
+  HINT_NOT_AT_REST,
+} from '../../../src/panels/points/text.ts';
 import { FakeLiveStore } from '../live/fakeStore.ts';
 import { bootstrap, robotDescriptor, robotState } from '../live/fixtures.ts';
 
@@ -215,47 +223,64 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-const CLOSERS: [string, (store: FakeLiveStore) => void][] = [
+const STOPPED = (): RobotState => {
+  const stopped = stateOf('stop_latched', OK());
+  stopped.control.stop = { latched: true, phase: 'at_rest', cause: 'operator' };
+  return stopped;
+};
+
+/** What makes Home impossible, the product's words for it, and how it goes away again. */
+const REASONS: [string, (store: FakeLiveStore) => void, string][] = [
   [
     'Stop is latched',
     (s) => {
-      const stopped = stateOf('stop_latched', OK());
-      stopped.control.stop = { latched: true, phase: 'at_rest', cause: 'operator' };
-      s.pushState(stopped);
+      s.pushState(STOPPED());
     },
+    HINT_STOP_LATCHED,
   ],
   [
     'the state no longer allows Home',
     (s) => {
       s.pushState(stateOf('error', OK()));
     },
+    `The robot is ${stateWords('error')}. ${HINT_GRIPPER_STATE}`,
   ],
   [
     'the arm is no longer at rest',
     (s) => {
       s.pushState(stateOf('enabled_idle', OK(), { at_rest: false }));
     },
+    HINT_NOT_AT_REST,
   ],
   [
     'control is lost',
     (s) => {
       s.setControl('cr3', OTHER);
     },
+    HINT_OTHER_TAB,
   ],
 ];
+const restore = (s: FakeLiveStore): void => {
+  s.pushState(stateOf('enabled_idle', OK()));
+  s.setControl('cr3', HOLD);
+};
 
+let tokens = 0;
 function confirmationFor(expires: number): Record<string, Handler> {
   return {
-    'POST /robots/cr3/confirmations': () => ({
-      action: 'gripper_home',
-      token: 'tok1',
-      expires_in_s: expires,
-      message: 'Home the gripper? The jaws will open fully.',
-    }),
+    'POST /robots/cr3/confirmations': () => {
+      tokens += 1;
+      return {
+        action: 'gripper_home',
+        token: `tok${String(tokens)}`,
+        expires_in_s: expires,
+        message: 'Home the gripper? The jaws will open fully.',
+      };
+    },
   };
 }
 
-describe('the home dialog closes under its own confirm button (R4C-N5)', () => {
+describe('the home dialog stays when Home is no longer possible (ruling 136(d), 138(c))', () => {
   async function open(expires = 30): Promise<Awaited<ReturnType<typeof mount>>> {
     const mounted = await mount({
       state: stateOf('enabled_idle', OK()),
@@ -266,49 +291,153 @@ describe('the home dialog closes under its own confirm button (R4C-N5)', () => {
     expect(q('confirm-gripper-home')).not.toBeNull();
     return mounted;
   }
+  const NAME = 'Home the gripper';
+  const CONFIRMATIONS = '/robots/cr3/confirmations';
 
-  it.each(CLOSERS)('closes when %s, and nothing is sent after', async (_label, close) => {
+  function expectStays(reason: string): void {
+    expect(q('confirm-dialog')).not.toBeNull();
+    expect(q('confirm-gripper-home')).not.toBeNull();
+    expect(document.querySelector('.confirm-dialog__backdrop')).not.toBeNull();
+    expect(dialogButton(NAME).disabled).toBe(true);
+    const alert = within(el('confirm-dialog')).getByTestId('confirm-unavailable');
+    expect(alert.getAttribute('role')).toBe('alert');
+    expect(alert.textContent).toBe(reason);
+    expect(dialogButton('Cancel').disabled).toBe(false);
+  }
+  function expectEnabled(): void {
+    expect(q('confirm-unavailable')).toBeNull();
+    expect(dialogButton(NAME).disabled).toBe(false);
+  }
+
+  it('the words of the ruling', () => {
+    expect(CONFIRM_EXPIRED).toBe('The confirmation has expired. Cancel and ask again.');
+    expect(CONFIRM_CONTROL_LOST).toBe('This tab no longer holds control.');
+  });
+
+  it.each(REASONS)(
+    'stays when %s: the confirm is off, nothing is sent, Cancel closes',
+    async (_label, trigger, reason) => {
+      const { store, api } = await open();
+      const confirmButton = dialogButton(NAME);
+      downOn(confirmButton); // the press is already under way
+      act(() => {
+        trigger(store);
+      });
+      await flush(300);
+      expectStays(reason);
+      upOn(confirmButton);
+      fireEvent.click(confirmButton);
+      mouseClick(dialogButton(NAME));
+      await flush(100);
+      expect(api.sent.map((s) => s.path)).toEqual([CONFIRMATIONS]);
+      expectStays(reason);
+      fireEvent.click(dialogButton('Cancel'));
+      await flush();
+      expect(q('confirm-dialog')).toBeNull();
+      expect(api.sent.map((s) => s.path)).toEqual([CONFIRMATIONS]);
+    },
+  );
+
+  it.each(REASONS)(
+    'when %s goes away again the confirm works at once (token not expired)',
+    async (_label, trigger) => {
+      const { store, api } = await open();
+      act(() => {
+        trigger(store);
+      });
+      await flush(300);
+      expect(dialogButton(NAME).disabled).toBe(true);
+      act(() => {
+        restore(store);
+      });
+      await flush(300);
+      expectEnabled();
+      mouseClick(dialogButton(NAME));
+      await flush();
+      expect(api.sent.filter((s) => s.path === `${EE}/home`)).toEqual([
+        { method: 'POST', path: `${EE}/home`, body: { confirm_token: `tok${String(tokens)}` } },
+      ]);
+      expect(q('confirm-dialog')).toBeNull();
+    },
+  );
+
+  it('Escape closes it and sends nothing', async () => {
     const { store, api } = await open();
-    const confirmButton = dialogButton('Home the gripper');
-    downOn(confirmButton); // the press is already under way
     act(() => {
-      close(store);
+      store.pushState(STOPPED());
     });
     await flush(300);
-    expect(q('confirm-gripper-home')).toBeNull();
+    expect(q('confirm-dialog')).not.toBeNull();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await flush();
+    expect(q('confirm-dialog')).toBeNull();
+    expect(api.sent.map((s) => s.path)).toEqual([CONFIRMATIONS]);
+  });
+
+  it('at the server expires_in_s (5 s) it stays, says expired, and sends nothing', async () => {
+    const { api } = await open(5);
+    await flush(4800);
+    expectEnabled();
+    await flush(400);
+    expectStays(CONFIRM_EXPIRED);
+    mouseClick(dialogButton(NAME));
+    await flush(30_000);
+    expectStays(CONFIRM_EXPIRED);
+    expect(api.sent.map((s) => s.path)).toEqual([CONFIRMATIONS]);
+  });
+
+  it('a press under way at the moment of expiry sends nothing', async () => {
+    const { api } = await open(5);
+    await flush(4900);
+    const confirmButton = dialogButton(NAME);
+    downOn(confirmButton);
+    await flush(300);
     upOn(confirmButton);
     fireEvent.click(confirmButton);
     await flush(100);
-    expect(api.sent.map((s) => s.path)).toEqual(['/robots/cr3/confirmations']);
+    expect(api.sent.map((s) => s.path)).toEqual([CONFIRMATIONS]);
   });
 
-  it('closes at the server expires_in_s (5 s), not at 30 s, and sends nothing', async () => {
-    const { api } = await open(5);
-    await flush(4800);
-    expect(q('confirm-gripper-home')).not.toBeNull();
-    await flush(400);
-    expect(q('confirm-gripper-home')).toBeNull();
-    await flush(30_000);
-    expect(api.sent.map((s) => s.path)).toEqual(['/robots/cr3/confirmations']);
+  it('expiry stays when the other reason goes away: the confirm stays off', async () => {
+    const { store, api } = await open(5);
+    act(() => {
+      store.pushState(STOPPED());
+    });
+    await flush(5500);
+    expectStays(CONFIRM_EXPIRED);
+    act(() => {
+      restore(store);
+    });
+    await flush(300);
+    expectStays(CONFIRM_EXPIRED);
+    mouseClick(dialogButton(NAME));
+    await flush(100);
+    expect(api.sent.map((s) => s.path)).toEqual([CONFIRMATIONS]);
   });
 
-  it('stays open at 20 s when the server said 30 s', async () => {
+  it('is enabled at 20 s when the server said 30 s, and expires at 30', async () => {
     await open(30);
     await flush(20_000);
-    expect(q('confirm-gripper-home')).not.toBeNull();
+    expectEnabled();
     await flush(10_500);
-    expect(q('confirm-gripper-home')).toBeNull();
+    expectStays(CONFIRM_EXPIRED);
   });
 
-  it('a new confirmation after an expiry starts its own count', async () => {
-    await open(5);
+  it('a new confirmation asked after Cancel works and starts its own count', async () => {
+    const { api } = await open(5);
     await flush(5100);
-    expect(q('confirm-gripper-home')).toBeNull();
+    fireEvent.click(dialogButton('Cancel'));
+    await flush();
+    expect(q('confirm-dialog')).toBeNull();
     mouseClick(btn('gripper-home'));
     await flush();
-    expect(q('confirm-gripper-home')).not.toBeNull();
+    expectEnabled();
     await flush(4000);
-    expect(q('confirm-gripper-home')).not.toBeNull();
+    expectEnabled();
+    mouseClick(dialogButton(NAME));
+    await flush();
+    expect(api.sent.filter((s) => s.path === `${EE}/home`)).toHaveLength(1);
+    expect(q('confirm-dialog')).toBeNull();
   });
 });
 
