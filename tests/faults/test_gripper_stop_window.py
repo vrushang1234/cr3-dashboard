@@ -30,7 +30,8 @@ numbers replaced by the present ones when a job is put (`_register_exchange`); t
 stream's admission removed (`_watch`).
 
 Tests that measure real time are `serial` (ruling 82). Cost (measured): about 60 s in the serial
-pass (12 tests).
+pass (12 tests). T6.28 adds ruling 137(a), a write queued before the shutdown's first act (about
+6 s; the shutdown clause of the register refusal removed made it fail).
 """
 
 from __future__ import annotations
@@ -432,6 +433,50 @@ def test_a_waiting_move_is_discarded_when_the_shutdown_begins(rigs: GripperRigs)
     rig.core.refuse_commands_for_shutdown()
     no_write_for(rig, first.time_ns, "after the shutdown began", QUIET_S)
     assert written(rig, t0) == [(259, 300)], written(rig, t0)
+
+
+def test_a_write_queued_before_the_shutdowns_first_act_is_never_written(rigs: GripperRigs) -> None:
+    """Ruling 137(a) (RR-A-M1): the gripper connected and homed, holding an object; the main
+    dashboard connection held by a `GetErrorID()` whose reply the fake holds 1.0 s; a move to
+    open (1000) accepted and its write waiting in the queue, the manager's thread blocked in
+    that very exchange. Then the shutdown's first act, made by calling the unit's public
+    `refuse_commands_for_shutdown()` directly, at an exact instant the whole runtime cannot
+    give (ruling 112(d)'s allowance; the runtime's own shutdown is
+    `test_shutdown_commands.py::test_a_gripper_write_queued_before_the_shutdown_is_never_written`).
+    When the held reply comes, the write is not written, then or for 3 s after; reads still go
+    (`GetHoldRegs` after the reply); the shutdown's own `ModbusClose` (step 5,
+    `release_end_effector`) goes; the object stays held and `gripper_writes_total` is unchanged
+    from the instant of the first act.
+
+    Proven by breaking the product: the shutdown clause of `_register_refusal_locked` removed
+    (`if write and self._shutting_down`) made it fail (the write went out when the held reply
+    came, 1.0 s after the first act)."""
+    rig = ready(rigs)
+    rig.fake.set_gripper_object(500)
+    assert rig.move(0).accepted
+    wait_until(lambda: rig.fake.snapshot().gripper_state == 2, 5.0, "the object caught")
+    rig.wait_ee(lambda v: v.grasp == "holding", 3.0, "the core sees the object held")
+    t0 = hold_main_connection(rig)
+    held = rig.fake.received()
+    held_reply_ns = next(
+        r.time_ns for r in held if r.name == "geterrorid" and r.time_ns > t0
+    ) + int(HELD_S * 1e9)
+    assert rig.move(1000).accepted
+    wait_until(lambda: queued_write(rig), 0.5, "the write queued behind the held reply")
+    writes_before = rig.gripper_writes()
+    t_cut = time.perf_counter_ns()
+    rig.core.refuse_commands_for_shutdown()
+    assert queued_write(rig), "precondition: the write still waits at the first act"
+    assert t_cut < held_reply_ns, "precondition: the reply still held at the first act"
+    rig.fake.faults.reply_delay_by_command = {}
+    rig.wait_modbus(lambda r: r.name == "getholdregs", held_reply_ns, 3.0, "a read after it")
+    no_write_for(rig, t_cut, "after the shutdown's first act", HELD_S + QUIET_S)
+    t_release = time.perf_counter_ns()
+    assert rig.core.release_end_effector(2.0)
+    rig.wait_modbus(lambda r: r.name == "modbusclose", t_release, 2.0, "the shutdown's ModbusClose")
+    assert rig.writes(t_cut) == []
+    assert rig.gripper_writes() == writes_before
+    assert rig.fake.snapshot().gripper_state == 2, "the object was let go"
 
 
 @pytest.mark.parametrize("what", ["jog", "shutdown"])

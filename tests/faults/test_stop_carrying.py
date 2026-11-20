@@ -33,10 +33,19 @@ made, run, seen to fail in the tests named in the docstrings below, and reverted
 
 Cost: about 80 s (eight batches of about 7.5 s; the 50 latches of criterion 7, 6.5 s; criterion
 16 and the owed reset, about 10 s), all in the serial pass (BOARD.md ruling 82).
+
+T6.28 (rulings 137 and 140) adds: ruling 137(d), the reviewer's case of a reserved connection
+asleep in an order wait and its mirror (10 placed runs each against 10 with one connection,
+about 13 s together); criterion 12's tolerance tightened from 0.1 s to `INVARIANT_ALLOW_S`;
+ruling 137(f)(i), a log handler that raises in the flush right after a reply section claimed a
+Stop job (one and two connections, about 2 s); 137(f)(iii), an operator's Disable from before
+the latch and the sequence's disable rung (about 5 s); ruling 137(g), Clear Stop at the end of
+criterion 8(b)'s case (inside its batch). About 20 s more in all.
 """
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -53,6 +62,7 @@ from backend.robot.transport import TextChannel
 from backend.sim import FakeRobotConfig
 from tests.conftest import CoreFactory
 from tests.dragutil import DragRig
+from tests.motionrig import QUERIES, clear_stop_until_accepted
 from tests.stopcarryutil import (
     ARRIVAL_TOL_S,
     BUILT,
@@ -226,10 +236,30 @@ def _fault_drag(label: str, **faults: Any) -> Callable[[DragRig, bool], Run]:
     return scenario
 
 
-def _jog_fault(label: str, **faults: Any) -> Callable[[DragRig, bool], Run]:
+CLEAR_AFTER_WINDOW_S = 2.0  # ruling 137(g): Clear Stop accepted within this after the window
+
+
+def _clear_stop_tries(rig: DragRig, bound_s: float) -> tuple[float | None, list[str | None]]:
+    """Clear Stop every 10 ms until accepted or `bound_s`: (seconds to the acceptance or None,
+    the refusal codes)."""
+    t0 = time.perf_counter()
+    codes: list[str | None] = []
+    while time.perf_counter() - t0 < bound_s:
+        result = rig.submit(CommandKind.CLEAR_STOP)
+        if result.accepted:
+            return time.perf_counter() - t0, codes
+        codes.append(result.code)
+        time.sleep(0.01)
+    return None, codes
+
+
+def _jog_fault(
+    label: str, *, clear_after: bool = False, **faults: Any
+) -> Callable[[DragRig, bool], Run]:
     """A fault latch (`halt_failed`) during a jog of J1, the arm moving on until a reset (or a
     disable) is carried out (`follower_ignores_stop_hold`), with `faults` set just before it.
-    Records when the fake arm was still again."""
+    Records when the fake arm was still again; with `clear_after`, Clear Stop tried after the
+    window (`extra["clear_stop"]`)."""
 
     def scenario(rig: DragRig, two: bool) -> Run:
         prepare(rig, two)
@@ -257,6 +287,8 @@ def _jog_fault(label: str, **faults: Any) -> Callable[[DragRig, bool], Run]:
                     break
                 time.sleep(0.002)
             wait_window(latch_ns)
+            if clear_after:
+                extra["clear_stop"] = _clear_stop_tries(rig, CLEAR_AFTER_WINDOW_S)
             return collect(rig, label, two, t0, latch_ns, **extra)
         finally:
             rig.stop_heartbeats()
@@ -481,7 +513,11 @@ SPECS: dict[str, Spec] = {
         True,
     ),
     "c8b": Spec(
-        _jog_fault("c8b two: reset closed always", close_on_commands=frozenset({"resetrobot"})),
+        _jog_fault(
+            "c8b two: reset closed always",
+            clear_after=True,
+            close_on_commands=frozenset({"resetrobot"}),
+        ),
         True,
     ),
     "c8c": Spec(
@@ -902,10 +938,13 @@ def test_c8b_two_a_reset_closed_twice_is_never_written_a_third_time(
     core_factory: CoreFactory,
 ) -> None:
     """Criterion 8(b). Two, every `ResetRobot()` closed: exactly twice (reserved, then main
-    within 0.1 s), never a third; `disablerobot` at 1.0 ± 0.1.
+    within 0.1 s), never a third; `disablerobot` at 1.0 ± 0.1. Ruling 137(g): the owed reset
+    whose second write was closed is no longer owed, so Clear Stop, tried after the 6.5 s
+    window (the sequence at rest), is accepted within 2.0 s.
 
     Breaks that make it fail: a `closed` job not put back (once only); a job put back without
-    the limit of two writes (a third)."""
+    the limit of two writes (a third); `"closed"` removed from the outcomes that end the owed
+    reset in `_end_stop_exchange_locked` (Clear Stop refused `stop_in_progress` for ever)."""
     run = run_of(core_factory, "c8b")
     resets = run.arrivals("resetrobot")
     assert len(resets) == 2, run.timeline()
@@ -913,6 +952,8 @@ def test_c8b_two_a_reset_closed_twice_is_never_written_a_third_time(
     assert resets[1].at_s - resets[0].at_s <= RUNG_TOL_S, run.timeline()
     _at(run, _once(run, "disablerobot"), FAULT_DISABLE_DUE_S, RUNG_TOL_S)
     _fence(run)
+    accepted_s, codes = run.extra["clear_stop"]
+    assert accepted_s is not None, f"Clear Stop never accepted: {set(codes)}; {run.timeline()}"
 
 
 def test_c8c_one_a_reset_closed_once_is_written_again_after_the_reconnect(
@@ -1007,7 +1048,9 @@ def test_c12_the_reserved_connection_never_makes_a_stop_command_later(
 ) -> None:
     """Criterion 12, the invariant of `motion.md` 12: for each scenario run once with one
     connection and once with two, every Stop command's first arrival with two is no later than
-    with one plus 0.1 s (and one that arrives with one arrives with two)."""
+    with one plus `INVARIANT_ALLOW_S` (0.1 s until ruling 137(d) tightened it to 0.025 s; a
+    `ResetRobot()` after a jog also carries its fence, `FENCE_ALLOW_S`), and one that arrives
+    with one arrives with two."""
     one_key, two_key = INVARIANT_PAIRS[case]
     one, two = run_of(core_factory, one_key), run_of(core_factory, two_key)
     for name in sorted(STOP_CLASS):
@@ -1016,7 +1059,9 @@ def test_c12_the_reserved_connection_never_makes_a_stop_command_later(
             continue
         first_two = two.first(name)
         assert first_two is not None, f"{name}: with one at {first_one.at_s:.3f}, never with two"
-        assert first_two.at_s <= first_one.at_s + INVARIANT_ALLOW_S, (
+        fenced = name == "resetrobot" and bool(one.servojs() or two.servojs())
+        allow_s = INVARIANT_ALLOW_S + (FENCE_ALLOW_S if fenced else 0.0)
+        assert first_two.at_s <= first_one.at_s + allow_s, (
             f"{name}: {first_two.at_s:.3f} s with two, {first_one.at_s:.3f} s with one; "
             f"{one.timeline()} || {two.timeline()}"
         )
@@ -1374,6 +1419,309 @@ def test_the_owed_reset_is_written_whatever_happens_both_held_and_closed_at_rest
         faults.follower_frozen = False
     finally:
         faults.reset()
+
+
+# -- ruling 137(d): a reserved connection asleep in an order wait is not free ----------------------
+
+POLL_REPLY_S = 0.06  # RobotMode() answered 60 ms late: the reserved connection's polls
+STOP_DRAG_REPLY_S = 0.04  # StopDrag() answered 40 ms late
+# The latch 40 ms into a reserved poll: the poll ends 20 ms after the latch, while the StopDrag()
+# written on the main connection still waits for its answer (at 40 ms) and less than the order
+# wait after it, so the reserved worker sleeps in an order wait when that answer comes.
+INTO_POLL_S = 0.04
+PLACED_RUNS = 10
+PLACING_ATTEMPTS = 25
+REVIEWER_ALLOW_S = 0.02  # ruling 137(d): with two, no later than with one plus 0.02 s
+PLACING_SLACK_S = 0.005  # ARRIVAL_TOL_S: the two connections' arrivals stamped by two threads
+
+
+@dataclass(frozen=True)
+class DragFault:
+    """One fault latch in drag mode of ours: when `ResetRobot()` arrived (s from the latch), on
+    which kind of connection the two commands arrived, and whether the run was placed as the
+    case needs (`why` says what was seen)."""
+
+    reset_s: float
+    stop_drag_kind: str
+    reset_kind: str
+    placed: bool
+    why: str
+
+
+def _drag_fault(rig: DragRig, two: bool, place: str) -> DragFault:
+    """Drag mode of ours, then a fault latch (`halt_failed`) placed by `place`: `any` (one
+    connection), `in_poll` (`INTO_POLL_S` into a poll of the reserved connection) or
+    `reserved_free` (5 ms after a poll of the reserved connection was answered). Waits for the
+    sequence at rest, clears Stop and returns what arrived."""
+    rig.start_drag()
+    poll = None
+    if place != "any":
+        conn = reserved_conn(rig)
+        poll = wait_arrival(
+            rig, "robotmode", time.perf_counter_ns(), 1.5, lambda r: r.connection_id == conn
+        )
+        after_s = INTO_POLL_S if place == "in_poll" else 0.005
+        sleep_until_ns(poll.time_ns + int(after_s * 1e9))
+    t0 = time.perf_counter_ns()
+    assert server_stop(rig).accepted
+    latch_ns = latched_after(rig, t0).t_ns
+    stop_drag = wait_arrival(rig, "stopdrag", t0, 1.0)
+    reset = wait_arrival(rig, "resetrobot", t0, 1.0)
+    rig.wait_stop_event("at_rest", t0, timeout_s=3.0)
+    rig.clear_stop()
+    rig.wait_core_at_rest()
+    kinds = connection_kinds(rig.fake.received(), two)
+    sd_kind, reset_kind = kinds[stop_drag.connection_id], kinds[reset.connection_id]
+    placed, why = True, f"stopdrag {sd_kind}, resetrobot {reset_kind}"
+    if poll is not None and place == "in_poll":
+        poll_end_ns = poll.time_ns + int(POLL_REPLY_S * 1e9)
+        answer_ns = stop_drag.time_ns + int(STOP_DRAG_REPLY_S * 1e9)
+        slack_ns = int(PLACING_SLACK_S * 1e9)
+        placed = (
+            sd_kind == "main"
+            and poll.time_ns < stop_drag.time_ns < poll_end_ns
+            and poll_end_ns < answer_ns - slack_ns
+        )
+        why += (
+            f"; poll {(poll.time_ns - latch_ns) / 1e6:.1f} ms, its end "
+            f"{(poll_end_ns - latch_ns) / 1e6:.1f} ms, StopDrag() answered "
+            f"{(answer_ns - latch_ns) / 1e6:.1f} ms"
+        )
+    elif place == "reserved_free":
+        main_busy = [
+            r.name
+            for r in rig.fake.received()
+            if r.port == "dashboard"
+            and kinds[r.connection_id] == "main"
+            and latch_ns <= r.time_ns <= reset.time_ns
+        ]
+        placed = sd_kind == "reserved" and not main_busy
+        why += f"; on the main connection meanwhile {main_busy}"
+    return DragFault((reset.time_ns - latch_ns) / 1e9, sd_kind, reset_kind, placed, why)
+
+
+_ONE_RESETS: list[float] = []
+
+
+def _one_connection_resets(core_factory: CoreFactory) -> list[float]:
+    """`ResetRobot()`'s arrival (s from the latch) over `PLACED_RUNS` fault latches in drag mode
+    with one connection, `StopDrag()` answered 40 ms late (kept for both tests below)."""
+    if not _ONE_RESETS:
+        rig = make_rig(core_factory, False)
+        prepare(rig, False)
+        rig.fake.faults.reply_delay_by_command = {"stopdrag": STOP_DRAG_REPLY_S}
+        _ONE_RESETS.extend(_drag_fault(rig, False, "any").reset_s for _ in range(PLACED_RUNS))
+    return _ONE_RESETS
+
+
+def _placed_runs(rig: DragRig, place: str) -> tuple[list[DragFault], list[DragFault]]:
+    placed: list[DragFault] = []
+    missed: list[DragFault] = []
+    for _ in range(PLACING_ATTEMPTS):
+        if len(placed) == PLACED_RUNS:
+            break
+        run = _drag_fault(rig, True, place)
+        (placed if run.placed else missed).append(run)
+    assert len(placed) == PLACED_RUNS, (
+        f"only {len(placed)} of {PLACING_ATTEMPTS} runs placed as the case needs: {missed[:3]}"
+    )
+    return placed, missed
+
+
+def test_d_a_reserved_connection_asleep_in_an_order_wait_does_not_make_the_reset_later(
+    core_factory: CoreFactory,
+) -> None:
+    """Ruling 137(d) (RR-A-M4), the reviewer's case: a fault latch in drag mode of ours, the
+    fake's `RobotMode()` replies 60 ms late and its `StopDrag()` replies 40 ms late; the latch is
+    placed 40 ms into a poll of the reserved connection (the test waits for that poll's arrival
+    on the fake and sleeps to 40 ms after it). `StopDrag()` then goes on the main connection;
+    the poll ends 20 ms after the latch and the reserved worker sleeps out an order wait behind
+    it; `StopDrag()` is answered at about 40 ms. A run counts as placed only when the fake's
+    record shows exactly that (`StopDrag()` on the main connection, written while the poll was in
+    flight, the poll answered at least 5 ms before `StopDrag()`); others are retried, and the
+    test fails loudly if fewer than 10 of 25 are placed. Over 10 placed runs `ResetRobot()`
+    arrives with two connections no later than the earliest of 10 runs with one connection plus
+    0.02 s (it came 0.06 s later before the correction).
+
+    Proven by breaking the product: the order-wait flag never set (`_stop_channel_order_wait =
+    True` removed in `_claim_stop_locked`) made it fail (the reset about 0.1 s after the latch)."""
+    one = _one_connection_resets(core_factory)
+    rig = make_rig(core_factory, True)
+    prepare(rig, True)
+    rig.fake.faults.reply_delay_by_command = {
+        "robotmode": POLL_REPLY_S,
+        "stopdrag": STOP_DRAG_REPLY_S,
+    }
+    placed, missed = _placed_runs(rig, "in_poll")
+    two = [run.reset_s for run in placed]
+    print(f"\n137(d) one: {sorted(one)}\n137(d) two: {sorted(two)}; missed {len(missed)}")
+    assert max(two) <= min(one) + REVIEWER_ALLOW_S, (
+        f"two {sorted(two)}, one {sorted(one)}",
+        [r.why for r in placed],
+    )
+
+
+def test_d_the_mirror_main_worker_asleep_in_an_order_wait_costs_nothing(
+    core_factory: CoreFactory,
+) -> None:
+    """Ruling 137(d), the mirror case the implementer argued cannot cost time: the reserved
+    connection free at the latch (5 ms after one of its polls was answered), so it writes
+    `StopDrag()` (answered 40 ms late) and the main worker, finding `ResetRobot()` behind a
+    claimed and unanswered command written less than the order wait ago, sleeps in an order wait;
+    nothing else is on the main connection until the reset (checked on the fake's record; a run
+    that shows otherwise is retried). The reserved worker never gives way: `ResetRobot()` goes on
+    the reserved connection at `StopDrag()`'s answer, over 10 runs no later than the earliest of
+    the one-connection runs plus 0.02 s."""
+    one = _one_connection_resets(core_factory)
+    rig = make_rig(core_factory, True)
+    prepare(rig, True)
+    rig.fake.faults.reply_delay_by_command = {"stopdrag": STOP_DRAG_REPLY_S}
+    placed, missed = _placed_runs(rig, "reserved_free")
+    two = [run.reset_s for run in placed]
+    print(f"\n137(d) mirror one: {sorted(one)}\n137(d) mirror two: {sorted(two)}")
+    print(f"137(d) mirror runs not placed: {len(missed)}")
+    assert {run.reset_kind for run in placed} == {"reserved"}, [r.why for r in placed]
+    assert max(two) <= min(one) + REVIEWER_ALLOW_S, (
+        f"two {sorted(two)}, one {sorted(one)}",
+        [r.why for r in placed],
+    )
+
+
+# -- ruling 137(f)(i): a claim is released on every path ------------------------------------------
+
+PROBE = "test: a log line whose handler raises (ruling 137(f))"
+
+
+class RaisingHandler(logging.Handler):
+    """A handler of the core's motion log (`cr3.control.motion`, the logger its `_flush_events`
+    hands the queued lines to) that raises once, for the probe line, on the armed thread."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.armed_thread: int | None = None
+        self.raised_in: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.getMessage() == PROBE and threading.get_ident() == self.armed_thread:
+            self.armed_thread = None
+            self.raised_in.append(threading.current_thread().name)
+            raise RuntimeError("a log handler raised (test)")
+
+
+@pytest.mark.parametrize("two", [False, True], ids=["one", "two"])
+def test_f_a_claim_is_released_when_the_flush_after_its_reply_section_raises(
+    core_factory: CoreFactory, two: bool
+) -> None:
+    """Ruling 137(f)(i): a fault latch in drag mode of ours queues `StopDrag()` and `ResetRobot()`;
+    the section that ends `StopDrag()`'s exchange claims `ResetRobot()` (the main worker with one
+    connection; the reserved worker with two, the main one then sleeping in an order wait). The
+    worker's flush right after that section hands a line to the core's motion log, whose handler
+    raises. The claimed reset is still written, once, after that worker's reconnect (with two:
+    by the main connection, the reserved one being down), and Clear Stop is accepted afterwards.
+
+    Reaches inside the core (ruling 112(d)'s allowance): the instance's `_carry_stop_job` is
+    wrapped to see the claim it returns (passed through unchanged), and its `_flush_events` to
+    log the probe line on that worker's thread just before the real flush; the raise comes from
+    a real handler of the real logger.
+
+    Proven by breaking the product: the `finally` release removed (`self._release_unwritten(
+    attempt)` in `_serve_dashboard` for `one`, in `_serve_stop_channel` for `two`) made it fail
+    (the reset never written, Clear Stop refused `stop_in_progress` for ever)."""
+    rig = make_rig(core_factory, two)
+    prepare(rig, two, drag=True)
+    core = rig.core
+    log = logging.getLogger("cr3.control.motion")
+    handler = RaisingHandler()
+    log.addHandler(handler)
+    real_carry = core._carry_stop_job
+    real_flush = core._flush_events
+    claimed: list[tuple[str, str]] = []
+
+    def carry(client: Any, claim: Any, channel: str, *, claim_next: bool = True) -> Any:
+        lost, attempt = real_carry(client, claim, channel, claim_next=claim_next)
+        if attempt is not None and attempt[0] is not None and not claimed:
+            claimed.append((channel, attempt[0].job.command))
+            handler.armed_thread = threading.get_ident()
+        return lost, attempt
+
+    def flush() -> None:
+        if handler.armed_thread == threading.get_ident():
+            log.error(PROBE)
+        real_flush()
+
+    core._carry_stop_job = carry  # type: ignore[method-assign]
+    core._flush_events = flush  # type: ignore[method-assign]
+    try:
+        t0 = time.perf_counter_ns()
+        assert server_stop(rig).accepted
+        latch_ns = latched_after(rig, t0).t_ns
+        reset = wait_arrival(rig, "resetrobot", t0, 3.0)
+        rig.wait_stop_event("at_rest", t0, timeout_s=3.0)
+        tries = clear_stop_until_accepted(rig, 3.0)
+    finally:
+        del core._carry_stop_job
+        del core._flush_events
+        log.removeHandler(handler)
+    kinds = connection_kinds(rig.fake.received(), two)
+    stop_drag = wait_arrival(rig, "stopdrag", t0, 0.1)
+    where = [
+        (r.name, kinds[r.connection_id], round((r.time_ns - latch_ns) / 1e9, 3))
+        for r in rig.dashboard_received(t0)
+        if r.name in STOP_CLASS
+    ]
+    assert claimed == [("stop" if two else "main", "ResetRobot()")], claimed
+    assert len(handler.raised_in) == 1, handler.raised_in
+    assert len(rig.dashboard_named("resetrobot", t0)) == 1, where
+    assert reset.connection_id != stop_drag.connection_id, where
+    assert kinds[reset.connection_id] == "main", where
+    assert tries.accepted_ns > reset.time_ns, where
+    assert tries.codes() <= {"stop_in_progress", "state_refused"}, tries.codes()
+
+
+# -- ruling 137(f)(iii): an operator's Disable and the sequence's disable rung -------------------
+
+
+def test_f_an_operators_disable_from_before_the_latch_and_the_sequences_disable_rung(
+    core_factory: CoreFactory,
+) -> None:
+    """Ruling 137(f)(iii), `core.md` 7.3 as amended ("An operator's Disable that was already
+    under way when Stop was latched is not counted"): one connection, the fake ignoring
+    `ResetRobot()` and `DisableRobot()`; a `GetErrorID()` whose reply the fake holds 1.0 s on the
+    main connection; Disable accepted at rest (its `DisableRobot()` waits behind the held reply);
+    the arm then drifts, and once the core sees it moving the operator's Stop (an armed
+    sequence, which escalates). Over 4.5 s from the latch exactly this is sent, and
+    nothing else but the periodic queries: the operation's `DisableRobot()` after the held reply
+    (ruling 134(c): a disable from before the latch is written), the sequence's `ResetRobot()` at
+    1.5 s and its `DisableRobot()` at 2.5 s (two `DisableRobot()` of two requests)."""
+    rig = make_rig(core_factory, False)
+    prepare(rig, False)
+    extra: dict[str, Any] = {}
+    try:
+        _set_faults(rig, reset_ignored=True, disable_ignored=True)
+        _slow_main_query(1.0)(rig, 0, extra)
+        t0 = time.perf_counter_ns()
+        result = rig.submit(CommandKind.DISABLE)  # at rest: G4 admits it
+        assert result.accepted, result
+        rig.hand(DRIFT)  # then the arm moves: the Stop's sequence is armed and escalates
+        wait_until(lambda: not rig.snap().control.at_rest, 3.0, "the arm seen moving")
+        assert rig.stop().accepted
+        latch_ns = latched_after(rig, t0).t_ns
+        rig.fake.faults.reply_delay_by_command = {}
+        wait_window(latch_ns, 4.5)
+        run = collect(rig, "137(f)(iii) one: Disable before the latch", False, t0, latch_ns)
+    finally:
+        rig.fake.faults.reset()
+        rig.let_go()
+    sent = [
+        (r.name, round(run.s(r.time_ns), 3))
+        for r in run.received
+        if r.port == "dashboard" and r.time_ns >= t0 and r.name not in QUERIES
+    ]
+    assert [name for name, _ in sent] == ["disablerobot", "resetrobot", "disablerobot"], sent
+    reply_s = run.s(extra["slow_reply_ns"])
+    assert reply_s - ARRIVAL_TOL_S <= sent[0][1] <= reply_s + RUNG_TOL_S, (reply_s, sent)
+    _at(run, run.arrivals("resetrobot")[0], OPERATOR_RESET_DUE_S, RUNG_TOL_S, FENCE_ALLOW_S)
+    _at(run, run.arrivals("disablerobot")[1], OPERATOR_DISABLE_DUE_S, RUNG_TOL_S)
 
 
 def test_zz_timelines() -> None:
