@@ -622,11 +622,12 @@ product is tested against both. `StartDrag`, `StopDrag` and the four Modbus comm
 ### 9.2 Modbus masters
 
 Five slots that belong to the controller, not to a connection: they survive every disconnect and
-are freed only by `ModbusClose`.
+are freed only by `ModbusClose`, unless the fault `modbus_masters_freed_on_disconnect` is on (the
+other behaviour a real controller may have, BOARD.md rulings 117(e) and 129(j)).
 
 | Command | Behaviour |
 |---|---|
-| `ModbusCreate(ip,port,slave_id[,isRTU])` | 3 or 4 arguments (else `-20000`). The lowest free index as the body; `-1` when all five are taken or with `modbus_create_fails`. The slot remembers `slave_id` |
+| `ModbusCreate(ip,port,slave_id[,isRTU])` | 3 or 4 arguments (else `-20000`). `-1` unless the address is `127.0.0.1` or `0.0.0.1` (the vendor guide's two local addresses for the tool's RS-485), the port is 60000 and `isRTU` is given as 1: the fake is no more forgiving than the document (ruling 129(j)). Otherwise the lowest free index as the body; `-1` when all five are taken or with `modbus_create_fails`. The slot remembers `slave_id` and the connection that created it |
 | `ModbusClose(index)` | frees the slot; a free or out-of-range index answers 0 and changes nothing |
 | `GetHoldRegs(index,addr,count[,type])` | `-1` for a free slot, for a slave id other than `gripper_slave_id`, for a type other than `U16` (or absent), and for an address range that is not wholly inside one of the gripper's register blocks (9.3); `count` outside 1 to 4 is `-40003`; else `count` integers |
 | `SetHoldRegs(index,addr,count,{values}[,type])` | the same failures (`count` outside 1 to 4, or not the number of values, is `-40003`); else writes and answers 0 |
@@ -660,6 +661,7 @@ flange supply is cut is not known); `reset_gripper()` stands for a power cycle o
 | Fault | Default | Effect |
 |---|---|---|
 | `modbus_create_fails` | `False` | `ModbusCreate` answers `-1` |
+| `modbus_masters_freed_on_disconnect` | `False` | a dashboard connection that closes, from either side, frees the masters it created; masters leaked from outside (`leak_modbus_masters`) belong to no connection and stay |
 | `gripper_first_transaction_fails` | `False` | the first register command after each `ModbusCreate` answers `-1` |
 | `gripper_silent` | `"off"` | `"error"`: every register command answers `-1` after `0.2 / time_scale` s. `"timeout"`: register commands are never answered |
 | `gripper_write_ignored` | `False` | writes answer 0 and change nothing |
