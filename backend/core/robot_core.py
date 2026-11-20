@@ -898,6 +898,24 @@ class _OutstandingDisable:
     last_claim_ns: int | None = None
 
 
+@dataclass(slots=True)
+class _OperationExchange:
+    """An operation's command on the main dashboard connection (BOARD.md ruling 143(a)), from
+    the state-lock section that lets it be written (``_operation_job_wanted_locked``, in
+    ``_run_job``) to the end of its exchange in any way: a reply of any kind, the reply timeout,
+    a closed connection, never written, or anything raised (``_run_job``'s ``finally``).
+
+    Made in ``_run_job`` (``_operation_exchange``, the main worker's one command in flight) and
+    ended there; marked by ``_latch_locked`` when a latch is set while it is open, and then kept
+    as the command that latch interrupted (``_interrupted``); read only through
+    ``_interrupted_command_unsettled_locked`` (guard G2). Every field under the state lock.
+    """
+
+    command: str
+    interrupted_latch: int | None = None  # the latch set while it was in flight
+    ended_ns: int | None = None  # the end of its exchange; None while it is open
+
+
 # What a worker's claim attempt found: the claim, or the time to sleep to (the order wait).
 type _ClaimAttempt = tuple[_StopClaim | None, int | None]
 _NO_CLAIM: Final[_ClaimAttempt] = (None, None)
@@ -1480,6 +1498,10 @@ class RobotCore:
         self._reset_owed_latch: int | None = None
         # State lock: the sequence's DisableRobot() while it is outstanding (core.md 7.3).
         self._disable_outstanding: _OutstandingDisable | None = None
+        # State lock (ruling 143(a)): the operation's command the main worker is writing or
+        # waiting on; and the one that was in flight when the present latch was set.
+        self._operation_exchange: _OperationExchange | None = None
+        self._interrupted: _OperationExchange | None = None
         self._external = ExternalDetector()
         # M6 (gripper.md 11): drag_ours and the drag rules; every call under the state lock.
         self._drag_sup = DragSupervisor()
@@ -2052,6 +2074,12 @@ class RobotCore:
         if first:
             self._stop_latches += 1  # ruling 86: the number of this latch's sequence
             self._latch_ns = now_ns  # ruling 134: drag mode on after this is watched
+            # Ruling 143(a): the operation's command in flight now, if any, is what this latch
+            # interrupted; Clear Stop waits for its end and one view after it.
+            exchange = self._operation_exchange
+            if exchange is not None:
+                exchange.interrupted_latch = self._stop_latches
+            self._interrupted = exchange
         actions = self._stop_sequencer.latch(
             cause, self._stop_inputs_locked(control, now_ns), fault=fault
         )
@@ -2994,13 +3022,16 @@ class RobotCore:
         stop_at_rest = control.stop.phase is StopPhase.AT_REST
         disable_outstanding = False
         if kind is CommandKind.CLEAR_STOP:
-            # Guard G2 (rulings 114(a) and 127): a fault's reset still owed, a Stop command of
-            # the current latch claimed with its exchange not ended, or the sequence's
+            # Guard G2 (rulings 114(a), 127 and 143(a)): a fault's reset still owed, a Stop
+            # command of the current latch queued or claimed with its exchange not ended, the
+            # operation's command the latch interrupted not yet settled, or the sequence's
             # DisableRobot() outstanding.
             stop_at_rest = (
                 stop_at_rest
                 and not self._reset_owed_locked()
                 and not self._stop_claimed_locked()
+                and not self._stop_queued_locked()
+                and not self._interrupted_command_unsettled_locked()
                 and not self._disable_outstanding_locked(now_ns)
                 # Ruling 134: drag mode on under the latch is acted on before Stop clears.
                 and not self._drag_restart_due_locked(now_ns)
@@ -5186,6 +5217,39 @@ class RobotCore:
             claim.job.stop_latch == latch for claim in self._stop_claims
         )
 
+    def _stop_queued_locked(self) -> bool:
+        """Ruling 143(a): a ``STOP`` job of the current latch is queued (guard G2). It leaves the
+        queue by a claim (whichever connection is up and free claims the head whatever the
+        phase, ``_claim_stop_locked``), or dropped unwritten: at the head when its latch is
+        gone, at a main reconnect at rest, when it goes back at rest."""
+        latch = self._stop_latches
+        return self._control.stop.latched and any(
+            job.job_class is JobClass.STOP and job.stop_latch == latch
+            for job in self._jobs.pending()
+        )
+
+    def _interrupted_command_unsettled_locked(self) -> bool:
+        """Ruling 143(a) (guard G2): the operation's command that was in flight when the current
+        latch was set (``_interrupted``) has not ended, or it has and no view received after its
+        end has come yet. Its exchange always ends (a reply, its reply timeout, a closed
+        connection, never written, or anything raised: ``_run_job``'s ``finally``); the next
+        view received ends the rest. Whether that view is fresh is G2's own check. A record whose
+        latch is gone, or that has been settled, is forgotten."""
+        record = self._interrupted
+        if record is None:
+            return False
+        if not self._control.stop.latched or record.interrupted_latch != self._stop_latches:
+            self._interrupted = None
+            return False
+        ended_ns = record.ended_ns
+        if ended_ns is None:
+            return True
+        view = self._view
+        if view is not None and view.t_rx_ns > ended_ns:
+            self._interrupted = None
+            return False
+        return True
+
     def _disable_outstanding_locked(self, now_ns: int) -> bool:
         """core.md 7.3 (ruling 127(g)): the Stop sequence's ``DisableRobot()`` of the current
         latch is outstanding, from its queueing until the first of: it is dropped unwritten
@@ -5888,12 +5952,24 @@ class RobotCore:
         Phase 2 review, ruling 17). A ``STOP`` job handed in here is claimed as it is and
         carried as a claimed job (``_carry_stop_job``); the workers take ``STOP`` jobs only by
         a claim from the queue (BOARD.md ruling 127). An operation's command is checked under
-        the state lock just before it is written (``_operation_job_wanted_locked``).
+        the state lock just before it is written (``_operation_job_wanted_locked``); from that
+        section to the end of its exchange it is the command in flight that a Stop latch may
+        interrupt (``_operation_exchange``, BOARD.md ruling 143(a)).
         """
         if job.operation_id is not None:
             with self._state_lock:
                 if not self._operation_job_wanted_locked(job):
                     return None  # its operation has ended, or Stop: nothing is sent for it
+                exchange = _OperationExchange(job.command)
+                self._operation_exchange = exchange
+            try:
+                return self._send_command_job(client, job, channel)
+            finally:
+                # Ruling 143(a): the end of its exchange in any way, raised errors included.
+                with self._state_lock:
+                    exchange.ended_ns = _now_ns()
+                    if self._operation_exchange is exchange:
+                        self._operation_exchange = None
         if job.register is not None:
             self._run_register_job(client, job, channel)
             return None
@@ -5908,6 +5984,13 @@ class RobotCore:
             lost, _ = self._carry_stop_job(client, claim, channel, claim_next=False)
             self._flush_events()
             return lost
+        return self._send_command_job(client, job, channel)
+
+    def _send_command_job(
+        self, client: ReadOnlyDashboard, job: Job, channel: DashboardChannel
+    ) -> str | None:
+        """``_run_job`` for a plain command (an operation's, a query of the server's, a poll):
+        send it and report its reply; the returns and raises of ``_run_job``."""
         name = command_name(job.command)
         reply_name = job.command.split("(", 1)[0]
         self._local.last_outcome = None
