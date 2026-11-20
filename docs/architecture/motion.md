@@ -806,6 +806,26 @@ later than with one connection, came from the two things this rule removes: a jo
 an unanswered one on the reserved connection, and the unanswered one written again in front of
 it on the main connection.
 
+**Drag mode that comes on under a latched Stop** (BOARD.md ruling 134(b)). A `StartDrag()` of an
+operation can be on its way to the controller when Stop is latched (the check before an
+operation's command is written, ruling 130(f), leaves only the instant between the check and the
+bytes leaving), and drag mode can be started from outside the dashboard at any time. On a robot
+with the `drag` grant whose arm reads enabled, fresh feedback that shows drag mode on after the
+latch's last `StopDrag()` was settled (answered, timed out or dropped; or, when the latch sent
+none, feedback received after the latch) is never left alone. While the sequence is in progress
+one more `StopDrag()` is issued per run of the sequence, and the escalation continues (drag mode
+on is not motionless). When the sequence is at rest it is started again from its first rung under
+the SAME latch (number, cause and origin kept; not a fault latch), `StopDrag()` first, then
+`ResetRobot()` and `DisableRobot()` at the usual times from the restart if drag mode does not end;
+a `warning` notice `stop_sequence_restarted` says "Drag mode came on while Stop was set; the Stop
+sequence runs again."; Clear Stop is refused `stop_in_progress` while a restart is due or runs. At
+most three restarts per latch: if drag mode is seen on after the third has come to rest, an
+`error` notice `drag_on_under_stop` says "Drag mode is on although Stop is set and the dashboard
+could not turn it off. Use the physical E-stop." and nothing more is sent for that latch. Measured
+on the fake robot (Stop pressed at rest with `StartDrag()` in flight): drag mode on at 505 ms,
+`StopDrag()` at 508 ms, off at 510 ms; with `StopDrag()` ignored: reset 1.5 s and disable 2.5 s
+after the restart, the arm disabled.
+
 *Known limits* (BOARD.md ruling 127). (a) **One connection cannot write while it waits for a
 reply**: the "one connection" column above, up to 1.2 s + c for a fault's `DisableRobot()`. The
 reply timeout of the Stop commands stays 2.0 s and is not made shorter than the rung spacing:

@@ -619,6 +619,9 @@ set. Press **Check ... path** again.
 | Drag mode was turned off because J{n} reached its limit margin. Jog it back inward. | (`drag_ended_limit`) Jog that joint inward. Outward jogs and drag mode are refused until it is inside. |
 | Drag mode was turned off because no browser tab holds control. | (`drag_ended_unattended`) Nobody held control (released, closed tab, or no browser for 10 seconds). Take control. |
 | Drag mode was turned off because the connection to the robot was interrupted. Press Enable before moving the arm. | (`drag_ended_session`) Press Enable. |
+| Drag mode came on while Stop was set; the Stop sequence runs again. | (`stop_sequence_restarted`) Drag mode turned on after Stop had already been set (a drag-mode command was still on its way to the robot, or drag mode was started from the pendant). The dashboard sends `StopDrag()` again and, if drag mode does not end, resets and disables the arm. Keep a hand on the arm until the page says "Drag mode is off." |
+| Drag mode is on although Stop is set and the dashboard could not turn it off. Use the physical E-stop. | (`drag_on_under_stop`) Three attempts did not end drag mode. Press the physical E-stop. Save diagnostics and report it. |
+| The gripper refused the move to {n} per mille; the jaws were not moved. / The gripper refused the force setting of {n} percent; the force was not changed. | (`end_effector_write_rejected`) The gripper answered the write with an error. Press the control again; if it repeats, press Connect gripper, and check the gripper's cable. |
 
 | The page says | What it means | What to do |
 |---|---|---|
