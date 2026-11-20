@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 
 from backend.session.phase_lock import PhaseRecord, write_phase_lock
+from tests.heldbody import HeldRequest
 from tests.motionutil import START, WIDE_LIMITS
 from tests.serverutil import ServerRig, request
 from tests.support import wait_until
@@ -529,8 +530,15 @@ def test_drag_start_while_an_operation_is_pending_is_busy(
 def test_on_a_robot_that_has_not_passed_phase_3_drag_is_phase_locked_and_nothing_is_sent(
     server_factory: Any, clients: Clients, tmp_path: Path
 ) -> None:
-    """Breaking the product: `_require_capability` in `routes_control.py` returning at once (a
-    confirmation for a locked capability) makes this fail (T6.18 C1)."""
+    """Ruling 129(h): both drag routes answer `403 phase_locked` naming `drag` before the body is
+    read (as the gripper routes, ruling 126(a)): with an unknown token, a valid-looking token (a
+    live one, issued for `enable`), malformed bodies, a body that is not JSON, and a body that is
+    never sent (the route answers without asking for it: no `100 Continue`).
+
+    Breaking the product: `_require_capability` in `routes_control.py` returning at once (a
+    confirmation for a locked capability) makes this fail (T6.18 C1); so does the phase-lock
+    check of `drag_start` moved back after `parse_body` (T6.21 tests: `422 invalid_request`
+    for the body `{}`)."""
     rig = phase_locked_server(server_factory, tmp_path, passed=2)
     holder = clients.tab(rig)
     enable_robot(rig, holder.client_id)  # power is unlocked at passed 1
@@ -538,10 +546,26 @@ def test_on_a_robot_that_has_not_passed_phase_3_drag_is_phase_locked_and_nothing
     rig.fakes[0].clear_received()
     expected = {"capability": "drag", "passed": 2, "needs_passed": 3}
     assert refused(confirm(rig, holder.client_id), 403, "phase_locked")["details"] == expected
-    # no token can exist, so drag/start ends at check 7 (session.md 1)
-    void = refused(drag_start(rig, holder.client_id, "x"), 409, "confirmation_void")
-    assert void["details"] == {"reason": "unknown"}
+    live = confirm(rig, holder.client_id, "enable")  # a real token, of another action
+    assert live.status_code == 201, live.text
+    start = "/robots/r0/drag/start"
+    for response in (
+        drag_start(rig, holder.client_id, "x"),
+        drag_start(rig, holder.client_id, live.json()["token"]),
+        post(rig, start, holder.client_id, json={}),
+        post(rig, start, holder.client_id, json={"confirm_token": 1, "extra": True}),
+        raw(rig, start, holder.client_id, b"{not json"),
+    ):
+        assert refused(response, 403, "phase_locked")["details"] == expected
+    for path, body in ((start, {"confirm_token": "x"}), ("/robots/r0/drag/stop", {})):
+        with HeldRequest(rig, "POST", path, holder.client_id, body) as held:
+            answer = held.answered_before_the_body()
+        assert answer.status == 403, answer.text
+        assert (answer.error["code"], answer.error["details"]) == ("phase_locked", expected)
     assert refused(drag_stop(rig, holder.client_id), 403, "phase_locked")["details"] == expected
+    for body in (b"{}", b'{"reason": "x"}', b"[]", b"{not json"):
+        response = raw(rig, "/robots/r0/drag/stop", holder.client_id, body)
+        assert refused(response, 403, "phase_locked")["details"] == expected, body
     # in drag mode started on the controller: drag/stop is still phase_locked
     rig.fakes[0].set_dragging(True)
     wait_until(
@@ -551,6 +575,53 @@ def test_on_a_robot_that_has_not_passed_phase_3_drag_is_phase_locked_and_nothing
     time.sleep(0.3)
     assert not set(commands(rig)) & DRAG_COMMANDS
     assert rig.fakes[0].snapshot().dragging is True
+
+
+def raw(rig: ServerRig, path: str, client_id: str, content: bytes) -> Any:
+    """A POST whose body is sent exactly as given (for bodies `json=` cannot make)."""
+    headers = rig.headers(client_id, **{"Content-Type": "application/json"})
+    return request(rig, "POST", path, headers=headers, content=content)
+
+
+def test_drag_stop_takes_no_body_or_an_empty_object_and_refuses_any_other_with_422(
+    server_factory: Any, clients: Clients
+) -> None:
+    """Ruling 129(h): `drag/stop` takes no body or `{}` (parsed, then admitted by the core: here
+    `state_refused` outside drag mode, `202` in it); any other body is `422 invalid_request`
+    and nothing is sent."""
+    rig = drag_server(server_factory)
+    holder = clients.tab(rig)
+    enable_robot(rig, holder.client_id)
+    at_rest(rig)
+    rig.fakes[0].clear_received()
+    path = "/robots/r0/drag/stop"
+    for body in (None, b"", b"  ", b"{}", b" { } "):
+        response = (
+            post(rig, path, holder.client_id)
+            if body is None
+            else raw(rig, path, holder.client_id, body)
+        )
+        error = refused(response, 409, "state_refused")  # parsed: the core refused the state
+        assert error["details"] == {"state": "enabled_idle", "command": "drag_stop"}, body
+    for body in (
+        b'{"reason": "x"}',
+        b'{"confirm_token": "x"}',
+        b"[]",
+        b"null",
+        b'"x"',
+        b"0",
+        b"{not json",
+    ):
+        refused(raw(rig, path, holder.client_id, body), 422, "invalid_request")
+    assert not set(commands(rig)) & DRAG_COMMANDS
+    accepted = drag_start(rig, holder.client_id, drag_token(rig, holder.client_id))
+    assert accepted.status_code == 202, accepted.text
+    wait_state(rig, "drag")
+    no_operation(rig)
+    refused(raw(rig, path, holder.client_id, b'{"x": 1}'), 422, "invalid_request")
+    assert raw(rig, path, holder.client_id, b"{}").status_code == 202
+    wait_state(rig, "enabled_idle")
+    assert commands(rig) == ["startdrag", "stopdrag"]
 
 
 @pytest.mark.serial

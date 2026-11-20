@@ -65,6 +65,9 @@ class RobotState:
         # Phase 4 (fake-robot.md 9.2): the five Modbus master slots, each None (free) or the slave
         # id it remembers. They belong to the controller, not to a connection.
         self.modbus_slaves: list[int | None] = [None] * MODBUS_SLOTS
+        # The dashboard connection that created each master (None: free, or leaked from outside);
+        # used only by the fault `modbus_masters_freed_on_disconnect` (BOARD.md ruling 129(j)).
+        self.modbus_owners: list[int | None] = [None] * MODBUS_SLOTS
         self.queue_running = True
         self.paused = False
         self.controller_alarms: tuple[int, ...] = ()
@@ -311,12 +314,14 @@ class RobotState:
 
     # -- Modbus masters (fake-robot.md 9.2) -----------------------------------------------------
 
-    def create_modbus_master(self, slave_id: int) -> int | None:
-        """The lowest free index, now holding `slave_id`; None when all five are taken."""
+    def create_modbus_master(self, slave_id: int, owner: int | None = None) -> int | None:
+        """The lowest free index, now holding `slave_id` and made by dashboard connection
+        `owner`; None when all five are taken."""
         with self.lock:
             for index, held in enumerate(self.modbus_slaves):
                 if held is None:
                     self.modbus_slaves[index] = slave_id
+                    self.modbus_owners[index] = owner
                     return index
             return None
 
@@ -325,6 +330,16 @@ class RobotState:
         with self.lock:
             if 0 <= index < MODBUS_SLOTS:
                 self.modbus_slaves[index] = None
+                self.modbus_owners[index] = None
+
+    def free_masters_of(self, owner: int) -> list[int]:
+        """Free every master made by dashboard connection `owner`; the indices freed."""
+        with self.lock:
+            freed = [i for i, held in enumerate(self.modbus_owners) if held == owner]
+            for index in freed:
+                self.modbus_slaves[index] = None
+                self.modbus_owners[index] = None
+            return freed
 
     def leak_modbus_masters(self, count: int, slave_id: int) -> None:
         """Allocate `count` more masters, lowest free indexes first, as a crashed client would."""

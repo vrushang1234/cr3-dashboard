@@ -366,13 +366,18 @@ class RobotServer:
 
     def _close_conn(self, conn: _Conn) -> None:
         with self._lock:
-            if not conn.closed:
+            first = not conn.closed
+            if first:
                 self._note_silence(conn, time.perf_counter(), "close")
             conn.closed = True
             conns = self._listeners[conn.port].conns
             if conn in conns:
                 conns.remove(conn)
         _shutdown_close(conn.sock)
+        if first and conn.port == "dashboard" and self._faults.modbus_masters_freed_on_disconnect:
+            # BOARD.md ruling 129(j): the masters this connection created go with it.
+            for index in self._state.free_masters_of(conn.conn_id):
+                self.gripper.master_closed(index)
 
     # -- accepting ---------------------------------------------------------------------------
 
@@ -527,7 +532,7 @@ class RobotServer:
             return self._send(conn, reply + faults.reply_suffix)
         if self._dispatcher.knows(name):
             try:
-                error_id, body = self._dispatcher.execute(name, split_args(text))
+                error_id, body = self._dispatcher.execute(name, split_args(text), conn.conn_id)
             except CloseConnection:
                 return False
             except NoReply:

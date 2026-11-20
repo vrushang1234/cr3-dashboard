@@ -921,7 +921,7 @@ def test_the_gripper_slave_id_is_configurable(make: Callable[..., FakeRobot], da
     sock = dash(robot)
     assert exchange(sock, CREATE) == reply(0, "0", CREATE)
     assert get(sock, 0, 512) == reply(-1, "", "GetHoldRegs(0,512,1)")
-    seven = "ModbusCreate(127.0.0.1,60000,7)"
+    seven = "ModbusCreate(127.0.0.1,60000,7,1)"
     assert exchange(sock, seven) == reply(0, "1", seven)
     assert get(sock, 1, 512) == reply(0, "0", "GetHoldRegs(1,512,1)")
 
