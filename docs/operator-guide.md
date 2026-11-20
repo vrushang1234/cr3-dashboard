@@ -175,8 +175,8 @@ time limit) and then the result in words.
 | Control | When | What it does |
 |---|---|---|
 | **Power On** | the arm is powered off | Powers the arm on. It takes about 10 seconds. The time limit is 30 seconds. After it the arm is disabled. |
-| **Enable** | the arm is disabled, or enabled but not by this session, or paused, and at rest | Shows a dialog. The dialog names the payload: "Payload 1.3 kg at (0, 0, 60) mm will be set." and says to keep clear of the arm and the E-stop within reach. Press the confirm button within 30 seconds. The arm then holds its position under power. The result is "succeeded" only when the robot has accepted the command and reports itself enabled for a moment; the time limit is 10 seconds. |
-| **Disable** | the arm is enabled | One press, no dialog. The robot's brakes come on. The result is "succeeded" when the robot reports itself disabled; the time limit is 5 seconds. The connection to the robot may drop and return by itself while this happens. |
+| **Enable** | the arm is disabled, or enabled but not by this session, or paused, and at rest | Shows a dialog. The dialog names the payload: "Payload 1.3 kg at (0, 0, 60) mm will be set." and says to keep clear of the arm and the E-stop within reach. Press the confirm button within 30 seconds. The arm then holds its position under power. The result is "succeeded" only when the robot has accepted the command and reports itself enabled for a moment; the time limit is 10 seconds. From Phase 4, Enable and Power On are refused, with nothing sent, while the gripper is connecting: "The gripper is connecting. Try again when it has finished." |
+| **Disable** | the arm is enabled | One press, no dialog. The robot's brakes come on. The result is "succeeded" when the robot reports itself disabled; the time limit is 5 seconds. The connection to the robot may drop and return by itself while this happens; from Phase 4 the gripper is then no longer connected, and you press Connect gripper again (section 23). |
 | **Clear Errors** | the robot has an alarm | Asks the robot to clear its alarms. If an alarm remains, the result says it failed and the alarm list shows which one. |
 
 - The confirmation is void if more than 30 seconds pass, if the arm moves, if another tab takes
@@ -588,10 +588,11 @@ speed** low first (5 %), as in section 16.
 3. **Hold to continue.** After you let go short of the point, once the arm is at rest and your tab
    still holds control, the page asks **once** for a new path from where the arm now is, and the
    button reads **Hold to continue**. Asking moves nothing; the arm moves only when you hold the
-   button. After Stop, a fault, a halt or a lost control the page asks for nothing: check the path
+   button. After Stop, a fault, a halt, a lost control, a Disable or an alarm, and while the robot
+   is in external control, paused or powered off, the page asks for nothing: check the path
    again.
-4. **"Plan void".** The card or the status says "The plan is void: ..." or "The plan is no longer
-   valid: ... Ask for a new one." when the path no longer fits: the point was changed (renamed,
+4. **A plan that is no longer valid.** The card or the status says "The plan is no longer valid:
+   {reason}. Ask for a new one." when the path no longer fits: the point was changed (renamed,
    re-taught or deleted) after it was checked; the active user or tool frame changed; the arm moved
    after it was checked; the active tool changed; the path ran out of time; it was already used;
    another tab took control; or the robot session was reset (a lost link, an alarm, a disable).
@@ -616,7 +617,11 @@ their paths, so a joint that turns back on a straight line is not mistaken for a
 **What it is.** In drag mode the arm is free to move under your hand; the dashboard commands no
 motion. Nothing keeps the arm where it is except your hand. **The physical E-stop is the safety
 device.** Do not use drag mode alone: a second person stands at the E-stop, and you keep a hand on
-the arm from the moment you confirm.
+the arm from the moment you confirm until drag mode has ended and the arm has been seen to hold
+(the one exception is the drift test of `docs/robot-day.md`, Phase 4, check 11, which has its own
+precautions). Hold the arm at the forearm or wrist, never at the gripper. **Before any jog, step
+or go-to, take your hand off the arm, step back out of its reach, and put that hand at the
+E-stop.**
 
 - **Turn it on.** In the panel Points, section "Drag mode", press **Turn drag mode on**. The dialog
   "Turn on drag mode?" says "The arm will move freely under your hand. Keep a hand on the arm before
@@ -633,8 +638,8 @@ the arm from the moment you confirm.
 - **What ends it by itself.** Each of these puts a notice in the Log:
   - A joint reaches its soft limit (3 degrees inside the controller's limit unless set otherwise):
     "Drag mode was turned off because J{n} reached its limit margin. Jog it back inward." No Stop is
-    set. You can then jog that joint inward; jogging it outward and turning drag mode on again are
-    refused until it is back inside.
+    set. You can then jog that joint inward, with your hand off the arm and at the E-stop; jogging
+    it outward and turning drag mode on again are refused until it is back inside.
   - Nobody holds control (you released it, or the holding tab was closed and its five seconds ran
     out, or no browser has been connected for 10 seconds): "Drag mode was turned off because no
     browser tab holds control." No Stop is set. This is so that an arm is not left compliant and
@@ -665,8 +670,9 @@ the arm from the moment you confirm.
 - **Drag mode that this session did not start.** The page says "The arm is in drag mode that this
   dashboard session did not start. Press Stop to turn drag mode off." (for example after the
   dashboard was killed in drag mode and started again). Press Stop.
-- **Saving a point in drag mode** is allowed when the arm is at rest (section 20). The gripper can
-  be operated in drag mode (section 23).
+- **Saving a point in drag mode** is allowed when the arm is at rest (section 20). In drag mode
+  hold the arm at the forearm or wrist, never at the gripper; do not press Open, Close or the
+  slider while your hand is on the arm (the gripper's controls work in drag mode, section 23).
 - **Drift.** If the arm sinks or drifts when you let go, the payload (its mass or centre) is
   probably wrong for the tool: save diagnostics and tell the person who set it up. Changing the
   payload or the tool reach makes the motion calibration unusable until the characterisation run is
@@ -739,6 +745,11 @@ touch press only; a key on a button or on the slider changes nothing.
   dashboard's connection to the robot is lost once and returns, the arm's session is reset and Enable
   is needed again. This is why Connect gripper is accepted only while the arm is disabled or not
   claimed. Each message is in `docs/troubleshooting.md`, section 10.
+- **Enable while the gripper connects, and Disable.** While Connect gripper runs, Enable and Power
+  On are refused with "The gripper is connecting. Try again when it has finished.", and a Disable
+  may drop the dashboard's connection to the robot, which leaves the gripper not connected ("The
+  connection to the robot was interrupted, so the gripper is no longer connected. Press Connect
+  gripper."): press Connect gripper again, with the arm disabled.
 - The mass to configure for the gripper (1.3 kg in `PLAN.md`, 1.2 kg in the maker's manual) is for
   the owner to decide; see `docs/setup-guide.md`, section 4.
 
