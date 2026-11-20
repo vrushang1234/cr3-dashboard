@@ -58,6 +58,11 @@ CANONICAL_NAMES: dict[str, str] = {
 # Defined in protocol.md 4.2 to 4.4 but not implemented by this build of the fake robot.
 UNMODELLED_DASHBOARD: frozenset[str] = frozenset()
 
+# ModbusCreate (vendor guide, "ModbusCreate"): the local Modbus slave is reached at 127.0.0.1 or
+# 0.0.0.1; the tool's RS485 slave on port 60000 with isRTU 1 (the guide's example).
+_LOCAL_SLAVE_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "0.0.0.1"})
+_LOCAL_SLAVE_PORT = 60000
+
 _FLOAT = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
 _INT = re.compile(r"[+-]?\d+")
 _DECIMAL = re.compile(r"[+-]?(?:\d+\.\d*|\.\d+)")
@@ -265,7 +270,7 @@ class Dispatcher:
             "continue": self._continue,
             "startdrag": self._start_drag,
             "stopdrag": self._stop_drag,
-            "modbuscreate": self._modbus_create,
+            "modbuscreate": self._modbus_create,  # run by `execute` with the connection id
             "modbusclose": self._modbus_close,
             "getholdregs": self._get_hold_regs,
             "setholdregs": self._set_hold_regs,
@@ -274,10 +279,15 @@ class Dispatcher:
     def knows(self, name: str) -> bool:
         return name in self._handlers
 
-    def execute(self, name: str, args: list[str]) -> tuple[int, str]:
-        """Run a known command; returns (ErrorID, body)."""
+    def execute(
+        self, name: str, args: list[str], connection_id: int | None = None
+    ) -> tuple[int, str]:
+        """Run a known command; returns (ErrorID, body). `connection_id`: the dashboard
+        connection it arrived on (a Modbus master remembers the connection that made it)."""
         self._state.settle()
         try:
+            if name == "modbuscreate":
+                return 0, self._modbus_create(args, connection_id)
             return 0, self._handlers[name](args)
         except _Reject as rejection:
             return rejection.error_id, ""
@@ -511,16 +521,22 @@ class Dispatcher:
 
     # -- Modbus masters (fake-robot.md 9.2) ---------------------------------------------------
 
-    def _modbus_create(self, args: list[str]) -> str:
+    def _modbus_create(self, args: list[str], connection_id: int | None = None) -> str:
+        """`ModbusCreate(ip,port,slave_id[,isRTU])` (fake-robot.md 9.2; BOARD.md ruling 129(j)).
+        A master reaches the gripper only through the controller's own slave on the tool's RS485:
+        `ip` one of the two local addresses the vendor's guide names (127.0.0.1, 0.0.0.1), `port`
+        60000 and `isRTU` 1 (the guide's example). Anything else is a master the fake cannot
+        create (no remote slave, no TCP to the local slave): -1, nothing allocated."""
         if len(args) not in (3, 4):
             raise _Reject(-20000)
-        _integer(args[1], 2)
+        port = _integer(args[1], 2)
         slave_id = _integer(args[2], 3)
-        if len(args) == 4:
-            _integer(args[3], 4)
+        is_rtu = _integer(args[3], 4) if len(args) == 4 else 0
+        if args[0] not in _LOCAL_SLAVE_HOSTS or port != _LOCAL_SLAVE_PORT or is_rtu != 1:
+            raise _Reject(-1)
         if self._faults.modbus_create_fails:
             raise _Reject(-1)
-        index = self._state.create_modbus_master(slave_id)
+        index = self._state.create_modbus_master(slave_id, connection_id)
         if index is None:
             raise _Reject(-1)
         self._gripper.master_created(index)

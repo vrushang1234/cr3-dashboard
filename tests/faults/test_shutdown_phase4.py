@@ -562,6 +562,41 @@ def robot_rigs_on(server: ServerRig, fake: FakeRobot) -> list[DragRig]:
         server.fakes = []  # the first run's fixture stops the fake robot
 
 
+def test_a_gripper_release_does_not_wait_for_another_robots_lengthened_step_4(
+    server_factory: ServerFactory,
+) -> None:
+    """Ruling 129(k): r0 in drag mode of ours whose `StopDrag()` the controller ignores (its
+    step 4 lasts until 3.5 s after the request), r1 enabled with a connected gripper. r1's
+    `ModbusClose` arrives within a second of the request, after r1's own disable, not when r0's
+    step 4 ends; r0 still ends disabled, and the exit is inside its bound.
+
+    Proven by breaking the product (T6.21 tests): step 5 run only after every robot's step 4
+    (`_release_modbus_all` with every robot once all were joined) made it fail: r1's
+    `ModbusClose` at about 3.5 s."""
+    server = server_factory(robots=2, serve=False, robot_extra={**LIMITS, **GRIPPER})
+    r0, r1 = robot_rigs(server)
+    connect_gripper(r1)
+    r1.enable()
+    start_drag_of_ours(server, r0)
+    r0.fake.faults.stop_drag_ignored = True
+    exit_ = shut_down(server)
+    note(
+        f"release beside a lengthened step 4: exit {exit_.total_s:.3f} s; r0 "
+        f"{timeline(r0.fake, exit_)}; r1 {timeline(r1.fake, exit_)}"
+    )
+    close = first(r1.fake, "modbusclose", exit_.t_request_ns)
+    disable = first(r1.fake, "disablerobot", exit_.t_request_ns)
+    assert disable.time_ns < close.time_ns, timeline(r1.fake, exit_)
+    assert exit_.at_s(close.time_ns) <= 1.0, timeline(r1.fake, exit_)
+    assert masters_held(r1.fake) == 0, r1.fake.snapshot().modbus_masters
+    r0_disable = first(r0.fake, "disablerobot", exit_.t_request_ns)
+    assert exit_.at_s(r0_disable.time_ns) >= DRAG_STOP_BUDGET_S + STOP_PLANNED_TIMEOUT_S
+    for rig in (r0, r1):
+        snap = rig.fake.snapshot()
+        assert (snap.enabled, snap.dragging) == (False, False), snap
+    assert exit_.total_s <= DRAG_FAILED_EXIT_S, exit_.total_s
+
+
 # -- the whole sequence ----------------------------------------------------------------------------
 
 

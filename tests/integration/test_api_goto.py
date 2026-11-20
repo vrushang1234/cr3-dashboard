@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Iterator
+from dataclasses import astuple
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +39,7 @@ from tests.pointutil import (
     plan_goto,
     request_goto,
     teach_and_enable,
+    wait_token,
 )
 from tests.serverutil import ServerRig, build_server, request, stop_server
 from tests.support import wait_until
@@ -389,3 +391,198 @@ def test_a_cartesian_step_is_phase_locked_naming_step_where_phase_2_has_not_pass
         assert sent_to_robot(rig) == []
     finally:
         stop_server(rig)
+
+
+# -- ruling 129(f): a go-to token and its point binding --------------------------------------------
+
+PLANS_REMEMBERED = 256  # go-to point bindings the server keeps (the reviewer's number)
+FRAME_TOL = 0.001  # the tolerance `frames_match` uses (M6 section 4)
+FRAME_WORDS = "the robot's active user or tool frame changed"
+COMPONENTS = ("x", "y", "z", "rx", "ry", "rz")
+
+
+def answer_to_start(tab: Tab, plan_id: str) -> tuple[str, dict[str, Any]]:
+    """`motion_start` for the plan; the motion id and its first `motion_state`."""
+    motion_id = tab.start_plan(plan_id)
+    state = tab.wait_for(
+        lambda m: m["type"] == "motion_state" and m["motion_id"] == motion_id,
+        4.0,
+        "an answer to the motion start",
+    )
+    return motion_id, state
+
+
+def plan_state(rig: ServerRig, plan_id: str, robot_id: str = "r0") -> dict[str, Any]:
+    body: dict[str, Any] = request(
+        rig, "GET", f"/robots/{robot_id}/plans/{plan_id}", client_id=OWNER
+    ).json()
+    return body
+
+
+@pytest.mark.parametrize("how", ["reviewers-256-plans", "binding-alone-dropped"])
+def test_a_go_to_whose_point_binding_was_lost_while_planning_gets_no_token(
+    server_factory: ServerFactory, tabs: list[Tab], how: str
+) -> None:
+    """Ruling 129(f) (R4B-N1): r0's go-to plan (a straight line, which asks the controller) is
+    still being made, the fake robot holding each kinematics reply 0.3 s, when its point binding
+    is lost. Its motion start is then refused `plan_void` with reason `unknown`, nothing sent.
+
+    `reviewers-256-plans`, black box: 256 go-to plans asked for on r1 push r0's binding out. As
+    built this also pushes out the record of who asked for r0's plan (both are kept for the last
+    256 plans and filled together), so no token is issued for that reason already: this case
+    passed with the check of ruling 129(f) removed, and does not reach it. No other black-box
+    sequence separates the two records (each go-to adds to both, and a refused one removes from
+    both). `binding-alone-dropped` therefore reaches inside (ruling 112(d)): it removes only
+    r0's entry from the web context's `plan_points`, the state the reviewer's sequence was meant
+    to produce.
+
+    Proven by breaking the product: the check added to `issue_plan_token` removed made
+    `binding-alone-dropped` fail (the motion started) (T6.21 tests)."""
+    rig = server_factory(robots=2, fake_config=server_fake(), robot_extra=server_extra())
+    a, _b = two_tabs(rig, tabs)
+    point = teach_and_enable(rig, OWNER, goal=L, robot_id="r0")
+    other = teach_and_enable(rig, OWNER, name="other", robot_id="r1")
+    rig.fakes[0].faults.reply_delay_by_command = dict.fromkeys(KINEMATICS, 0.3)
+    first = request_goto(rig, OWNER, point["point_id"], "linear")
+    assert first.status_code == 202, first.text
+    plan_id = first.json()["plan_id"]
+    if how == "reviewers-256-plans":
+        statuses = {
+            request_goto(rig, OWNER, other["point_id"], robot_id="r1").status_code
+            for _ in range(PLANS_REMEMBERED)
+        }
+        assert statuses == {202}, statuses
+    else:
+        web = rig.app.state.web
+        assert plan_id in web.plan_owners, "precondition: the plan's owner is known"
+        del web.plan_points[plan_id]
+    assert plan_state(rig, plan_id)["status"] == "planning", "precondition: r0 still planning"
+    rig.fakes[0].faults.reply_delay_by_command = {}
+    wait_until(lambda: plan_state(rig, plan_id)["status"] != "planning", 20.0, "r0's plan made")
+    assert plan_state(rig, plan_id)["status"] == "ready", plan_state(rig, plan_id)
+    servoj = rig.fakes[0].snapshot().servoj_total
+    time.sleep(0.2)  # the control socket's watcher would have issued a token by now
+    _motion_id, answer = answer_to_start(a, plan_id)
+    assert answer["status"] == "refused", answer
+    assert (answer["code"], answer["details"]) == ("plan_void", {"reason": "unknown"}), answer
+    time.sleep(0.2)
+    assert rig.fakes[0].snapshot().servoj_total == servoj
+    a.check_one_answer_and_one_end()
+
+
+def _frames_rig(one: ServerRig, tabs: list[Tab]) -> tuple[Tab, Any, dict[str, Any]]:
+    """User frame 1 and tool frame 2 defined and active (index 0 cannot be redefined), a point
+    taught with them, the arm enabled at A."""
+    a, _b = two_tabs(one, tabs)
+    fake = one.fakes[0]
+    fake.define_frame("user", 1, USER_1)
+    fake.define_frame("tool", 2, TOOL_2)
+    fake.select_frames(user_index=1, tool_index=2)
+    reported(one, "user", USER_1, 1, 2)
+    point = teach_and_enable(one, OWNER)
+    return a, fake, point
+
+
+USER_1 = Pose(10.0, -20.0, 5.0, 1.0, -2.0, 3.0)
+TOOL_2 = Pose(1.0, 2.0, 50.0, 0.5, -0.5, 4.0)
+
+
+def reported(one: ServerRig, kind: str, pose: Pose, user: int, tool: int) -> None:
+    """Wait until the server's newest view shows `pose` as the active `kind` frame, and the
+    indices `user` and `tool`."""
+    want = tuple(float(v) for v in astuple(pose))
+
+    def seen() -> bool:
+        packet = one.runtime.registry.snapshot("r0").feedback.packet
+        frame = packet.user_frame if kind == "user" else packet.tool_frame
+        return (packet.user_index, packet.tool_index) == (user, tool) and tuple(
+            float(v) for v in frame
+        ) == want
+
+    wait_until(seen, 3.0, f"the {kind} frame reported")
+
+
+def moved(pose: Pose, component: int, delta: float) -> Pose:
+    values = [float(v) for v in astuple(pose)]
+    values[component] += delta
+    return Pose(*values)
+
+
+@pytest.mark.parametrize("kind", ["user", "tool"])
+def test_a_frame_definition_within_frame_tol_does_not_void_the_token_and_beyond_it_does(
+    one: ServerRig, tabs: list[Tab], kind: str
+) -> None:
+    """Ruling 129(f): the token's frame binding compares each definition component within
+    `FRAME_TOL` (0.001), as `frames_match` does. For each of the six components of the active
+    user (or tool) frame: moved by 0.0011 after the plan is ready, the motion start is refused
+    `plan_void` `frames_changed`; moved by 0.0009, the token is not void for its frames.
+
+    For the user frame that start is `started` (stopped at once by the test). For the tool frame
+    the core's own check of the plan's tool (`tool_changed`, ruling 92 (A14), `session.md` 7)
+    compares the definition exactly and voids it: the token's binding passed (the refusal is
+    not `frames_changed`), the core refused. See the report: ruling 129(f) covers only the
+    token's binding.
+
+    Proven by breaking the product: `frames_tol` not passed to `redeem` (bit for bit again) made
+    it fail on the first component (`frames_changed` at 0.0009) (T6.21 tests)."""
+    a, fake, point = _frames_rig(one, tabs)
+    base = USER_1 if kind == "user" else TOOL_2
+    index = 1 if kind == "user" else 2
+    for component, name in enumerate(COMPONENTS):
+        for delta, voided in ((FRAME_TOL * 1.1, True), (FRAME_TOL * 0.9, False)):
+            plan = plan_goto(one, OWNER, point["point_id"])
+            assert plan["status"] == "ready", (name, delta, plan)
+            wait_token(one, plan["plan_id"])
+            fake.define_frame(kind, index, moved(base, component, delta))  # type: ignore[arg-type]
+            reported(one, kind, moved(base, component, delta), 1, 2)
+            servoj = fake.snapshot().servoj_total
+            motion_id, state = answer_to_start(a, plan["plan_id"])
+            if voided:
+                assert state["status"] == "refused", (name, delta, state)
+                assert (state["code"], state["details"]) == (
+                    "plan_void",
+                    {"reason": "frames_changed"},
+                ), (name, delta, state)
+                assert FRAME_WORDS in state["message"]
+                assert fake.snapshot().servoj_total == servoj
+            elif kind == "user":
+                assert state["status"] == "started", (name, delta, state)
+                a.stop_motion(motion_id)
+                a.wait_motion(motion_id, "ended", 6.0)
+            else:
+                assert state["status"] == "refused", (name, delta, state)
+                assert state["details"] != {"reason": "frames_changed"}, (name, delta, state)
+                assert (state["code"], state["details"]) == (
+                    "plan_void",
+                    {"reason": "tool_changed"},
+                ), (name, delta, state)
+            fake.define_frame(kind, index, base)  # type: ignore[arg-type]
+            reported(one, kind, base, 1, 2)
+            wait_until(lambda: one.runtime.registry.snapshot("r0").control.at_rest, 6.0, "rest")
+    a.check_one_answer_and_one_end()
+
+
+@pytest.mark.parametrize("kind", ["user", "tool"])
+def test_an_index_change_always_voids_even_to_an_identical_definition(
+    one: ServerRig, tabs: list[Tab], kind: str
+) -> None:
+    """Ruling 129(f): the indices are compared exactly. Another index whose definition is the
+    same as the planned one, bit for bit: `plan_void` `frames_changed`, nothing sent."""
+    a, fake, point = _frames_rig(one, tabs)
+    plan = plan_goto(one, OWNER, point["point_id"])
+    assert plan["status"] == "ready", plan
+    wait_token(one, plan["plan_id"])
+    if kind == "user":
+        fake.define_frame("user", 3, USER_1)
+        fake.select_frames(user_index=3, tool_index=2)
+        reported(one, "user", USER_1, 3, 2)
+    else:
+        fake.define_frame("tool", 4, TOOL_2)
+        fake.select_frames(user_index=1, tool_index=4)
+        reported(one, "tool", TOOL_2, 1, 4)
+    servoj = fake.snapshot().servoj_total
+    _motion_id, state = answer_to_start(a, plan["plan_id"])
+    assert state["status"] == "refused", state
+    assert (state["code"], state["details"]) == ("plan_void", {"reason": "frames_changed"}), state
+    assert fake.snapshot().servoj_total == servoj
+    a.check_one_answer_and_one_end()
