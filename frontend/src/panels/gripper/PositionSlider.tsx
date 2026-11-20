@@ -23,8 +23,8 @@ export interface PositionSliderProps {
 /**
  * The gripper's position slider. It reacts to a real pointer only: a key on the focused slider
  * changes nothing and sends nothing (ruling 48, decision 17). While a pointer holds it, a move is
- * sent at most every `SLIDER_MIN_INTERVAL_MS` (the newest value wins); on release the final value is
- * sent once, unless it is the one already sent. The page never retries.
+ * sent at most every `SLIDER_MIN_INTERVAL_MS` (the newest value wins); on a real release the final value is
+ * sent once, unless it is the one already sent; a cancelled pointer or a lost focus sends nothing. The page never retries.
  */
 export function PositionSlider({ value, disabled, onMove }: PositionSliderProps): ReactElement {
   const id = useId();
@@ -35,8 +35,12 @@ export function PositionSlider({ value, disabled, onMove }: PositionSliderProps)
   const lastSentAt = useRef(-Infinity);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const finishRef = useRef<() => void>(() => undefined);
+  const cancelRef = useRef<() => void>(() => undefined);
   const onUp = useCallback(() => {
     finishRef.current();
+  }, []);
+  const onCancel = useCallback(() => {
+    cancelRef.current();
   }, []);
   const onMoveRef = useRef(onMove);
   useEffect(() => {
@@ -55,7 +59,7 @@ export function PositionSlider({ value, disabled, onMove }: PositionSliderProps)
   };
   const finish = (): void => {
     window.removeEventListener('pointerup', onUp);
-    window.removeEventListener('pointercancel', onUp);
+    window.removeEventListener('pointercancel', onCancel);
     clearTimer();
     const final = latest.current;
     const wasDragging = dragging.current;
@@ -64,16 +68,26 @@ export function PositionSlider({ value, disabled, onMove }: PositionSliderProps)
     setDragValue(null);
     if (wasDragging && final !== null && final !== lastSent.current) send(final);
   };
+  /** A cancelled pointer or a lost focus ends the drag and sends nothing (R4C-N7). */
+  const cancel = (): void => {
+    window.removeEventListener('pointerup', onUp);
+    window.removeEventListener('pointercancel', onCancel);
+    clearTimer();
+    dragging.current = false;
+    latest.current = null;
+    setDragValue(null);
+  };
   useEffect(() => {
     finishRef.current = finish;
+    cancelRef.current = cancel;
   });
   useEffect(
     () => () => {
       clearTimer();
       window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('pointercancel', onCancel);
     },
-    [onUp],
+    [onUp, onCancel],
   );
 
   // Disabling the control (a Stop, a state change) ends the drag without sending.
@@ -81,11 +95,11 @@ export function PositionSlider({ value, disabled, onMove }: PositionSliderProps)
     if (!disabled || !dragging.current) return;
     clearTimer();
     window.removeEventListener('pointerup', onUp);
-    window.removeEventListener('pointercancel', onUp);
+    window.removeEventListener('pointercancel', onCancel);
     dragging.current = false;
     latest.current = null;
     setDragValue(null);
-  }, [disabled, onUp]);
+  }, [disabled, onUp, onCancel]);
 
   const shown = dragValue ?? value;
   const fraction = Math.min(1, Math.max(0, (shown ?? 0) / 1000));
@@ -131,7 +145,10 @@ export function PositionSlider({ value, disabled, onMove }: PositionSliderProps)
           lastSent.current = null;
           lastSentAt.current = -Infinity;
           window.addEventListener('pointerup', onUp);
-          window.addEventListener('pointercancel', onUp);
+          window.addEventListener('pointercancel', onCancel);
+        }}
+        onBlur={() => {
+          if (dragging.current) cancel();
         }}
         onKeyDown={(e) => {
           // A key never moves the slider, and never adds to a drag in progress.

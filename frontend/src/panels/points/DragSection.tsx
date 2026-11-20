@@ -8,7 +8,16 @@ import type { MotionAccess } from '../jog/access.ts';
 import { HINT_MOTION, HINT_OPERATION, stateWords } from '../jog/text.ts';
 import type { PointsView } from './access.ts';
 import { PressButton, usePressedConfirm } from './PressButton.tsx';
-import { DRAG_FOREIGN, DRAG_NOTE, HINT_DRAG_STATE, HINT_NOT_AT_REST } from './text.ts';
+import { useClearWhenChanged, useConfirmationExpiry } from './panelState.ts';
+import {
+  DRAG_FOREIGN,
+  DRAG_NOTE,
+  DRAG_STATE_OFF,
+  DRAG_STATE_ON,
+  DRAG_STATE_UNKNOWN,
+  HINT_DRAG_STATE,
+  HINT_NOT_AT_REST,
+} from './text.ts';
 
 export interface DragSectionProps {
   robot: RobotDescriptor;
@@ -36,6 +45,15 @@ export function DragSection({ robot, access, view }: DragSectionProps): ReactEle
 
   const base = `/robots/${encodeURIComponent(robot.id)}`;
   const on = view?.state === 'drag';
+  // What the sentence says comes from the drag flag, not from the state: `drag` is outranked in the
+  // server's derivation by a disconnect, an alarm, the external latch, disabled and Stop latched
+  // (ruling 131(b)). On whenever the flag is on; off only on fresh feedback that shows it off.
+  const dragWords =
+    view?.dragFlag === true
+      ? DRAG_STATE_ON
+      : view?.fresh === true
+        ? DRAG_STATE_OFF
+        : DRAG_STATE_UNKNOWN;
   // Drag mode that this session did not start (BOARD.md ruling 128(a)): the derived reason, or,
   // once an enabled session has latched it, the latched reason for as long as the feedback still
   // shows drag mode. The words tell the operator the one thing that ends it: Stop.
@@ -61,8 +79,20 @@ export function DragSection({ robot, access, view }: DragSectionProps): ReactEle
   else reason = null;
   const disabled = reason !== null || pending;
 
-  // A confirmation is dropped when control is lost under it.
-  if (confirmation !== null && !control.youHold) setConfirmation(null);
+  // A confirmation is dropped when control is lost under it, when Stop is latched or the state no
+  // longer allows drag mode to be turned on (`reason` is the toggle's own refusal: it covers Stop),
+  // and when the server's token has run out (its lifetime is the server's, from the response).
+  if (confirmation !== null && (!control.youHold || on || reason !== null)) setConfirmation(null);
+  useConfirmationExpiry(confirmation?.token ?? null, confirmation?.expires_in_s ?? null, () => {
+    setConfirmation(null);
+  });
+  // The error message goes when what it was about has changed: drag mode, the state, or control.
+  useClearWhenChanged(
+    `${view?.state ?? ''}|${String(view?.dragFlag)}|${String(control.youHold)}`,
+    () => {
+      setError(null);
+    },
+  );
 
   const send = async <T,>(path: string, body?: unknown): Promise<T | null> => {
     setPending(true);
@@ -112,8 +142,7 @@ export function DragSection({ robot, access, view }: DragSectionProps): ReactEle
         </PressButton>
       </div>
       <p className="control-note" data-testid="drag-state">
-        {on ? 'Drag mode is on.' : 'Drag mode is off.'} The mouse or touch operates this control.
-        Keys do not.
+        {dragWords} The mouse or touch operates this control. Keys do not.
       </p>
       {on && (
         <p className="control-note" role="status" data-testid="drag-note">

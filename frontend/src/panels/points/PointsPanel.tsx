@@ -6,10 +6,18 @@ import { Button } from '../../components/controls.tsx';
 import { Badge, Panel } from '../../components/display.tsx';
 import { useApi } from '../../live/hooks.ts';
 import { isImplemented, useMotionAccess } from '../jog/access.ts';
-import { usePointsAccess, usePointsView, type PointsView } from './access.ts';
+import { useControlSummary } from '../control/access.ts';
+import {
+  CLEARING_STATES,
+  forPointsPanel,
+  usePointsAccess,
+  usePointsView,
+  type PointsView,
+} from './access.ts';
 import { DragSection } from './DragSection.tsx';
 import { useNewEvents } from './events.ts';
 import { GotoSection } from './GotoSection.tsx';
+import { useClearWhenChanged } from './panelState.ts';
 import { NAME_TOO_LONG, PLAN_FRAMES_DIFFER, PLAN_OUTSIDE_LIMITS, POINT_NAME_MAX } from './text.ts';
 import type { GotoPath, PointView } from './types.ts';
 import { useGotoPlan } from './useGotoPlan.ts';
@@ -23,9 +31,6 @@ export interface PointsPanelProps {
 
 /** The arm is "here" when every measured joint is this close to the point's (`M6` 10). */
 export const HERE_TOLERANCE_DEG = 0.1;
-
-/** When the state becomes one of these the plan card is cleared (`M6` 10). */
-const CLEARING_STATES: readonly string[] = ['drag', 'stop_latched', 'error', 'disconnected'];
 
 const POSE_LABELS = ['X', 'Y', 'Z', 'Rx', 'Ry', 'Rz'] as const;
 
@@ -76,8 +81,9 @@ export function PointsPanel({ robot }: PointsPanelProps): ReactElement {
   const api = useApi();
   const view = usePointsView(robot.id);
   const access = usePointsAccess(robot, view);
-  const gotoAccess = useMotionAccess(robot, 'goto');
-  const dragAccess = useMotionAccess(robot, 'drag');
+  const gotoAccess = forPointsPanel(useMotionAccess(robot, 'goto'));
+  const dragAccess = forPointsPanel(useMotionAccess(robot, 'drag'));
+  const summary = useControlSummary(robot.id);
   const goto = useGotoPlan(robot);
   const hasGoto = isImplemented(robot, 'goto');
   const hasDrag = isImplemented(robot, 'drag');
@@ -115,6 +121,8 @@ export function PointsPanel({ robot }: PointsPanelProps): ReactElement {
         if (!alive.current || mine !== loadSeq.current) return;
         setPoints(list);
         setLoadError(null);
+        // The list changed (or was read again): an error about the list's old state is gone.
+        setError(null);
       })
       .catch((e: unknown) => {
         if (!alive.current || mine !== loadSeq.current) return;
@@ -146,6 +154,38 @@ export function PointsPanel({ robot }: PointsPanelProps): ReactElement {
 
   // The plan card is cleared when the state becomes drag, stop_latched, error or disconnected.
   if (view !== null && CLEARING_STATES.includes(view.state) && goto.card !== null) goto.clear();
+
+  // The row a plan was made for stays findable inside the scrolling list: it is scrolled into
+  // view when a plan is asked for. The user's own scrolling is not touched afterwards.
+  const listRef = useRef<HTMLUListElement>(null);
+  const plannedPointId = goto.card?.pointId ?? null;
+  const plannedPlanId = goto.card?.plan?.plan_id ?? null;
+  useEffect(() => {
+    if (plannedPointId === null) return;
+    const rows = listRef.current?.querySelectorAll<HTMLElement>('[data-testid="point-item"]');
+    const row = Array.from(rows ?? []).find((el) => el.dataset.pointId === plannedPointId);
+    // jsdom has no scrollIntoView.
+    if (row !== undefined && 'scrollIntoView' in row) row.scrollIntoView({ block: 'nearest' });
+  }, [plannedPointId, plannedPlanId]);
+
+  // R4C-N6: `point-error` goes when its cause is gone: the list was read again (a `point` event, a
+  // frame change), or what the controls need changed (lock, fresh data, at rest).
+  useClearWhenChanged(`${access.blocked ?? ''}|${access.notAtRest ?? ''}`, () => {
+    setError(null);
+  });
+
+  // R4C-N5: a dialog closes when Stop is latched, when control is lost, and (re-teach and save,
+  // which store the arm's present position) when the arm is no longer at rest. These dialogs hold
+  // no server token.
+  if (
+    dialog !== null &&
+    (summary?.latched === true ||
+      !access.youHold ||
+      ((dialog.kind === 'reteach' || dialog.kind === 'save') && access.notAtRest !== null))
+  ) {
+    setDialog(null);
+    setDialogProblem(null);
+  }
 
   /** Sends one request. Never repeated; the answer is shown and nothing else happens. */
   const act = async (
@@ -307,7 +347,13 @@ export function PointsPanel({ robot }: PointsPanelProps): ReactElement {
               {listHint}
             </p>
           )}
-          <ul className="points-list" data-testid="point-list">
+          <ul
+            className="points-list"
+            data-testid="point-list"
+            tabIndex={0}
+            aria-label="Saved points"
+            ref={listRef}
+          >
             {(points ?? []).map((point) => (
               <PointRow
                 key={point.point_id}
@@ -328,6 +374,7 @@ export function PointsPanel({ robot }: PointsPanelProps): ReactElement {
                 onDelete={() => {
                   setDialog({ kind: 'delete', point });
                 }}
+                planned={goto.card?.pointId === point.point_id}
                 onPlan={(path) => {
                   goto.request(point.point_id, path);
                 }}
@@ -500,6 +547,8 @@ interface PointRowProps {
   editDisabled: boolean;
   reteachDisabled: boolean;
   planDisabled: boolean;
+  /** The plan card is for this point. */
+  planned: boolean;
   onRename: () => void;
   onReteach: () => void;
   onDelete: () => void;
@@ -513,6 +562,7 @@ function PointRow({
   editDisabled,
   reteachDisabled,
   planDisabled,
+  planned,
   onRename,
   onReteach,
   onDelete,
@@ -531,6 +581,7 @@ function PointRow({
       data-testid="point-item"
       data-point-id={point.point_id}
       data-revision={String(point.revision)}
+      data-planned={planned ? 'true' : undefined}
     >
       <div className="points-row__head">
         <strong className="points-row__name" data-testid="point-item-name">

@@ -12,14 +12,15 @@ export const VOID_REASON_WORDS: Record<string, string> = {
   other_action: 'the plan was made for a different request',
   session_reset: 'the robot session was reset after the plan was made',
   arm_moved: 'the arm moved after this path was checked',
-  tool_changed: "the robot's active tool changed after this path was checked",
+  tool_changed: "the robot's active tool changed after it was planned",
   point_changed: 'the point was changed after this path was checked',
   frames_changed: "the robot's active user or tool frame changed",
 };
 
+/** The server's own sentence for a void plan (`routes_motion.py`): the card and the status agree. */
 export function voidWords(reason: string | null): string {
   const words = reason === null ? undefined : VOID_REASON_WORDS[reason];
-  return `The plan is void: ${words ?? 'it is no longer valid'}.`;
+  return `The plan is no longer valid: ${words ?? 'it is no longer valid'}. Ask for a new one.`;
 }
 
 /** The name rule (`M6` 4): the server's own words for a name over `POINT_NAME_MAX` after trimming. */
@@ -28,6 +29,17 @@ export const NAME_TOO_LONG = `A point name is at most ${String(POINT_NAME_MAX)} 
 
 export const HINT_NOT_AT_REST = 'The arm is not at rest.';
 export const HINT_DRAG_STATE = 'Drag mode needs the arm enabled and idle.';
+
+/** The sentence under the toggle, from the drag flag of fresh feedback (ruling 131(b)). */
+export const DRAG_STATE_ON = 'Drag mode is on.';
+export const DRAG_STATE_OFF = 'Drag mode is off.';
+export const DRAG_STATE_UNKNOWN = 'Drag mode: unknown (no fresh data).';
+
+/** Words for this panel where the jog panel's hints name the jog panel's own controls. */
+export const HINT_POINTS_HEARTBEAT_TIMING =
+  'The server reports a heartbeat timeout that is not longer than the heartbeat interval. Going to a point is unavailable.';
+export const HINT_POINTS_LIMITS_NOT_CONFIGURED =
+  'Joint limits are not configured. Enter them in the Joint limits section of the Jog and steps panel and restart the dashboard.';
 
 export const DRAG_NOTE =
   'Drag mode is on: the arm moves freely under your hand. Stop turns it off.';

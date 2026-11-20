@@ -11,7 +11,7 @@ export const GRIPPER_COMMS_WORDS: Record<string, string> = {
   no_answer:
     'The gripper does not answer. Check its cable and that the arm is powered, then press Connect gripper.',
   rejected:
-    'The gripper does not answer. Check its cable and that the arm is powered, then press Connect gripper.',
+    'The gripper answered with an error instead of a value. Check its cable and that the arm is powered, then press Connect gripper.',
   timeout:
     "The robot did not answer a gripper request in time, and the dashboard reconnected to the robot. Check the gripper's cable. Connect gripper can be pressed again while the arm is disabled or not yet enabled by this dashboard.",
   write_not_verified: 'The gripper did not accept a setting. Press Connect gripper to try again.',
@@ -55,6 +55,8 @@ export const GRIPPER_PAUSED = 'The gripper is not read while the arm moves.';
 export const GRIPPER_STOP_NOTE =
   'Stop does not open or stop the gripper. Jaws that are moving finish their stroke.';
 
+export const HINT_CONNECT_POWERED_OFF =
+  'The arm is powered off. Power it on first, then connect the gripper.';
 export const HINT_CONNECT_STATE = 'Connect the gripper while the arm is disabled, before Enable.';
 export const HINT_GRIPPER_NOT_CONNECTED = 'The gripper is not connected. Press Connect gripper.';
 export const HINT_NOT_HOMED = 'The gripper has not been homed. Home it first.';
