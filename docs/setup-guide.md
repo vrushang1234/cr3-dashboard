@@ -86,10 +86,15 @@ local configuration; it is not part of the code and updates never overwrite it.
    - `open_at_1000` (`true` or `false`, default `true`): whether the gripper's position register
      reads 1000 at its fully open end. The dashboard's own Open is 1000 and Close is 0 whichever way
      the register runs; only this key converts. The robot test (`docs/robot-day.md`, Phase 4, check
-     17) shows by eye whether it is right: if the page says "homed" but the jaws are shut, or the page
-     says "The gripper's position register runs the other way from the configuration", set it to the
-     other value, restart, press Connect gripper and Home again. The software cannot know which way
-     the jaws really move. Changing it also needs a new Home.
+     17) shows whether it is right. Change it in one case only: Home ends with "The gripper's
+     position register runs the other way from the configuration." **and the jaws are seen open**.
+     Then set it to the other value, restart, press Connect gripper and Home again, with nothing
+     between the jaws. If the page says Homed "yes" but the jaws are visibly closed (or the message
+     above appears with the jaws closed), the gripper homed by closing although it reported
+     opening: do not press Home, Open, Close or the slider again, stop using the gripper, save
+     diagnostics and report it (the dashboard's protection against homing by closing does not hold
+     for this gripper). Changing `open_at_1000` cannot change the direction in which the gripper
+     homes. Changing it also needs a new Home.
    The gripper is on the flange's RS485 connector, not on digital outputs. The dashboard never
    writes the gripper's own configuration registers (address, baud rate, direction, saving to flash,
    I/O mode): set those once with the maker's software. The dashboard sends no Modbus command until
@@ -134,12 +139,15 @@ local configuration; it is not part of the code and updates never overwrite it.
    same PC cannot starve it. Leave it at the default; it is ignored on other systems.
 6. Leave `reserve_stop_connection: false` unless the Phase 0 preflight reported
    `multi.dashboard.both_work`. When it is `true` the dashboard keeps a second connection to the
-   robot that is used only for Stop commands (and `StopDrag()`; never for Modbus). **Where a gripper
-   is configured, set it to `true` when the preflight allows it:** without it, a Stop pressed while
-   the arm is at rest can wait up to 1.3 seconds behind one gripper exchange that is already under
-   way; with it, about 1 millisecond. If the preflight did not report `multi.dashboard.both_work`,
-   leave it `false` and know about the delay (`docs/operator-guide.md`, section 10). The physical
-   E-stop is the quick way in any case. It is read when the dashboard starts.
+   robot that is used only for Stop commands (and `StopDrag()`; never for Modbus). **Where drag
+   mode or a gripper is used, set it to `true` when the preflight allows it:** without it, a Stop
+   command waits behind any command the robot has not answered (up to 1.3 seconds behind a gripper
+   exchange, and 2 seconds or more behind an unanswered `StopDrag()`), and a dashboard closed while
+   the robot does not answer `StopDrag()` leaves the arm enabled and in drag mode. With it, a Stop
+   waits about 1 millisecond behind a gripper exchange. If the preflight did not report
+   `multi.dashboard.both_work`, leave it `false` and know about these delays
+   (`docs/operator-guide.md`, sections 10 and 13). The physical E-stop is the quick way in any
+   case. It is read when the dashboard starts.
 7. Save the file. A changed `config.yaml` is read when the dashboard starts: close the dashboard
    first (disable the arm before closing it).
 
@@ -204,6 +212,7 @@ as ready, even if the arm is found enabled.
 ## 8. Start the dashboard
 
 Double-click `scripts\start.bat`, or run it from a Command Prompt. See `docs/operator-guide.md`.
+The page needs a browser window at least 1280 pixels wide: maximise the browser window.
 
 ## Updating
 
