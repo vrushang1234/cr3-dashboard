@@ -784,9 +784,12 @@ its claim shows `enable_status == 0`; `STOP_DISABLE_TIMEOUT_S` (1.5 s) has passe
 claim. While it is outstanding, `disable`, `auto_disable` (the idle timer's and the shutdown's)
 and `clear_stop` are refused with `stop_in_progress`; the idle timer and shutdown step 4 try again
 (`session.md` 9 and 10.1). A second `DisableRobot()` for one latch can therefore reach the
-controller in two cases only, both allowed (the command is idempotent and asks for less, never
-more): the one re-write after a `closed` exchange (section 4.4), and a `disable` or
-`auto_disable` accepted after the 1.5 s while the arm still reads enabled.
+controller in three cases only, all allowed (the command is idempotent and asks for less, never
+more): the one re-write after a `closed` exchange (section 4.4); a `disable` or `auto_disable`
+accepted after the 1.5 s while the arm still reads enabled; and the disable rung of a Stop
+sequence that was started again because drag mode came on under the latch (`motion.md` 12,
+BOARD.md ruling 134(b)). An operator's Disable that was already under way when Stop was latched
+is not counted: its own `DisableRobot()` and the sequence's are two commands of two requests.
 
 After the table and the guards, three admissions add a refusal of their own, as `jog_start` does
 with `at_limit`: `drag_start` answers `at_limit` (with the joint) when a joint is outside its soft

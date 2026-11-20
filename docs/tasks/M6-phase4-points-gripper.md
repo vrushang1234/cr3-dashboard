@@ -1649,7 +1649,9 @@ fence). "Never answered" is `silent_commands`. Each count is over at least 6.5 s
     `stop_in_progress` and no other code until 2.0 ± 0.3 s after the reset arrived, then
     accepted; nothing Stop-class arrives in the 3 s after the acceptance.
 14. **One `DisableRobot()`.** (a) The shutdown test named in 19.3 passes 50 times in a row with
-    exactly `stopdrag, stopdrag, resetrobot, disablerobot`. (b) Operator's Stop in drag mode with
+    exactly one `DisableRobot()` and the commands `stopdrag, stopdrag, stopdrag, resetrobot,
+    disablerobot` (the third `StopDrag()` is the one more that rulings 130(f) and 134(b) order
+    when an ANSWERED `StopDrag()` left drag mode on: BOARD.md ruling 137(c)). (b) Operator's Stop in drag mode with
     `stop_drag_ignored`, the fake robot's disable taking 0.3 s: `disable` and `auto_disable`
     submitted every 5 ms from the `stop` event of the disable rung are never accepted while the
     arm reads enabled (`stop_in_progress`), and `disablerobot` arrives exactly once. (c)
@@ -1716,8 +1718,8 @@ the break:
 
 None of it is known from the vendor documents; the rule is built to hold either way, and the
 answers decide two values (`STOP_ORDER_WAIT_S`, the reply timeout of decision 5). They are
-reported to the orchestrator for the robot-day list; nothing here is added to
-`docs/robot-day.md`.
+reported to the orchestrator for the robot-day list, and by BOARD.md ruling 131(f) they are in
+the Phase 4 section of `docs/robot-day.md` and on its results sheet.
 
 1. How long the controller takes to answer `StopDrag()`, `ResetRobot()` and `DisableRobot()`, in
    the states in which the Stop sequence sends them.
