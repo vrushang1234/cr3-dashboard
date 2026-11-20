@@ -5221,7 +5221,12 @@ class RobotCore:
                 self._note_stop_log_locked(
                     "a Stop command was not answered and is not written again", job, channel
                 )
-            self._note_stop_drag_settled_locked(job)
+            if ended == "reply":
+                # Ruling 135(a): only an ANSWERED ``StopDrag()`` is followed by another when
+                # drag mode is still on. One that was not answered is not written again in any
+                # form (ruling 127(b)): a second one would hold the connection for another
+                # reply timeout and delay the rungs behind it; the next rung is the remedy.
+                self._note_stop_drag_settled_locked(job)
             if (
                 ended in ("reply", "timeout", "closed")
                 and command_name(job.command) == self._reset_name
@@ -5261,9 +5266,10 @@ class RobotCore:
             self._disable_outstanding = None
 
     def _note_stop_drag_settled_locked(self, job: Job) -> None:
-        """Ruling 134: a ``StopDrag()`` of the present latch whose exchange has ended (it is not
-        written again) or that was dropped: fresh feedback after now that shows drag mode on is
-        drag mode that came on after it (``_drag_on_under_stop_locked``)."""
+        """Rulings 134 and 135(a): a ``StopDrag()`` of the present latch that was answered, or
+        that was dropped: fresh feedback after now that shows drag mode on is drag mode that came
+        on after it (``_drag_on_under_stop_locked``). One that was written and not answered
+        (a reply timeout, or closed on its second write) is never recorded here."""
         if (
             job.stop_latch is not None
             and job.stop_latch == self._stop_latches

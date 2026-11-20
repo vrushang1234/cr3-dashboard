@@ -811,8 +811,10 @@ operation can be on its way to the controller when Stop is latched (the check be
 operation's command is written, ruling 130(f), leaves only the instant between the check and the
 bytes leaving), and drag mode can be started from outside the dashboard at any time. On a robot
 with the `drag` grant whose arm reads enabled, fresh feedback that shows drag mode on after the
-latch's last `StopDrag()` was settled (answered, timed out or dropped; or, when the latch sent
-none, feedback received after the latch) is never left alone. While the sequence is in progress
+latch's last `StopDrag()` was ANSWERED (or dropped unwritten; or, when the latch sent none,
+feedback received after the latch) is never left alone. A `StopDrag()` that was written and not
+answered is not followed by another (ruling 127(b), BOARD.md ruling 135(a)): the next rung is the
+remedy, and a second unanswered command would hold its connection for another reply timeout. While the sequence is in progress
 one more `StopDrag()` is issued per run of the sequence, and the escalation continues (drag mode
 on is not motionless). When the sequence is at rest it is started again from its first rung under
 the SAME latch (number, cause and origin kept; not a fault latch), `StopDrag()` first, then
