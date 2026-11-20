@@ -114,9 +114,13 @@ def _check_clock(controller_time_s: Sequence[float], lines: Sequence[int]) -> No
             raise PathRefused(f"The controller's clock went back at line {lines[i]}.")
 
 
-def _check_gaps(controller_time_s: Sequence[float], lines: Sequence[int]) -> None:
+def _check_gaps(
+    controller_time_s: Sequence[float], lines: Sequence[int], *, whole: bool = False
+) -> None:
+    """Refuse two consecutive rows more than the gap limit apart: within the drift window
+    (``whole`` False) or anywhere in the recording (``whole`` True, for ``line``)."""
     for i, (a, b) in enumerate(itertools.pairwise(controller_time_s), start=1):
-        if _micro(b, controller_time_s[0]) > _DRIFT_WINDOW_US:
+        if not whole and _micro(b, controller_time_s[0]) > _DRIFT_WINDOW_US:
             break
         gap_us = _micro(b, a)
         if gap_us > _DRIFT_MAX_GAP_US:
@@ -177,6 +181,7 @@ def measure_line(
             f"{2 * REST_WINDOW_S:.1f} s are needed (rest at the start, the move, rest at the "
             "end): nothing can be measured."
         )
+    _check_gaps(controller_time_s, _file_lines(len(controller_time_s), line_numbers), whole=True)
     first = _rest_window(controller_time_s, tcp_mm, at_start=True)
     last = _rest_window(controller_time_s, tcp_mm, at_start=False)
     for where, window in (("start", first), ("end", last)):
@@ -337,7 +342,7 @@ class _Recording:
 
 def _read(path: Path) -> _Recording:
     try:
-        with path.open(encoding="utf-8", newline="") as handle:
+        with path.open(encoding="utf-8-sig", newline="") as handle:
             reader = csv.reader(handle)
             header = next(reader, None)
             if header is None:
@@ -354,6 +359,11 @@ def _read(path: Path) -> _Recording:
             for line_number, cells in enumerate(reader, start=2):
                 if not cells:
                     continue
+                if len(cells) != len(header):
+                    raise PathRefused(
+                        f"{path.name} line {line_number}: the row has {len(cells)} cells, "
+                        f"the header has {len(header)}."
+                    )
                 values: list[float] = []
                 for name in _COLUMNS:
                     n = index[name]

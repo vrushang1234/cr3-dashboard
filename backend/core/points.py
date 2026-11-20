@@ -1,9 +1,15 @@
 """The points store (``docs/tasks/M6-phase4-points-gripper.md`` section 4, ``core.md`` 9).
 
 Saved positions, one file for real robots and one for simulated robots. A point belongs to a
-robot id at a host. ``list`` and ``get`` read memory only. ``create``, ``update`` and ``delete``
-write the file (atomically, with a backup) and are called from worker threads of the web layer
-only; each publishes its own ``point`` event after the file is written.
+robot id at a host.
+
+Blocking (ruling 129(b)): ``list`` and ``get`` read one immutable snapshot (a tuple of entries
+that are never changed in place) and take no lock and do no file I/O, so they may be called from
+the event loop at any time. ``create``, ``update`` and ``delete`` serialise on a writer lock and
+write the file (atomically, with a backup, fsync, up to five ``os.replace`` retries on Windows):
+they block on file I/O and are called from worker threads only, never from the event loop. The
+snapshot is replaced by one assignment after a successful write; a failed write changes nothing a
+reader can see. Each writer publishes its own ``point`` event after the file is written.
 
 This module never touches a robot or a network.
 """
@@ -22,7 +28,7 @@ from pathlib import Path
 from typing import Any, Final, Literal
 
 from backend.control.planner import FRAME_TOL
-from backend.core.errors import CoreError
+from backend.core.errors import CoreError, StorageError
 from backend.core.events import EventBus
 from backend.core.storage import read_versioned, write_versioned
 
@@ -33,6 +39,7 @@ __all__ = [
     "PointCapture",
     "PointError",
     "PointStore",
+    "PointsFileUnavailable",
     "StoredPoint",
     "capture_from",
     "check_name",
@@ -102,6 +109,20 @@ class PointError(CoreError):
         super().__init__(message)
 
 
+class PointsFileUnavailable(StorageError):
+    """The points file is from a newer version or cannot be read safely: do not touch it.
+
+    Raised by ``PointStore(...)`` before anything is renamed, rewritten or read further.
+    ``path`` is the file (from ``StorageError``); ``reason`` is the text to show the operator
+    (the same text as ``str(exc)``). It is a ``StorageError``, so callers that do not catch it
+    behave as before.
+    """
+
+    def __init__(self, message: str, path: Path) -> None:
+        self.reason = message
+        super().__init__(message, path)
+
+
 def points_path(data_dir: Path, *, simulated: bool) -> Path:
     """``data/points.json`` for real robots, ``data/sim/points.json`` for simulated ones."""
     base = Path(data_dir)
@@ -109,10 +130,10 @@ def points_path(data_dir: Path, *, simulated: bool) -> Path:
 
 
 def check_name(name: str) -> str:
-    """The stripped name, or ``PointError("name_invalid", ...)``."""
+    """The name normalised to NFC and stripped, or ``PointError("name_invalid", ...)``."""
     if not isinstance(name, str):
         raise PointError("name_invalid", "A point name must be text.", "empty")
-    stripped = name.strip()
+    stripped = unicodedata.normalize("NFC", name).strip()
     if not stripped:
         raise PointError("name_invalid", "A point needs a name.", "empty")
     if len(stripped) > POINT_NAME_MAX:
@@ -121,11 +142,16 @@ def check_name(name: str) -> str:
             f"A point name is at most {POINT_NAME_MAX} characters.",
             "too_long",
         )
-    if any(unicodedata.category(char) in ("Cc", "Zl", "Zp") for char in stripped):
+    if any(unicodedata.category(char) in ("Cc", "Cf", "Zl", "Zp") for char in stripped):
         raise PointError(
             "name_invalid", "A point name must not contain control characters.", "control_character"
         )
     return stripped
+
+
+def _name_key(name: str) -> str:
+    """What "taken" compares: NFC, case-folded, NFC again (folding can denormalise)."""
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFC", name).casefold())
 
 
 def _six(value: Any, field: str) -> tuple[float, float, float, float, float, float]:
@@ -254,7 +280,8 @@ class PointStore:
     def __init__(self, path: Path, *, events: EventBus) -> None:
         """Load ``path`` by the rules of ``core.md`` 9.
 
-        A newer ``format_version`` raises ``StorageError`` and the file is never overwritten. A
+        A newer ``format_version`` (or a file that cannot be read safely) raises
+        ``PointsFileUnavailable`` (a ``StorageError``) and the file is never overwritten. A
         corrupt file is set aside and the newest valid backup loaded, with a warning notice.
         """
         self._path = Path(path)
@@ -265,14 +292,19 @@ class PointStore:
         else:
             self._data_dir = self._path.parent
             self._kind = _KIND_REAL
-        self._lock = threading.Lock()
+        self._write_lock = threading.Lock()  # writers only; readers never take it
         existed = self._path.exists()
-        document, backup_used = read_versioned(
-            self._path,
-            kind=self._kind,
-            current_version=POINTS_FORMAT_VERSION,
-            data_dir=self._data_dir,
-        )
+        try:
+            document, backup_used = read_versioned(
+                self._path,
+                kind=self._kind,
+                current_version=POINTS_FORMAT_VERSION,
+                data_dir=self._data_dir,
+            )
+        except PointsFileUnavailable:
+            raise
+        except StorageError as exc:
+            raise PointsFileUnavailable(str(exc), exc.path) from exc
         entries: list[Any] = []
         if document is not None:
             raw = document.get("points", [])
@@ -280,7 +312,7 @@ class PointStore:
                 entries = list(raw)
         # Every entry is kept in the file untouched: those of other robots and hosts, and those
         # this version cannot use at all, an entry that is not even an object included.
-        self._entries: list[Any] = entries
+        self._entries: tuple[Any, ...] = tuple(entries)
         if backup_used is not None:
             events.publish(
                 kind="notice",
@@ -302,24 +334,23 @@ class PointStore:
                 data={"code": "points_file_corrupt"},
             )
 
-    # -- reads (memory only) ---------------------------------------------------------------
+    # -- reads (no lock, no file I/O: safe on the event loop) -------------------------------
 
     def list(self, robot_id: str, host: str) -> tuple[StoredPoint, ...]:
-        """The robot's points in order of creation."""
-        with self._lock:
-            return self._of(robot_id, host)
+        """The robot's points in order of creation. Never blocks."""
+        return self._of(self._entries, robot_id, host)
 
     def get(self, robot_id: str, host: str, point_id: str) -> StoredPoint:
-        """One point; ``PointError("not_found", ...)`` if the robot has none of that id."""
-        with self._lock:
-            for point in self._of(robot_id, host):
-                if point.point_id == point_id:
-                    return point
+        """One point; ``PointError("not_found", ...)`` if the robot has none of that id.
+        Never blocks."""
+        for point in self._of(self._entries, robot_id, host):
+            if point.point_id == point_id:
+                return point
         raise PointError("not_found", "There is no such point.")
 
-    def _of(self, robot_id: str, host: str) -> tuple[StoredPoint, ...]:
+    def _of(self, entries: tuple[Any, ...], robot_id: str, host: str) -> tuple[StoredPoint, ...]:
         found: list[StoredPoint] = []
-        for entry in self._entries:
+        for entry in entries:
             if not self._is_of(entry, robot_id, host):
                 continue
             point = _parse_entry(entry)
@@ -332,8 +363,8 @@ class PointStore:
     def create(self, robot_id: str, host: str, name: str, capture: PointCapture) -> StoredPoint:
         """Add a point (revision 1). ``name_invalid``, ``name_taken``, ``too_many``."""
         clean = check_name(name)
-        with self._lock:
-            current = self._of(robot_id, host)
+        with self._write_lock:
+            current = self._of(self._entries, robot_id, host)
             if len(current) >= MAX_POINTS_PER_ROBOT:
                 raise PointError(
                     "too_many",
@@ -343,7 +374,7 @@ class PointStore:
             self._require_free(current, clean, except_id=None)
             now = _now_utc()
             entry = _entry_from(str(uuid.uuid4()), robot_id, host, clean, 1, capture, now, now)
-            self._commit([*self._entries, entry])
+            self._commit((*self._entries, entry))
             point = _parse_entry(entry)
             assert point is not None
             self._publish("saved", point)
@@ -358,12 +389,17 @@ class PointStore:
         name: str | None = None,
         capture: PointCapture | None = None,
     ) -> StoredPoint:
-        """Rename and/or re-teach a point; its revision rises by one."""
+        """Rename and/or re-teach a point; its revision rises by one.
+
+        A stored name that is not NFC is read as it is and compared after normalisation. A
+        rename stores the new name in NFC; a re-teach without a name keeps the stored name
+        exactly as it is (it is not rewritten).
+        """
         if name is None and capture is None:
             raise ValueError("update needs a name, a capture or both")
         clean = check_name(name) if name is not None else None
-        with self._lock:
-            current = self._of(robot_id, host)
+        with self._write_lock:
+            current = self._of(self._entries, robot_id, host)
             old = next((p for p in current if p.point_id == point_id), None)
             if old is None:
                 raise PointError("not_found", "There is no such point.")
@@ -383,10 +419,10 @@ class PointStore:
                 old.created_utc,
                 _now_utc(),
             )
-            entries = [
+            entries = tuple(
                 entry if self._is_of(e, robot_id, host) and e.get("point_id") == point_id else e
                 for e in self._entries
-            ]
+            )
             self._commit(entries)
             point = _parse_entry(entry)
             assert point is not None
@@ -395,19 +431,21 @@ class PointStore:
 
     def delete(self, robot_id: str, host: str, point_id: str) -> None:
         """Remove a point."""
-        with self._lock:
-            old = next((p for p in self._of(robot_id, host) if p.point_id == point_id), None)
+        with self._write_lock:
+            old = next(
+                (p for p in self._of(self._entries, robot_id, host) if p.point_id == point_id), None
+            )
             if old is None:
                 raise PointError("not_found", "There is no such point.")
-            entries = [
+            entries = tuple(
                 e
                 for e in self._entries
                 if not (self._is_of(e, robot_id, host) and e.get("point_id") == point_id)
-            ]
+            )
             self._commit(entries)
             self._publish("deleted", old)
 
-    # -- helpers (the lock is held) --------------------------------------------------------
+    # -- helpers (the writer lock is held) --------------------------------------------------------
 
     @staticmethod
     def _is_of(entry: Any, robot_id: str, host: str) -> bool:
@@ -420,16 +458,16 @@ class PointStore:
 
     @staticmethod
     def _require_free(current: Sequence[StoredPoint], name: str, *, except_id: str | None) -> None:
-        folded = name.casefold()
+        key = _name_key(name)
         for point in current:
-            if point.point_id != except_id and point.name.casefold() == folded:
+            if point.point_id != except_id and _name_key(point.name) == key:
                 raise PointError(
                     "name_taken", f"Another point is already called {point.name!r}.", "taken"
                 )
 
-    def _commit(self, entries: list[Any]) -> None:
-        """Write the file; memory changes only if the write succeeded."""
-        document = {"format_version": POINTS_FORMAT_VERSION, "points": entries}
+    def _commit(self, entries: tuple[Any, ...]) -> None:
+        """Write the file (blocks on I/O); the snapshot is replaced only if it succeeded."""
+        document = {"format_version": POINTS_FORMAT_VERSION, "points": list(entries)}
         write_versioned(self._path, document, kind=self._kind, data_dir=self._data_dir, backup=True)
         self._entries = entries
 
