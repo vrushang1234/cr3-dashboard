@@ -69,6 +69,7 @@ class Faults:
         object.__setattr__(self, "_ik_calls", 0)
         object.__setattr__(self, "_ik_jump_calls", 0)
         object.__setattr__(self, "_servoj_calls", 0)
+        object.__setattr__(self, "_close_calls", 0)
         self.reset()
 
     def reset(self) -> None:
@@ -79,6 +80,8 @@ class Faults:
         self.reply_delay_by_command: dict[str, float] = {}
         self.silent_commands: frozenset[str] = frozenset()
         self.close_on_commands: frozenset[str] = frozenset()
+        # how many commands in all get the close of `close_on_commands` (None: every one)
+        self.close_on_commands_count: int | None = None
         self.raw_reply_by_command: dict[str, bytes] = {}
         self.reply_trickle_interval_s: float = 0.0
         self.error_id_by_command: dict[str, int] = {}
@@ -171,6 +174,9 @@ class Faults:
         elif name == "servoj_error_after":
             with self._counter_lock:
                 object.__setattr__(self, "_servoj_calls", 0)
+        elif name == "close_on_commands_count":
+            with self._counter_lock:
+                object.__setattr__(self, "_close_calls", 0)
 
     def next_ik_call_number(self) -> int:
         """Count one InverseSolution call and return its number (1, 2, ...)."""
@@ -185,6 +191,21 @@ class Faults:
             n: int = self._ik_jump_calls + 1
             object.__setattr__(self, "_ik_jump_calls", n)
             return n
+
+    def take_close_on_command(self) -> bool:
+        """Whether a command named in `close_on_commands` gets its close now; counts it if so.
+
+        With `close_on_commands_count` None every one does; with a number only the first that
+        many since the value was set, over every dashboard connection.
+        """
+        with self._counter_lock:
+            limit = self.close_on_commands_count
+            if limit is None:
+                return True
+            if self._close_calls >= limit:
+                return False
+            object.__setattr__(self, "_close_calls", self._close_calls + 1)
+            return True
 
     def next_servoj_call_number(self) -> int:
         """Count one ServoJ for `servoj_error_after` and return its number (1, 2, ...)."""

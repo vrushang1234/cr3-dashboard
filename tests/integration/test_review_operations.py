@@ -344,20 +344,28 @@ def test_when_the_fake_closes_the_reserved_connection_stop_still_reaches_the_rob
     assert {r.connection_id for r in rig.fake.received() if r.name == "resetrobot"} == {main}
 
 
+@pytest.mark.serial
 def test_a_stop_step_that_fails_in_flight_on_the_reserved_connection_is_sent_again_on_main(
     core_factory: CoreFactory,
 ) -> None:
+    """Ruling 3 as BOARD.md ruling 127 reads it: a Stop command whose connection was closed
+    before the reply goes back to the head of the one Stop queue and is written once more, at
+    once, on the connection that is free; a job is written at most twice. Here every
+    `ResetRobot()` closes its connection: exactly two, the first on the reserved connection, the
+    second on the main one within 0.1 s; none more by the disable rung, 1.0 s later."""
     rig = reserved_rig(core_factory)
     main = main_link_id(rig)
     reserved = reserved_link_id(rig, main)
-    rig.fake.faults.close_on_commands = frozenset({"resetrobot"})  # the first attempt dies
+    rig.fake.faults.close_on_commands = frozenset({"resetrobot"})  # every attempt dies
     start_drifting(rig)
     rig.fake.clear_received()
     stop(rig)
     wait_until(lambda: names(rig).count("resetrobot") >= 2, 8.0, "ResetRobot sent again")
-    ids = [r.connection_id for r in rig.fake.received() if r.name == "resetrobot"]
-    assert ids[0] == reserved
-    assert main in ids[1:]
+    wait_received(rig, "disablerobot", 3.0)  # the next rung: a third write would be before it
+    resets = [r for r in rig.fake.received() if r.name == "resetrobot"]
+    assert [r.connection_id for r in resets] == [reserved, main], resets
+    gap_s = (resets[1].time_ns - resets[0].time_ns) / 1e9
+    assert gap_s <= 0.1, f"written again {gap_s:.3f} s after the first write"
     rig.fake.faults.close_on_commands = frozenset()
 
 

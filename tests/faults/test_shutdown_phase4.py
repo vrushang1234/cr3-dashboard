@@ -63,6 +63,7 @@ from tests.shutdownutil import (
     shut_down,
     timeline,
 )
+from tests.stopcarryutil import STOP_CLASS, connection_kinds, reserved_violations
 from tests.support import wait_until
 
 pytestmark = pytest.mark.serial
@@ -255,13 +256,21 @@ def test_a_stop_drag_that_is_never_answered_keeps_the_exit_inside_the_total(
     inside the total, and, as the arm may be left in drag mode, the log says so at ERROR
     (`session.md` 10.1).
 
-    What the arm is left as is pinned, not promised by the specification (it states the limit
-    only for a longer calibrated `STOP_PLANNED_TIMEOUT_S`): see the module's report. Without
-    the reserved Stop connection the Stop sequence's commands wait behind the unanswered one,
-    and the arm is left enabled and in drag mode; with it, see `test_..._reserved_stop` below.
+    One connection (M6 19.7 criterion 6, unchanged from ruling 126(c)): the Stop sequence's
+    commands wait behind the unanswered one; `StopDrag()` twice, no `ResetRobot()`, no
+    `DisableRobot()`, the arm left enabled and in drag mode, the `ERROR` line.
+
+    With the reserved Stop connection (M6 19.7 criterion 5, BOARD.md ruling 127; `session.md`
+    10.1), from the request: the Stop-class and drag commands that arrive are exactly
+    `stopdrag` (main, by 0.1), `stopdrag` (reserved, at the latch ± 0.1), `resetrobot` (main, at
+    2.2 ± 0.15: both connections waited for a `StopDrag()` answer until then), `disablerobot`
+    (at the latch + 2.5 ± 0.1); the arm is disabled and out of drag mode at exit; the reserved
+    connection carried nothing but `RobotMode()` and Stop commands (criterion 17).
 
     Proven by breaking the product: the total raised to 6.0 s (`SHUTDOWN_BUDGET_S`) made the
-    one-connection case fail (the exit took longer than 4.3 s)."""
+    one-connection case fail (the exit took longer than 4.3 s); in `robot_core.py`, a reply
+    timeout treated like a closed connection (the job put back) made the reserved case fail
+    (`StopDrag()` written a third time)."""
     extra = {**LIMITS, **(RESERVED if reserved else {})}
     server = server_factory(robots=1, serve=False, robot_extra=extra)
     (rig,) = robot_rigs(server)
@@ -291,18 +300,33 @@ def test_a_stop_drag_that_is_never_answered_keeps_the_exit_inside_the_total(
         assert "disablerobot" not in names(sent)
         assert (snap.enabled, snap.dragging) == (True, True), snap
     else:
-        # Pinned (measured): the Stop sequence's StopDrag() goes on the reserved connection at
-        # the latch, and is not answered; that connection is closed and opened again (2.5 and
-        # 2.7 s) and the disable rung's DisableRobot() reaches the arm on time (3.0 s), which
-        # (on the fake robot) ends drag mode too. No ResetRobot() is sent: the reset rung fell
-        # while the reserved connection waited for the StopDrag() reply.
-        disable = first(rig.fake, "disablerobot", exit_.t_request_ns)
+        # M6 19.7 criterion 5 (BOARD.md ruling 127): the drag_stop operation's StopDrag() holds
+        # the main connection until its reply timeout (2.0 s; up again at 2.2 s), the Stop
+        # sequence's StopDrag() goes on the reserved connection at the latch and is not answered
+        # either; the reset rung's ResetRobot() is written on the main connection when it is up
+        # again (0.2 s late), the disable rung's DisableRobot() on time.
+        kinds = connection_kinds(rig.fake.received(), True)
+        carried = [
+            (r.name, kinds[r.connection_id], exit_.at_s(r.time_ns))
+            for r in after(rig.fake, exit_.t_request_ns)
+            if r.name in STOP_CLASS | DRAG
+        ]
         latch_s = latches(rig, exit_)[0][2]
+        assert [n for n, _, _ in carried] == [
+            "stopdrag",
+            "stopdrag",
+            "resetrobot",
+            "disablerobot",
+        ], carried
+        assert [k for _, k, _ in carried[:3]] == ["main", "reserved", "main"], carried
+        step3_s, sequence_s, reset_s, disable_s = (at for _, _, at in carried)
+        assert step3_s <= AT_ONCE_S, carried
+        assert abs(sequence_s - latch_s) <= RUNG_TOL_S, (latch_s, carried)
+        assert abs(reset_s - 2.2) <= 0.15, carried
         expected_s = latch_s + STOP_PLANNED_TIMEOUT_S + STOP_RESET_TIMEOUT_S
-        assert abs(exit_.at_s(disable.time_ns) - expected_s) <= RUNG_TOL_S, timeline(
-            rig.fake, exit_
-        )
+        assert abs(disable_s - expected_s) <= RUNG_TOL_S, (latch_s, carried)
         assert (snap.enabled, snap.dragging) == (False, False), snap
+        assert not reserved_violations(rig.fake.received(), True)
 
 
 @pytest.mark.parametrize("delay_s", [0.3, 1.0], ids=["starts-in-step-3", "starts-after-step-3"])

@@ -9,10 +9,11 @@
   latch; after Clear Stop the next jog streams again (the fence is lifted by the next admitted
   stream only); `motion_port.fenced_sends` accounts for every send the loop made that never
   reached the connection.
-- Rulings 86 and 114(a): a fault latch's reset queued behind a slow exchange on the reserved
-  Stop connection holds Clear Stop (`stop_in_progress`) until it has been written, and is never
-  written into the stream that follows; a reset written on the reserved connection whose reply
-  never came is written at most once more.
+- Rulings 86, 114(a) and 127: a fault latch's reset held back while both connections are busy
+  with slow exchanges holds Clear Stop (`stop_in_progress`) until it has been written, and is
+  never written into the stream that follows; a reset written on the reserved connection whose
+  reply never came is never written again, and the disable rung's `DisableRobot()` goes on time
+  on the main connection.
 - Ruling 88: when the core ends a stream for a lost link and the loop sees the session reset
   too, the record's fault is the core's cause, never `session` (run many times: the race is the
   point).
@@ -32,6 +33,8 @@ from backend.core.snapshot import StopPhase
 from backend.sim.records import ReceivedCommand
 from tests.conftest import CoreFactory
 from tests.motionrig import (
+    FAULT_DISABLE_AFTER_S,
+    RUNG_TOLERANCE_S,
     SLACK_S,
     TICK_S,
     MotionRig,
@@ -41,6 +44,7 @@ from tests.motionrig import (
     reject_one,
     reserved_stop_rig,
 )
+from tests.stopcarryutil import hold_both
 from tests.support import wait_until
 
 pytestmark = pytest.mark.serial
@@ -145,32 +149,25 @@ def test_the_reset_is_fenced_after_the_last_servoj_over_many_runs(
 # -- ruling 86 --------------------------------------------------------------------------------
 
 
-SLOW_S = 1.8  # below the 2.0 s reply timeout, so the reserved connection stays up
+SLOW_S = 1.8  # below the 2.0 s reply timeout, so both connections stay up
 
 
 def test_a_reset_held_behind_a_slow_exchange_holds_clear_stop_until_it_is_written(
     core_factory: CoreFactory,
 ) -> None:
-    """Rulings 86 and 114(a): the fault latch's reset waits behind a slow exchange on the
-    reserved Stop connection while the arm comes to rest. Clear Stop is refused
-    `stop_in_progress` all that time (the reset is owed); when the exchange ends the reset is
-    written; then Clear Stop is accepted and a new jog runs, and no `ResetRobot()` arrives
-    during that new stream."""
+    """Rulings 86, 114(a) and 127: the fault latch's reset is held back while both connections
+    are busy with slow exchanges (the reserved connection's poll and the main connection's
+    `GetErrorID()`; one of them alone no longer holds a Stop command, ruling 127) and the arm
+    comes to rest. Clear Stop is refused `stop_in_progress` all that time (the reset is owed);
+    when the first exchange ends the reset is written; then Clear Stop is accepted and a new jog
+    runs, and no `ResetRobot()` arrives during that new stream."""
     rig, conn = reserved_stop_rig(core_factory)
     t0 = time.perf_counter_ns()
     motion_id, result = rig.jog(1, 1)
     assert result.accepted, result
     rig.wait_fake_moving(1, 3.0)
-    rig.fake.faults.reply_delay_by_command = {"robotmode": SLOW_S}
-    t_slow = time.perf_counter_ns()
-    # the next poll on the reserved connection: its reply comes SLOW_S after it arrived
-    wait_until(
-        lambda: any(r.connection_id == conn for r in rig.dashboard_named("robotmode", t_slow)),
-        2.0,
-        "a slow poll in flight on the reserved connection",
-    )
-    in_flight = next(r for r in rig.dashboard_named("robotmode", t_slow) if r.connection_id == conn)
-    replied_ns = in_flight.time_ns + int(SLOW_S * 1e9)
+    # both replies come SLOW_S after their commands arrived; the reset waits for the first
+    replied_ns = hold_both(rig, conn, SLOW_S).first_free_ns
     reject_one(rig)  # a fault latch: ResetRobot() queued at once
     try:
         rig.wait_motion_end(motion_id, 3.0)
@@ -218,9 +215,14 @@ def test_a_reset_held_behind_a_slow_exchange_holds_clear_stop_until_it_is_writte
     assert not rig.snap().control.stop.latched
 
 
-def test_a_reset_unanswered_on_the_reserved_connection_is_written_at_most_once_more(
+def test_a_reset_unanswered_on_the_reserved_connection_is_not_written_again(
     core_factory: CoreFactory,
 ) -> None:
+    """Ruling 127 (it replaces ruling 86's second write): a fault latch's reset written on the
+    reserved connection and never answered is done when its reply timeout runs out and is never
+    written again, on either connection, although the arm keeps moving and a second write would
+    now be answered and carried out; the disable rung's `DisableRobot()` arrives on time (1.0 s
+    after the latch) on the main connection, and stops the arm."""
     rig, conn = reserved_stop_rig(core_factory)
     faults = rig.fake.faults
     faults.follower_ignores_stop_hold = True  # the arm keeps moving: the sequence still wants it
@@ -236,19 +238,23 @@ def test_a_reset_unanswered_on_the_reserved_connection_is_written_at_most_once_m
     finally:
         rig.stop_heartbeats()
     faults.servoj_error_after = None
+    latched = _latch_after(rig, t0)
     first = rig.wait_dashboard("resetrobot", t0, 2.0)
     assert first.connection_id == conn, "precondition: the reset went on the reserved connection"
     faults.silent_commands = frozenset()  # a second write would be answered and carried out
-    # the reply timeout (2.0 s) ends the reserved connection; the reset may go once more
-    time.sleep(3.5)
+    disable = rig.wait_dashboard("disablerobot", t0, 3.0)
+    disable_s = ms(disable.time_ns - latched.t_ns) / 1000.0
+    assert abs(disable_s - FAULT_DISABLE_AFTER_S) <= RUNG_TOLERANCE_S, (
+        f"DisableRobot() arrived {disable_s:.3f} s after the latch, due at {FAULT_DISABLE_AFTER_S}"
+    )
+    assert disable.connection_id != conn, "the disable waited for the reserved connection"
+    # the reply timeout (2.0 s) ends the reserved connection; nothing is written again
+    time.sleep(max(0.0, (first.time_ns + int(3.5e9) - time.perf_counter_ns()) / 1e9))
     faults.follower_ignores_stop_hold = False
-    resets = rig.dashboard_named("resetrobot", t0)
-    assert 1 <= len(resets) <= 2, [(r.connection_id, ms(r.time_ns - first.time_ns)) for r in resets]
-    if len(resets) == 2:
-        assert resets[1].connection_id != conn, "written twice on the reserved connection"
     rig.wait_fake_at_rest(4.0)
-    time.sleep(0.5)
-    assert len(rig.dashboard_named("resetrobot", t0)) == len(resets), "written a third time"
+    resets = rig.dashboard_named("resetrobot", t0)
+    assert len(resets) == 1, [(r.connection_id, ms(r.time_ns - first.time_ns)) for r in resets]
+    assert len(rig.dashboard_named("disablerobot", t0)) == 1
     assert not rig.servojs(first.time_ns), "a ServoJ after the reset"
 
 

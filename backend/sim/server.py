@@ -502,7 +502,9 @@ class RobotServer:
             return self._send(conn, f"-2,{{{_NOT_TCP_MODE_BODY}}}".encode("latin-1"))
         if name in faults.silent_commands or "*" in faults.silent_commands:
             return True
-        if name in faults.close_on_commands or "*" in faults.close_on_commands:
+        if (
+            name in faults.close_on_commands or "*" in faults.close_on_commands
+        ) and faults.take_close_on_command():
             return False
         delays = faults.reply_delay_by_command
         delay = faults.reply_delay_s + delays.get(name, 0.0) + delays.get("*", 0.0)
