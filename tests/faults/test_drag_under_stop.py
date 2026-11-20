@@ -215,11 +215,30 @@ def test_start_drag_in_flight_at_stop_restarts_the_sequence_under_the_same_latch
 
     watch = ClearStopWatch(rig, timeout_s=6.0)
     notices = _restarts(rig, t0)
-    assert len(notices) == 1, [e.message for e in notices]
+    seen = {
+        "seen_drag_ms": (watch.seen_ns - t0) / 1e6,
+        "accepted_ms": (watch.accepted_ns - t0) / 1e6,
+        "refused": [((t - t0) / 1e6, c) for t, c in watch.refused[:3]],
+        "stop_commands": [
+            (r.name, r.connection_id, (r.time_ns - t0) / 1e6) for r in _stop_commands(rig, t0)
+        ],
+        "startdrag": [(r.time_ns - t0) / 1e6 for r in rig.dashboard_named("startdrag", t0)],
+        "stops": [
+            (e.data.get("what"), e.data.get("phase"), (e.t_ns - t0) / 1e6)
+            for e in rig.stop_events(t0)
+        ],
+        "dragging": rig.fake.snapshot().dragging,
+    }
+    # Drag mode is on under the latch from the moment the core's view shows it: Clear Stop must
+    # not clear the latch then (finding of T6.25-tests: about 1 run in 30 on one connection with
+    # `stop_drag_ignored`, Clear Stop was accepted 0.01 ms after the view showed drag mode, in the
+    # window between the latch's StopDrag() being answered and the next packet, and the latch
+    # was cleared with drag mode on).
+    assert watch.refused, f"Clear Stop accepted with drag mode on under the latch: {seen}"
+    assert len(notices) == 1, seen
     restart = notices[0]
     _restart_notice_ok(restart)
     assert restart.t_ns > first_rest.t_ns
-    assert watch.refused, "Clear Stop accepted at once although drag mode was on under the latch"
     assert watch.codes() == {"stop_in_progress"}, watch.codes()
     rests = [e for e in rig.stop_events(restart.t_ns) if e.data.get("what") == "at_rest"]
     assert rests, "the restarted sequence never reached at rest"
@@ -229,13 +248,19 @@ def test_start_drag_in_flight_at_stop_restarts_the_sequence_under_the_same_latch
     assert "cleared" not in whats, whats
     assert {e.data.get("cause") for e in rig.stop_events(t0)} == {"operator"}
     assert not rig.fake.snapshot().dragging
-    on_ns = rig.dashboard_named("startdrag", t0)[0].time_ns  # drag mode came on after this
-    after_on = [r.name for r in _stop_commands(rig, on_ns) if r.time_ns > restart.t_ns - int(5e6)]
-    assert after_on[:1] == ["stopdrag"], after_on
+    # Every Stop command of the latch, in order: the latch's own StopDrag() (before drag mode
+    # came on, or just after StartDrag()'s reply on the one connection), then the restart's.
+    sent = _stop_commands(rig, t0)
+    names = [r.name for r in sent]
     if not ignored:
-        assert after_on == ["stopdrag"], after_on
+        assert names == ["stopdrag", "stopdrag"], names
+    else:
+        # the restart's StopDrag(), one more in its run (answered and ignored), the rungs
+        assert names == ["stopdrag", "stopdrag", "stopdrag", "resetrobot", "disablerobot"], names
+    assert sent[0].time_ns < restart.t_ns, "the latch's own StopDrag() came after the restart"
+    assert sent[1].time_ns > restart.t_ns - int(5e6), "the restart's StopDrag() is not its first"
+    if not ignored:
         return
-    assert after_on == ["stopdrag", "stopdrag", "resetrobot", "disablerobot"], after_on
     reset = rig.dashboard_named("resetrobot", restart.t_ns)[0]
     disable = rig.dashboard_named("disablerobot", restart.t_ns)[0]
     reset_s = (reset.time_ns - restart.t_ns) / 1e9
