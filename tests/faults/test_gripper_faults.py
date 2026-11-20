@@ -18,7 +18,9 @@ to fail and reverted, never committed): the docstrings of the tests concerned na
 
 Cost (measured): about 69 s of test time in the parallel pass (12 tests: the 20 rounds of
 reconnect 27 s, the home that never finishes 15 s, the 10 s of quiet after a failure 11 s) and
-about 22 s in the serial pass (11 tests).
+about 22 s in the serial pass (11 tests). The T6.25 additions (ruling 134(e): a read in flight
+when the dashboard link drops is a lost link, a reply timeout stays `failed`/`timeout`) add five
+tests and about 12 s to the parallel pass.
 """
 
 from __future__ import annotations
@@ -39,6 +41,7 @@ from tests.gripperutil import (
     stays,
     write_target,
 )
+from tests.motionrig import clear_stop_until_accepted
 from tests.support import wait_until
 
 
@@ -195,6 +198,97 @@ def test_a_dashboard_reconnect_ends_the_connection_and_twenty_rounds_leak_no_mas
         assert texts[1].startswith("ModbusCreate("), texts
         assert rig.masters() == 1, (round_, rig.fake.snapshot().modbus_masters)
     assert rig.masters() == 1
+
+
+# -- ruling 134(e): an exchange whose connection closed under it is a lost link ------------------
+
+
+def _drop_during_a_read(rig: GripperRig, after_ns: int, text: str) -> int:
+    """Wait until the read `text` has reached the fake (its reply held), then drop the dashboard
+    connection under it; returns the time just before the drop."""
+    rig.wait_modbus(lambda r: r.text == text, after_ns, 3.0, f"{text} in flight")
+    t_drop = time.perf_counter_ns()
+    rig.fake.drop_connections("dashboard")
+    return t_drop
+
+
+def _assert_lost_not_failed(rig: GripperRig, t0: int) -> None:
+    rig.wait_ee(lambda v: v.comms != "ok" and not v.connecting, 3.0, "the gripper link ended")
+    view = rig.ee()
+    assert (view.comms, view.reason) == ("not_connected", "link_lost"), view
+    # the view is published before the manager's events are flushed: wait for the event
+    wait_until(lambda: bool(rig.ee_events("disconnected", t0)), 2.0, "the disconnected event")
+    whats = [(e.data["what"], e.data.get("reason")) for e in rig.ee_events(after_ns=t0)]
+    assert ("disconnected", "link_lost") in whats, whats
+    assert not any(what == "comms_failed" for what, _ in whats), whats
+
+
+@pytest.mark.parametrize("during", ["poll", "connect", "home", "move"])
+def test_a_read_in_flight_when_the_dashboard_link_drops_is_a_lost_link_never_a_timeout(
+    rigs: GripperRigs, during: str
+) -> None:
+    """Ruling 134(e) (found 3 runs in 5 before it): a read whose reply the fake holds 0.3 s, the
+    dashboard connection dropped under it: `not_connected` with `link_lost`, the `disconnected`
+    event, never `failed`/`timeout`, in a poll, during a Connect (its first read), during a home
+    (the home's first read; the home ends) and during a move (the write's read-back); nothing is
+    sent after the reconnect, and the next Connect closes the old index first.
+
+    Proven by breaking the product: `closed` mapped to `timeout` in `_classify` made every case
+    fail (`failed`, `timeout`)."""
+    rig = rigs.make()
+    if during != "connect":
+        rig.connect()
+    if during == "move":
+        rig.home()
+    rig.wait_at_rest()
+    t0 = time.perf_counter_ns()
+    rig.fake.faults.reply_delay_by_command = {"getholdregs": 0.3}
+    if during == "poll":
+        t_drop = _drop_during_a_read(rig, t0, "GetHoldRegs(0,512,3,U16)")
+    elif during == "connect":
+        assert rig.submit(CommandKind.GRIPPER_CONNECT).accepted
+        t_drop = _drop_during_a_read(rig, t0, "GetHoldRegs(0,512,3,U16)")
+    elif during == "home":
+        assert rig.submit(CommandKind.GRIPPER_HOME, confirmation_ok=True).accepted
+        rig.wait_modbus(lambda r: write_target(r.text) == (256, 1), t0, 3.0, "the home written")
+        t_drop = _drop_during_a_read(rig, t0, "GetHoldRegs(0,256,1,U16)")
+    else:
+        assert rig.move(420).accepted
+        rig.wait_modbus(lambda r: write_target(r.text) == (259, 420), t0, 3.0, "the move written")
+        t_drop = _drop_during_a_read(rig, t0, "GetHoldRegs(0,259,1,U16)")
+    rig.fake.faults.reply_delay_by_command = {}
+    _assert_lost_not_failed(rig, t0)
+    if during == "home":
+        wait_until(lambda: bool(rig.ee_events("home_failed", t0)), 2.0, "the home's end")
+        ends = [e.data.get("reason") for e in rig.ee_events("home_failed", t0)]
+        assert ends == ["comms"], ends
+        assert not rig.ee().homing
+    wait_until(lambda: rig.snap().state is not RobotState.DISCONNECTED, 6.0, "links back")
+    t_back = time.perf_counter_ns()
+    stays(lambda: not rig.modbus(t_back), 1.0, "a Modbus command after the reconnect")
+    assert t_back > t_drop
+    t1 = rig.connect()
+    texts = rig.modbus_texts(t1)
+    assert texts[0] == "ModbusClose(0)", texts
+    assert texts[1].startswith("ModbusCreate("), texts
+
+
+def test_a_reply_timeout_on_a_connection_that_stayed_open_is_still_failed_timeout(
+    rigs: GripperRigs,
+) -> None:
+    """Ruling 134(e): the exchange's own failure stays its own: a poll never answered (the
+    gripper silent, `timeout`) on a connection that stayed open until the reply timeout ends
+    `failed` with `timeout`, never `link_lost`."""
+    rig = rigs.make()
+    rig.connect()
+    polling(rig)
+    t0 = time.perf_counter_ns()
+    rig.fake.faults.gripper_silent = "timeout"
+    rig.wait_ee(lambda v: v.comms != "ok", 4.0, "the gripper failed")
+    rig.fake.faults.gripper_silent = "off"
+    assert (rig.ee().comms, rig.ee().reason) == ("failed", "timeout")
+    assert [e.data["reason"] for e in rig.ee_events("comms_failed", t0)] == ["timeout"]
+    assert rig.ee_events("disconnected", t0) == []
 
 
 def test_a_session_reset_with_the_link_up_keeps_the_master(rigs: GripperRigs) -> None:
@@ -520,4 +614,14 @@ def test_a_stop_during_a_gripper_fault_is_written_promptly(
     assert view.comms in ("ok", "failed")
     if view.comms == "failed":
         assert view.reason in ("rejected", "write_not_verified", "timeout"), view
-    rig.clear_stop()
+    # Clear Stop once the sequence is at rest. It may be refused `stop_in_progress` for a while
+    # (rulings 114(a) and 127(f), (g)): while the fault's `ResetRobot()` is owed or its exchange
+    # has not ended (at most its 2.0 s reply timeout), and while a `DisableRobot()` of the
+    # sequence is outstanding (at most 1.5 s after its claim); never for another reason.
+    # Measured (ruling 134(g), 5 runs in 30 on `main`): one refusal a few ms after `at_rest`,
+    # with `ResetRobot()` received by the fake and its reply not yet back; no `DisableRobot()`.
+    wait_until(lambda: rig.stop_event("at_rest", t_stop) is not None, 8.0, "at rest")
+    tries = clear_stop_until_accepted(rig, 2.0 + 1.5 + 0.5)  # type: ignore[arg-type]
+    assert tries.codes() <= {"stop_in_progress"}, tries.refused
+    rig.wait_no_operation()
+    wait_until(lambda: not rig.snap().control.stop.latched, 3.0, "latch cleared")
