@@ -206,9 +206,11 @@ def test_a_stop_drag_the_controller_ignores_latches_drag_stop_failed_and_the_arm
     After step 3's 0.5 s, Stop is latched on r0 with cause `drag_stop_failed` at the planned-stop
     rung (only a stop the server built carries a cause, ruling 114(b); a failed `drag_stop`
     operation would latch only at its 3 s); its sequence sends `StopDrag()` at the latch,
-    `ResetRobot()` `STOP_PLANNED_TIMEOUT_S` later and `DisableRobot()` `STOP_RESET_TIMEOUT_S`
-    after that (2.0 s and 3.0 s after the request), all before the exit, which ends inside
-    4.5 s. r1 is not delayed: disabled within its own 1.5 s.
+    one more `StopDrag()` once that one was answered and drag mode is still on (rulings 134(b) and
+    135(a)), `ResetRobot()` `STOP_PLANNED_TIMEOUT_S` later and `DisableRobot()`
+    `STOP_RESET_TIMEOUT_S` after that (2.0 s and 3.0 s after the request), exactly one
+    `DisableRobot()` (ruling 127(g)), all before the exit, which ends inside 4.5 s. r1 is not
+    delayed: disabled within its own 1.5 s.
 
     Proven by breaking the product: the latch of step 3 removed (`_latch_server_stop(...,
     "drag_stop_failed")` not called) made it fail: the only latch came 3.0 s after the request,
@@ -229,12 +231,21 @@ def test_a_stop_drag_the_controller_ignores_latches_drag_stop_failed_and_the_arm
     assert (cause, phase) == ("drag_stop_failed", "planned_stop"), found
     assert DRAG_STOP_BUDGET_S <= at_s <= DRAG_STOP_BUDGET_S + RUNG_TOL_S, found
     sent = commands(r0.fake, exit_.t_request_ns)
-    assert names(sent) == ["stopdrag", "stopdrag", "resetrobot", "disablerobot"], timeline(
-        r0.fake, exit_
-    )
-    step3, sequence, reset, disable = (exit_.at_s(r.time_ns) for r in sent)
+    # The StopDrag() commands specified (ruling 134(b), motion.md 12): step 3's at once; the
+    # latch's at the latch; and, the controller having ANSWERED it and drag mode still on in
+    # fresh feedback, one more in this run of the sequence (ruling 135(a)), within the rung
+    # tolerance of the latch. No other: the reset and disable rungs end drag mode before rest.
+    assert names(sent) == [
+        "stopdrag",
+        "stopdrag",
+        "stopdrag",
+        "resetrobot",
+        "disablerobot",
+    ], timeline(r0.fake, exit_)
+    step3, sequence, again, reset, disable = (exit_.at_s(r.time_ns) for r in sent)
     assert step3 <= AT_ONCE_S, timeline(r0.fake, exit_)
     assert abs(sequence - at_s) <= RUNG_TOL_S, timeline(r0.fake, exit_)
+    assert sequence < again <= at_s + RUNG_TOL_S, timeline(r0.fake, exit_)
     assert abs(reset - (at_s + STOP_PLANNED_TIMEOUT_S)) <= RUNG_TOL_S, timeline(r0.fake, exit_)
     expected_s = at_s + STOP_PLANNED_TIMEOUT_S + STOP_RESET_TIMEOUT_S
     assert abs(disable - expected_s) <= RUNG_TOL_S, timeline(r0.fake, exit_)

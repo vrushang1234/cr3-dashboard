@@ -18,7 +18,10 @@ Proven by breaking the product (M6 section 13.1; each change made in the working
 to fail and reverted, never committed): the docstrings of the tests concerned name the change.
 
 Cost (measured): about 48 s of test time in the parallel pass (35 tests; the diagnostics test
-alone 10 s, to fill the ring of 100 exchanges) and about 37 s in the serial pass (5 tests).
+alone 10 s, to fill the ring of 100 exchanges) and about 37 s in the serial pass (5 tests). The
+T6.25 additions (ruling 134(f): Enable and Power on during a Connect, a Connect never in an
+enabled session, the release with a create in flight, the rejected-write notice, a target
+register outside its range) add six tests and about 8 s to the parallel pass.
 """
 
 from __future__ import annotations
@@ -1371,3 +1374,137 @@ def test_settling_after_our_drag_mode_ended_by_a_link_drop_is_not_external_contr
     assert RobotState.ENABLED_UNCLAIMED in seen
     rig.wait_state(RobotState.ENABLED_UNCLAIMED)
     assert rig.snap().control.external_latched is False
+
+
+# -- ruling 134(f): Enable and Power on during a Connect; the release; a rejected write -----------
+
+BUSY_CONNECTING = {"operation": "gripper_connect"}
+
+
+@pytest.mark.parametrize("ends", ["ok", "failed"])
+def test_enable_and_power_on_are_busy_while_the_gripper_connects(
+    rigs: GripperRigs, ends: str
+) -> None:
+    """Rulings 130(b) and 134(f): while Connect gripper runs (its `ModbusCreate`, or its first
+    read, held by the fake), Enable and Power on answer `busy` with `{"operation":
+    "gripper_connect"}` and nothing is sent for them; once the Connect has ended, `ok` or
+    `failed` (`no_answer`), Enable works."""
+    rig = rigs.make()
+    if ends == "ok":
+        rig.fake.faults.reply_delay_by_command = {"modbuscreate": 0.6}
+    else:
+        rig.fake.faults.gripper_silent = "error"
+        rig.fake.faults.reply_delay_by_command = {"getholdregs": 0.6}
+    t0 = time.perf_counter_ns()
+    assert rig.submit(CommandKind.GRIPPER_CONNECT).accepted
+    rig.wait_modbus(lambda r: r.name == "modbuscreate", t0, 2.0, "the Connect under way")
+    assert rig.ee().connecting
+    for kind in (CommandKind.ENABLE, CommandKind.POWER_ON):
+        result = rig.submit(kind, confirmation_ok=True)
+        assert (result.accepted, result.code) == (False, "busy"), (kind, result)
+        assert dict(result.data or {}) == BUSY_CONNECTING, (kind, result.data)
+    rig.wait_ee(lambda v: not v.connecting, 5.0, "the Connect ended")
+    rig.fake.faults.reset()
+    assert rig.ee().comms == ends, rig.ee()
+    sent = [r.name for r in rig.fake.received() if r.port == "dashboard" and r.time_ns > t0]
+    assert "enablerobot" not in sent
+    assert "poweron" not in sent
+    rig.wait_state(RobotState.DISABLED)
+    rig.enable()
+
+
+def test_a_connect_can_never_reset_an_enabled_session(rigs: GripperRigs) -> None:
+    """Ruling 130(b): an exchange of the open procedure that times out drops the dashboard link,
+    so a Connect must never run in an enabled session. The three orders in which the two could
+    meet are all refused: Connect in ENABLED_IDLE is `state_refused`; Connect while an Enable is
+    pending is `busy`; Enable while a Connect runs is `busy` (above). So the sequence cannot be
+    produced through the commands; the session stays enabled throughout."""
+    rig = rigs.make()
+    rig.wait_at_rest()
+    rig.fake.faults.reply_delay_by_command = {"enablerobot": 0.4}
+    assert rig.submit(CommandKind.ENABLE, confirmation_ok=True).accepted
+    pending = rig.submit(CommandKind.GRIPPER_CONNECT)
+    assert (pending.accepted, pending.code) == (False, "busy"), pending
+    rig.wait_no_operation()
+    rig.fake.faults.reply_delay_by_command = {}
+    rig.wait_state(RobotState.ENABLED_IDLE)
+    t0 = time.perf_counter_ns()
+    refused = rig.submit(CommandKind.GRIPPER_CONNECT)
+    assert (refused.accepted, refused.code) == (False, "state_refused"), refused
+    time.sleep(0.3)
+    assert rig.modbus(0) == []
+    assert rig.snap().control.session_enabled is True
+    assert rig.ee_events(after_ns=t0) == []
+
+
+def test_release_with_a_create_in_flight_closes_the_master_it_made(rigs: GripperRigs) -> None:
+    """Ruling 130(d)/134(f): `release_end_effector` called while the Connect's `ModbusCreate` is
+    in flight (its reply held 0.3 s) waits for it and closes the master it made: True, no master
+    left on the fake, and nothing but the create and that close (no read, no write beside or
+    after the close)."""
+    rig = rigs.make()
+    rig.fake.faults.reply_delay_by_command = {"modbuscreate": 0.3}
+    t0 = time.perf_counter_ns()
+    assert rig.submit(CommandKind.GRIPPER_CONNECT).accepted
+    rig.wait_modbus(lambda r: r.name == "modbuscreate", t0, 2.0, "the create in flight")
+    rig.core.refuse_commands_for_shutdown()
+    assert rig.core.release_end_effector(1.0) is True
+    rig.fake.faults.reset()
+    assert rig.masters() == 0, rig.fake.snapshot().modbus_masters
+    time.sleep(0.5)
+    assert rig.modbus_texts(t0) == ["ModbusCreate(127.0.0.1,60000,1,1)", "ModbusClose(0)"]
+    assert rig.masters() == 0
+
+
+def _rejected(rig: GripperRig, after_ns: int) -> list[Any]:
+    return [
+        e
+        for e in rig.events_of("notice", after_ns)
+        if e.data.get("code") == "end_effector_write_rejected"
+    ]
+
+
+def test_a_rejected_write_is_said_and_the_next_move_works(rigs: GripperRigs) -> None:
+    """Ruling 130(e)/134(f): the gripper answering a write with an error: the `warning` notice
+    `end_effector_write_rejected` with its words, for a move and for a force; nothing else
+    fails (comms `ok`); the operator's next move is written and verified."""
+    rig = ready(rigs)
+    rig.fake.faults.error_id_by_command = {"setholdregs": -1}
+    t0 = time.perf_counter_ns()
+    assert rig.move(450).accepted
+    wait_until(lambda: len(_rejected(rig, t0)) == 1, 2.0, "the move's notice")
+    time.sleep(MOVE_MIN_INTERVAL_S)
+    assert rig.set_force(40).accepted
+    wait_until(lambda: len(_rejected(rig, t0)) == 2, 2.0, "the force's notice")
+    rig.fake.faults.error_id_by_command = {}
+    assert [(e.level, e.message) for e in _rejected(rig, t0)] == [
+        ("warning", "The gripper refused the move to 450 per mille; the jaws were not moved."),
+        (
+            "warning",
+            "The gripper refused the force setting of 40 percent; the force was not changed.",
+        ),
+    ]
+    assert rig.ee().comms == "ok"
+    t1 = time.perf_counter_ns()
+    assert rig.move(300).accepted
+    rig.wait_ee(lambda v: v.target_permille == 300, 2.0, "the next move verified")
+    assert [write_target(w) for w in rig.writes(t1)] == [(259, 300)]
+
+
+def test_a_target_register_outside_0_to_1000_is_no_value(rigs: GripperRigs) -> None:
+    """Ruling 130(e) (R4A-N8)/134(f): register 259 reads 4000 at Connect (the fake's reply to
+    that one read replaced): the Connect succeeds and the view's `target_permille` is None, not
+    a converted number."""
+    rig = rigs.make()
+    faults = rig.fake.faults
+    faults.reply_delay_by_command = {"getholdregs": 0.2}
+    t0 = time.perf_counter_ns()
+    assert rig.submit(CommandKind.GRIPPER_CONNECT).accepted
+    rig.wait_modbus(lambda r: r.text == "GetHoldRegs(0,259,1,U16)", t0, 3.0, "the 259 read")
+    faults.raw_reply_by_command = {"getholdregs": b"0,{4000},GetHoldRegs(0,259,1,U16);"}
+    rig.wait_modbus(lambda r: r.text == "GetHoldRegs(0,769,1,U16)", t0, 3.0, "the next read")
+    faults.raw_reply_by_command = {}
+    faults.reply_delay_by_command = {}
+    rig.wait_ee(lambda v: not v.connecting, 3.0, "the Connect ended")
+    view = rig.ee()
+    assert (view.comms, view.target_permille) == ("ok", None), view

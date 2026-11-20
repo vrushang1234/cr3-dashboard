@@ -515,13 +515,10 @@ def test_a_frame_definition_within_frame_tol_does_not_void_the_token_and_beyond_
     """Ruling 129(f): the token's frame binding compares each definition component within
     `FRAME_TOL` (0.001), as `frames_match` does. For each of the six components of the active
     user (or tool) frame: moved by 0.0011 after the plan is ready, the motion start is refused
-    `plan_void` `frames_changed`; moved by 0.0009, the token is not void for its frames.
-
-    For the user frame that start is `started` (stopped at once by the test). For the tool frame
-    the core's own check of the plan's tool (`tool_changed`, ruling 92 (A14), `session.md` 7)
-    compares the definition exactly and voids it: the token's binding passed (the refusal is
-    not `frames_changed`), the core refused. See the report: ruling 129(f) covers only the
-    token's binding.
+    `plan_void` `frames_changed`; moved by 0.0009, the start is `started` (stopped at once by
+    the test), for the user frame and for the tool frame alike: the core's own check of the
+    plan's tool (`tool_matches`, ruling 92 (A14), `session.md` 7) compares the tool frame within
+    `FRAME_TOL` as well (ruling 134(f)), so it no longer voids it as `tool_changed`.
 
     Proven by breaking the product: `frames_tol` not passed to `redeem` (bit for bit again) made
     it fail on the first component (`frames_changed` at 0.0009) (T6.21 tests)."""
@@ -545,17 +542,10 @@ def test_a_frame_definition_within_frame_tol_does_not_void_the_token_and_beyond_
                 ), (name, delta, state)
                 assert FRAME_WORDS in state["message"]
                 assert fake.snapshot().servoj_total == servoj
-            elif kind == "user":
+            else:
                 assert state["status"] == "started", (name, delta, state)
                 a.stop_motion(motion_id)
                 a.wait_motion(motion_id, "ended", 6.0)
-            else:
-                assert state["status"] == "refused", (name, delta, state)
-                assert state["details"] != {"reason": "frames_changed"}, (name, delta, state)
-                assert (state["code"], state["details"]) == (
-                    "plan_void",
-                    {"reason": "tool_changed"},
-                ), (name, delta, state)
             fake.define_frame(kind, index, base)  # type: ignore[arg-type]
             reported(one, kind, base, 1, 2)
             wait_until(lambda: one.runtime.registry.snapshot("r0").control.at_rest, 6.0, "rest")

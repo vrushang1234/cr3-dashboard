@@ -273,6 +273,13 @@ def test_connect_is_accepted_and_the_state_goes_through_its_stages(
     assert ee_state(rig)["connecting"] is True
     assert ee_state(rig)["comms"] == "not_connected"
     wait_ee(rig, lambda s: s["comms"] == "failed" and not s["connecting"], "the failure")
+    # gripper.md 3, step 4: the failed open procedure closes the master it made. That close is
+    # the failure's own and is sent by the manager's next cycle, possibly after the `failed`
+    # state was published: wait for it, so that the record below holds the second Connect only
+    # (ruling 134(g): read too early, the failure's close looked like a second close).
+    wait_until(
+        lambda: "ModbusClose(0)" in modbus_commands(rig), 3.0, "the failed attempt's own close"
+    )
     fake_of(rig).faults.gripper_silent = "off"
     fake_of(rig).clear_received()
     response = connect(rig, OWNER, json={})  # `{}` is as good as no body
@@ -1091,3 +1098,65 @@ def test_the_robot_without_a_gripper_answers_no_end_effector_and_is_not_disturbe
     assert ee_events(rig, "r1") == []
     assert snap(rig, "r1").modbus_masters == (False,) * 5
     assert robot_state_name(rig, "r1") == "disabled"
+
+
+# -- ruling 134(f): the gripper-connecting refusal, and a target register outside its range ------
+
+CONNECTING_WORDS = "The gripper is connecting. Try again when it has finished."
+
+
+def test_enable_and_power_on_during_a_connect_are_busy_with_its_words(
+    maker: Maker, tabs: list[Tab]
+) -> None:
+    """Rulings 130(b) and 134(f) through the API: while Connect gripper runs (its
+    `ModbusCreate` held 0.6 s by the fake), `POST .../enable` (with its token) and
+    `POST .../power-on` answer `409 busy` with `details.operation` `gripper_connect` and "The
+    gripper is connecting. Try again when it has finished."; nothing is sent for them; once the
+    Connect has ended, Enable works."""
+    rig = maker(robots=1)
+    holder(rig, tabs)
+    fake = fake_of(rig)
+    fake.faults.reply_delay_by_command = {"modbuscreate": 0.6}
+    wait_until(
+        lambda: request(rig, "GET", "/robots/r0/state").json()["control"]["at_rest"], 6.0, "rest"
+    )
+    issued = post(rig, "/robots/r0/confirmations", OWNER, json={"action": "enable"})
+    assert issued.status_code == 201, issued.text
+    response = connect(rig, OWNER)
+    assert response.status_code == 202, response.text
+    wait_until(lambda: any(r.name == "modbuscreate" for r in fake.received()), 2.0, "create")
+    refused = [
+        post(rig, "/robots/r0/enable", OWNER, json={"confirm_token": issued.json()["token"]}),
+        post(rig, "/robots/r0/power-on", OWNER),
+    ]
+    for answer in refused:
+        error = assert_refused(answer, 409, "busy")
+        assert error["details"]["operation"] == "gripper_connect", error
+        assert error["message"] == CONNECTING_WORDS, error
+    wait_ee(rig, lambda s: s["comms"] == "ok" and not s["connecting"], "connected")
+    fake.faults.reply_delay_by_command = {}
+    names = [r.name for r in fake.received()]
+    assert "enablerobot" not in names
+    assert "poweron" not in names
+    enable_robot(rig, OWNER)
+
+
+def test_a_target_register_outside_0_to_1000_reads_as_no_value(
+    maker: Maker, tabs: list[Tab]
+) -> None:
+    """Ruling 130(e) (R4A-N8)/134(f) through the API: register 259 reads 4000 at Connect (the
+    fake's reply to that one read replaced): `comms` `ok`, `target_permille` null."""
+    rig = maker(robots=1)
+    holder(rig, tabs)
+    faults = fake_of(rig).faults
+    faults.reply_delay_by_command = {"getholdregs": 0.2}
+    response = connect(rig, OWNER)
+    assert response.status_code == 202, response.text
+    wait_until(lambda: "GetHoldRegs(0,259,1,U16)" in modbus_commands(rig), 3.0, "the 259 read")
+    faults.raw_reply_by_command = {"getholdregs": b"0,{4000},GetHoldRegs(0,259,1,U16);"}
+    wait_until(lambda: "GetHoldRegs(0,769,1,U16)" in modbus_commands(rig), 3.0, "the next read")
+    faults.raw_reply_by_command = {}
+    faults.reply_delay_by_command = {}
+    wait_ee(rig, lambda s: not s["connecting"], "the Connect ended")
+    state = ee_state(rig)
+    assert (state["comms"], state["target_permille"]) == ("ok", None), state
