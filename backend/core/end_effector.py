@@ -861,16 +861,17 @@ class EndEffectorManager:
         (``_after``) and the procedure does not come back here."""
         result = yield self._write(address, value)
         if result is not None and result.kind == "rejected":
+            # Ruling 136(f): an error answer does not prove the gripper did not act.
             if address == dh_ag145.REG_FORCE:
-                what = f"the force setting of {value} percent; the force was not changed"
+                what = f"the force setting of {value} percent"
             else:
                 opening = dh_ag145.register_to_opening(value, open_at_1000=self._open_at_1000)
-                what = f"the move to {opening} per mille; the jaws were not moved"
+                what = f"the move to {opening} per mille"
             self._events.publish(
                 kind="notice",
                 level="warning",
                 robot_id=self._robot_id,
-                message=f"The gripper refused {what}.",
+                message=f"The gripper refused {what}. Look at the jaws before you press again.",
                 data={"code": _WRITE_REJECTED_CODE},
             )
         if result is None or result.kind != "ok":
