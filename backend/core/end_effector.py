@@ -107,6 +107,7 @@ _STORAGE_KIND: Final = "end_effector"
 _STAMP_FORMAT: Final = "%Y%m%dT%H%M%SZ"  # as backend/core/storage.py names a corrupt file
 _SET_ASIDE_CODE: Final = "end_effector_confirmation_set_aside"
 _NOT_STORED_CODE: Final = "end_effector_confirmation_not_stored"
+_WRITE_REJECTED_CODE: Final = "end_effector_write_rejected"
 
 ExchangeOrigin = Literal["operator", "server", "poll"]
 _ProcKind = Literal["connect", "home", "move", "force", "poll"]
@@ -176,6 +177,10 @@ class EndEffectorFacts:
     # The core's Stop latch number; it rises with every new latch. A change between two cycles
     # is a latch, even one already cleared (BOARD.md ruling 123(c)).
     stop_latch_number: int = 0
+    # The core's number of admitted streams; a change between two cycles is a stream admitted,
+    # even one already ended (BOARD.md ruling 130(c)).
+    stream_number: int = 0
+    shutting_down: bool = False  # the shutdown has begun (ruling 129(a), 130(c))
 
 
 def confirmation_path(data_dir: Path, robot_id: str, *, simulated: bool) -> Path:
@@ -184,6 +189,9 @@ def confirmation_path(data_dir: Path, robot_id: str, *, simulated: bool) -> Path
     if simulated:
         directory = directory / "sim"
     return directory / f"{robot_id}.json"
+
+
+_NOT_STARTED: Final = ExchangeOutcome("unsent")  # the manager is releasing: nothing starts
 
 
 @dataclass(frozen=True, slots=True)
@@ -276,6 +284,9 @@ class EndEffectorManager:
         self._force_request: int | None = None
         self._active: _ProcKind | None = None
         self._shutting_down = False
+        # The manager's thread has an exchange in flight, or is taking in its outcome; started
+        # only while not _shutting_down, both under _lock (ruling 130(d), ``release``).
+        self._exchanging = False
         self._index: int | None = None  # the master this manager holds
         self._pending_close: int | None = None  # its own master, still to be closed
         self._stale: set[int] = set()
@@ -291,6 +302,7 @@ class EndEffectorManager:
         self._advancing = False
         self._cut_after_step = False  # a latch: the procedure ends after its read-back
         self._latch_number: int | None = None  # the latch number last seen; None before a cycle
+        self._stream_number: int | None = None  # the stream number last seen; None before a cycle
         self._bound_connection: int | None = None
         self._connect_started_ns = 0
         self._failures = 0  # consecutive rejected exchanges
@@ -415,10 +427,16 @@ class EndEffectorManager:
             self._allowed_ns += now - self._prev_cycle_ns
         self._prev_cycle_ns = now
         self._prev_allowed = allowed
-        self._flush()
-        self._take_connect(facts)
-        self._watch(facts, now)
-        due_ns = self._work(facts, now)
+        try:
+            self._flush()
+            self._take_connect(facts)
+            self._watch(facts, now)
+            due_ns = self._work(facts, now)
+        finally:
+            # The exchange of this cycle, if any, and what its outcome changed (a created
+            # master's index) are done: ``release`` may now decide (ruling 130(d)).
+            with self._lock:
+                self._exchanging = False
         self._flush()
         return due_ns
 
@@ -456,39 +474,63 @@ class EndEffectorManager:
                     self._pending_close = None
         latch_number = self._latch_number
         self._latch_number = facts.stop_latch_number
+        stream_number = self._stream_number
+        self._stream_number = facts.stream_number
         if facts.stop_latched or (
             latch_number is not None and latch_number != facts.stop_latch_number
         ):
             self._latched()
+        elif facts.shutting_down or (
+            stream_number is not None and stream_number != facts.stream_number
+        ):
+            # Ruling 130(c): a stream admitted (even one already ended) or the shutdown begun
+            # discards the moves and forces not yet written, as a latch does.
+            self._discard_writes()
         if self._active == "connect" and now - self._connect_started_ns >= round(
             CONNECT_TIMEOUT_S * _NS
         ):
             self._fail("connect_timeout")
         home = self._home
         if self._active == "home" and home is not None:
-            if not home.seen_start and now - home.write_ns > round(HOME_START_TIMEOUT_S * _NS):
+            # Both limits on the clock that stands still while exchanges may not start
+            # (gripper.md 7; ruling 130(e), R4A-N5).
+            waited_ns = self._allowed_ns - home.allowed_at_write_ns
+            if not home.seen_start and waited_ns > round(HOME_START_TIMEOUT_S * _NS):
                 self._end_home("not_started")
-            elif self._allowed_ns - home.allowed_at_write_ns > round(HOME_TIMEOUT_S * _NS):
+            elif waited_ns > round(HOME_TIMEOUT_S * _NS):
                 self._end_home("timeout")
 
     def _latched(self) -> None:
-        """At the Stop latch: what has not been written is discarded (the waiting move and
-        force, the rest of a move or force in progress); no write starts. A write that has gone
-        out is still followed by its read-back, and by nothing after it (ruling 123(b))."""
+        """At the Stop latch: what has not been written is discarded (``_discard_writes``), and
+        a home whose write has not gone out ends ``not_started``; no write starts. A write that
+        has gone out is still followed by its read-back, and by nothing after it (ruling
+        123(b))."""
+        with self._lock:
+            home_waiting = self._home_requested
+            self._home_requested = False
+        if not self._discard_writes() and (
+            home_waiting or (self._active == "home" and self._home is None)
+        ):
+            # The write of register 256 has not gone out; it never will after this latch.
+            self._end_home("not_started")
+
+    def _discard_writes(self) -> bool:
+        """The waiting move and force are discarded, and a move or force in progress is cut
+        before its next write; a write that has gone out is still followed by its read-back
+        (ruling 123(b)). At a Stop latch, an admitted stream and the shutdown's first act
+        (ruling 130(c)); nothing is published, as at a latch. True when a move or force
+        procedure was in progress."""
         with self._lock:
             self._move_slot = None
             self._force_request = None
-            home_waiting = self._home_requested
-            self._home_requested = False
-        if self._active in ("move", "force"):
-            step = self._step
-            if isinstance(step, _Request) and not step.write:  # the read-back of a sent write
-                self._cut_after_step = True
-            else:
-                self._cancel_proc()
-        elif home_waiting or (self._active == "home" and self._home is None):
-            # The write of register 256 has not gone out; it never will after this latch.
-            self._end_home("not_started")
+        if self._active not in ("move", "force"):
+            return False
+        step = self._step
+        if isinstance(step, _Request) and not step.write:  # the read-back of a sent write
+            self._cut_after_step = True
+        else:
+            self._cancel_proc()
+        return True
 
     # -- the work ------------------------------------------------------------------------------
 
@@ -586,6 +628,16 @@ class EndEffectorManager:
         return True
 
     def _exchange(self, request: _Request) -> ExchangeOutcome:
+        """One exchange of the manager's thread. Not started once ``release`` has begun: the
+        check and the mark of an exchange in flight are one section of the manager's lock, the
+        same that ``release`` sets ``_shutting_down`` in (ruling 130(d))."""
+        with self._lock:
+            if self._shutting_down:
+                return _NOT_STARTED
+            self._exchanging = True
+        return self._link_exchange(request)
+
+    def _link_exchange(self, request: _Request) -> ExchangeOutcome:
         start_ns = self._clock_ns()
         outcome = self._link.exchange(request.command, write=request.write, origin=request.origin)
         duration_ms = (self._clock_ns() - start_ns) / 1_000_000.0
@@ -772,12 +824,12 @@ class EndEffectorManager:
         self._event("comms_restored", "The gripper is connected.")
         self._poll_due_ns = self._clock_ns() + self._poll_period_ns()
 
-    def _target(self, register: int) -> int:
-        """The reference position as an opening; a value outside 0 to 1000 is reported as read
-        (the register's power-up value is not known)."""
+    def _target(self, register: int) -> int | None:
+        """The reference position as an opening; a value outside 0 to 1000 (the register's
+        power-up value is not known) is reported as no value (ruling 130(e), R4A-N8)."""
         if 0 <= register <= 1000:
             return dh_ag145.register_to_opening(register, open_at_1000=self._open_at_1000)
-        return register
+        return None
 
     def _poll_procedure(self) -> _Procedure:
         yield self._read(dh_ag145.REG_INIT_STATE, 3, "poll")
@@ -793,8 +845,24 @@ class EndEffectorManager:
         return round((POLL_ACTIVE_S if active else POLL_IDLE_S) * _NS)
 
     def _verified_write(self, address: int, value: int) -> Generator[_Step, _Result | None, bool]:
-        """Write one register, then read it back as the next exchange (gripper.md 6)."""
+        """Write one register, then read it back as the next exchange (gripper.md 6). A rejected
+        write publishes the ``warning`` notice ``end_effector_write_rejected`` naming what was
+        refused (ruling 130(e), R4A-N4); the third rejection in a row fails ``comms`` instead
+        (``_after``) and the procedure does not come back here."""
         result = yield self._write(address, value)
+        if result is not None and result.kind == "rejected":
+            if address == dh_ag145.REG_FORCE:
+                what = f"the force setting of {value} percent; the force was not changed"
+            else:
+                opening = dh_ag145.register_to_opening(value, open_at_1000=self._open_at_1000)
+                what = f"the move to {opening} per mille; the jaws were not moved"
+            self._events.publish(
+                kind="notice",
+                level="warning",
+                robot_id=self._robot_id,
+                message=f"The gripper refused {what}.",
+                data={"code": _WRITE_REJECTED_CODE},
+            )
         if result is None or result.kind != "ok":
             return False
         back = yield self._read(address, 1, "operator")
@@ -1104,18 +1172,34 @@ class EndEffectorManager:
 
     def release(self, timeout_s: float) -> bool:
         """Shutdown step 5: one ``ModbusClose`` of the master held; returns within
-        ``timeout_s``. True when no master is held afterwards. Writes no register."""
+        ``timeout_s``. True when no master is held afterwards. Writes no register.
+
+        Ruling 130(d): from the section of the manager's lock that sets ``_shutting_down`` the
+        manager's thread starts no exchange (``_exchange`` checks the flag and marks an exchange
+        in flight in one section of that lock). An exchange it already has in flight is waited
+        for, with what its outcome changes (the index a ``ModbusCreate`` returned), within
+        ``timeout_s``; only then is the index to close read. So the close is the only exchange
+        of this manager from then on: none can go out beside it or after it. False, with nothing
+        sent, when that exchange has not ended within ``timeout_s``."""
         deadline_ns = time.perf_counter_ns() + round(timeout_s * _NS)
         with self._lock:
             self._shutting_down = True  # the manager's thread starts no exchange after this
-            index = self._index if self._index is not None else self._pending_close
+        while True:
+            with self._lock:
+                if not self._exchanging:
+                    index = self._index if self._index is not None else self._pending_close
+                    break
+            remaining_ns = deadline_ns - time.perf_counter_ns()
+            if remaining_ns <= 0:
+                return False
+            time.sleep(min(remaining_ns / _NS, EE_WAKE_SLICE_S))
         if index is None:
             return True
         command = self._driver.close_master(index)
         done: list[ExchangeOutcome] = []
 
         def close() -> None:
-            done.append(self._exchange(_Request(command, write=False, origin="server")))
+            done.append(self._link_exchange(_Request(command, write=False, origin="server")))
 
         closer = threading.Thread(target=close, name=f"cr3-eerel-{self._robot_id}", daemon=True)
         closer.start()
