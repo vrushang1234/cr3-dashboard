@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 import yaml
 from fastapi import Request
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 from starlette.responses import Response
 
 from backend.api import models
@@ -45,7 +45,9 @@ if TYPE_CHECKING:
     from backend.api.app import WebContext
 
 __all__ = [
+    "NoBody",
     "acknowledge_external",
+    "check_capability",
     "clear_errors",
     "clear_stop",
     "confirmations",
@@ -152,6 +154,23 @@ def require_lock(request: Request, robot_id: str) -> str:
             details={"holder_client_id": None, "holder_label": view.holder_label},
         )
     return client_id
+
+
+def check_capability(
+    ctx: WebContext, request: Request, robot_id: str, capability: str, phase: int
+) -> None:
+    """Refuse ``phase_locked`` before the body or the store is read, so that the answer for a
+    locked robot depends on nothing else (rulings 117(f), 126(a), 129(h)). The core's admission
+    decides everything else."""
+    for item in ctx.runtime.descriptors[robot_id].capabilities:
+        if item.name == capability and not item.available and item.reason == "phase_locked":
+            raise phase_locked_error(request, robot_id, capability, phase)
+
+
+class NoBody(BaseModel):
+    """The body of a route that takes none: none, or ``{}``; anything else is ``422``."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
 
 
 def _refused(request: Request, robot_id: str, result: CommandResult, command: str) -> ApiError:
@@ -287,6 +306,7 @@ async def confirmations(request: Request) -> Response:
     robot_id = require_robot(request)
     client_id = require_lock(request, robot_id)
     body = await parse_body(request, models.ConfirmationRequest, robot_id=robot_id)
+    client_id = require_lock(request, robot_id)  # again, after the body (ruling 129(c))
     action = body.action
     ctx = context_of(request)
     capability = _CONFIRMATION_CAPABILITY.get(action)
@@ -361,6 +381,7 @@ async def enable(request: Request) -> Response:
     robot_id = require_robot(request)
     client_id = require_lock(request, robot_id)
     body = await parse_body(request, models.Confirmed, robot_id=robot_id)
+    client_id = require_lock(request, robot_id)  # again, after the body (ruling 129(c))
     ctx = context_of(request)
     reason = ctx.tokens.redeem(
         body.confirm_token,
@@ -380,11 +401,15 @@ async def enable(request: Request) -> Response:
 
 
 async def drag_start(request: Request) -> Response:
-    """``POST /robots/{id}/drag/start``: redeem the ``drag_start`` confirmation, then submit."""
+    """``POST /robots/{id}/drag/start``: redeem the ``drag_start`` confirmation, then submit.
+    The phase lock is checked before the body (ruling 129(h)), the control lock again after it
+    (ruling 129(c))."""
     robot_id = require_robot(request)
-    client_id = require_lock(request, robot_id)
-    body = await parse_body(request, models.Confirmed, robot_id=robot_id)
+    require_lock(request, robot_id)
     ctx = context_of(request)
+    check_capability(ctx, request, robot_id, "drag", PHASE_4)
+    body = await parse_body(request, models.Confirmed, robot_id=robot_id)
+    client_id = require_lock(request, robot_id)
     reason = ctx.tokens.redeem(
         body.confirm_token,
         _binding(ctx, robot_id, client_id, "drag_start"),
@@ -405,8 +430,12 @@ async def drag_start(request: Request) -> Response:
 
 
 async def drag_stop(request: Request) -> Response:
-    """``POST /robots/{id}/drag/stop``."""
+    """``POST /robots/{id}/drag/stop``: no body (or ``{}``). The phase lock is checked before the
+    body (ruling 129(h)), the control lock again after it (ruling 129(c))."""
     robot_id = require_robot(request)
+    require_lock(request, robot_id)
+    check_capability(context_of(request), request, robot_id, "drag", PHASE_4)
+    await parse_body(request, NoBody, robot_id=robot_id)
     client_id = require_lock(request, robot_id)
     result = _submit(request, robot_id, CommandKind.DRAG_STOP, {}, client_id)
     return _accepted_operation(result, "drag_stop")
@@ -441,6 +470,7 @@ async def set_speed(request: Request) -> Response:
     robot_id = require_robot(request)
     client_id = require_lock(request, robot_id)
     body = await parse_body(request, models.SpeedRequest, robot_id=robot_id)
+    client_id = require_lock(request, robot_id)  # again, after the body (ruling 129(c))
     result = _submit(
         request, robot_id, CommandKind.SET_SPEED, {"fraction": body.fraction}, client_id
     )
@@ -513,6 +543,7 @@ async def put_payload(request: Request) -> Response:
     ctx = context_of(request)
     options = ctx.runtime.options
     async with ctx.config_lock:
+        require_lock(request, robot_id)  # again, just before the write (ruling 129(c))
         try:
             backup_path = await asyncio.to_thread(
                 _save_payload, options.config_path, options.data_dir, robot_id, body

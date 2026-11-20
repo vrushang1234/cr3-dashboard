@@ -107,6 +107,13 @@ class RobotUnit(Protocol):
         """Admit or refuse a command; never blocks on robot I/O."""
         ...
 
+    def refuse_commands_for_shutdown(self) -> None:
+        """Shutdown step 1 (session.md 10.1; BOARD.md ruling 129(a)): from the return of this
+        call, every command is refused with ``shutting_down`` except ``stop`` and those of
+        origin ``shutdown`` or ``server``. Decided under the same lock as a command's admission;
+        never blocks on robot I/O; idempotent."""
+        ...
+
     def plot_samples(self, after_seq: int, *, limit: int = 500) -> tuple[PlotSample, ...]:
         """The plot samples with a ``packet_seq`` above ``after_seq``, oldest first."""
         ...

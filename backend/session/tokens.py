@@ -115,10 +115,19 @@ class TokenStore:
         return token
 
     def redeem(
-        self, token: str, present: Binding, *, arm_tolerance_deg: float, now_ns: int
+        self,
+        token: str,
+        present: Binding,
+        *,
+        arm_tolerance_deg: float,
+        now_ns: int,
+        frames_tol: float = 0.0,
     ) -> str | None:
         """``None``: the token is valid and is now used. Otherwise the first void reason of
-        ``session.md`` 7, checked in the table's order; the token is then not consumed."""
+        ``session.md`` 7, checked in the table's order; the token is then not consumed.
+
+        ``frames_tol``: the frame indices are compared exactly and each frame component within
+        this tolerance, as ``frames_match`` compares a point's frames (BOARD.md ruling 129(f))."""
         if not math.isfinite(arm_tolerance_deg) or arm_tolerance_deg < 0.0:
             raise ValueError("arm_tolerance_deg must be a non-negative finite number")
         entry = self._entries.get(token) if isinstance(token, str) else None
@@ -143,7 +152,7 @@ class TokenStore:
             return "arm_moved"
         if present.point_revision != bound.point_revision:
             return "point_changed"
-        if present.frames != bound.frames:
+        if _frames_changed(bound.frames, present.frames, frames_tol):
             return "frames_changed"
         entry.used = True
         return None
@@ -168,6 +177,18 @@ def _arm_moved(bound: tuple[float, ...], present: tuple[float, ...], tol_deg: fl
         return True
     # "not <=" so that a NaN on either side counts as moved.
     return any(not abs(p - b) <= tol_deg for b, p in zip(bound, present, strict=True))
+
+
+def _frames_changed(
+    bound: tuple[float, ...] | None, present: tuple[float, ...] | None, tol: float
+) -> bool:
+    """``Binding.frames`` differ: one is missing, the lengths or an index (the first two values)
+    differ, or a definition component differs by more than ``tol`` (a NaN counts as changed)."""
+    if bound is None or present is None:
+        return bound is not present
+    if len(bound) != len(present) or bound[:2] != present[:2]:
+        return True
+    return any(not abs(p - b) <= tol for b, p in zip(bound[2:], present[2:], strict=True))
 
 
 def _human_number(value: float) -> str:

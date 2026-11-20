@@ -24,7 +24,7 @@ from starlette.responses import Response
 
 from backend.api import models
 from backend.api.middleware import ApiError, invalid_request
-from backend.api.routes_control import _config_target, require_lock
+from backend.api.routes_control import _config_target, check_capability, require_lock
 from backend.api.routes_server import (
     context_of,
     empty_body,
@@ -75,6 +75,7 @@ _COMMAND_PHASE: Final[dict[str, tuple[str, int]]] = {
     CommandKind.SAVE_POINT.value: ("points", GOTO_PHASE),
 }
 _POINT_REMOVED_REVISION: Final = -1  # a deleted point's "revision" at motion_start
+_GOTO_KINDS: Final = frozenset({"goto_joint", "goto_linear"})
 
 _REFUSAL_TEXT: Final[dict[str, str]] = {
     "at_limit": "That joint is at its limit in that direction.",
@@ -94,6 +95,7 @@ _REFUSAL_TEXT: Final[dict[str, str]] = {
     "not_implemented": "This function arrives with a later phase.",
     "late": "The request was too old to start a motion.",
     "plan_void": "The plan is no longer valid. Ask for a new one.",
+    "shutting_down": "The dashboard server is stopping.",
 }
 _VOID_TEXT: Final[dict[str, str]] = {
     # M6 section 2: the words of the two reasons a go-to adds.
@@ -180,7 +182,7 @@ def plan_binding(ctx: WebContext, robot_id: str, client_id: str, plan_id: str) -
                 .get(robot_id, ctx.robot_host(robot_id), plan_point.point_id)
                 .revision
             )
-        except PointError:
+        except PointError, ApiError:  # ApiError: the points file is unusable (ruling 129(e))
             revision = _POINT_REMOVED_REVISION
         frames = None if feedback is None else frames_of(feedback.packet)
     return Binding(
@@ -207,8 +209,12 @@ def issue_plan_token(ctx: WebContext, plan: Any) -> None:
     if owner is None:
         return
     robot_id, client_id = owner
-    binding = plan_binding(ctx, robot_id, client_id, plan_id)
     plan_point = ctx.plan_points.get(plan_id)
+    if plan_point is None and plan.get("kind") in _GOTO_KINDS:
+        # Ruling 129(f): the plan's point binding is no longer held; never a token bound to
+        # nothing. Its motion_start is refused `plan_void` (`unknown`).
+        return
+    binding = plan_binding(ctx, robot_id, client_id, plan_id)
     if plan_point is not None:
         binding = dataclasses.replace(
             binding, point_revision=plan_point.revision, frames=plan_point.frames
@@ -259,16 +265,6 @@ def refused_error(request: Request, robot_id: str, result: CommandResult, comman
     return error
 
 
-def check_capability(
-    ctx: WebContext, request: Request, robot_id: str, capability: str, phase: int
-) -> None:
-    """Refuse ``phase_locked`` before the store is read, so that the answer for a locked robot
-    does not depend on which points it has. The core's admission decides everything else."""
-    for item in ctx.runtime.descriptors[robot_id].capabilities:
-        if item.name == capability and not item.available and item.reason == "phase_locked":
-            raise phase_locked_error(request, robot_id, capability, phase)
-
-
 # --------------------------------------------------------------------------- plans
 
 
@@ -283,6 +279,7 @@ async def create_plan(request: Request) -> Response:
     except ValidationError as exc:
         errors = list(exc.errors(include_url=False, include_context=False, include_input=False))
         raise invalid_request(errors, robot_id=robot_id) from None
+    client_id = require_lock(request, robot_id)  # again, after the body (ruling 129(c))
     ctx = context_of(request)
     plan_id = secrets.token_urlsafe(24)
     if isinstance(body, models.GotoPointRequest):
@@ -446,6 +443,7 @@ async def put_joint_limits(request: Request) -> Response:
     ctx = context_of(request)
     options = ctx.runtime.options
     async with ctx.config_lock:
+        require_lock(request, robot_id)  # again, just before the write (ruling 129(c))
         try:
             backup_path = await asyncio.to_thread(
                 _save_joint_limits,

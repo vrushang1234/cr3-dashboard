@@ -13,7 +13,6 @@ from types import MappingProxyType
 from typing import Any, Final
 
 from fastapi import Request
-from pydantic import BaseModel, ConfigDict
 from starlette.responses import Response
 
 from backend.api import models
@@ -21,10 +20,11 @@ from backend.api.middleware import ApiError
 from backend.api.routes_control import (
     CONFIRMATION_ARM_TOLERANCE_DEG,
     PHASE_4,
+    NoBody,
     _binding,
+    check_capability,
     require_lock,
 )
-from backend.api.routes_motion import check_capability
 from backend.api.routes_server import (
     context_of,
     json_response,
@@ -39,12 +39,6 @@ from backend.core.state_machine import CommandKind
 __all__ = ["connect", "force", "home", "move"]
 
 _CAPABILITY: Final = "gripper"
-
-
-class _NoBody(BaseModel):
-    """The body of Connect gripper: none, or ``{}``; anything else is ``422``."""
-
-    model_config = ConfigDict(extra="forbid", strict=True)
 
 
 def _refused(request: Request, robot_id: str, result: CommandResult, command: str) -> ApiError:
@@ -90,7 +84,8 @@ async def connect(request: Request) -> Response:
     """``POST /robots/{id}/end-effector/connect``: no body (or ``{}``); ``gripper_connect``."""
     robot_id = require_robot(request)
     client_id = _checked(request, robot_id)
-    await parse_body(request, _NoBody, robot_id=robot_id)
+    await parse_body(request, NoBody, robot_id=robot_id)
+    client_id = require_lock(request, robot_id)  # again, after the body (ruling 129(c))
     return _submit(request, robot_id, CommandKind.GRIPPER_CONNECT, {}, client_id)
 
 
@@ -100,6 +95,7 @@ async def home(request: Request) -> Response:
     robot_id = require_robot(request)
     client_id = _checked(request, robot_id)
     body = await parse_body(request, models.Confirmed, robot_id=robot_id)
+    client_id = require_lock(request, robot_id)  # again, after the body (ruling 129(c))
     ctx = context_of(request)
     reason = ctx.tokens.redeem(
         body.confirm_token,
@@ -124,6 +120,7 @@ async def move(request: Request) -> Response:
     robot_id = require_robot(request)
     client_id = _checked(request, robot_id)
     body = await parse_body(request, models.GripperMove, robot_id=robot_id)
+    client_id = require_lock(request, robot_id)  # again, after the body (ruling 129(c))
     params = {"opening_permille": body.opening_permille, "force_percent": body.force_percent}
     return _submit(request, robot_id, CommandKind.GRIPPER_MOVE, params, client_id)
 
@@ -133,6 +130,7 @@ async def force(request: Request) -> Response:
     robot_id = require_robot(request)
     client_id = _checked(request, robot_id)
     body = await parse_body(request, models.GripperForce, robot_id=robot_id)
+    client_id = require_lock(request, robot_id)  # again, after the body (ruling 129(c))
     return _submit(
         request,
         robot_id,
