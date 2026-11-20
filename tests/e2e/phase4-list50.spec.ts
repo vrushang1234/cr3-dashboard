@@ -20,7 +20,8 @@ async function fullyInWindow(page: Page, testId: string): Promise<{ ok: boolean;
 }
 
 for (const [width, height] of [
-  [1280, 800],
+  // 720 px is the suite's default height and a common laptop's (BOARD.md ruling 133(a)).
+  [1280, 720],
   [1920, 1080],
 ] as const) {
   test(`L50 with 50 points at ${String(width)} px: the controls stay in the window, the list scrolls, the plan card is in view (ruling 131(c))`, async ({
@@ -56,7 +57,7 @@ for (const [width, height] of [
     const sizes = await list.evaluate((el) => ({ client: el.clientHeight, scroll: el.scrollHeight }));
     expect(sizes.scroll, 'the list has more rows than its height').toBeGreaterThan(sizes.client);
     expect(sizes.client, 'the list is 24 em high at most').toBeLessThan(height * 0.75);
-    for (const id of ['goto-run', 'drag-toggle']) {
+    for (const id of ['drag-toggle', 'point-save', 'goto-run', 'goto-status']) {
       const where = await fullyInWindow(page, id);
       expect(where.ok, `${id} is inside the ${String(height)} px window without scrolling the page (${where.box})`).toBe(true);
     }
