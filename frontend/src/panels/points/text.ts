@@ -46,6 +46,18 @@ export const DRAG_NOTE =
 export const DRAG_FOREIGN =
   'The arm is in drag mode that this dashboard session did not start. Press Stop to turn drag mode off.';
 
+/** A dialog whose action is no longer possible stays and says why (ruling 136(d)). Proposed words. */
+export const CONFIRM_EXPIRED = 'The confirmation has expired. Cancel and ask again.';
+export const CONFIRM_CONTROL_LOST = 'This tab no longer holds control.';
+export const DRAG_ALREADY_ON = 'Drag mode is already on.';
+
+/** Drag mode is on while the state is not `drag` and was not started elsewhere (ruling 136(e)). */
+export function dragOtherStateWords(stateWords: string): string {
+  return `Drag mode is on while the robot is ${stateWords}: keep a hand on the arm. If it does not turn off, use the physical E-stop.`;
+}
+/** The toggle's label then: it does not offer to turn drag mode on. Proposed words. */
+export const DRAG_TOGGLE_ON_OTHER_STATE = 'Drag mode is on';
+
 export const PLAN_FRAMES_DIFFER =
   'The active user or tool frame is not the one this point was taught in.';
 export const PLAN_OUTSIDE_LIMITS = 'The point is outside the joint limits.';

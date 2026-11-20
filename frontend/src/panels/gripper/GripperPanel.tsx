@@ -12,8 +12,9 @@ import { ConfirmDialog } from '../../components/ConfirmDialog.tsx';
 import { Panel } from '../../components/display.tsx';
 import { useApi, useControl } from '../../live/hooks.ts';
 import { useNewEvents } from '../points/events.ts';
-import { useClearWhenChanged, useConfirmationExpiry } from '../points/panelState.ts';
-import { PressButton, usePressedConfirm } from '../points/PressButton.tsx';
+import { useClearWhenChanged, useConfirmationExpired } from '../points/panelState.ts';
+import { DialogReason, PressButton, usePressedConfirm } from '../points/PressButton.tsx';
+import { CONFIRM_CONTROL_LOST, CONFIRM_EXPIRED } from '../points/text.ts';
 import '../control/control.css';
 import '../jog/jog.css';
 import { useGripperAccess, useGripperView } from './access.ts';
@@ -75,15 +76,20 @@ export function GripperPanel({ robot }: GripperPanelProps): ReactElement {
     else if (event.data.what === 'homing' || event.data.what === 'homed') setHomeResult(null);
   });
 
-  // A confirmation is dropped when control is lost under it, when Stop is latched or the state no
-  // longer allows Home (`access.home` is the button's own refusal: it covers Stop), and when the
-  // server's token has run out (its lifetime is the server's, from the response).
-  if (confirmation !== null && (control?.youHold !== true || access.home !== null)) {
-    setConfirmation(null);
+  // Ruling 136(d): a confirmation whose action is no longer possible stays on the screen with its
+  // confirm button disabled and the reason shown; only Cancel (or Escape) closes it. Not possible:
+  // the server's token has run out (its lifetime is the server's, from the response), control is
+  // lost, or Home is refused (`access.home` is the button's own refusal: it covers Stop and state).
+  const expired = useConfirmationExpired(
+    confirmation?.token ?? null,
+    confirmation?.expires_in_s ?? null,
+  );
+  let dialogReason: string | null = null;
+  if (confirmation !== null) {
+    if (expired) dialogReason = CONFIRM_EXPIRED;
+    else if (control?.youHold !== true) dialogReason = access.blocked ?? CONFIRM_CONTROL_LOST;
+    else dialogReason = access.home;
   }
-  useConfirmationExpiry(confirmation?.token ?? null, confirmation?.expires_in_s ?? null, () => {
-    setConfirmation(null);
-  });
   // R4C-N6: the error message goes when its cause is gone: the end effector's connection (or its
   // homing or connecting), the arm's state, Stop, or control changed.
   useClearWhenChanged(
@@ -130,7 +136,7 @@ export function GripperPanel({ robot }: GripperPanelProps): ReactElement {
   };
   const confirmHome = (): void => {
     // Only a real pointer press on the confirm button confirms; a key does not.
-    if (!pressedConfirm()) return;
+    if (!pressedConfirm() || dialogReason !== null) return;
     const token = confirmation?.token;
     setConfirmation(null);
     if (token === undefined) return;
@@ -343,6 +349,7 @@ export function GripperPanel({ robot }: GripperPanelProps): ReactElement {
       >
         <div data-testid="confirm-gripper-home">
           <p className="control-confirm-text">{confirmation?.message ?? ''}</p>
+          <DialogReason reason={dialogReason} />
         </div>
       </ConfirmDialog>
     </Panel>

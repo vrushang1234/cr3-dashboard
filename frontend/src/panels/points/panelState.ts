@@ -1,24 +1,26 @@
 import { useEffect, useState } from 'react';
 
 /**
- * Calls `onExpired` when a confirmation's token has run out: `expiresInS` is the server's own
- * lifetime from its response (`Confirmation.expires_in_s`), counted from when the page got it.
- * `token` keys the timer: a new confirmation starts a new one; null cancels it.
+ * True once a confirmation's token has run out: `expiresInS` is the server's own lifetime from its
+ * response (`Confirmation.expires_in_s`), counted from when the page got it. `token` keys the
+ * timer: a new confirmation starts a new one; null cancels it. The dialog does not close by itself
+ * (ruling 136(d)): the panel keeps it, disables its confirm button and says the token has expired.
  */
-export function useConfirmationExpiry(
-  token: string | null,
-  expiresInS: number | null,
-  onExpired: () => void,
-): void {
+export function useConfirmationExpired(token: string | null, expiresInS: number | null): boolean {
+  const [expiredToken, setExpiredToken] = useState<string | null>(null);
   useEffect(() => {
     if (token === null || expiresInS === null) return undefined;
-    const timer = setTimeout(onExpired, Math.max(0, expiresInS) * 1000);
+    const timer = setTimeout(
+      () => {
+        setExpiredToken(token);
+      },
+      Math.max(0, expiresInS) * 1000,
+    );
     return () => {
       clearTimeout(timer);
     };
-    // `onExpired` only clears this panel's own state; the timer is keyed on the token.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, expiresInS]);
+  return token !== null && expiredToken === token;
 }
 
 /**

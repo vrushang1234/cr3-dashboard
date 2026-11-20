@@ -9,8 +9,55 @@ import { HINT_NOT_AT_REST, HINT_POINTS_LIMITS_NOT_CONFIGURED } from './text.ts';
 /** When the state becomes one of these the plan card is cleared (`M6` 10). */
 export const CLEARING_STATES: readonly string[] = ['drag', 'stop_latched', 'error', 'disconnected'];
 
-/** The same and `disabled`: the automatic re-plan after a short release is dropped (R4C-N3). */
-export const DROP_CONTINUE_STATES: readonly string[] = [...CLEARING_STATES, 'disabled'];
+/**
+ * The same and `disabled`, `external_control`, `paused` and `powered_off`: the automatic re-plan
+ * after a short release is dropped (R4C-N3, RR-C-N13). Not dropped, each rightly:
+ * `enabled_idle` is where the re-plan is asked; `streaming` and `queue_move` are the motion that
+ * the re-plan waits to end; `enabled_unclaimed` and `powering_on` are passing states on the way to
+ * `enabled_idle` that the operator did not end the go-to with (and `powering_on` ends in `disabled`,
+ * which drops it); `not_in_tcp_mode` and `wrong_robot` are set-up faults in which no request is
+ * made (the re-plan needs `enabled_idle`) and that say nothing about the operator's wish.
+ */
+export const DROP_CONTINUE_STATES: readonly string[] = [
+  ...CLEARING_STATES,
+  'disabled',
+  'external_control',
+  'paused',
+  'powered_off',
+];
+
+/**
+ * The tolerance under which the server's `frames_match` (`FRAME_TOL` in `backend/control/planner.py`)
+ * takes two frame definitions as the same. The list of points is read again only when an active
+ * frame moved by more than this since the last read.
+ */
+export const FRAME_MATCH_TOL = 0.001;
+
+/** Whether two sets of active frames differ by more than the server's `frames_match` would allow. */
+export function framesMoved(a: FramesSeen, b: FramesSeen): boolean {
+  if (a.userIndex !== b.userIndex || a.toolIndex !== b.toolIndex) return true;
+  const differ = (x: number[], y: number[]): boolean =>
+    x.length !== y.length || x.some((v, i) => Math.abs(v - (y[i] ?? Infinity)) > FRAME_MATCH_TOL);
+  return differ(a.userFrame, b.userFrame) || differ(a.toolFrame, b.toolFrame);
+}
+
+export interface FramesSeen {
+  userIndex: number | null;
+  toolIndex: number | null;
+  userFrame: number[];
+  toolFrame: number[];
+}
+
+/** The active frames of a view, or null while the robot has reported none. */
+export function framesOf(view: PointsView | null): FramesSeen | null {
+  if (view?.userIndex == null || view.userFrame === null || view.toolFrame === null) return null;
+  return {
+    userIndex: view.userIndex,
+    toolIndex: view.toolIndex,
+    userFrame: view.userFrame,
+    toolFrame: view.toolFrame,
+  };
+}
 
 /** The jog panel's access, with its one hint that names the jog panel's controls reworded. */
 export function forPointsPanel(access: MotionAccess): MotionAccess {
@@ -56,8 +103,8 @@ function viewKey(s: RobotState | null): string {
     pose: f === null ? null : round(f.tcp_pose, 6),
     userIndex: f?.user_index ?? null,
     toolIndex: f?.tool_index ?? null,
-    userFrame: f === null ? null : round(f.user_frame, 3),
-    toolFrame: f === null ? null : round(f.tool_frame, 3),
+    userFrame: f === null ? null : round(f.user_frame, 6),
+    toolFrame: f === null ? null : round(f.tool_frame, 6),
   } satisfies PointsView);
 }
 

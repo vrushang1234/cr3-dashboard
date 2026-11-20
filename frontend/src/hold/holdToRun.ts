@@ -5,8 +5,8 @@
  * (this is a convenience, not a safety function: the emergency stop is the safety device); this
  * controller makes the UI exact about when they stop:
  *
- * - A run starts only on a primary-button `pointerdown` on the control, and takes pointer
- *   capture. Keyboard activation never starts a run.
+ * - A run starts only on a primary-button `pointerdown` on the control while the document has
+ *   focus, and takes pointer capture. Keyboard activation never starts a run.
  * - While held, `onHeartbeat()` is called from the main thread every `heartbeatIntervalMs`.
  * - `onStop(reason)` is called exactly once per run, on the first of: pointerup, pointercancel,
  *   lostpointercapture, the pointer leaving the window, window blur, the document becoming
@@ -190,6 +190,10 @@ export class HoldToRunController {
     // A mouse press with other buttons already down is a chord, not a clean primary press.
     if (event.pointerType === 'mouse' && event.buttons !== PRIMARY_BUTTONS_MASK) return false;
     if (this.#env.document.visibilityState === 'hidden') return false;
+    // The press that gives the window its focus is never the press that moves the arm (ruling
+    // 136(c)): a press while the document has no focus starts nothing, and shows nothing, as for
+    // a secondary or an untrusted press. The next press, with focus, works.
+    if (!this.#env.document.hasFocus()) return false;
 
     try {
       element.setPointerCapture(event.pointerId);
