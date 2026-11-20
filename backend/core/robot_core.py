@@ -3266,13 +3266,24 @@ class RobotCore:
         return since is not None and view.t_rx_ns > since
 
     def _drag_restart_due_locked(self, now_ns: int) -> bool:
-        """Ruling 134: drag mode is on under the latched Stop and the dashboard has not given up
-        on it for this latch (Clear Stop waits for the supervisor to act on it). Ruling 137(b):
-        after the latch's last ``StopDrag()`` ended in any way, a reply timeout included."""
+        """Clear Stop's guard G2 for drag mode (rulings 134 and 137(i)): under the latched Stop,
+        on a robot with ``drag`` granted, the newest fresh view shows drag mode on with the arm
+        reading enabled, whatever the state of the latch's ``StopDrag()`` (queued, claimed,
+        answered or not), until the dashboard has given up on it for this latch. When to send
+        one more ``StopDrag()`` or to restart is decided apart (``_drag_on_under_stop_locked``,
+        ruling 137(b)); a view from just before an answer must still hold Clear Stop back."""
         record = self._drag_under_stop
         if record is not None and record.latch == self._stop_latches and record.given_up:
             return False
-        return self._drag_on_under_stop_locked(now_ns, answered=False)
+        if not (self._control.stop.latched and self._drag and self._power):
+            return False
+        view = self._view
+        return (
+            view is not None
+            and view.packet.drag_status == 1
+            and view.packet.enable_status == 1
+            and self._fresh_locked(view, now_ns)
+        )
 
     def _supervise_drag_under_stop_locked(self, now_ns: int) -> None:
         """BOARD.md rulings 130(f) and 134, one supervisor cycle after the Stop sequence's own
