@@ -117,8 +117,8 @@ _COMMS_MESSAGES: Final[Mapping[str, str]] = {
     "connections are in use). Press Connect gripper to try again.",
     "no_answer": "The gripper does not answer. Check its cable and that the arm is powered, "
     "then press Connect gripper.",
-    "rejected": "The gripper does not answer. Check its cable and that the arm is powered, "
-    "then press Connect gripper.",
+    "rejected": "The gripper answered with an error instead of a value. Check its cable and that "
+    "the arm is powered, then press Connect gripper.",
     "timeout": "The robot did not answer a gripper request in time, and the dashboard "
     "reconnected to the robot. Check the gripper's cable. Connect gripper can be pressed again "
     "while the arm is disabled or not yet enabled by this dashboard.",
@@ -486,9 +486,10 @@ class EndEffectorManager:
         elif facts.shutting_down or (
             stream_number is not None and stream_number != facts.stream_number
         ):
-            # Ruling 130(c): a stream admitted (even one already ended) or the shutdown begun
-            # discards the moves and forces not yet written, as a latch does.
-            self._discard_writes()
+            # Rulings 130(c) and 134: a stream admitted (even one already ended) or the shutdown
+            # begun discards the moves and forces not yet written and ends a home whose first
+            # write has not gone out, exactly as a latch does.
+            self._latched()
         if self._active == "connect" and now - self._connect_started_ns >= round(
             CONNECT_TIMEOUT_S * _NS
         ):
@@ -504,10 +505,10 @@ class EndEffectorManager:
                 self._end_home("timeout")
 
     def _latched(self) -> None:
-        """At the Stop latch: what has not been written is discarded (``_discard_writes``), and
-        a home whose write has not gone out ends ``not_started``; no write starts. A write that
-        has gone out is still followed by its read-back, and by nothing after it (ruling
-        123(b))."""
+        """At the Stop latch, an admitted stream and the shutdown's first act (rulings 130(c)
+        and 134): what has not been written is discarded (``_discard_writes``), and a home whose
+        write has not gone out ends ``not_started``; no write starts. A write that has gone out
+        is still followed by its read-back, and by nothing after it (ruling 123(b))."""
         with self._lock:
             home_waiting = self._home_requested
             self._home_requested = False
@@ -520,9 +521,8 @@ class EndEffectorManager:
     def _discard_writes(self) -> bool:
         """The waiting move and force are discarded, and a move or force in progress is cut
         before its next write; a write that has gone out is still followed by its read-back
-        (ruling 123(b)). At a Stop latch, an admitted stream and the shutdown's first act
-        (ruling 130(c)); nothing is published, as at a latch. True when a move or force
-        procedure was in progress."""
+        (ruling 123(b)). Nothing is published. True when a move or force procedure was in
+        progress."""
         with self._lock:
             self._move_slot = None
             self._force_request = None

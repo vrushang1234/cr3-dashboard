@@ -180,7 +180,11 @@ def _refused(request: Request, robot_id: str, result: CommandResult, command: st
     if result.code == "phase_locked":
         return phase_locked_error(request, robot_id, capability, phase)
     error = refusal_error(result.code, robot_id=robot_id, state=result.state.value, command=command)
-    if result.code == "busy":
+    if result.code == "busy" and (result.data or {}).get("operation") == "gripper_connect":
+        # BOARD.md rulings 130(b) and 134: busy because a Connect gripper is in progress.
+        error.details["operation"] = "gripper_connect"
+        error.message = "The gripper is connecting. Try again when it has finished."
+    elif result.code == "busy":
         operation = context_of(request).runtime.registry.snapshot(robot_id).control.operation
         error.details["operation"] = None if operation is None else operation.kind
     elif result.code == "not_implemented":
