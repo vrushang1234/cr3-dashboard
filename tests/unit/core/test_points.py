@@ -1,3 +1,4 @@
+# ruff: noqa: RUF001, RUF002
 """T6.18 A1, T6.2: the points store (M6 section 4, core.md 9, session.md 8.1).
 
 Test names carry the acceptance criterion ("c1" to "c6").
@@ -9,12 +10,16 @@ import json
 import math
 import os
 import re
+import tempfile
 import threading
+import unicodedata
 import uuid
 from pathlib import Path
 from typing import Any
 
 import pytest
+from hypothesis import HealthCheck, assume, given, settings
+from hypothesis import strategies as st
 
 from backend.core.errors import StorageError
 from backend.core.events import Event, EventBus
@@ -23,6 +28,7 @@ from backend.core.points import (
     POINT_NAME_MAX,
     PointCapture,
     PointError,
+    PointsFileUnavailable,
     PointStore,
     StoredPoint,
     capture_from,
@@ -1041,3 +1047,286 @@ def test_c6_the_two_files_keep_separate_backups_and_corruption_stays_separate(
         "real one",
         "real two",
     ]
+
+
+# -- T6.22, ruling 129(g): names are NFC, a format character is refused, "taken" folds case --------
+
+COMPOSED_E = "é"  # é
+DECOMPOSED_E = "é"
+
+
+def stored_names(store: PointStore) -> list[str]:
+    return [p.name for p in store.list(ROBOT, HOST)]
+
+
+def refusal_of(call: Any) -> PointError:
+    with pytest.raises(PointError) as raised:
+        call()
+    return raised.value
+
+
+def test_t622_a_decomposed_name_is_stored_composed(tmp_path: Path, store: PointStore) -> None:
+    point = store.create(ROBOT, HOST, f"caf{DECOMPOSED_E}", capture())
+    assert point.name == f"caf{COMPOSED_E}"
+    assert stored_names(store) == [f"caf{COMPOSED_E}"]
+    assert f"caf{COMPOSED_E}" in (tmp_path / "points.json").read_text(encoding="utf-8")
+    assert DECOMPOSED_E not in (tmp_path / "points.json").read_text(encoding="utf-8")
+    assert check_name(f"caf{DECOMPOSED_E}") == f"caf{COMPOSED_E}"
+
+
+def test_t622_a_rename_is_stored_composed(store: PointStore) -> None:
+    point = store.create(ROBOT, HOST, "plain", capture())
+    renamed = store.update(ROBOT, HOST, point.point_id, name=f"r{DECOMPOSED_E}sum{DECOMPOSED_E}")
+    assert renamed.name == f"r{COMPOSED_E}sum{COMPOSED_E}"
+    assert stored_names(store) == [f"r{COMPOSED_E}sum{COMPOSED_E}"]
+
+
+@pytest.mark.parametrize("char", ["\u200b", "\u202e", "\ufeff", "\u2060"])
+@pytest.mark.parametrize("where", ["inside", "end", "start", "alone"])
+def test_t622_a_format_character_is_refused_as_control_character(
+    store: PointStore, char: str, where: str
+) -> None:
+    name = {"inside": f"ab{char}cd", "end": f"abcd{char}", "start": f"{char}abcd", "alone": char}[
+        where
+    ]
+    error = refusal_of(lambda: store.create(ROBOT, HOST, name, capture()))
+    assert (error.code, error.problem) == ("name_invalid", "control_character")
+    assert stored_names(store) == []
+    error = refusal_of(lambda: check_name(name))
+    assert (error.code, error.problem) == ("name_invalid", "control_character")
+
+
+def test_t622_a_format_character_in_a_rename_is_refused_and_changes_nothing(
+    store: PointStore,
+) -> None:
+    point = store.create(ROBOT, HOST, "plain", capture())
+    error = refusal_of(lambda: store.update(ROBOT, HOST, point.point_id, name="a\u200bb"))
+    assert (error.code, error.problem) == ("name_invalid", "control_character")
+    assert store.get(ROBOT, HOST, point.point_id) == point
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("Straße", "STRASSE"),
+        ("Straße", "strasse"),
+        ("STRASSE", "straße"),
+        (f"caf{COMPOSED_E}", f"caf{DECOMPOSED_E}"),
+        (f"CAF{COMPOSED_E.upper()}", f"caf{DECOMPOSED_E}"),
+        (f"caf{DECOMPOSED_E}", f"CAF{DECOMPOSED_E.upper()}"),
+        ("ǅ", "ǆ"),  # a titlecase digraph against its lower case
+        ("İ", "i̇"),  # Turkish dotted capital I folds to i + combining dot above
+    ],
+)
+def test_t622_taken_compares_nfc_case_folded_names(
+    store: PointStore, first: str, second: str
+) -> None:
+    store.create(ROBOT, HOST, first, capture())
+    error = refusal_of(lambda: store.create(ROBOT, HOST, second, capture()))
+    assert (error.code, error.problem) == ("name_taken", "taken")
+    assert len(store.list(ROBOT, HOST)) == 1
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("I", "ı"),  # dotless i is its own letter: casefold leaves it, "I" folds to "i"
+        ("İ", "i"),  # dotted capital I folds to "i" + U+0307, which is not "i"
+        ("İ", "I"),
+        ("ı", "i"),
+        ("e", COMPOSED_E),  # an accent makes another letter
+        ("ab", "a b"),
+    ],
+)
+def test_t622_turkish_i_and_accents_are_not_merged(
+    store: PointStore, first: str, second: str
+) -> None:
+    """`str.casefold` is locale-free: "I" -> "i"; "ı" (U+0131) stays "ı"; "İ" (U+0130) becomes
+    "i" followed by U+0307. So the Turkish pairs are NOT taken against each other, except the
+    dotted capital against "i" + combining dot (tested above). Pinned as it is."""
+    assert "ı".casefold() == "ı"
+    assert "İ".casefold() == "i̇"
+    assert "I".casefold() == "i"
+    store.create(ROBOT, HOST, first, capture())
+    store.create(ROBOT, HOST, second, capture())
+    assert len(store.list(ROBOT, HOST)) == 2
+
+
+def test_t622_a_rename_onto_a_folded_equal_name_is_refused_and_to_its_own_is_not(
+    store: PointStore,
+) -> None:
+    one = store.create(ROBOT, HOST, "Straße", capture())
+    two = store.create(ROBOT, HOST, "other", capture())
+    error = refusal_of(lambda: store.update(ROBOT, HOST, two.point_id, name="STRASSE"))
+    assert (error.code, error.problem) == ("name_taken", "taken")
+    renamed = store.update(ROBOT, HOST, one.point_id, name="STRASSE")  # its own, folded equal
+    assert renamed.name == "STRASSE"
+
+
+def test_t622_the_limit_of_40_counts_the_normalised_trimmed_name(store: PointStore) -> None:
+    forty_decomposed = DECOMPOSED_E * 40  # 80 code points, 40 after NFC
+    point = store.create(ROBOT, HOST, forty_decomposed, capture())
+    assert point.name == COMPOSED_E * 40
+    assert len(check_name(f"  {forty_decomposed}  ")) == 40
+    assert check_name(f"   {'x' * 40}   ") == "x" * 40
+    error = refusal_of(lambda: store.create(ROBOT, HOST, DECOMPOSED_E * 41, capture()))
+    assert (error.code, error.problem) == ("name_invalid", "too_long")
+    error = refusal_of(lambda: check_name("x" * 41))
+    assert error.problem == "too_long"
+    # characters that compose out of existence are not counted: 41 code points that normalise
+    # to 40 are accepted
+    assert check_name("e" * 39 + DECOMPOSED_E) == "e" * 39 + COMPOSED_E
+    assert len("e" * 39 + DECOMPOSED_E) == 41
+
+
+def test_t622_a_name_of_only_format_characters_or_blanks_is_refused(store: PointStore) -> None:
+    assert refusal_of(lambda: store.create(ROBOT, HOST, " \t ", capture())).problem == "empty"
+    assert (
+        refusal_of(lambda: store.create(ROBOT, HOST, " \u200b ", capture())).problem
+        == "control_character"
+    )
+
+
+def _file_with_decomposed_name(tmp_path: Path) -> tuple[Path, str]:
+    path = points_path(tmp_path, simulated=False)
+    decomposed = f"caf{DECOMPOSED_E}"
+    write_document(path, [entry_for(decomposed, point_id="old-style")])
+    return path, decomposed
+
+
+def test_t622_a_stored_name_that_is_not_nfc_is_read_as_it_is(tmp_path: Path, bus: EventBus) -> None:
+    path, decomposed = _file_with_decomposed_name(tmp_path)
+    store = PointStore(path, events=bus)
+    assert stored_names(store) == [decomposed]
+    assert store.get(ROBOT, HOST, "old-style").name == decomposed
+
+
+def test_t622_a_stored_name_that_is_not_nfc_is_compared_after_normalisation(
+    tmp_path: Path, bus: EventBus
+) -> None:
+    path, decomposed = _file_with_decomposed_name(tmp_path)
+    store = PointStore(path, events=bus)
+    for name in (f"caf{COMPOSED_E}", f"CAF{COMPOSED_E.upper()}", decomposed):
+        error = refusal_of(lambda name=name: store.create(ROBOT, HOST, name, capture()))
+        assert error.code == "name_taken"
+
+
+def test_t622_a_reteach_keeps_a_stored_name_that_is_not_nfc(tmp_path: Path, bus: EventBus) -> None:
+    path, decomposed = _file_with_decomposed_name(tmp_path)
+    store = PointStore(path, events=bus)
+    taught = store.update(ROBOT, HOST, "old-style", capture=capture((1.0, 2.0, 3.0, 4.0, 5.0, 6.0)))
+    assert taught.name == decomposed
+    assert taught.revision == 2
+    assert stored_names(store) == [decomposed]
+    assert read_document(path)["points"][0]["name"] == decomposed
+
+
+def test_t622_a_rename_replaces_a_stored_name_that_is_not_nfc(
+    tmp_path: Path, bus: EventBus
+) -> None:
+    path, decomposed = _file_with_decomposed_name(tmp_path)
+    store = PointStore(path, events=bus)
+    renamed = store.update(ROBOT, HOST, "old-style", name=decomposed)  # the same text, typed again
+    assert renamed.name == f"caf{COMPOSED_E}"
+    assert read_document(path)["points"][0]["name"] == f"caf{COMPOSED_E}"
+    assert renamed.revision == 2
+
+
+_ALPHABET = "aAbBiIıİsSßẞſeE ́̇"
+
+
+def _folded(name: str) -> str:
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFC", name).casefold())
+
+
+@st.composite
+def _name_pairs(draw: st.DrawFn) -> tuple[str, str]:
+    first = draw(st.text(alphabet=_ALPHABET, min_size=1, max_size=8))
+    variants = [
+        first,
+        first.upper(),
+        first.lower(),
+        first.swapcase(),
+        unicodedata.normalize("NFD", first),
+        unicodedata.normalize("NFD", first).upper(),
+        first.casefold(),
+    ]
+    second = draw(
+        st.one_of(st.sampled_from(variants), st.text(alphabet=_ALPHABET, min_size=1, max_size=8))
+    )
+    return first, second
+
+
+@settings(max_examples=150, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@given(pair=_name_pairs())
+def test_t622_property_two_accepted_names_are_taken_exactly_when_their_folded_forms_are_equal(
+    pair: tuple[str, str],
+) -> None:
+    first, second = pair
+    try:
+        check_name(first)
+        check_name(second)
+    except PointError:
+        assume(False)
+    with tempfile.TemporaryDirectory() as directory:
+        store = PointStore(points_path(Path(directory), simulated=False), events=EventBus())
+        store.create(ROBOT, HOST, first, capture())
+        codes: list[str] = []
+        try:
+            store.create(ROBOT, HOST, second, capture())
+        except PointError as error:
+            taken = error.code == "name_taken"
+            codes.append(error.code)
+        else:
+            taken = False
+        assert codes in ([], ["name_taken"])
+        assert taken == (_folded(first) == _folded(second)), (first, second)
+        assert len(store.list(ROBOT, HOST)) == (1 if taken else 2)
+
+
+# -- T6.22, ruling 129(e): a points file from a newer version ------------------------------------
+
+
+def test_t622_a_newer_format_version_raises_points_file_unavailable_from_the_constructor(
+    tmp_path: Path,
+) -> None:
+    path = points_path(tmp_path, simulated=False)
+    write_document(path, [entry_for("future", point_id="x")], version=2)
+    before = path.read_bytes()
+    with pytest.raises(PointsFileUnavailable) as raised:
+        PointStore(path, events=EventBus())
+    error = raised.value
+    assert isinstance(error, StorageError)
+    assert Path(error.path) == path
+    assert isinstance(error.reason, str)
+    assert "newer" in error.reason
+    assert error.reason in str(error)
+    assert path.read_bytes() == before
+    assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*")) == [
+        "points.json"
+    ]  # nothing set aside, no backup, no temporary file
+
+
+def test_t622_the_unavailable_file_of_a_simulated_robot_is_left_alone_too(tmp_path: Path) -> None:
+    path = points_path(tmp_path, simulated=True)
+    write_document(path, [entry_for("future")], version=7)
+    before = path.read_bytes()
+    with pytest.raises(PointsFileUnavailable) as raised:
+        PointStore(path, events=EventBus())
+    assert Path(raised.value.path) == path
+    assert path.read_bytes() == before
+    assert sorted(
+        p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*") if p.is_file()
+    ) == ["sim/points.json"]
+
+
+def test_t622_a_newer_file_publishes_no_event_and_a_second_try_fails_the_same_way(
+    tmp_path: Path,
+) -> None:
+    path = points_path(tmp_path, simulated=False)
+    write_document(path, [entry_for("future")], version=2)
+    bus = EventBus()
+    for _ in range(2):
+        with pytest.raises(PointsFileUnavailable):
+            PointStore(path, events=bus)
+    assert events_of(bus) == []

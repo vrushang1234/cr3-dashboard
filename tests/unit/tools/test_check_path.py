@@ -20,6 +20,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from backend.tools.check_path import PathRefused, measure_line
 from tests.pathutil import (
     HEADER,
     REQUIRED,
@@ -661,14 +662,16 @@ def test_all_zero_columns_are_refused_not_passed(tmp_path: Path) -> None:
 
 def test_one_row_in_a_rest_window_is_refused_not_passed(tmp_path: Path) -> None:
     """A window of a single row cannot show that the arm was at rest; the rule as written would
-    pass it vacuously (a window of one row has no change). Both ends."""
+    pass it vacuously (a window of one row has no change). Both ends. Since ruling 129(d) such a
+    recording always has a gap over 0.1 s, so it is the gap rule that refuses it (see the
+    arithmetic test below: the rest window's "fewer than two rows" can no longer be reached)."""
     full = straight()
     head = full[:1] + [(ms + 1000, p, d, q) for ms, p, d, q in full[40:]]
     line = refused(["line", str(line_file(tmp_path, head))])
-    assert "nothing can be measured" in line
+    assert "has a gap of" in line
     tail = [*full[:-41], (full[-1][0] + 1000, full[-1][1], 0.0, REST_Q)]
     line = refused(["line", str(line_file(tmp_path, tail))])
-    assert "nothing can be measured" in line
+    assert "has a gap of" in line
 
 
 def test_rows_one_second_apart_are_refused_not_passed(tmp_path: Path) -> None:
@@ -683,12 +686,13 @@ def test_a_rest_window_that_spans_less_than_0_19_s_is_refused(tmp_path: Path) ->
     under 0.19 s. The recording is straight and at rest at both ends, so the specification's own
     rules would pass it; the tool refuses because 0.15 s of rest was seen, not 0.25 s."""
     full = straight()
-    # rows 0 and 152 ms, then a gap to the rows from 400 ms on: the first window has two rows
+    # rows at 0, 48, 96 and 160 ms, then the rows from 256 ms on (no gap over 0.1 s): the first
+    # window spans 0.16 s
     start_ms = full[0][0]
-    keep = [r for r in full if r[0] - start_ms in (0, 152) or r[0] - start_ms >= 400]
-    refused(["line", str(line_file(tmp_path, keep))])
-    # 0.192 s (a row 24 steps on) is enough
-    ok = [r for r in full if r[0] - start_ms in (0, 192) or r[0] - start_ms >= 400]
+    keep = [r for r in full if r[0] - start_ms in (0, 48, 96, 160) or r[0] - start_ms >= 256]
+    assert "nothing can be measured" in refused(["line", str(line_file(tmp_path, keep))])
+    # 0.192 s (the row 24 steps on) is enough
+    ok = [r for r in full if r[0] - start_ms in (0, 48, 96, 144, 192) or r[0] - start_ms >= 256]
     assert check(["line", str(line_file(tmp_path, ok))]).result == "PASS"
 
 
@@ -1348,32 +1352,42 @@ def test_eight_consecutive_rows_missing_inside_a_rest_window_still_pass(
         assert check(["line", str(line_file(tmp_path, kept))]).result == "PASS", (at_start, from_ms)
 
 
+def dense(span_ms: int) -> list[int]:
+    """Offsets from 0 to `span_ms` with no two more than 50 ms apart (the gap limit is 100)."""
+    return [*range(0, span_ms, 50), span_ms]
+
+
 @pytest.mark.parametrize("at_start", [True, False])
 def test_a_window_left_with_one_row_is_refused(tmp_path: Path, at_start: bool) -> None:
+    """Ruling 129(d): a window of one row now always sits beside a gap over 0.1 s, and the gap
+    rule refuses it (the rest window's own refusal cannot be reached: next test)."""
     rows = window_rows(straight(), [0], at_start=at_start)
     line = refused(["line", str(line_file(tmp_path, rows))])
-    assert "nothing can be measured" in line
+    assert "has a gap of" in line
 
 
 @pytest.mark.parametrize("at_start", [True, False])
 def test_a_row_just_outside_the_window_does_not_count_as_a_second_row(
     tmp_path: Path, at_start: bool
 ) -> None:
-    """The window ends 0.25 s from the end row: a row at 0.251 s is not in it."""
-    rows = window_rows(straight(), [0, 251], at_start=at_start)
-    refused(["line", str(line_file(tmp_path, rows))])
+    """The window ends 0.25 s from the end row: a row at 0.256 s is not in it. Rows at 0, 80 and
+    160 ms span 0.16 s; had the row at 256 ms been counted the window would span 0.256 s."""
+    rows = window_rows(straight(), [0, 80, 160], at_start=at_start)
+    assert "nothing can be measured" in refused(["line", str(line_file(tmp_path, rows))])
 
 
 @pytest.mark.parametrize("at_start", [True, False])
 @pytest.mark.parametrize(
     ("span_ms", "accepted"),
-    [(100, False), (150, False), (188, False), (189, False), (190, True), (191, True), (250, True)],
+    [(156, False), (160, False), (188, False), (189, False), (190, True), (191, True), (250, True)],
 )
 def test_a_window_spanning_under_0_19_s_is_refused_and_from_0_19_s_is_measured(
     tmp_path: Path, at_start: bool, span_ms: int, accepted: bool
 ) -> None:
-    """Rows spanning `span_ms` (two ends and one between): the window must span at least 0.19 s."""
-    rows = window_rows(straight(), [0, span_ms // 2, span_ms], at_start=at_start)
+    """Rows spanning `span_ms` with no gap over 0.1 s anywhere (the next row is at 256 ms): the
+    window must span at least 0.19 s. Spans of 150 ms or less cannot occur without a gap over
+    0.1 s (see the arithmetic test)."""
+    rows = window_rows(straight(), dense(span_ms), at_start=at_start)
     code, out, _ = run_tool(["line", str(line_file(tmp_path, rows))])
     if accepted:
         assert code == 0, out
@@ -1384,13 +1398,59 @@ def test_a_window_spanning_under_0_19_s_is_refused_and_from_0_19_s_is_measured(
         assert "nothing can be measured" in out
 
 
+@pytest.mark.parametrize("span_ms", [100, 150])
+@pytest.mark.parametrize("at_start", [True, False])
+def test_a_window_spanning_150_ms_or_less_is_refused_by_the_gap_rule(
+    tmp_path: Path, at_start: bool, span_ms: int
+) -> None:
+    rows = window_rows(straight(), dense(span_ms), at_start=at_start)
+    assert "has a gap of" in refused(["line", str(line_file(tmp_path, rows))])
+
+
+def _window_rows_count_and_span_ms(times_ms_: Sequence[int], *, at_start: bool) -> tuple[int, int]:
+    first, last = times_ms_[0], times_ms_[-1]
+    inside = [t for t in times_ms_ if (t - first <= 250 if at_start else last - t <= 250)]
+    return len(inside), inside[-1] - inside[0]
+
+
+@given(
+    gaps=st.lists(st.integers(min_value=1, max_value=100), min_size=8, max_size=120),
+)
+def test_arithmetic_with_no_gap_over_0_1_s_a_rest_window_never_has_fewer_than_two_rows(
+    gaps: list[int],
+) -> None:
+    """FINDING (dead rule): rows no more than 100 ms apart that cover at least 0.5 s always leave
+    at least two rows, spanning MORE than 150 ms, in each 0.25 s window. So the refusal "too few
+    rows in its first or last 0.25 s" can only be reached by a span between 150 and 190 ms; the
+    case of fewer than two rows (and of a span of 150 ms or less) is always pre-empted by the gap
+    rule. Checked here on the rule's own arithmetic, and through the tool's pure function."""
+    t = [0]
+    for g in gaps:
+        t.append(t[-1] + g)
+    if t[-1] < 500:
+        return
+    spans: list[int] = []
+    for at_start in (True, False):
+        count, span = _window_rows_count_and_span_ms(t, at_start=at_start)
+        assert count >= 2
+        assert span > 150
+        spans.append(span)
+    tcp = [A if ms < t[-1] / 2 else B for ms in t]
+    if min(spans) >= 190:
+        measure_line([ms / 1000 for ms in t], tcp)  # not refused for its rest windows
+    else:
+        with pytest.raises(PathRefused, match="too few rows"):
+            measure_line([ms / 1000 for ms in t], tcp)
+
+
 @pytest.mark.parametrize("at_start", [True, False])
 def test_a_row_exactly_0_25_s_from_the_end_is_in_the_window(tmp_path: Path, at_start: bool) -> None:
-    """The window's end point is included (ruling 119): with rows at 0 and 250 ms only, the window
-    spans 0.25 s and is measured; and if the row at 250 ms is 0.1 mm off, the arm moved."""
-    rows = window_rows(straight(), [0, 250], at_start=at_start)
+    """The window's end point is included (ruling 119): the window spans 0.25 s and is measured;
+    and if the row at 250 ms is 0.1 mm off, the arm moved."""
+    rows = window_rows(straight(), dense(250), at_start=at_start)
     assert check(["line", str(line_file(tmp_path, rows))]).result == "PASS"
-    moved_row = 1 if at_start else len(rows) - 2
+    edge_ms = rows[0][0] + 250 if at_start else rows[-1][0] - 250
+    moved_row = next(i for i, r in enumerate(rows) if r[0] == edge_ms)
     x, y, z = rows[moved_row][1]
     moved = with_row(rows, moved_row, tcp=(x, y + 0.1, z))
     end = "start" if at_start else "end"
@@ -1398,9 +1458,10 @@ def test_a_row_exactly_0_25_s_from_the_end_is_in_the_window(tmp_path: Path, at_s
 
 
 def test_a_row_at_the_edge_of_the_window_moved_by_the_limit_is_at_rest(tmp_path: Path) -> None:
-    rows = window_rows(straight(), [0, 250], at_start=True)
-    x, y, z = rows[1][1]
-    nudged = with_row(rows, 1, tcp=(x, y + 0.05, z))
+    rows = window_rows(straight(), dense(250), at_start=True)
+    index = next(i for i, r in enumerate(rows) if r[0] == rows[0][0] + 250)
+    x, y, z = rows[index][1]
+    nudged = with_row(rows, index, tcp=(x, y + 0.05, z))
     assert check(["line", str(line_file(tmp_path, nudged))]).result == "PASS"
 
 
@@ -1552,3 +1613,189 @@ def test_a_row_with_too_few_cells_names_the_files_line_when_it_names_one(tmp_pat
 
 def test_times_ms_helper_makes_what_it_says() -> None:
     assert times_ms(4, 8, 5, [0, 1]) == [5, 13, 22, 30]
+
+
+# ---------------------------------------------------------------- 12. ruling 129(d) (T6.22)
+# `line` refuses two consecutive rows more than 0.1 s apart, anywhere; a row with another number
+# of cells than the header is refused with its line; the file is read as utf-8-sig.
+
+
+def two_rests(gap_ms: float, *, rows_each: int = 40, step_ms: int = 8) -> list[Row]:
+    """The reviewer's recording: `rows_each` rows at rest at A, a gap of `gap_ms` between the last
+    of them and the first of the rows at rest at B (100 mm away), `rows_each` rows at B."""
+    start = 1_000_000
+    first = [(start + step_ms * i, A, 0.0, REST_Q) for i in range(rows_each)]
+    resume = first[-1][0] + gap_ms
+    second = [(resume + step_ms * i, B, 0.0, REST_Q) for i in range(rows_each)]
+    return first + second
+
+
+def test_the_reviewers_recording_is_refused_with_the_gap_and_the_files_line(
+    tmp_path: Path,
+) -> None:
+    """R4B-M3: 40 rows at rest at A, a gap of 4.7 s, 40 rows at rest 100 mm away passed with a
+    deviation of 0.000 mm. The gap is measured between rows 40 and 41 (file lines 41 and 42)."""
+    rows = two_rests(4700)
+    code, out, err = run_tool(["line", str(line_file(tmp_path, rows))])
+    assert (code, err) == (1, "")
+    assert out.count("\n") == 1
+    assert "Result:" not in out
+    gap_s, line = gap_of(out.strip())
+    assert gap_s == pytest.approx(4.7)
+    assert line == 42  # the header is line 1: row 41 is on line 42
+
+
+@pytest.mark.parametrize(
+    ("gap_ms", "is_refused"),
+    [(100, False), (99.999, False), (100.0004, False), (100.001, True), (101, True), (250, True)],
+)
+def test_a_gap_exactly_at_the_limit_passes_and_just_over_it_is_refused(
+    tmp_path: Path, gap_ms: float, is_refused: bool
+) -> None:
+    """The limit is 0.1 s, compared in whole microseconds (a figure within half a microsecond of
+    the limit is the limit, far inside the 1e-9 s of slack of ruling 119): 100 ms and 100.0004 ms
+    are measured, 100.001 ms (one microsecond over) is refused. 40 rows at 8 ms span 0.312 s, so
+    each rest window has rows."""
+    path = line_file(tmp_path, two_rests(gap_ms))
+    if is_refused:
+        gap_s, line = gap_of(refused(["line", str(path)]))
+        assert gap_s == pytest.approx(gap_ms / 1000, abs=2e-6)
+        assert line == 42
+    else:
+        report = check(["line", str(path)])
+        assert report.result == "PASS"
+        assert figures(report.text)[1] == 100.0
+
+
+@pytest.mark.parametrize(
+    "where", ["very-start", "in-start-window", "in-the-move", "in-end-window", "very-end"]
+)
+def test_one_gap_over_the_limit_is_refused_wherever_it_is_and_names_the_row_after_it(
+    tmp_path: Path, where: str
+) -> None:
+    base = straight()  # 8 ms rows: rest 0.5 s, move 2 s, rest 0.5 s
+    index = {
+        "very-start": 1,
+        "in-start-window": 10,
+        "in-the-move": 120,
+        "in-end-window": len(base) - 10,
+        "very-end": len(base) - 1,
+    }[where]
+    over = shifted_from(base, index, 93)  # 8 + 93 = 101 ms between rows index - 1 and index
+    gap_s, line = gap_of(refused(["line", str(line_file(tmp_path, over))]))
+    assert gap_s == pytest.approx(0.101, abs=1e-6)
+    assert line == index + 2
+    at_limit = shifted_from(base, index, 92)  # 100 ms exactly
+    assert check(["line", str(line_file(tmp_path, at_limit))]).result == "PASS"
+
+
+def test_a_gap_is_named_by_its_file_line_with_blank_lines_before_it(tmp_path: Path) -> None:
+    rows = two_rests(4700)
+    path, file_lines = numbered_file(tmp_path, rows, blanks_before={0: 2, 10: 1, 40: 3})
+    assert gap_of(refused(["line", str(path)]))[1] == file_lines[40]
+
+
+def test_drift_is_unchanged_a_gap_after_the_tenth_second_is_not_a_refusal(
+    tmp_path: Path,
+) -> None:
+    """`drift` keeps its own window: a gap beyond its first 10 s does not matter, one inside it
+    does; the same gap anywhere in a `line` recording is refused."""
+    held = held_rows(10.0)
+    rows = [*held, (held[-1][0] + 4700, (100.0, 200.0, 300.0), 1.0, REST_Q)]
+    assert check(["drift", str(line_file(tmp_path, rows))]).result == "PASS"
+    inside = held[:600] + held[700:]
+    assert "has a gap of" in refused(["drift", str(line_file(tmp_path, inside))])
+
+
+# -- rows with another number of cells than the header ----------------------------------------
+
+
+def _edited_file(tmp_path: Path, rows: Sequence[Row], edit: Callable[[list[str]], None]) -> Path:
+    lines = csv_text(rows).splitlines()
+    edit(lines)
+    path = tmp_path / "rec.csv"
+    path.write_bytes(("\n".join(lines) + "\n").encode("utf-8"))
+    return path
+
+
+@pytest.mark.parametrize("mode", ["line", "drift"])
+@pytest.mark.parametrize("cells", [1, 5, -1])
+def test_a_row_with_fewer_cells_than_the_header_is_refused_naming_its_line(
+    tmp_path: Path, mode: str, cells: int
+) -> None:
+    rows = held_rows(12.0) if mode == "drift" else straight()
+
+    def edit(lines: list[str]) -> None:
+        parts = lines[51].split(",")  # data row 50: file line 52
+        lines[51] = ",".join(parts[: cells if cells >= 0 else len(parts) - 1])
+
+    line = refused([mode, str(_edited_file(tmp_path, rows, edit))])
+    assert named_line(line) == 52
+    assert "cells" in line
+
+
+@pytest.mark.parametrize("mode", ["line", "drift"])
+@pytest.mark.parametrize("extra", [",", ",1", ",1,2,3"])
+def test_a_row_with_more_cells_than_the_header_is_refused_naming_its_line(
+    tmp_path: Path, mode: str, extra: str
+) -> None:
+    rows = held_rows(12.0) if mode == "drift" else straight()
+
+    def edit(lines: list[str]) -> None:
+        lines[8] += extra  # file line 9
+
+    line = refused([mode, str(_edited_file(tmp_path, rows, edit))])
+    assert named_line(line) == 9
+    assert "cells" in line
+
+
+@pytest.mark.parametrize("mode", ["line", "drift"])
+@pytest.mark.parametrize("keep", [1, 4, 9])
+def test_a_last_line_cut_in_the_middle_of_a_number_is_refused_naming_its_line(
+    tmp_path: Path, mode: str, keep: int
+) -> None:
+    """A recording whose writer was killed: the last line stops inside a cell. `keep` characters
+    of it remain (no newline at the end of the file)."""
+    rows = held_rows(12.0) if mode == "drift" else straight()
+    lines = csv_text(rows).splitlines()
+    last_line = len(lines)
+    lines[-1] = lines[-1][:keep]
+    path = tmp_path / "rec.csv"
+    path.write_bytes("\n".join(lines).encode("utf-8"))  # no final newline
+    assert named_line(refused([mode, str(path)])) == last_line
+
+
+def test_a_blank_line_is_still_skipped_and_the_figures_are_the_same(tmp_path: Path) -> None:
+    rows = straight()
+    plain = check(["line", str(line_file(tmp_path, rows))]).text
+    path, _ = numbered_file(tmp_path, rows, blanks_before={0: 1, 7: 2, 300: 1, len(rows) - 1: 3})
+    assert check(["line", str(path)]).text == plain
+
+
+@pytest.mark.parametrize("mode", ["line", "drift"])
+def test_a_file_with_a_utf8_byte_order_mark_is_measured_as_without(
+    tmp_path: Path, mode: str
+) -> None:
+    rows = held_rows(12.0) if mode == "drift" else straight()
+    plain = tmp_path / "plain.csv"
+    plain.write_bytes(csv_text(rows).encode("utf-8"))
+    marked = tmp_path / "marked.csv"
+    marked.write_bytes(b"\xef\xbb\xbf" + csv_text(rows).encode("utf-8"))
+    expected = check([mode, str(plain)])
+    got = check([mode, str(marked)])
+    assert (got.code, got.text) == (expected.code, expected.text)
+    assert got.result == "PASS"
+
+
+def test_a_byte_order_mark_does_not_move_the_line_numbers(tmp_path: Path) -> None:
+    marked = tmp_path / "marked.csv"
+    marked.write_bytes(b"\xef\xbb\xbf" + csv_text(two_rests(4700)).encode("utf-8"))
+    assert gap_of(refused(["line", str(marked)]))[1] == 42
+
+
+def test_the_exit_codes_of_the_new_refusals_and_of_the_options(tmp_path: Path) -> None:
+    """tools.md 12: exit 0 on PASS, 1 on FAIL or a refused file, 2 for invalid options."""
+    assert run_tool(["line", str(line_file(tmp_path, straight()))])[0] == 0
+    assert run_tool(["line", str(line_file(tmp_path, two_rests(4700)))])[0] == 1
+    assert run_tool(["line", str(line_file(tmp_path, with_bump(5.0)))])[0] == 1  # a FAIL
+    assert run_tool(["line", str(line_file(tmp_path, straight())), "--max-mm", "0"])[0] == 2
