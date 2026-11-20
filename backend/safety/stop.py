@@ -30,7 +30,8 @@ or because the core ended a stream (ruling 73) starts at the reset rung
 (``latch(cause, inputs, fault=True)``): ``ABORT_STREAM`` and ``SEND_RESET`` are returned by the
 latch call itself, so the controller's last target is cleared at once, and the sequence goes on
 from ``reset_robot`` as specified. A fault latch is always armed. Each action is still issued at
-most once per sequence, so the reset of a fault latch is never sent again by the escalation.
+most once per run of the sequence (a restart begins a new run), so the reset of a fault latch is
+never sent again by the escalation.
 
 A fault latch while an operator latch's ``planned_stop`` is running (BOARD.md ruling 84) does
 not restart the sequence but takes it to the reset rung at once, counted from the fault, with
@@ -78,7 +79,8 @@ _NS_PER_S: Final[int] = 1_000_000_000
 
 
 class StopAction(Enum):
-    """What the caller must do. Each action is returned at most once per sequence."""
+    """What the caller must do. Each action is returned at most once per run of the sequence
+    (a restart begins a new run)."""
 
     ABORT_STREAM = "abort_stream"
     SEND_STOP_DRAG = "send_stop_drag"

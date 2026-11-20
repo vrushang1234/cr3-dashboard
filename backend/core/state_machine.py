@@ -232,6 +232,9 @@ class GuardFacts:
     has_end_effector: bool
     end_effector_ok: bool
     gripper_homed: bool
+    # G4 in every state (BOARD.md ruling 141(d)): the Stop sequence's DisableRobot() is
+    # outstanding (core.md 7.3).
+    disable_outstanding: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -425,6 +428,10 @@ def _g3(_state: RobotState, f: GuardFacts) -> str | None:
         return "confirmation_void"
     if not f.at_rest:  # at rest already includes "no stream is active" (core.md 4.3)
         return "not_at_rest"
+    if f.stop_latched and not f.stop_at_rest:
+        # Ruling 141(c): under a latched Stop, the sequence at rest, no DisableRobot() of it
+        # outstanding and no restart due (the core folds all three into ``stop_at_rest``).
+        return "stop_in_progress"
     return None
 
 
@@ -434,11 +441,14 @@ def _g4(state: RobotState, f: GuardFacts) -> str | None:
             return "state_refused"
         if not f.at_rest:
             return "not_at_rest"
-        return None
-    if state is _S.STOP_LATCHED:
-        return None if f.stop_at_rest else "stop_in_progress"
-    # The table marks G4 only in ERR, EXT and LATCH; anywhere else the guard is not defined.
-    return "state_refused"
+    elif state is _S.STOP_LATCHED:
+        if not f.stop_at_rest:
+            return "stop_in_progress"
+    else:
+        # The table marks G4 only in ERR, EXT and LATCH; anywhere else it is not defined.
+        return "state_refused"
+    # Ruling 141(d): in every state, no DisableRobot() of the Stop sequence outstanding.
+    return "stop_in_progress" if f.disable_outstanding else None
 
 
 def _g5(_state: RobotState, f: GuardFacts) -> str | None:
@@ -578,6 +588,10 @@ def check_command(
         return Verdict(allowed=False, code="state_refused")
     if kind in _MOTION_STARTING and facts.stop_latched:
         return Verdict(allowed=False, code="state_refused")
+    if kind is _C.POWER_ON and facts.stop_latched and not facts.stop_at_rest:
+        # Ruling 141(c): the power_on row has no guard; under a latched Stop it is refused as
+        # G3 refuses enable, until the sequence is at rest with nothing of it outstanding.
+        return Verdict(allowed=False, code="stop_in_progress")
     if cell == "g":
         for guard in _GUARDS[kind]:
             code = guard(state, facts)
