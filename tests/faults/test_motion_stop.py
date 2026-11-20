@@ -581,7 +581,11 @@ def test_external_motion_with_no_stream_is_latched_only_above_the_rest_threshold
         control = rig.snap().control
         assert control.external_reason == "moved_during_session", control
         assert not control.session_enabled
-        assert rig.events_of("external", t0)
+        # The snapshot is published under the state lock and the event reaches the bus after
+        # it is released (`_event`), possibly by another thread a moment later: wait for it
+        # (ruling 134(g): read at once, it was missed once). 0.4 deg/s is not at a threshold's
+        # edge: below the 0.5 deg/s speed rule, 0.08 deg per 200 ms against the 0.05 deg rule.
+        wait_until(lambda: bool(rig.events_of("external", t0)), 1.0, "the external event")
     else:
         stays(
             lambda: not rig.snap().control.external_latched and rig.snap().control.session_enabled,

@@ -20,22 +20,30 @@ A fault latch at rest (decided from `motion.md` 12): the rule names no kind of l
 mode on under a fault latch at rest restarts the sequence too, from the planned-stop rung
 ("not a fault latch": `StopDrag()` first, no `ResetRobot()` at once), with the fault's cause kept.
 
+Ruling 135(a): only an ANSWERED `StopDrag()` is followed by another; one never answered is
+followed by none for its latch (ruling 127(b)).
+
 Ruling 134(c) (`core.md` 4.4): an operation's command is checked under the state lock just
-before it is written, and not written when Stop has been latched since it was queued, unless it
-is a disable. Produced by holding the main dashboard connection with a `GetErrorID()` whose reply
-the fake delays, so that the operation's job waits in the queue while Stop is pressed.
+before it is written, and not written when its operation is no longer the pending one or Stop
+has been latched since it was queued, unless it is a disable. Produced two ways: the job
+waiting in the queue behind a `GetErrorID()` whose reply the fake holds (the latch drops it from
+the queue), and the job taken from the queue by the worker and held there until after the latch
+(`TakeGate`, reaching inside under the allowance of ruling 112(d), as the manager's stall of
+`test_gripper_stop_window.py` does).
 
 Proven by breaking the product (each change made in the working tree, run, seen to fail and
 reverted, never committed; the report of T6.25-tests lists them): the restart from rest removed
-from `_supervise_drag_under_stop_locked`; the bound of three restarts removed; the latch check of
-an operation's command before it is written removed.
+from `_supervise_drag_under_stop_locked`; the bound of three restarts removed; the check of an
+operation's command before it is written made to pass everything; the condition
+`ended == "reply"` removed in `_end_stop_exchange_locked`.
 
-Tests that measure the Stop rungs' times are `serial` (ruling 82). Cost (measured): about 40 s in
-the serial pass (9 tests) and about 8 s in the parallel pass (6 tests).
+Tests that measure the Stop rungs' times are `serial` (ruling 82). Cost (measured, one worker):
+about 50 s in the serial pass (13 tests) and about 20 s in the parallel pass (12 tests).
 """
 
 from __future__ import annotations
 
+import threading
 import time
 from typing import Any
 
@@ -510,24 +518,59 @@ def _hold_main_connection(rig: DragRig) -> int:
     return t0
 
 
-@pytest.mark.parametrize(
-    ("kind", "command"),
-    [
-        (CommandKind.DRAG_START, "startdrag"),
-        (CommandKind.ENABLE, "enablerobot"),
-        (CommandKind.POWER_ON, "poweron"),
-        (CommandKind.CLEAR_ERROR, "clearerror"),
-    ],
-)
-def test_an_operation_command_queued_before_a_stop_latch_is_never_written(
-    core_factory: CoreFactory, kind: CommandKind, command: str
-) -> None:
-    """Ruling 134(c): the operation is accepted while the main connection waits for a held reply,
-    so its command waits in the queue; Stop is pressed: the command is never written (2 s after
-    the reply), and the operation ends as Stop ends it, `failed` with `stopped`.
+class TakeGate:
+    """The worker's take of an operation's command from the job queue, held once taken and
+    before the worker's check under the state lock: the instant between "taken from the queue"
+    and "written" that ruling 134(c) is about, which cannot be produced from outside. Reaching
+    inside the core this way is the allowance of ruling 112(d) (the T6.25 tests brief, as for the
+    manager's stall); the job is passed through unchanged."""
 
-    Proven by breaking the product: the latch check of an operation's command before it is
-    written removed made it fail (the command written after the held reply)."""
+    def __init__(self, rig: DragRig, command_prefix: str) -> None:
+        self._queue = rig.core.job_queue
+        self._inner = self._queue.get
+        self._prefix = command_prefix
+        self.taken = threading.Event()
+        self._gate = threading.Event()
+        self._queue.get = self  # type: ignore[method-assign]
+        # a worker already waiting inside the queue's own `get` comes back and calls this one
+        self._queue.kick()
+
+    def __call__(self, timeout_s: float, *, skip_stop: bool = False) -> Any:
+        job = self._inner(timeout_s, skip_stop=skip_stop)
+        if job is not None and not self.taken.is_set() and job.command.startswith(self._prefix):
+            self.taken.set()
+            self._gate.wait(10.0)
+        return job
+
+    def release(self) -> None:
+        self._gate.set()
+
+
+OPERATIONS = [
+    (CommandKind.DRAG_START, "startdrag", "StartDrag"),
+    (CommandKind.ENABLE, "enablerobot", "EnableRobot"),
+    (CommandKind.POWER_ON, "poweron", "PowerOn"),
+    (CommandKind.CLEAR_ERROR, "clearerror", "ClearError"),
+]
+
+
+@pytest.mark.parametrize("where", ["queued", "taken"])
+@pytest.mark.parametrize(("kind", "command", "prefix"), OPERATIONS, ids=[o[1] for o in OPERATIONS])
+def test_an_operation_command_from_before_a_stop_latch_is_never_written(
+    core_factory: CoreFactory, kind: CommandKind, command: str, prefix: str, where: str
+) -> None:
+    """Ruling 134(c): an operation accepted, its command not yet written when Stop is pressed:
+    `queued`, waiting in the queue behind a held `GetErrorID()` reply; `taken`, taken from the
+    queue by the worker and held there (`TakeGate`) until after the latch. Either way the
+    command is never written (1 s after the worker went on), and the operation ends as Stop
+    ends it, `failed` with `stopped`.
+
+    Proven by breaking the product: `_operation_job_wanted_locked` made to return True made the
+    `taken` cases fail (the command written after the latch). Removing only its last clause (the
+    latch number) changed nothing: the latch ends every pending operation but a disable, so the
+    clause "its operation is still the pending one" already refuses the job (see the report).
+    The `queued` cases are kept from being written by the latch's dropping of the operation's
+    queued jobs; they pass with either break."""
     if kind is CommandKind.POWER_ON:
         rig = drag_rig(
             core_factory,
@@ -541,19 +584,31 @@ def test_an_operation_command_queued_before_a_stop_latch_is_never_written(
         rig.wait_state(RobotState.ERROR)
     else:
         rig = drag_rig(core_factory, enable=kind is CommandKind.DRAG_START)
-    t0 = _hold_main_connection(rig)
-    result = rig.submit(kind, confirmation_ok=True)
-    assert result.accepted, result
-    op = kind.value
-    assert rig.snap().control.operation is not None
-    assert rig.stop().accepted
-    rig.fake.faults.reply_delay_by_command = {}
-    end = rig.operation_end(op, t0, timeout_s=3.0)
-    assert (end.data["what"], end.data["code"]) == ("failed", "stopped"), end.data
-    wait_until(lambda: len(rig.dashboard_named("geterrorid", t0)) >= 2, 3.0, "the held reply over")
-    t_after = time.perf_counter_ns()
+    gate: TakeGate | None = None
+    if where == "queued":
+        t0 = _hold_main_connection(rig)
+    else:
+        rig.wait_core_at_rest()
+        gate = TakeGate(rig, prefix)
+        t0 = time.perf_counter_ns()
+    try:
+        result = rig.submit(kind, confirmation_ok=True)
+        assert result.accepted, result
+        if gate is not None:
+            assert gate.taken.wait(2.0), "the worker took the command"
+        assert rig.snap().control.operation is not None
+        assert rig.stop().accepted
+        end = rig.operation_end(kind.value, t0, timeout_s=3.0)
+        assert (end.data["what"], end.data["code"]) == ("failed", "stopped"), end.data
+    finally:
+        rig.fake.faults.reply_delay_by_command = {}
+        if gate is not None:
+            gate.release()
+    if where == "queued":
+        wait_until(
+            lambda: len(rig.dashboard_named("geterrorid", t0)) >= 2, 3.0, "the held reply over"
+        )
     stays(lambda: not rig.dashboard_named(command, t0), 1.0, f"{command} written after Stop")
-    assert (time.perf_counter_ns() - t_after) / 1e9 >= 1.0
 
 
 def test_a_disable_queued_before_the_latch_is_written_and_one_under_it_at_once(

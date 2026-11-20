@@ -18,7 +18,9 @@ to fail and reverted, never committed): the docstrings of the tests concerned na
 
 Cost (measured): about 69 s of test time in the parallel pass (12 tests: the 20 rounds of
 reconnect 27 s, the home that never finishes 15 s, the 10 s of quiet after a failure 11 s) and
-about 22 s in the serial pass (11 tests).
+about 22 s in the serial pass (11 tests). The T6.25 additions (ruling 134(e): a read in flight
+when the dashboard link drops is a lost link, a reply timeout stays `failed`/`timeout`) add five
+tests and about 12 s to the parallel pass.
 """
 
 from __future__ import annotations
@@ -613,9 +615,11 @@ def test_a_stop_during_a_gripper_fault_is_written_promptly(
     if view.comms == "failed":
         assert view.reason in ("rejected", "write_not_verified", "timeout"), view
     # Clear Stop once the sequence is at rest. It may be refused `stop_in_progress` for a while
-    # (ruling 127(f) and (g)): while a Stop command's exchange has not ended (at most its 2.0 s
-    # reply timeout) and while a `DisableRobot()` of the sequence is outstanding (at most 1.5 s
-    # after its claim, if the escalation reached the disable rung); never for another reason.
+    # (rulings 114(a) and 127(f), (g)): while the fault's `ResetRobot()` is owed or its exchange
+    # has not ended (at most its 2.0 s reply timeout), and while a `DisableRobot()` of the
+    # sequence is outstanding (at most 1.5 s after its claim); never for another reason.
+    # Measured (ruling 134(g), 5 runs in 30 on `main`): one refusal a few ms after `at_rest`,
+    # with `ResetRobot()` received by the fake and its reply not yet back; no `DisableRobot()`.
     wait_until(lambda: rig.stop_event("at_rest", t_stop) is not None, 8.0, "at rest")
     tries = clear_stop_until_accepted(rig, 2.0 + 1.5 + 0.5)  # type: ignore[arg-type]
     assert tries.codes() <= {"stop_in_progress"}, tries.refused

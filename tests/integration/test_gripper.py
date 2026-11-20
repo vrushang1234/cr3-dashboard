@@ -18,7 +18,10 @@ Proven by breaking the product (M6 section 13.1; each change made in the working
 to fail and reverted, never committed): the docstrings of the tests concerned name the change.
 
 Cost (measured): about 48 s of test time in the parallel pass (35 tests; the diagnostics test
-alone 10 s, to fill the ring of 100 exchanges) and about 37 s in the serial pass (5 tests).
+alone 10 s, to fill the ring of 100 exchanges) and about 37 s in the serial pass (5 tests). The
+T6.25 additions (ruling 134(f): Enable and Power on during a Connect, a Connect never in an
+enabled session, the release with a create in flight, the rejected-write notice, a target
+register outside its range) add six tests and about 8 s to the parallel pass.
 """
 
 from __future__ import annotations

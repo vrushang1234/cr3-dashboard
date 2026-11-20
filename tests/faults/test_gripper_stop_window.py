@@ -265,17 +265,22 @@ def test_a_stall_between_the_facts_and_the_put_across_a_whole_jog_writes_nothing
 def test_a_stall_across_a_dashboard_reconnect_sends_nothing_on_the_new_connection(
     rigs: GripperRigs, gates: list[FactsGate]
 ) -> None:
-    """Ruling 130(a) (R4A-N3) and 134(a): the manager's thread holds its facts while the
-    dashboard link drops and comes back (a new connection); let go, its next exchange (a poll
-    of index 0, made on the old connection) is not written: no Modbus command of any kind
-    reaches the fake after the drop; the gripper is `not_connected`, `link_lost`."""
+    """Ruling 130(a) (R4A-N3) and 134(a): the manager's thread holds the facts it read when a
+    move arrived while the dashboard link drops and comes back (a new connection); let go, the
+    exchange it then makes (the move's write to index 0, a master of the old connection) is not
+    written: no Modbus command of any kind reaches the fake after the drop; the gripper is
+    `not_connected`, `link_lost`.
+
+    Proven by breaking the product: the facts' numbers replaced by the present ones in
+    `_register_exchange` made it fail (the write went out on the new connection)."""
     rig = ready(rigs)
     gate = FactsGate(rig)
     gates.append(gate)
+    time.sleep(MOVE_MIN_INTERVAL_S)
     gate.arm()
+    assert rig.move(222).accepted
     assert gate.entered.wait(3.0), "the manager's thread reached its facts"
     t_drop = rig.reconnect_dashboard()
-    time.sleep(0.6)  # a poll is due when the thread goes on
     gate.release()
     rig.wait_ee(lambda v: v.comms != "ok", 2.0, "the lost link seen")
     assert (rig.ee().comms, rig.ee().reason) == ("not_connected", "link_lost")
