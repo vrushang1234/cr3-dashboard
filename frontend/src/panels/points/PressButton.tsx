@@ -1,14 +1,22 @@
-import { useEffect, useRef, type ReactElement, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, type ReactElement, type ReactNode } from 'react';
 import { Button } from '../../components/controls.tsx';
 import { ALLOW_UNTRUSTED } from '../../hold/holdToRun.ts';
 
-/** A real press: the primary button of the primary pointer, from the user and not from a script. */
+/**
+ * A real press: the primary button of the primary pointer, from the user and not from a script,
+ * while the document has focus. The press that brings a window back is not a press (ruling 136(c)).
+ */
 export function isRealPress(event: {
   isPrimary: boolean;
   button: number;
   isTrusted: boolean;
 }): boolean {
-  return event.isPrimary && event.button === 0 && (event.isTrusted || ALLOW_UNTRUSTED.value);
+  return (
+    event.isPrimary &&
+    event.button === 0 &&
+    (event.isTrusted || ALLOW_UNTRUSTED.value) &&
+    document.hasFocus()
+  );
 }
 
 export interface PressButtonProps {
@@ -102,4 +110,28 @@ export function usePressedConfirm(open: boolean): () => boolean {
     flag.current = false;
     return value;
   };
+}
+
+/**
+ * Inside a `ConfirmDialog`'s body (ruling 136(d)): while `reason` is not null the dialog stays, its
+ * confirm button is disabled and the reason is shown in words. `ConfirmDialog` has no prop for a
+ * disabled confirm button, so this sets the attribute on the dialog's own primary button.
+ */
+export function DialogReason({ reason }: { reason: string | null }): ReactElement {
+  const slot = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const button = slot.current
+      ?.closest('.confirm-dialog__box')
+      ?.querySelector<HTMLButtonElement>('.confirm-dialog__actions .btn--primary');
+    if (button) button.disabled = reason !== null;
+  }, [reason]);
+  return (
+    <div ref={slot}>
+      {reason !== null && (
+        <p className="control-hint" role="alert" data-testid="confirm-unavailable">
+          {reason}
+        </p>
+      )}
+    </div>
+  );
 }

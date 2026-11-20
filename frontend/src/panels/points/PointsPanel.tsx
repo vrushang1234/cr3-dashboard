@@ -10,15 +10,26 @@ import { useControlSummary } from '../control/access.ts';
 import {
   CLEARING_STATES,
   forPointsPanel,
+  framesMoved,
+  framesOf,
   usePointsAccess,
   usePointsView,
+  type FramesSeen,
   type PointsView,
 } from './access.ts';
 import { DragSection } from './DragSection.tsx';
 import { useNewEvents } from './events.ts';
 import { GotoSection } from './GotoSection.tsx';
 import { useClearWhenChanged } from './panelState.ts';
-import { NAME_TOO_LONG, PLAN_FRAMES_DIFFER, PLAN_OUTSIDE_LIMITS, POINT_NAME_MAX } from './text.ts';
+import { DialogReason } from './PressButton.tsx';
+import { HINT_STOP_LATCHED } from '../jog/text.ts';
+import {
+  CONFIRM_CONTROL_LOST,
+  NAME_TOO_LONG,
+  PLAN_FRAMES_DIFFER,
+  PLAN_OUTSIDE_LIMITS,
+  POINT_NAME_MAX,
+} from './text.ts';
 import type { GotoPath, PointView } from './types.ts';
 import { useGotoPlan } from './useGotoPlan.ts';
 import '../control/control.css';
@@ -112,7 +123,11 @@ export function PointsPanel({ robot }: PointsPanelProps): ReactElement {
       alive.current = false;
     };
   }, []);
+  // The active frames as of the newest message and as of the last read of the list.
+  const framesNow = useRef<FramesSeen | null>(null);
+  const framesAtFetch = useRef<FramesSeen | null>(null);
   const load = (): void => {
+    framesAtFetch.current = framesNow.current;
     loadSeq.current += 1;
     const mine = loadSeq.current;
     api
@@ -138,19 +153,18 @@ export function PointsPanel({ robot }: PointsPanelProps): ReactElement {
     if (event.kind === 'point') load();
   });
 
-  // `frames_match` is the server's, computed from the active frames: the list is read again once
-  // when an active frame's index or definition changes (the `state` message carries both).
-  const framesKey =
-    view?.userIndex == null
-      ? null
-      : JSON.stringify([view.userIndex, view.toolIndex, view.userFrame, view.toolFrame]);
-  const seenFrames = useRef<string | null>(null);
+  // `frames_match` is the server's, computed from the active frames: the list is read again when
+  // an active frame's index changed or a component of its definition moved by more than the
+  // server's tolerance since the LAST read (a slow drift still reads once it has moved that far; a
+  // value that jitters across a rounding boundary never reads).
   useEffect(() => {
-    if (framesKey === null) return;
-    if (seenFrames.current !== null && seenFrames.current !== framesKey) load();
-    seenFrames.current = framesKey;
+    const frames = framesOf(view);
+    framesNow.current = frames;
+    if (frames === null) return;
+    if (framesAtFetch.current === null) framesAtFetch.current = frames;
+    else if (framesMoved(framesAtFetch.current, frames)) load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [framesKey]);
+  }, [view]);
 
   // The plan card is cleared when the state becomes drag, stop_latched, error or disconnected.
   if (view !== null && CLEARING_STATES.includes(view.state) && goto.card !== null) goto.clear();
@@ -174,18 +188,15 @@ export function PointsPanel({ robot }: PointsPanelProps): ReactElement {
     setError(null);
   });
 
-  // R4C-N5: a dialog closes when Stop is latched, when control is lost, and (re-teach and save,
-  // which store the arm's present position) when the arm is no longer at rest. These dialogs hold
-  // no server token.
-  if (
-    dialog !== null &&
-    (summary?.latched === true ||
-      !access.youHold ||
-      ((dialog.kind === 'reteach' || dialog.kind === 'save') && access.notAtRest !== null))
-  ) {
-    setDialog(null);
-    setDialogProblem(null);
-  }
+  // Ruling 136(d): a dialog stays on the screen while its action is not possible: its confirm button
+  // is disabled and the reason is shown. Only Cancel (or Escape) closes it. It no longer judges "at
+  // rest" itself: the server's answer at confirm decides. These dialogs hold no server token.
+  const dialogReason: string | null =
+    summary?.latched === true
+      ? HINT_STOP_LATCHED
+      : !access.youHold
+        ? (access.blocked ?? CONFIRM_CONTROL_LOST)
+        : null;
 
   /** Sends one request. Never repeated; the answer is shown and nothing else happens. */
   const act = async (
@@ -220,6 +231,7 @@ export function PointsPanel({ robot }: PointsPanelProps): ReactElement {
   };
 
   const confirmSave = (): void => {
+    if (dialogReason !== null) return;
     const wanted = name;
     closeDialog();
     if (wanted.trim().length > POINT_NAME_MAX) {
@@ -234,7 +246,7 @@ export function PointsPanel({ robot }: PointsPanelProps): ReactElement {
   };
 
   const confirmRename = (): void => {
-    if (dialog?.kind !== 'rename') return;
+    if (dialogReason !== null || dialog?.kind !== 'rename') return;
     const wanted = renameValue.trim();
     if (wanted === '' || wanted === dialog.point.name) {
       setDialogProblem(wanted === '' ? 'Type a name.' : 'The name is the same as before.');
@@ -254,7 +266,7 @@ export function PointsPanel({ robot }: PointsPanelProps): ReactElement {
   };
 
   const confirmReteach = (): void => {
-    if (dialog?.kind !== 'reteach') return;
+    if (dialogReason !== null || dialog?.kind !== 'reteach') return;
     const target = dialog.point;
     closeDialog();
     void act('PATCH', `${base}/${encodeURIComponent(target.point_id)}`, {
@@ -265,7 +277,7 @@ export function PointsPanel({ robot }: PointsPanelProps): ReactElement {
   };
 
   const confirmDelete = (): void => {
-    if (dialog?.kind !== 'delete') return;
+    if (dialogReason !== null || dialog?.kind !== 'delete') return;
     const target = dialog.point;
     closeDialog();
     void act('DELETE', `${base}/${encodeURIComponent(target.point_id)}`).then((result) => {
@@ -405,6 +417,7 @@ export function PointsPanel({ robot }: PointsPanelProps): ReactElement {
         onCancel={closeDialog}
       >
         <div data-testid="confirm-point-save">
+          <DialogReason reason={dialogReason} />
           <p className="control-confirm-text">
             The arm&apos;s present position will be stored under the name{' '}
             <strong data-testid="confirm-point-name">{name.trim()}</strong>.
@@ -421,6 +434,7 @@ export function PointsPanel({ robot }: PointsPanelProps): ReactElement {
         onCancel={closeDialog}
       >
         <div data-testid="confirm-point-rename">
+          <DialogReason reason={dialogReason} />
           <div className="text-field">
             <label htmlFor={renameId}>New name</label>
             <input
@@ -452,6 +466,7 @@ export function PointsPanel({ robot }: PointsPanelProps): ReactElement {
         onCancel={closeDialog}
       >
         <div data-testid="confirm-point-reteach">
+          <DialogReason reason={dialogReason} />
           {dialog?.kind === 'reteach' && (
             <>
               <p className="control-confirm-text">
@@ -477,6 +492,7 @@ export function PointsPanel({ robot }: PointsPanelProps): ReactElement {
         onCancel={closeDialog}
       >
         <div data-testid="confirm-point-delete">
+          <DialogReason reason={dialogReason} />
           {dialog?.kind === 'delete' && (
             <p className="control-confirm-text">
               Delete the point <strong>{dialog.point.name}</strong>? This cannot be undone.
