@@ -1515,9 +1515,11 @@ dropped unwritten, or a fresh view received after its claim shows `enable_status
 operator's Disable pressed right after the sequence's disable (refused for at most 1.5 s, then
 sent if the arm still reads enabled) and the idle timer (refused, tried again next cycle).
 `clear_stop` is included so that the latch cannot be cleared and a `disable` then accepted in
-`ENABLED_UNCLAIMED` inside the window. A second `DisableRobot()` for one latch is allowed in three places (`core.md` 7.3 as amended by BOARD.md rulings 134(b) and 137(e); the third is the disable rung of a restarted sequence), of which this section names two: in two
-places, and nowhere else: the re-write after `closed` (R5), and a `disable` or `auto_disable`
-accepted after the 1.5 s with the arm still reading enabled (the first did not work).
+`ENABLED_UNCLAIMED` inside the window. A second `DisableRobot()` for one latch is allowed in three
+places, and nowhere else: the re-write after `closed` (R5); a `disable` or `auto_disable`
+accepted after the 1.5 s with the arm still reading enabled (the first did not work); and the
+disable rung of a sequence that was started again because drag mode came on under the latch
+(`core.md` 7.3 as amended by BOARD.md rulings 134(b) and 137(e)).
 
 **Nothing after the stop was requested.** As built, a dashboard thread inside `connect()` when
 the core is told to stop sends `RobotMode()` when the connect succeeds, and only then looks at
