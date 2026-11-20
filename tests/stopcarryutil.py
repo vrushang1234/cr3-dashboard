@@ -53,7 +53,13 @@ RUNG_TOL_S = 0.1
 ONE_TOL_S = 0.15
 FENCE_ALLOW_S = 0.03
 WINDOW_S = 6.5
-INVARIANT_ALLOW_S = 0.1  # motion.md 12: the test, which compares two runs, allows 0.1 s
+# motion.md 12 allowed the comparison of two runs 0.1 s; ruling 137(d) tightens it to what the
+# measurements show once a reserved worker asleep in an order wait no longer counts as free: over
+# 3 runs of criterion 12's 8 pairs (T6.28-tests) the worst was +0.0114 s (DisableRobot(), the
+# time for one worker to wake the other), so 0.025 s leaves a margin of 0.0136 s. A ResetRobot()
+# written after a jog also carries its fence (one tick period, FENCE_ALLOW_S): its phase in the
+# tick differs between the two runs (measured up to +0.0305 s).
+INVARIANT_ALLOW_S = 0.025
 TICK_S = 0.030  # the fence: a ResetRobot() no earlier than one tick period after the last ServoJ
 # Arrivals of two connections are stamped by two threads of the fake robot (tests/faults/
 # test_motion_fence.py, ARRIVAL_TOL_S): a ready thread can wait one switch interval (5 ms).

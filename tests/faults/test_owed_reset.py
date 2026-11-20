@@ -26,6 +26,11 @@ command is written only while the latch that queued it is still the current one.
 - Rulings 8 and 19 still drop an operator Stop's reset and `DisableRobot()`, and a fault latch's
   `DisableRobot()`, once the sequence is at rest.
 
+- T6.28, ruling 137(g): Clear Stop is accepted after a reconnect at rest has dropped the
+  sequence's unwritten `DisableRobot()` (the two tests of rulings 8 and 19 end with it); ruling
+  137(e): a restart under a fault latch whose reset is owed and queued writes that reset first,
+  and the restart's own reset is not owed (about 4 s more).
+
 Real time throughout: the serial pass.
 """
 
@@ -46,6 +51,7 @@ from backend.core.snapshot import LinkState, StopPhase
 from backend.core.state_machine import CommandKind
 from backend.sim.records import ReceivedCommand
 from tests.conftest import CoreFactory
+from tests.dragutil import drag_rig
 from tests.motionrig import (
     MotionRig,
     build,
@@ -54,8 +60,9 @@ from tests.motionrig import (
     ms,
     reject_one,
     reserved_stop_rig,
+    stays,
 )
-from tests.stopcarryutil import Held, hold_both
+from tests.stopcarryutil import Held, hold_both, sleep_until_ns
 from tests.support import wait_until
 
 pytestmark = pytest.mark.serial
@@ -63,6 +70,9 @@ pytestmark = pytest.mark.serial
 SLOW_S = 1.8  # below the 2.0 s reply timeout, so the connection with the slow exchange stays up
 DRIFT = [3.0, 0.0, 0.0, 0.0, 0.0, 0.0]  # the arm moved by something other than a stream of ours
 REFUSALS_BEFORE_UNDO = 5
+# Ruling 137(g): after a reconnect at rest has dropped the sequence's unwritten commands (and
+# written an owed reset), nothing holds Clear Stop; 1.0 s covers the reset's reply and a cycle.
+CLEAR_AFTER_DROP_S = 1.0
 
 FaultWay = Literal["servoj_rejected", "held_back", "during_operator_stop"]
 Delay = Literal["reserved_slow", "dashboard_down"]
@@ -517,7 +527,13 @@ def test_an_operator_stops_reset_and_disable_are_still_dropped_once_at_rest(
 ) -> None:
     """Rulings 8, 19 and 85, unchanged by 114(a): an operator's Stop on an arm moved from
     elsewhere, with the dashboard link down, reaches its reset rung and then its disable rung;
-    both commands are queued. The arm then comes to rest; at the reconnect neither is written."""
+    both commands are queued. The arm then comes to rest; at the reconnect neither is written.
+    Ruling 137(g): the sequence's `DisableRobot()`, dropped unwritten, is no longer outstanding,
+    so Clear Stop is accepted within `CLEAR_AFTER_DROP_S` of the reconnect.
+
+    Proven by breaking the product: the line of `_drop_stop_job_locked` that ends the
+    outstanding-disable record removed made it fail (Clear Stop refused `stop_in_progress` for
+    ever)."""
     rig = enabled_rig(core_factory)
     fake = rig.fake
     try:
@@ -533,6 +549,8 @@ def test_an_operator_stops_reset_and_disable_are_still_dropped_once_at_rest(
         _reconnect(rig, dropped)
         written = {r.name for r in rig.dashboard_received(t0)} & {"resetrobot", "disablerobot"}
         assert not written, f"{sorted(written)} written after the sequence was at rest (ruling 8)"
+        tries = clear_stop_until_accepted(rig, CLEAR_AFTER_DROP_S)
+        assert tries.codes() <= {"stop_in_progress"}, tries.codes()
     finally:
         fake.set_joint_speeds([0.0] * 6)
         fake.set_listening("dashboard", True)
@@ -570,6 +588,77 @@ def test_a_fault_latchs_disable_is_dropped_at_rest_and_its_reset_written(
         assert len(resets) == 1, [ms(r.time_ns - latched.t_ns) for r in resets]
         assert resets[0].connection_id not in dropped
         assert not rig.dashboard_named("disablerobot", t0), "DisableRobot() written at rest"
+        # Ruling 137(g): neither the dropped disable nor the reset, once written, holds it.
+        tries = clear_stop_until_accepted(rig, CLEAR_AFTER_DROP_S)
+        assert tries.codes() <= {"stop_in_progress"}, tries.codes()
     finally:
         faults.follower_ignores_stop_hold = False
+        rig.fake.set_listening("dashboard", True)
+
+
+# -- ruling 137(e): a restart under a fault latch whose reset is still owed -----------------------
+
+RESTART_CODE = "stop_sequence_restarted"
+STOP_COMMANDS = ("stopdrag", "resetrobot", "disablerobot")
+
+
+def test_a_restart_under_a_fault_latch_whose_reset_is_owed_writes_that_reset_first(
+    core_factory: CoreFactory,
+) -> None:
+    """Ruling 137(e) (RR-A-N3): drag mode of ours; the dashboard link down; a fault latch
+    (`halt_failed`, origin `server`): its `StopDrag()` and its owed `ResetRobot()` are queued.
+    Drag mode ends by itself (the sequence at rest) and comes on again while the link is down:
+    nothing yet (the latch's `StopDrag()` is still queued). At the reconnect, at rest, that
+    `StopDrag()` is dropped unwritten, the owed reset is written first and the restart's
+    `StopDrag()` after it (the queue's order of issue); the restart publishes its `stop` event
+    `escalated`, phase `planned_stop`, cause `halt_failed`. The restart's own later
+    `ResetRobot()` (its reset rung, `StopDrag()` ignored by the fake) is not owed: queued while
+    the link is down a second time, it is dropped at the second reconnect at rest (not written)
+    and Clear Stop is accepted within `CLEAR_AFTER_DROP_S`."""
+    rig = drag_rig(core_factory)
+    rig.start_drag()
+    t0 = time.perf_counter_ns()
+    try:
+        dropped = _drop_dashboard(rig, t0)
+        assert rig.server_command(CommandKind.STOP, cause="halt_failed").accepted
+        latched = rig.wait_stop_event("latched", t0)
+        assert latched.data["phase"] == "reset_robot", latched.data
+        rig.fake.set_dragging(False)  # drag mode ends by itself while the link is down
+        rig.wait_stop_event("at_rest", t0, timeout_s=3.0)
+        rig.fake.set_dragging(True)  # on again, the link still down
+        wait_until(
+            lambda: (v := rig.snap().feedback) is not None and v.packet.drag_status == 1,
+            2.0,
+            "the core sees drag mode on",
+        )
+        stays(lambda: not rig.notices(RESTART_CODE, t0), 0.3, "a restart before the reconnect")
+        rig.fake.faults.stop_drag_ignored = True  # drag mode stays on: the restart escalates
+        t_up = time.perf_counter_ns()
+        _reconnect(rig, dropped)
+        sent = [r.name for r in rig.dashboard_received(t_up) if r.name in STOP_COMMANDS]
+        assert sent[:2] == ["resetrobot", "stopdrag"], sent
+        assert len(rig.dashboard_named("resetrobot", t0)) == 1
+        restarts = rig.notices(RESTART_CODE, t0)
+        assert len(restarts) == 1, restarts
+        restart_ns = restarts[0].t_ns
+        escalated = [e for e in rig.stop_events(t_up) if e.data.get("what") == "escalated"]
+        assert escalated, rig.stop_events(t_up)
+        first = escalated[0].data
+        assert (first["phase"], first["cause"]) == ("planned_stop", "halt_failed"), first
+        # The link down again before the restart's reset rung (1.5 s after the restart).
+        sleep_until_ns(restart_ns + int(0.8e9))
+        t_down = time.perf_counter_ns()
+        dropped_again = _drop_dashboard(rig, t_down)
+        rig.wait_stop_event("escalated", restart_ns, "reset_robot", 2.0)
+        rig.fake.set_dragging(False)
+        rig.wait_stop_event("at_rest", restart_ns, timeout_s=3.0)
+        t_up_again = time.perf_counter_ns()
+        _reconnect(rig, dropped_again)
+        assert not rig.dashboard_named("resetrobot", t_down), "the restart's reset was owed"
+        tries = clear_stop_until_accepted(rig, CLEAR_AFTER_DROP_S)
+        assert tries.codes() <= {"stop_in_progress"}, tries.codes()
+        assert tries.accepted_ns > t_up_again
+    finally:
+        rig.fake.faults.stop_drag_ignored = False
+        rig.fake.set_dragging(False)
         rig.fake.set_listening("dashboard", True)

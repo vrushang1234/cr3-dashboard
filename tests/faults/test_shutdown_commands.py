@@ -28,7 +28,10 @@ refusal in place no operator command can do that, so there is no black-box way: 
 sequence's own) through the unit's public `submit` during the stretched step 3 (ruling 112(d):
 the one way to stand for a command that got past the refusal).
 
-Cost (measured): about 15 s in the serial pass (eight tests).
+Cost (measured): about 15 s in the serial pass (eight tests). T6.28 adds ruling 137(a) through
+the runtime (a gripper write queued before the first act, about 3.5 s) and 137(f)(ii) (a jog at
+the first act ends by its `motion_stop` or its lost heartbeat, about 3 s), which calls the unit's
+`refuse_commands_for_shutdown()` directly for the exact instant (ruling 112(d)).
 """
 
 from __future__ import annotations
@@ -43,8 +46,8 @@ import pytest
 
 from backend.core.drivers import Command, CommandResult
 from backend.core.state_machine import CommandKind
-from tests.conftest import ServerFactory
-from tests.dragutil import DragRig
+from tests.conftest import CoreFactory, ServerFactory
+from tests.dragutil import DragRig, drag_rig
 from tests.heldbody import HeldRequest
 from tests.integration.test_api_drag import Clients, at_rest, drag_token, in_drag_mode
 from tests.motionutil import WIDE_LIMITS
@@ -54,8 +57,10 @@ from tests.shutdownutil import (
     GRIPPER,
     LIMITS,
     after,
+    assert_inside_total,
     commands,
     connect_gripper,
+    first,
     hold_object,
     names,
     robot_rigs,
@@ -251,6 +256,137 @@ def test_an_arm_left_enabled_and_in_drag_mode_at_exit_is_logged_at_error(
     about_r0 = [m for m in errors if "r0" in m]
     assert any("drag" in m for m in about_r0), errors
     assert any("enabled" in m for m in about_r0), errors
+
+
+# Ruling 137(a) through the runtime: r1's StopDrag() reply held 0.4 s stretches step 3, so that
+# r0's step 5 (its ModbusClose, 0.3 s budget) runs from about 0.45 s after the request; r0's
+# GetErrorID() reply, held 0.9 s from its write, is placed 0.6 s after the request, inside it.
+STEP_3_HELD_S = 0.4
+GRIPPER_HELD_S = 0.9
+REPLY_AFTER_REQUEST_S = 0.6
+
+
+def test_a_gripper_write_queued_before_the_shutdown_is_never_written(
+    server_factory: ServerFactory,
+) -> None:
+    """Ruling 137(a) (RR-A-M1) through the runtime's real shutdown: r0's gripper connected and
+    homed, holding an object (the arm disabled); r0's main dashboard connection held by a
+    `GetErrorID()` whose reply the fake holds; a move to open (1000) accepted, its write waiting
+    in the queue (the manager's thread blocked in that exchange). r1, in drag mode of ours with
+    its `StopDrag()` reply held, stretches step 3, so that the held reply comes during the
+    shutdown, in r0's step 5. At the first act (the step-1 hook) the write is still waiting. No
+    `SetHoldRegs` arrives from the first act on, during the shutdown or after it until 1.0 s
+    after the held reply; the shutdown's own `ModbusClose` goes, after the held reply; the
+    object stays held, `gripper_writes_total` unchanged from the first act; the shutdown ends
+    inside its total.
+
+    Proven by breaking the product: the shutdown clause of `_register_refusal_locked` removed
+    made it fail (the write went out during the shutdown, when the held reply came)."""
+    server = server_factory(robots=2, serve=False, robot_extra={**LIMITS, **GRIPPER})
+    r0, r1 = robot_rigs(server)
+    connect_gripper(r0)
+    hold_object(r0)
+    r1.enable()
+    server.runtime.registry.touch_attendance()
+    r1.start_drag()
+    r1.fake.faults.reply_delay_by_command = {"stopdrag": STEP_3_HELD_S}
+    time.sleep(0.6)  # just after r0's alarm refresh: the held one below is written at once
+    r0.fake.faults.reply_delay_by_command = {"geterrorid": GRIPPER_HELD_S}
+    t0 = time.perf_counter_ns()
+    assert r0.submit(CommandKind.REFRESH_ALARMS).accepted
+    wait_until(lambda: "geterrorid" in names(after(r0.fake, t0)), 1.0, "the held GetErrorID()")
+    held_reply_ns = first(r0.fake, "geterrorid", t0).time_ns + int(GRIPPER_HELD_S * 1e9)
+    r0.fake.faults.reply_delay_by_command = {}  # only that one is held
+    move = r0.submit(CommandKind.GRIPPER_MOVE, opening_permille=1000, force_percent=None)
+    assert move.accepted, move
+
+    def write_queued() -> bool:
+        return any(j.command.startswith("SetHoldRegs") for j in r0.core.job_queue.pending())
+
+    wait_until(write_queued, 0.3, "the write queued behind the held reply")
+    at_first_act: dict[str, int | bool] = {}
+
+    def first_act() -> None:
+        at_first_act["t_ns"] = time.perf_counter_ns()
+        at_first_act["writes"] = r0.fake.snapshot().gripper_writes_total
+        at_first_act["queued"] = write_queued()
+
+    server.runtime.add_stop_listener(first_act)
+    wait_until(
+        lambda: time.perf_counter_ns() >= held_reply_ns - int(REPLY_AFTER_REQUEST_S * 1e9),
+        1.0,
+        "the moment to request the shutdown",
+    )
+    exit_ = shut_down(server)
+    lines = timeline(r0.fake, exit_)
+    assert at_first_act, "the step-1 hook was never called"
+    assert at_first_act["queued"], "precondition: the write still waited at the first act"
+    t_act = int(at_first_act["t_ns"])
+    assert t_act < held_reply_ns, "precondition: the reply still held at the first act"
+    wait_until(
+        lambda: time.perf_counter_ns() > held_reply_ns + int(1.0e9), 3.0, "1.0 s after the reply"
+    )
+    reply_s = exit_.at_s(held_reply_ns)
+    sent = [r for r in after(r0.fake, t_act) if r.name == "setholdregs"]
+    assert sent == [], (reply_s, lines)
+    close = first(r0.fake, "modbusclose", t_act)
+    assert close.time_ns >= held_reply_ns - int(0.005e9), (reply_s, lines)
+    snap = r0.fake.snapshot()
+    assert snap.gripper_writes_total == at_first_act["writes"], (reply_s, lines)
+    assert snap.gripper_state == 2, "the object was let go"
+    assert_inside_total(exit_)
+
+
+HEARTBEAT_TIMEOUT_S = 0.300  # motion.md 2
+SETTLED_BY_S = 1.5  # the motion's end event comes after its planned stop has settled
+
+
+@pytest.mark.parametrize("tab", ["sends-motion-stop", "sends-nothing"])
+def test_a_jog_running_at_the_shutdowns_first_act_ends_by_its_stop_or_its_lost_heartbeat(
+    core_factory: CoreFactory, tab: str
+) -> None:
+    """Ruling 137(f)(ii): a command that only stops is never refused by the shutdown's flag. A jog
+    running (its heartbeats sent every 50 ms) when the unit is told to refuse commands (the
+    shutdown's first act, made by calling the unit's public `refuse_commands_for_shutdown()`
+    directly: ruling 112(d)'s allowance, for the exact instant). `motion_heartbeat` is then
+    refused `shutting_down`. The tab sends `motion_stop`: accepted, the jog ends `released`
+    (measured: its end event about 0.46 s after, when the planned stop has settled). The tab
+    sends nothing more: the jog ends `heartbeat_lost`, no sooner than the heartbeat timeout
+    (0.3 s) after the first act (measured: about 0.79 s). Either way a planned stop, no fault,
+    within 1.5 s; `stop` is accepted afterwards."""
+    rig = drag_rig(core_factory)
+    rig.wait_core_at_rest()
+    motion_id, result = rig.jog(2, 1)
+    assert result.accepted, result
+    rig.wait_servoj(3)
+    time.sleep(0.2)
+    last_ok = rig.submit(
+        CommandKind.MOTION_HEARTBEAT, motion_id=motion_id, effective_ns=time.perf_counter_ns()
+    )
+    assert last_ok.accepted, last_ok
+    t_act = time.perf_counter_ns()
+    rig.core.refuse_commands_for_shutdown()
+    try:
+        heartbeat = rig.submit(
+            CommandKind.MOTION_HEARTBEAT, motion_id=motion_id, effective_ns=time.perf_counter_ns()
+        )
+        assert (heartbeat.accepted, heartbeat.code) == (False, "shutting_down"), heartbeat
+        if tab == "sends-motion-stop":
+            released = rig.release(motion_id)
+            assert released.accepted, released
+        end = rig.wait_motion_end(motion_id, 3.0)
+    finally:
+        rig.stop_heartbeats()
+    end_s = (end.t_ns - t_act) / 1e9
+    if tab == "sends-motion-stop":
+        assert end.data["end_reason"] == "released", end.data
+    else:
+        assert end.data["end_reason"] == "heartbeat_lost", end.data
+        assert end_s >= HEARTBEAT_TIMEOUT_S, end_s
+    assert end_s <= SETTLED_BY_S, end_s
+    assert end.data.get("fault") is None, end.data
+    stop = rig.submit(CommandKind.STOP, reason="pressed during the shutdown")
+    assert stop.accepted, stop
 
 
 @pytest.mark.parametrize("web", ["web-server-stopping", "web-server-still-serving"])
