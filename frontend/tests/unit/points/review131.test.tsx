@@ -1022,3 +1022,267 @@ describe('the list of points (ruling 131(c))', () => {
     expect(planned[0]?.getAttribute('data-point-id')).toBe('q49');
   });
 });
+
+describe('the drag alert (ruling 136(e), 138(c))', () => {
+  const FLAG_STATES: [RobotState['state'], string, Partial<RobotState['control']>][] = [
+    ['stop_latched', 'stop latched', { stop: LATCHED }],
+    ['error', 'error', {}],
+    ['disabled', 'disabled', { session_enabled: false }],
+    ['disconnected', 'disconnected', {}],
+    ['external_control', 'external control', {}],
+  ];
+  const ALERT = (words: string): string =>
+    `Drag mode is on while the robot is ${words}: keep a hand on the arm. If it does not turn off, use the physical E-stop.`;
+  const ON = { fresh: true, drag: true };
+
+  it.each(FLAG_STATES)(
+    '%s with the flag on: the alert, the toggle off and labelled, no ordinary hint',
+    async (state, words, control) => {
+      await mount({
+        state: withFeedback(stateOf(state, control, { reason: 'external_motion' }), ON),
+      });
+      expect(screen.getByTestId('drag-other-state').textContent).toBe(ALERT(words));
+      expect(dragOtherStateWords(words)).toBe(ALERT(words));
+      expect(screen.getByTestId('drag-other-state').getAttribute('role')).toBe('alert');
+      const toggle = btn('drag-toggle');
+      expect(toggle.disabled).toBe(true);
+      expect(toggle.textContent).toBe('Drag mode is on');
+      expect(toggle.getAttribute('aria-pressed')).toBe('true');
+      expect(toggle.getAttribute('data-on')).toBe('false'); // follows the state
+      expect(q('drag-hint')).toBeNull(); // the state's ordinary hint is not shown
+      expect(q('drag-note')).toBeNull();
+      expect(screen.getByTestId('drag-state').textContent).toContain('Drag mode is on.');
+    },
+  );
+
+  it.each(FLAG_STATES)(
+    '%s with the flag on and stale data: the alert still',
+    async (state, words, control) => {
+      const { store } = await mount({
+        state: withFeedback(stateOf(state, control, { reason: 'external_motion' }), {
+          fresh: false,
+          drag: true,
+        }),
+      });
+      expect(screen.getByTestId('drag-other-state').textContent).toBe(ALERT(words));
+      expect(screen.getByTestId('drag-state').textContent).toContain('Drag mode is on.');
+      act(() => {
+        store.setStale('cr3', true);
+      });
+      await flush(300);
+      expect(screen.getByTestId('drag-other-state').textContent).toBe(ALERT(words));
+      expect(screen.getByTestId('drag-state').textContent).toContain('Drag mode is on.');
+      expect(btn('drag-toggle').textContent).toBe('Drag mode is on');
+    },
+  );
+
+  it.each(FLAG_STATES)(
+    '%s with the flag off: no alert, the offer, the hint',
+    async (state, _w, control) => {
+      await mount({
+        state: withFeedback(stateOf(state, control, { reason: 'external_motion' }), {
+          fresh: true,
+          drag: false,
+        }),
+      });
+      expect(q('drag-other-state')).toBeNull();
+      expect(btn('drag-toggle').textContent).toBe('Turn drag mode on');
+      expect(btn('drag-toggle').getAttribute('aria-pressed')).toBe('false');
+      expect(q('drag-hint')).not.toBeNull();
+    },
+  );
+
+  it('in drag: no alert, the ordinary note, the toggle offers to turn it off', async () => {
+    await mount({ state: withFeedback(stateOf('drag'), ON) });
+    expect(q('drag-other-state')).toBeNull();
+    expect(q('drag-note')).not.toBeNull();
+    expect(btn('drag-toggle').textContent).toBe('Turn drag mode off');
+    expect(btn('drag-toggle').disabled).toBe(false);
+  });
+
+  it.each(['drag_started_elsewhere', 'drag_started_during_session'])(
+    'drag started elsewhere (%s): its own sentence, no alert',
+    async (reason) => {
+      await mount({ state: withFeedback(stateOf('external_control', {}, { reason }), ON) });
+      expect(q('drag-foreign')).not.toBeNull();
+      expect(q('drag-other-state')).toBeNull();
+      expect(screen.getByTestId('drag-state').textContent).toContain('Drag mode is on.');
+    },
+  );
+
+  it('the alert goes when the flag goes, and comes back with it', async () => {
+    const latched = stateOf('stop_latched', { stop: LATCHED });
+    const { store } = await mount({ state: withFeedback(latched, ON) });
+    expect(q('drag-other-state')).not.toBeNull();
+    act(() => {
+      store.pushState(withFeedback(latched, { fresh: true, drag: false }));
+    });
+    await flush(300);
+    expect(q('drag-other-state')).toBeNull();
+    act(() => {
+      store.pushState(withFeedback(latched, ON));
+    });
+    await flush(300);
+    expect(q('drag-other-state')).not.toBeNull();
+  });
+
+  it('"Drag mode is off." needs fresh feedback AND current page data', async () => {
+    const idle = withFeedback(stateOf(), { fresh: true, drag: false });
+    const { store } = await mount({ state: idle });
+    expect(screen.getByTestId('drag-state').textContent).toBe(`Drag mode is off.${SUFFIX}`);
+    // The connection is lost after a fresh "off": the feedback flag still says off, the page is stale.
+    act(() => {
+      store.setStale('cr3', true);
+    });
+    await flush(300);
+    expect(screen.getByTestId('drag-state').textContent).toBe(
+      `Drag mode: unknown (no fresh data).${SUFFIX}`,
+    );
+    act(() => {
+      store.setStale('cr3', false);
+    });
+    await flush(300);
+    expect(screen.getByTestId('drag-state').textContent).toBe(`Drag mode is off.${SUFFIX}`);
+  });
+});
+
+describe('the list of points is read again only for a real change of a frame (ruling 138(c))', () => {
+  const FRAME_TOL = 0.001;
+  const withFrames = (
+    user: number[],
+    tool: number[] = [0, 0, 0, 0, 0, 0],
+    userIndex = 0,
+  ): RobotState => {
+    const base = stateOf();
+    const f = base.feedback;
+    if (f === null) throw new Error('feedback');
+    return {
+      ...base,
+      feedback: { ...f, user_index: userIndex, user_frame: user, tool_frame: tool },
+    };
+  };
+
+  async function mountCounting(first: RobotState): Promise<{
+    store: FakeLiveStore;
+    reads: () => number;
+  }> {
+    let n = 0;
+    const mounted = await mount({
+      state: first,
+      handlers: {
+        [`GET ${POINTS}`]: () => {
+          n += 1;
+          return [HERE, AWAY];
+        },
+        [`POST ${POINTS}`]: () => {
+          throw new ApiError(409, {
+            code: 'state_refused',
+            message: 'Not saved.',
+            robot_id: 'cr3',
+            details: {},
+          });
+        },
+      },
+    });
+    return { store: mounted.store, reads: () => n };
+  }
+  const r6 = (v: number): number => Math.round(v * 1e6) / 1e6;
+
+  it('values that jitter within 0.001 of the last read never read again', async () => {
+    const { store, reads } = await mountCounting(withFrames([10, 20, 30, 0, 0, 0]));
+    expect(reads()).toBe(1);
+    for (const d of [0.0004, -0.0004, 0.0009, -0.0009, 0.0002, 0]) {
+      act(() => {
+        store.pushState(withFrames([10 + d, 20 - d, 30 + d, d, -d, d]));
+      });
+      await flush(300);
+    }
+    expect(reads()).toBe(1);
+  });
+
+  it('a walk of small steps reads exactly when the distance from the last READ definition exceeds 0.001', async () => {
+    const start = [100, 200, 300, 10, 20, 30];
+    const { store, reads } = await mountCounting(withFrames(start));
+    let seed = 12345;
+    const rand = (): number => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed / 2147483648;
+    };
+    let lastRead = start.map(r6);
+    let value = [...start];
+    let expected = 1;
+    for (let i = 0; i < 120; i += 1) {
+      value = value.map((v) => r6(v + (rand() - 0.5) * 0.0006));
+      if (value.some((v, k) => Math.abs(v - (lastRead[k] ?? 0)) > FRAME_TOL)) {
+        expected += 1;
+        lastRead = [...value];
+      }
+      act(() => {
+        store.pushState(withFrames([...value]));
+      });
+      await flush(300);
+      expect(reads(), `step ${String(i)}`).toBe(expected);
+    }
+    // The walk really crossed the tolerance, so the test could fail.
+    expect(expected).toBeGreaterThan(3);
+  });
+
+  it('the same walk on the tool frame', async () => {
+    const { store, reads } = await mountCounting(
+      withFrames([0, 0, 0, 0, 0, 0], [1, 2, 3, 4, 5, 6]),
+    );
+    let tool = [1, 2, 3, 4, 5, 6];
+    let lastRead = [...tool];
+    let expected = 1;
+    for (let i = 0; i < 40; i += 1) {
+      tool = tool.map((v) => r6(v + 0.0003));
+      if (tool.some((v, k) => Math.abs(v - (lastRead[k] ?? 0)) > FRAME_TOL)) {
+        expected += 1;
+        lastRead = [...tool];
+      }
+      act(() => {
+        store.pushState(withFrames([0, 0, 0, 0, 0, 0], [...tool]));
+      });
+      await flush(300);
+      expect(reads(), `step ${String(i)}`).toBe(expected);
+    }
+    expect(expected).toBeGreaterThan(3);
+  });
+
+  it('a change of a frame index reads once', async () => {
+    const { store, reads } = await mountCounting(withFrames([1, 1, 1, 1, 1, 1]));
+    act(() => {
+      store.pushState(withFrames([1, 1, 1, 1, 1, 1], undefined, 1));
+    });
+    await flush(300);
+    expect(reads()).toBe(2);
+    act(() => {
+      store.pushState(withFrames([1, 1, 1, 1, 1, 1], undefined, 1));
+    });
+    await flush(300);
+    expect(reads()).toBe(2);
+  });
+
+  it('point-error is not cleared by jitter, and is by a real change', async () => {
+    const { store, reads } = await mountCounting(withFrames([5, 5, 5, 5, 5, 5]));
+    fireEvent.change(btn('point-name'), { target: { value: 'Dup' } });
+    fireEvent.click(btn('point-save'));
+    fireEvent.click(dialogButton('Save point'));
+    await flush();
+    expect(screen.getByTestId('point-error').textContent).toBe('Not saved.');
+    for (const d of [0.0003, -0.0005, 0.0008, 0.0001]) {
+      act(() => {
+        store.pushState(withFrames([5 + d, 5, 5, 5, 5, 5 - d]));
+      });
+      await flush(300);
+      expect(screen.getByTestId('point-error').textContent).toBe('Not saved.');
+    }
+    expect(reads()).toBe(1);
+    act(() => {
+      store.pushState(withFrames([5.01, 5, 5, 5, 5, 5]));
+    });
+    await flush(300);
+    expect(reads()).toBe(2);
+    expect(q('point-error')).toBeNull();
+  });
+});
