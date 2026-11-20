@@ -146,6 +146,19 @@ class DeviceRegistry:
         """Hand ``command`` to its robot's unit; raises ``UnknownRobot``."""
         return self.unit(command.robot_id).submit(command)
 
+    def refuse_commands_for_shutdown(self) -> None:
+        """Tell every unit to refuse every command but ``stop`` and the shutdown's own (BOARD.md
+        ruling 129(a)). One unit failing does not keep the others from it (logged)."""
+        for robot_id, unit in self._units.items():
+            try:
+                unit.refuse_commands_for_shutdown()
+            except Exception:  # noqa: BLE001 - every other unit must still be told
+                _log.exception(
+                    "robot %s could not be told to refuse commands for the shutdown",
+                    robot_id,
+                    extra={"robot_id": robot_id},
+                )
+
     def stop_all(self, *, client_id: str | None, reason: str | None) -> tuple[StopResult, ...]:
         """Submit ``stop`` to every unit, in configuration order (``POST /stop``).
 

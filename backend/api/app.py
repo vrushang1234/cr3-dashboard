@@ -28,7 +28,7 @@ from backend.api.schema import API_PREFIX, ROUTES, build_openapi
 from backend.api.static import serve_ui
 from backend.api.ws_control import ControlHub, SelfTestProbes, control_endpoint
 from backend.api.ws_telemetry import TelemetryHub, WsConn, telemetry_endpoint
-from backend.core.points import PointStore, points_path
+from backend.core.points import PointsFileUnavailable, PointStore, points_path
 from backend.session.clients import Channel, ClientRegistry
 from backend.session.control_lock import ControlLocks
 from backend.session.tokens import TokenStore
@@ -108,12 +108,39 @@ class WebContext:
         # One points store per points file: real robots share one, simulated robots another.
         events = runtime.registry.events
         data_dir = runtime.options.data_dir
+        # A file that cannot be used (from a newer version, say) leaves its store out: the server
+        # still starts, and every points route of the robots using that file answers
+        # `storage_error`; the file is never renamed, rewritten or read further (ruling 129(e)).
         self._point_stores: dict[bool, PointStore] = {}
+        self._points_unavailable: dict[bool, PointsFileUnavailable] = {}
         for robot in runtime.config.robots:
             simulated = robot.id in runtime.simulated_ids
-            if simulated not in self._point_stores:
-                self._point_stores[simulated] = PointStore(
-                    points_path(data_dir, simulated=simulated), events=events
+            if simulated in self._point_stores or simulated in self._points_unavailable:
+                continue
+            path = points_path(data_dir, simulated=simulated)
+            try:
+                self._point_stores[simulated] = PointStore(path, events=events)
+            except PointsFileUnavailable as exc:
+                self._points_unavailable[simulated] = exc
+                message = (
+                    f"The points file {exc.path} cannot be used: {exc.reason} Saved points "
+                    "and go-to are unavailable; the file is left as it is."
+                )
+                events.publish(
+                    kind="notice",
+                    level="error",
+                    message=message,
+                    data={"code": "points_file_unavailable"},
+                )
+                # Every robot that uses this file: `points` and `goto` unavailable with reason
+                # `points_file_unavailable` in its descriptor.
+                runtime.mark_points_file_unavailable(
+                    frozenset(
+                        r.id
+                        for r in runtime.config.robots
+                        if (r.id in runtime.simulated_ids) == simulated
+                    ),
+                    message,
                 )
         self.config_lock = asyncio.Lock()
         # The state builder shows the lock and the operation's start as server time.
@@ -125,8 +152,18 @@ class WebContext:
         self.selftest = routes_ops.SelfTestDriver(self)
 
     def point_store(self, robot_id: str) -> PointStore:
-        """The store of the points file this robot uses."""
-        return self._point_stores[robot_id in self.runtime.simulated_ids]
+        """The store of the points file this robot uses. Raises ``ApiError`` ``storage_error``
+        naming the file when that file could not be used at start (ruling 129(e))."""
+        simulated = robot_id in self.runtime.simulated_ids
+        unavailable = self._points_unavailable.get(simulated)
+        if unavailable is not None:
+            raise ApiError(
+                "storage_error",
+                f"{unavailable.reason} Saved points and go-to are unavailable.",
+                robot_id=robot_id,
+                details={"path": str(unavailable.path)},
+            )
+        return self._point_stores[simulated]
 
     def robot_host(self, robot_id: str) -> str:
         """The address the robot is configured at (a point belongs to an id at a host)."""

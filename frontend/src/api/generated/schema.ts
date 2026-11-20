@@ -848,7 +848,7 @@ export interface components {
             /** Phase */
             phase: number;
             /** Reason */
-            reason: ("not_implemented" | "phase_locked" | "no_end_effector" | "limits_not_configured" | "calibration_inconsistent") | null;
+            reason: ("not_implemented" | "phase_locked" | "no_end_effector" | "limits_not_configured" | "calibration_inconsistent" | "points_file_unavailable") | null;
             /** Unlocked */
             unlocked: boolean;
         };

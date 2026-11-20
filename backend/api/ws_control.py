@@ -42,6 +42,7 @@ from backend.api.routes_motion import (
 from backend.api.routes_server import control_settings
 from backend.api.routes_views import lock_info
 from backend.api.ws_telemetry import ConnectionClosing, WsConn, handshake, parse_frame
+from backend.control.planner import FRAME_TOL
 from backend.core.drivers import Command, CommandOrigin
 from backend.core.selftest import WebProbeResults
 from backend.core.snapshot import RobotSnapshot
@@ -277,6 +278,8 @@ class ControlHub:
         self._loop: asyncio.AbstractEventLoop | None = None
         self.motions = MotionRegistry()
         self._owned: dict[str, _Owned] = {}  # robot id -> its started motion
+        # Robots owed a `drag_stop` by the rule "nobody holds control" (ruling 129(i)).
+        self._drag_stop_owed: set[str] = set()
         self._event_cursor = ctx.runtime.registry.events.last_seq
 
     # ------------------------------------------------------------------ life cycle
@@ -380,23 +383,28 @@ class ControlHub:
     def _end_drag_when_free(self) -> None:
         """``session.md`` 5, ``gripper.md`` 11.3 rule 3: a robot whose control lock is free while
         its snapshot shows ``drag_ours`` gets ``drag_stop`` with origin ``server`` and reason
-        ``unattended``. Tried again every tick while that holds (a ``busy`` refusal included).
-        Synchronous."""
+        ``unattended``. Once owed it stays owed, and is tried again every tick (a ``busy``
+        refusal included), until it has been accepted or drag mode is no longer ours, also when
+        another tab takes the lock in the meantime (ruling 129(i)). Synchronous."""
         ctx = self._ctx
         registry = ctx.runtime.registry
         for robot_id in registry.robot_ids:
-            view = ctx.locks.view(robot_id)
-            if not view.available or view.holder_client_id is not None:
-                continue
             if not registry.snapshot(robot_id).control.drag_ours:
+                self._drag_stop_owed.discard(robot_id)  # drag mode of ours has ended
                 continue
-            self._submit_for(
+            view = ctx.locks.view(robot_id)
+            if view.available and view.holder_client_id is None:
+                self._drag_stop_owed.add(robot_id)
+            if robot_id not in self._drag_stop_owed:
+                continue
+            if self._submit_for(
                 robot_id,
                 CommandKind.DRAG_STOP,
                 {"reason": "unattended"},
                 None,
                 origin="server",
-            )
+            ):
+                self._drag_stop_owed.discard(robot_id)
 
     def _submit_for(
         self,
@@ -880,6 +888,19 @@ class ControlHub:
             elif not self.holds(robot_id, owned.client_id):
                 self._stop_motions(holder=owned.holder, robot_id=robot_id, reason="lock_lost")
 
+    def _holds_here(
+        self, conn: WsConn, holder: _ControlClient, robot_id: str, client_id: str
+    ) -> bool:
+        """The lock check of ``motion_start``: this connection's client holds the robot's lock,
+        out of its grace period, and this connection is open and the client's current one."""
+        view = self._ctx.locks.view(robot_id)
+        return (
+            view.holder_client_id == client_id
+            and not view.in_grace
+            and not conn.closing.is_set()
+            and self._live.get(client_id) is holder
+        )
+
     async def _motion_start(
         self,
         conn: WsConn,
@@ -933,12 +954,7 @@ class ControlHub:
             )
             await refuse(reason, _REFUSAL_TEXT.get(reason, "The control lock is not available."))
             return
-        if (
-            view.holder_client_id != client_id
-            or view.in_grace
-            or conn.closing.is_set()
-            or self._live.get(client_id) is not holder
-        ):
+        if not self._holds_here(conn, holder, robot_id, client_id):
             await refuse("not_lock_holder", _REFUSAL_TEXT["not_lock_holder"])
             return
         if not clock.synced:
@@ -949,6 +965,11 @@ class ControlHub:
             return
         # A motion whose end the core has published is finished before the registry is asked.
         await self._send_notices(self._process_events())
+        # Ruling 129(c): the lock again after the last await; nothing is awaited from here to
+        # the submit.
+        if not self._holds_here(conn, holder, robot_id, client_id):
+            await refuse("not_lock_holder", _REFUSAL_TEXT["not_lock_holder"])
+            return
         hold = True
         plan_id: str | None = None
         if isinstance(spec, models.RunPlan):
@@ -987,6 +1008,7 @@ class ControlHub:
                     plan_binding(ctx, robot_id, client_id, plan_id),
                     arm_tolerance_deg=PLAN_ARM_TOLERANCE_DEG,
                     now_ns=time.perf_counter_ns(),
+                    frames_tol=FRAME_TOL,  # as frames_match compares (ruling 129(f))
                 )
                 if void is not None:
                     await refuse(

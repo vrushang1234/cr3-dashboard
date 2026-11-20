@@ -21,7 +21,7 @@ from typing import Any, Final, Literal
 from backend.api import models
 from backend.api.routes_views import StateBuilder, robot_descriptor
 from backend.api.schema import schema_sha256
-from backend.core.capabilities import Capability
+from backend.core.capabilities import Capability, with_points_file_unavailable
 from backend.core.config import Config, config_to_json
 from backend.core.diagnostics import DiagnosticsContext
 from backend.core.drivers import Command
@@ -109,6 +109,7 @@ class ServerRuntime:
             if robot.id in options.simulated and is_loopback(robot.address.host)
         )
         passed = {robot.id: passed_level(phase_lock, robot) for robot in config.robots}
+        self._passed: Mapping[str, int | None] = MappingProxyType(passed)
         grants: dict[str, frozenset[Capability]] = {
             robot.id: grant_for(passed[robot.id], simulated=False) for robot in config.robots
         }
@@ -159,6 +160,25 @@ class ServerRuntime:
         self.restart_pending = False
         self.selftest = SelfTest(self.registry, data_dir=options.data_dir)
         self.keep_awake = KeepAwake()
+
+    def mark_points_file_unavailable(self, robot_ids: frozenset[str], message: str) -> None:
+        """The descriptors of ``robot_ids`` show ``points`` and ``goto`` unavailable with reason
+        ``points_file_unavailable`` and ``message`` (BOARD.md ruling 129(e)). Called once, while
+        the application is built, before anything is served."""
+        descriptors = dict(self.descriptors)
+        for robot in self.config.robots:
+            if robot.id not in robot_ids:
+                continue
+            descriptors[robot.id] = robot_descriptor(
+                robot,
+                self.config,
+                with_points_file_unavailable(
+                    self.registry.unit(robot.id).capability_statuses(), message
+                ),
+                simulated=robot.id in self.simulated_ids,
+                passed=self._passed[robot.id],
+            )
+        self.descriptors = MappingProxyType(descriptors)
 
     # ------------------------------------------------------------------ properties
 
@@ -344,7 +364,11 @@ class ServerRuntime:
             self._done.set()
 
     def _shutdown_sequence(self, deadline: float) -> None:
-        # 1. Refuse new commands (`stopping` is already set); say so; ask the web server to stop.
+        # 1. Refuse new commands. First, before step 2, in every unit (ruling 129(a)): from the
+        # return of this call no command but `stop` and the sequence's own (origins `shutdown`
+        # and `server`) is admitted, whatever passed the web layer's check of `stopping`.
+        self.registry.refuse_commands_for_shutdown()
+        # Then say so and ask the web server to stop.
         self.registry.events.publish(
             kind="server", message="The dashboard server is stopping.", data={"what": "stopping"}
         )
@@ -356,21 +380,31 @@ class ServerRuntime:
         # 2. Halt any motion (M5) and 3. leave drag mode this server started (M6), together: a
         # robot is streaming or in drag mode, never both (M6 section 9.4).
         halt_failed, leaving, drag_failed = self._halt_and_leave_drag(deadline)
-        # 4. Disable every arm whose state allows auto_disable. A robot whose drag mode did not
-        # end gets until DRAG_FAILED_DISABLE_UNTIL_S after the request; the others are not
-        # delayed by it.
+        # 4. Disable every arm whose state allows auto_disable. It begins by looking again at who
+        # is in drag mode of ours (ruling 129(a)): such a robot first gets step 3 and its
+        # treatment. A robot whose drag mode did not end gets until DRAG_FAILED_DISABLE_UNTIL_S
+        # after the request; the others are not delayed by it, and neither is their step 5
+        # (ruling 129(k)).
         requested_s = deadline - SHUTDOWN_BUDGET_S
         step_deadline = min(time.perf_counter() + DISABLE_BUDGET_S, deadline)
         drag_deadline = min(max(requested_s + DRAG_FAILED_DISABLE_UNTIL_S, step_deadline), deadline)
+        late_drag: dict[str, tuple[int, bool]] = {}
         self._disable_all(
             step_deadline,
             halt_failed=halt_failed,
             drag_failed=drag_failed,
             drag_failed_deadline=drag_deadline,
+            left_in_step_3=frozenset(leaving),
+            late_drag=late_drag,
+            release_deadline=deadline,
         )
-        self._report_drag_left_on(drag_failed, leaving)
-        # 5. Release the Modbus master of every robot, in parallel (M6). No register write.
-        self._release_modbus_all(deadline)
+        all_leaving = {**leaving, **{rid: sent_ns for rid, (sent_ns, _) in late_drag.items()}}
+        all_failed = drag_failed | {rid for rid, (_, failed) in late_drag.items() if failed}
+        # 5. (Inside _disable_all above.) Release the Modbus master of every robot, in parallel
+        # (M6), each once its own step 4 is over. No register write.
+        reported = self._report_drag_left_on(all_failed, all_leaving)
+        # An arm left enabled or in drag mode at exit is logged at ERROR (ruling 129(a)).
+        self._report_left_on(reported)
         # 6. Stop recordings and the robot threads, the fake robots, then flush and release.
         self._stop_threads(deadline)
         self.keep_awake.close()
@@ -568,29 +602,66 @@ class ServerRuntime:
                 _log.info("robot %s: leaving drag mode on exit", robot_id)
         return leaving
 
-    def _report_drag_left_on(self, drag_failed: frozenset[str], leaving: Mapping[str, int]) -> None:
+    def _report_drag_left_on(
+        self, drag_failed: frozenset[str], leaving: Mapping[str, int]
+    ) -> frozenset[str]:
         """After step 4: a robot whose drag mode did not end in step 3 and still shows no
         ``drag_status == 0`` may be left in drag mode; the log says so at ``ERROR``
-        (``session.md`` 10.1)."""
+        (``session.md`` 10.1). Returns those robots."""
+        reported: set[str] = set()
         for robot_id in sorted(drag_failed):
             if self._drag_ended(robot_id, leaving[robot_id], ours_too=False):
                 _log.info("robot %s: drag mode ended on exit", robot_id)
             else:
+                reported.add(robot_id)
                 _log.error(
                     "robot %s: drag mode was not seen to end before the exit; the arm may be "
                     "left in drag mode",
                     robot_id,
                     extra={"robot_id": robot_id},
                 )
+        return frozenset(reported)
 
-    def _release_modbus_all(self, deadline: float) -> None:
-        """Step 5 (M6): per robot, in parallel, ``release_end_effector``: one ``ModbusClose`` of
-        the master held, nothing when none is held (Connect gripper never pressed in this run,
-        or no end effector). No register is written. Each has ``RELEASE_BUDGET_S``, and less
-        when the sequence's ``deadline`` is nearer; abandoned and logged when it overruns."""
+    def _report_left_on(self, drag_reported: frozenset[str]) -> None:
+        """Before step 6 (ruling 129(a)): every robot whose newest feedback shows the arm
+        enabled, or in drag mode, is logged at ``ERROR``, whoever enabled it and whatever kept
+        the sequence from ending it. Drag mode already reported for ``drag_reported`` is not
+        reported twice. A robot that has never sent feedback is not reported: nothing is known
+        of it."""
+        for robot_id in self.registry.robot_ids:
+            try:
+                view = self.registry.snapshot(robot_id).feedback
+            except Exception:  # noqa: BLE001 - one robot must not keep the others from the check
+                _log.exception("robot %s: snapshot on exit failed", robot_id)
+                continue
+            if view is None:
+                continue
+            left: list[str] = []
+            if view.packet.enable_status != 0:
+                left.append("enabled")
+            if view.packet.drag_status != 0 and robot_id not in drag_reported:
+                left.append("in drag mode")
+            if left:
+                _log.error(
+                    "robot %s: the arm is left %s at exit (newest feedback)",
+                    robot_id,
+                    " and ".join(left),
+                    extra={"robot_id": robot_id},
+                )
+
+    def _release_modbus_all(self, deadline: float, robot_ids: tuple[str, ...]) -> None:
+        """Step 5 (M6): per robot of ``robot_ids``, in parallel, ``release_end_effector``: one
+        ``ModbusClose`` of the master held, nothing when none is held (Connect gripper never
+        pressed in this run, or no end effector). No register is written. Each has
+        ``RELEASE_BUDGET_S``, and less when the sequence's ``deadline`` is nearer; abandoned and
+        logged when it overruns."""
+        if not robot_ids:
+            return
         remaining_s = deadline - time.perf_counter()
         if remaining_s <= 0.0:
-            _log.warning("shutdown step 5 skipped: the shutdown budget is used up")
+            _log.warning(
+                "shutdown step 5 skipped: the shutdown budget is used up (%s)", ", ".join(robot_ids)
+            )
             return
         timeout_s = min(RELEASE_BUDGET_S, remaining_s)
         step_deadline = min(time.perf_counter() + timeout_s + _STEP_JOIN_SLACK_S, deadline)
@@ -601,7 +672,7 @@ class ServerRuntime:
                 name=f"cr3-exit-release-{robot_id}",
                 daemon=True,
             )
-            for robot_id in self.registry.robot_ids
+            for robot_id in robot_ids
         ]
         for thread in workers:
             thread.start()
@@ -633,6 +704,9 @@ class ServerRuntime:
         halt_failed: frozenset[str] = frozenset(),
         drag_failed: frozenset[str] = frozenset(),
         drag_failed_deadline: float | None = None,
+        left_in_step_3: frozenset[str] = frozenset(),
+        late_drag: dict[str, tuple[int, bool]] | None = None,
+        release_deadline: float | None = None,
     ) -> None:
         """Step 4: per robot, in parallel, ``auto_disable`` with origin ``shutdown``.
 
@@ -642,28 +716,119 @@ class ServerRuntime:
         ``drag_failed``: the robots whose drag mode did not end in step 3 (M6 decision 18). For
         both a refusal of the state is tried again too. Abandoned at ``step_deadline``, and a
         robot of ``drag_failed`` at ``drag_failed_deadline`` instead.
+
+        The step begins by looking again (ruling 129(a)): a robot not in ``left_in_step_3``
+        whose snapshot shows ``drag_ours`` now first gets step 3 and its treatment in its own
+        worker (``_leave_drag_late``) and is then treated as a robot of ``drag_failed`` when its
+        drag mode did not end; ``late_drag`` receives, per such robot, ``perf_counter_ns()``
+        just before its ``drag_stop`` and whether its drag mode did not end.
+
+        With ``release_deadline``, step 5 (``_release_modbus_all``) follows here, per robot once
+        its own step 4 is over: the robots on the usual deadline (and any other already done)
+        when those are joined, a robot still in its lengthened step 4 when that ends (ruling
+        129(k)).
         """
         late_deadline = step_deadline if drag_failed_deadline is None else drag_failed_deadline
-        workers: list[tuple[threading.Thread, float]] = []
+        results: dict[str, tuple[int, bool]] = {} if late_drag is None else late_drag
+        results_lock = threading.Lock()
+        workers: list[tuple[str, threading.Thread, float]] = []
         for robot_id in self.registry.robot_ids:
-            until = late_deadline if robot_id in drag_failed else step_deadline
+            again = robot_id not in left_in_step_3 and self._drag_ours_now(robot_id)
+            lengthened = robot_id in drag_failed or again
+            until = late_deadline if lengthened else step_deadline
             retry_state = robot_id in halt_failed or robot_id in drag_failed
+            late = (late_deadline, results, results_lock) if again else None
             thread = threading.Thread(
                 target=self._disable_one,
-                args=(robot_id, until, retry_state),
+                args=(robot_id, until if robot_id in drag_failed else step_deadline, retry_state),
+                kwargs={"late_drag": late},
                 name=f"cr3-exit-disable-{robot_id}",
                 daemon=True,
             )
-            workers.append((thread, until))
-        for thread, _until in workers:
+            workers.append((robot_id, thread, until))
+        for _robot_id, thread, _until in workers:
             thread.start()
-        for thread, until in workers:
+        for _robot_id, thread, until in workers:
+            if until <= step_deadline:
+                thread.join(max(until - time.perf_counter(), 0.0))
+        first = tuple(
+            robot_id
+            for robot_id, thread, until in workers
+            if until <= step_deadline or not thread.is_alive()
+        )
+        if release_deadline is not None:
+            self._release_modbus_all(release_deadline, first)
+        for _robot_id, thread, until in workers:
             thread.join(max(until - time.perf_counter(), 0.0))
-        late = [thread.name for thread, _until in workers if thread.is_alive()]
-        if late:
-            _log.warning("shutdown step 4 overran its budget: %s", ", ".join(late))
+        late_names = [thread.name for _robot_id, thread, _until in workers if thread.is_alive()]
+        if late_names:
+            _log.warning("shutdown step 4 overran its budget: %s", ", ".join(late_names))
+        if release_deadline is not None:
+            rest = tuple(robot_id for robot_id, _t, _u in workers if robot_id not in first)
+            self._release_modbus_all(release_deadline, rest)
 
-    def _disable_one(self, robot_id: str, step_deadline: float, retry_state: bool = False) -> None:
+    def _drag_ours_now(self, robot_id: str) -> bool:
+        """The robot's snapshot shows ``drag_ours``. False if it cannot be read (logged)."""
+        try:
+            return self.registry.snapshot(robot_id).control.drag_ours
+        except Exception:  # noqa: BLE001 - one robot must not keep the others from the step
+            _log.exception("robot %s: snapshot on exit failed", robot_id)
+            return False
+
+    def _leave_drag_late(
+        self,
+        robot_id: str,
+        late_deadline: float,
+        results: dict[str, tuple[int, bool]],
+        results_lock: threading.Lock,
+    ) -> bool:
+        """Step 3 for a robot found in drag mode of ours when step 4 began (ruling 129(a)):
+        ``drag_stop`` with origin ``shutdown``, a wait of up to ``DRAG_STOP_BUDGET_S`` for its
+        end, and, when it did not end, ``stop`` with cause ``drag_stop_failed``, origin
+        ``server``. Returns True when it did not end."""
+        sent_ns = time.perf_counter_ns()
+        _log.warning(
+            "robot %s: drag mode of ours found when step 4 began; leaving it now",
+            robot_id,
+            extra={"robot_id": robot_id},
+        )
+        self._submit_quietly(
+            robot_id,
+            CommandKind.DRAG_STOP,
+            {"reason": "shutdown"},
+            "shutdown",
+            "leaving drag mode on exit",
+        )
+        wait_until = min(time.perf_counter() + DRAG_STOP_BUDGET_S, late_deadline)
+        next_s = time.perf_counter()
+        failed = True
+        while True:
+            if self._drag_ended(robot_id, sent_ns):
+                failed = False
+                break
+            next_s += _DISABLE_POLL_S
+            if next_s >= wait_until:
+                break
+            now_s = time.perf_counter()
+            if next_s > now_s:
+                time.sleep(next_s - now_s)
+        if failed:
+            _log.warning(
+                "shutdown step 3 (late) overran its budget; drag mode still on: %s", robot_id
+            )
+            self._latch_server_stop(robot_id, "drag_stop_failed")
+        with results_lock:
+            results[robot_id] = (sent_ns, failed)
+        return failed
+
+    def _disable_one(
+        self,
+        robot_id: str,
+        step_deadline: float,
+        retry_state: bool = False,
+        *,
+        late_drag: tuple[float, dict[str, tuple[int, bool]], threading.Lock] | None = None,
+    ) -> None:
         """Submit ``auto_disable`` and wait for ``enable_status == 0``, until ``step_deadline``.
 
         A refusal of ``busy`` (another operation pending) or ``stop_in_progress`` (the Stop
@@ -673,8 +838,21 @@ class ServerRuntime:
         and Stop was latched with ``drag_stop_failed``, M6 decision 18): a refusal of the state
         (``state_refused``, for example while the aborted stream is still ending) is tried again
         as well. Any other refusal ends the step for this robot.
+
+        ``late_drag`` (the lengthened deadline, the results and their lock): the robot was found
+        in drag mode of ours when step 4 began; ``_leave_drag_late`` runs first, and a drag mode
+        that did not end makes this robot one of ``drag_failed``: ``retry_state`` and the
+        lengthened deadline (ruling 129(a)).
         """
         extra = {"robot_id": robot_id}
+        if late_drag is not None:
+            late_deadline, results, results_lock = late_drag
+            try:
+                if self._leave_drag_late(robot_id, late_deadline, results, results_lock):
+                    retry_state = True
+                    step_deadline = late_deadline
+            except Exception:  # noqa: BLE001 - logged; the disable is still tried
+                _log.exception("robot %s: leaving drag mode on exit failed", robot_id, extra=extra)
         retry_codes = _RETRY_AFTER_HALT_FAILED_CODES if retry_state else _RETRY_DISABLE_CODES
         try:
             unit = self.registry.unit(robot_id)

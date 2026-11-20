@@ -336,6 +336,7 @@ class CapabilityStatus(BaseModel):
             "no_end_effector",
             "limits_not_configured",
             "calibration_inconsistent",
+            "points_file_unavailable",  # points and goto only (BOARD.md ruling 129(e))
         ]
         | None
     )

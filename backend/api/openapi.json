@@ -490,7 +490,8 @@
                   "phase_locked",
                   "no_end_effector",
                   "limits_not_configured",
-                  "calibration_inconsistent"
+                  "calibration_inconsistent",
+                  "points_file_unavailable"
                 ],
                 "type": "string"
               },

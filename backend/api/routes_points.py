@@ -175,16 +175,17 @@ async def create_point(request: Request) -> Response:
     """``POST /robots/{id}/points``: store the arm's present position; ``201`` with the point."""
     robot_id = require_robot(request)
     client_id = require_lock(request, robot_id)
-    check_capability(context_of(request), request, robot_id, "points", GOTO_PHASE)
+    ctx = context_of(request)
+    check_capability(ctx, request, robot_id, "points", GOTO_PHASE)
+    store = ctx.point_store(robot_id)  # storage_error when the file is unusable (ruling 129(e))
     body = await _body(request, models.PointCreate, robot_id)
     name = _checked_name(robot_id, body.name)
+    # Ruling 129(c): the lock again after the body; nothing is awaited from here to the write.
+    client_id = require_lock(request, robot_id)
     capture = _capture(request, robot_id, client_id)
-    ctx = context_of(request)
     host = ctx.robot_host(robot_id)
     try:
-        point = await asyncio.to_thread(
-            ctx.point_store(robot_id).create, robot_id, host, name, capture
-        )
+        point = await asyncio.to_thread(store.create, robot_id, host, name, capture)
     except PointError as exc:
         raise _point_error(robot_id, exc) from None
     except StorageError as exc:
@@ -197,13 +198,15 @@ async def update_point(request: Request) -> Response:
     position. A body that changes nothing is ``422 invalid_request``."""
     robot_id = require_robot(request)
     client_id = require_lock(request, robot_id)
-    check_capability(context_of(request), request, robot_id, "points", GOTO_PHASE)
+    ctx = context_of(request)
+    check_capability(ctx, request, robot_id, "points", GOTO_PHASE)
+    store = ctx.point_store(robot_id)  # storage_error when the file is unusable (ruling 129(e))
     point_id = str(request.path_params["point_id"])
     body = await _body(request, models.PointUpdate, robot_id)
+    # Ruling 129(c): the lock again after the body; nothing is awaited from here to the write.
+    client_id = require_lock(request, robot_id)
     name = None if body.name is None else _checked_name(robot_id, body.name)
-    ctx = context_of(request)
     host = ctx.robot_host(robot_id)
-    store = ctx.point_store(robot_id)
     try:
         current = store.get(robot_id, host, point_id)
     except PointError as exc:
@@ -232,10 +235,9 @@ async def delete_point(request: Request) -> Response:
     ctx = context_of(request)
     check_capability(ctx, request, robot_id, "points", GOTO_PHASE)
     point_id = str(request.path_params["point_id"])
+    store = ctx.point_store(robot_id)  # storage_error when the file is unusable (ruling 129(e))
     try:
-        await asyncio.to_thread(
-            ctx.point_store(robot_id).delete, robot_id, ctx.robot_host(robot_id), point_id
-        )
+        await asyncio.to_thread(store.delete, robot_id, ctx.robot_host(robot_id), point_id)
     except PointError as exc:
         raise _point_error(robot_id, exc) from None
     except StorageError as exc:

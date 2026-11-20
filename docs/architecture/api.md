@@ -246,7 +246,8 @@ class CapabilityStatus(BaseModel):
     implemented: bool
     unlocked: bool
     available: bool
-    reason: Literal["not_implemented", "phase_locked", "no_end_effector", "limits_not_configured", "calibration_inconsistent"] | None
+    reason: Literal["not_implemented", "phase_locked", "no_end_effector", "limits_not_configured", "calibration_inconsistent", "points_file_unavailable"] | None
+    # points_file_unavailable: the points file cannot be used (written by a newer version, or unreadable): `points` and `goto` only; BOARD.md ruling 129(e)
     message: str                      # "" when available
 
 class JointDescriptor(BaseModel):

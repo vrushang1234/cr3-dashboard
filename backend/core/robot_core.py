@@ -1290,6 +1290,7 @@ class RobotCore:
 
         # Locks, thread control.
         self._state_lock = threading.Lock()
+        self._shutting_down = False  # state lock: ruling 129(a), refuse_commands_for_shutdown
         self._rings_lock = threading.Lock()
         self._emit_lock = threading.Lock()
         self._lifecycle_lock = threading.Lock()
@@ -1651,6 +1652,12 @@ class RobotCore:
         now_ns = _now_ns()
         with self._state_lock:
             state = self.snapshot().state
+            if (
+                self._shutting_down
+                and kind is not CommandKind.STOP
+                and command.origin not in ("shutdown", "server")
+            ):
+                return CommandResult(False, "shutting_down", state, None)  # ruling 129(a)
             plan_capability = self._plan_capability_locked(kind, command.params)
             capability = (
                 plan_capability if plan_capability is not None else COMMAND_CAPABILITY.get(kind)
@@ -1694,6 +1701,14 @@ class RobotCore:
         return CommandResult(
             admission.accepted, admission.code, state, admission.operation_id, data
         )
+
+    def refuse_commands_for_shutdown(self) -> None:
+        """Shutdown step 1 (BOARD.md ruling 129(a)): from the return of this call ``submit``
+        refuses every command but ``stop`` and those of origin ``shutdown`` or ``server`` with
+        ``shutting_down``. Set under the state lock, under which ``submit`` admits: a command
+        admitted before it is already in the state the sequence then reads."""
+        with self._state_lock:
+            self._shutting_down = True
 
     def _admit_locked(self, command: Command, now_ns: int) -> _Admission:
         """Carry out an allowed command (core.md 7.4). Under the state lock; never blocks."""

@@ -67,6 +67,7 @@ _REFUSAL_TEXT: Final = {
     "dashboard_down": "The dashboard connection to the robot is down.",
     "busy": "The robot is busy with another request.",
     "not_implemented": "This function arrives with a later phase.",
+    "shutting_down": "The dashboard server is stopping.",
 }
 
 
