@@ -5741,16 +5741,23 @@ class RobotCore:
             waiter.done(_UNSENT)
             return
         except NotInTcpMode, TransportError, ProtocolError:
+            # Ruling 130(g), by the transport's outcome alone, never by timing: ``closed`` (the
+            # peer closed or reset the connection after the write, before a reply; the channel
+            # is closed by then) is the lost link and is reported ``closed``; ``timeout`` (no
+            # reply within the reply timeout on a connection open until then; the transport
+            # closes it afterwards, as a consequence) and a reply that came but could not be
+            # used (``reply``: malformed, or not in TCP mode) are the exchange's own failure
+            # and are reported ``timeout`` (gripper.md 4's class); never written ``unsent``.
             outcome = getattr(self._local, "last_outcome", None)
             if outcome in (None, "send_failed"):
                 waiter.done(_UNSENT)
-            elif outcome == "timeout":
-                waiter.done(ExchangeOutcome("timeout"))
-            else:
+            elif outcome == "closed":
                 waiter.done(ExchangeOutcome("closed"))
+            else:
+                waiter.done(ExchangeOutcome("timeout"))
             raise
         except BaseException:
-            waiter.done(ExchangeOutcome("closed"))
+            waiter.done(ExchangeOutcome("timeout"))  # an unexpected error: not a lost link
             raise
         waiter.done(ExchangeOutcome("ok", body=reply.body))
 

@@ -149,7 +149,10 @@ _HOME_MESSAGES: Final[Mapping[str, str]] = {
 
 @dataclass(frozen=True, slots=True)
 class ExchangeOutcome:
-    """How one exchange ended (gripper.md 4)."""
+    """How one exchange ended (gripper.md 4). ``closed``: the dashboard connection was closed or
+    reset by the peer after the write and before a reply, which is a lost link for the manager
+    (BOARD.md ruling 130(g)); ``timeout``: no reply within the reply timeout on a connection
+    open until then, or a reply that could not be used, which is the exchange's own failure."""
 
     kind: Literal["ok", "rejected", "timeout", "closed", "unsent"]
     body: str = ""  # the reply body when ok
@@ -217,7 +220,7 @@ class _Wait:
 class _Result:
     """An exchange's outcome as a procedure sees it; ``unsent`` never reaches a procedure."""
 
-    kind: Literal["ok", "rejected", "timeout"]
+    kind: Literal["ok", "rejected", "timeout", "lost"]  # lost: the link was lost (130(g))
     values: tuple[int, ...] = ()  # the registers read, or the master index of a create
 
 
@@ -656,7 +659,9 @@ class EndEffectorManager:
     def _classify(self, request: _Request, outcome: ExchangeOutcome) -> _Result:
         if outcome.kind == "rejected":
             return _Result("rejected")
-        if outcome.kind != "ok":  # timeout, closed
+        if outcome.kind == "closed":  # the connection was lost under it (ruling 130(g))
+            return _Result("lost")
+        if outcome.kind != "ok":  # timeout
             return _Result("timeout")
         if request.create:
             index = self._driver.master_index(outcome.body)
@@ -670,6 +675,11 @@ class EndEffectorManager:
         """The rules every exchange's outcome follows (gripper.md 4)."""
         if result.kind == "timeout":
             self._fail("timeout")
+            return
+        if result.kind == "lost":
+            # Ruling 130(g): a lost link, in every procedure, as gripper.md 3 says; never
+            # ``failed`` and never counted towards FAILURES_TO_DOWN.
+            self._lose("link_lost")
             return
         if self._active != "connect":  # the open procedure ends at a rejection by its table
             if result.kind == "rejected":
