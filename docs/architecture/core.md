@@ -190,7 +190,7 @@ For each robot and capability the registry publishes a `CapabilityStatus`:
 | `implemented` | the robot's driver (for `gripper`: the end-effector driver) implements it in this build |
 | `unlocked` | the capability is in the robot's grant (`session.md` 8); always true for a simulated robot |
 | `available` | `implemented and unlocked`, and for `gripper` an end effector is configured, and for `jog`, `step`, `goto` and `drag` the joint limits are configured (`drag` from M6: without limits the limit-margin rule of `gripper.md` 11.3 cannot work) |
-| `reason` | when not available, the first that applies: `not_implemented`, `phase_locked`, `no_end_effector`, `limits_not_configured`; for a motion capability also `calibration_inconsistent` (section 3.2) |
+| `reason` | when not available, the first that applies: `not_implemented`, `phase_locked`, `points_file_unavailable` (`points` and `goto` only: the points file cannot be used, BOARD.md ruling 129(e)), `no_end_effector`, `limits_not_configured`; for a motion capability also `calibration_inconsistent` (section 3.2) |
 
 **The grant is enforced at the lowest layer**, not only checked on the way in:
 
