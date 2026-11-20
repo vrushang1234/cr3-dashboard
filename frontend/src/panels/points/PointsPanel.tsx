@@ -291,6 +291,9 @@ export function PointsPanel({ robot }: PointsPanelProps): ReactElement {
       data-testid="panel-points"
     >
       <div className="points-panel">
+        {/* T6.24b (ruling 133(a)): the sections that matter with a hand on a compliant arm come first, in the
+            teaching order (drag, save, go to); the list of points, the only part that grows, comes last. */}
+        {hasDrag && <DragSection robot={robot} access={dragAccess} view={view} />}
         <div className="control-section" data-testid="point-save-section">
           <h3 className="control-section__title">Save the arm&apos;s position</h3>
           <div className="control-row">
@@ -330,6 +333,16 @@ export function PointsPanel({ robot }: PointsPanelProps): ReactElement {
           )}
         </div>
 
+        {hasGoto && (
+          <GotoSection
+            robot={robot}
+            access={gotoAccess}
+            goto={goto}
+            holding={holding}
+            setHolding={setHolding}
+            pointExists={(id) => (points ?? []).some((p) => p.point_id === id)}
+          />
+        )}
         <div className="control-section" data-testid="point-list-section">
           <h3 className="control-section__title">Saved points</h3>
           {loadError !== null && (
@@ -382,18 +395,6 @@ export function PointsPanel({ robot }: PointsPanelProps): ReactElement {
             ))}
           </ul>
         </div>
-
-        {hasGoto && (
-          <GotoSection
-            robot={robot}
-            access={gotoAccess}
-            goto={goto}
-            holding={holding}
-            setHolding={setHolding}
-            pointExists={(id) => (points ?? []).some((p) => p.point_id === id)}
-          />
-        )}
-        {hasDrag && <DragSection robot={robot} access={dragAccess} view={view} />}
       </div>
 
       <ConfirmDialog
