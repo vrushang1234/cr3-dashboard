@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from types import MappingProxyType
 from typing import Final
@@ -57,6 +57,29 @@ class CapabilityStatus:
     available: bool
     reason: str | None
     message: str
+
+
+# BOARD.md ruling 129(e): the capabilities a points file that cannot be used makes unavailable.
+_NEED_POINTS_FILE: Final = frozenset({Capability.POINTS, Capability.GOTO})
+# The reasons the points file's reason never outranks: the capability is not there at all.
+_OUTRANK_POINTS_FILE: Final = frozenset({"not_implemented", "phase_locked"})
+
+
+def with_points_file_unavailable(
+    statuses: tuple[CapabilityStatus, ...], message: str
+) -> tuple[CapabilityStatus, ...]:
+    """``statuses`` with ``points`` and ``goto`` unavailable for reason
+    ``points_file_unavailable`` and ``message`` (BOARD.md ruling 129(e)): the points file this
+    robot uses could not be used at start. In the order of reasons it comes right after
+    ``phase_locked``: a capability that is not implemented or locked keeps that reason; any
+    later reason (``limits_not_configured``, ``calibration_inconsistent``) is outranked, since
+    mending it would not make the function usable while the file cannot be used."""
+    return tuple(
+        replace(status, available=False, reason="points_file_unavailable", message=message)
+        if status.capability in _NEED_POINTS_FILE and status.reason not in _OUTRANK_POINTS_FILE
+        else status
+        for status in statuses
+    )
 
 
 def capability_statuses(

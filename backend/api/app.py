@@ -122,14 +122,25 @@ class WebContext:
                 self._point_stores[simulated] = PointStore(path, events=events)
             except PointsFileUnavailable as exc:
                 self._points_unavailable[simulated] = exc
+                message = (
+                    f"The points file {exc.path} cannot be used: {exc.reason} Saved points "
+                    "and go-to are unavailable; the file is left as it is."
+                )
                 events.publish(
                     kind="notice",
                     level="error",
-                    message=(
-                        f"The points file {exc.path} cannot be used: {exc.reason} Saved points "
-                        "and go-to are unavailable; the file is left as it is."
-                    ),
+                    message=message,
                     data={"code": "points_file_unavailable"},
+                )
+                # Every robot that uses this file: `points` and `goto` unavailable with reason
+                # `points_file_unavailable` in its descriptor.
+                runtime.mark_points_file_unavailable(
+                    frozenset(
+                        r.id
+                        for r in runtime.config.robots
+                        if (r.id in runtime.simulated_ids) == simulated
+                    ),
+                    message,
                 )
         self.config_lock = asyncio.Lock()
         # The state builder shows the lock and the operation's start as server time.

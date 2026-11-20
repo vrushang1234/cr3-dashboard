@@ -21,7 +21,7 @@ from typing import Any, Final, Literal
 from backend.api import models
 from backend.api.routes_views import StateBuilder, robot_descriptor
 from backend.api.schema import schema_sha256
-from backend.core.capabilities import Capability
+from backend.core.capabilities import Capability, with_points_file_unavailable
 from backend.core.config import Config, config_to_json
 from backend.core.diagnostics import DiagnosticsContext
 from backend.core.drivers import Command
@@ -109,6 +109,7 @@ class ServerRuntime:
             if robot.id in options.simulated and is_loopback(robot.address.host)
         )
         passed = {robot.id: passed_level(phase_lock, robot) for robot in config.robots}
+        self._passed: Mapping[str, int | None] = MappingProxyType(passed)
         grants: dict[str, frozenset[Capability]] = {
             robot.id: grant_for(passed[robot.id], simulated=False) for robot in config.robots
         }
@@ -159,6 +160,25 @@ class ServerRuntime:
         self.restart_pending = False
         self.selftest = SelfTest(self.registry, data_dir=options.data_dir)
         self.keep_awake = KeepAwake()
+
+    def mark_points_file_unavailable(self, robot_ids: frozenset[str], message: str) -> None:
+        """The descriptors of ``robot_ids`` show ``points`` and ``goto`` unavailable with reason
+        ``points_file_unavailable`` and ``message`` (BOARD.md ruling 129(e)). Called once, while
+        the application is built, before anything is served."""
+        descriptors = dict(self.descriptors)
+        for robot in self.config.robots:
+            if robot.id not in robot_ids:
+                continue
+            descriptors[robot.id] = robot_descriptor(
+                robot,
+                self.config,
+                with_points_file_unavailable(
+                    self.registry.unit(robot.id).capability_statuses(), message
+                ),
+                simulated=robot.id in self.simulated_ids,
+                passed=self._passed[robot.id],
+            )
+        self.descriptors = MappingProxyType(descriptors)
 
     # ------------------------------------------------------------------ properties
 
