@@ -2,6 +2,8 @@ import { expect, openLive, type SimServer } from './fixtures.ts';
 import { enableArm, settleControl } from './helpers2.ts';
 import { atRest } from './motion-helpers.ts';
 import { slow } from './slow.ts';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import type { Locator, Page, TestInfo } from '@playwright/test';
 
 /** Helpers shared by the Phase 4 browser tests (Points, go-to, drag mode, Gripper). Additive only. */
@@ -91,3 +93,34 @@ export async function names(server: SimServer, port?: string): Promise<string[]>
 }
 
 export { slow };
+
+/**
+ * Every command name the product may send in Phases 0 to 4, read from the product's own allow-lists
+ * (`backend/robot/dashboard.py`: read-only, power, drag and Modbus; the motion port sends only
+ * `ServoJ`, `backend/robot/motion.py`), lower case as the fake robot records them.
+ */
+export function allowedCommands(): { dashboard: Set<string>; motion: Set<string> } {
+  const text = readFileSync(
+    resolve(import.meta.dirname, '..', '..', 'backend', 'robot', 'dashboard.py'),
+    'utf-8',
+  );
+  const dashboard = new Set<string>();
+  for (const list of ['READ_ONLY_COMMANDS', 'POWER_COMMANDS', 'DRAG_COMMANDS', 'MODBUS_COMMANDS']) {
+    const found = new RegExp(`${list}: Final\\[frozenset\\[str\\]\\] = frozenset\\(([\\s\\S]*?)\\)\\n`).exec(text);
+    if (found?.[1] === undefined) throw new Error(`${list} not found in dashboard.py`);
+    const listed = [...found[1].matchAll(/"([a-z0-9]+)"/g)].map((m) => m[1] as string);
+    if (listed.length === 0) throw new Error(`${list} parsed empty`);
+    for (const name of listed) dashboard.add(name);
+  }
+  return { dashboard, motion: new Set(['servoj']) };
+}
+
+/** Save `count` points through the API as the page's own client (which holds control): `P01`, `P02`, ... */
+export async function createPointsByApi(page: Page, server: SimServer, count: number): Promise<void> {
+  const clientId = await page.evaluate(() => sessionStorage.getItem('cr3-client-id'));
+  if (clientId === null) throw new Error('the page has no client id');
+  for (let i = 1; i <= count; i += 1) {
+    const reply = await server.api('POST', '/robots/cr3/points', { name: `P${String(i).padStart(2, '0')}` }, clientId);
+    expect(reply.status, `point ${String(i)}`).toBeLessThan(300);
+  }
+}
