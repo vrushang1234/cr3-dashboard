@@ -79,6 +79,9 @@ from tests.eeutil import (
     use_clock,
 )
 
+# The end of the rejected-write notices (BOARD.md ruling 136(f)).
+_LOOK_FIRST = "Look at the jaws before you press again."
+
 POLL = "GetHoldRegs(0,512,3,U16)"
 CLOSE0 = "ModbusClose(0)"
 CREATE = "ModbusCreate(127.0.0.1,60000,1,1)"
@@ -665,10 +668,13 @@ def test_a_rejected_move_and_a_rejected_force_publish_the_write_rejected_notice(
     rig.run_for(1.0)
     notices = [e for e in rig.notices() if e.data.get("code") == "end_effector_write_rejected"]
     assert [(e.level, e.message) for e in notices] == [
-        ("warning", "The gripper refused the move to 450 per mille. Look at the jaws before you press again."),
         (
             "warning",
-            "The gripper refused the force setting of 40 percent. Look at the jaws before you press again.",
+            "The gripper refused the move to 450 per mille. " + _LOOK_FIRST,
+        ),
+        (
+            "warning",
+            "The gripper refused the force setting of 40 percent. " + _LOOK_FIRST,
         ),
     ]
     assert rig.view().comms == "ok"

@@ -63,6 +63,9 @@ from tests.gripperutil import (
 from tests.motionutil import START, WIDE_LIMITS
 from tests.support import wait_until
 
+# The end of the rejected-write notices (BOARD.md ruling 136(f)).
+_LOOK_FIRST = "Look at the jaws before you press again."
+
 
 @pytest.fixture
 def rigs(tmp_path: Path, fake_robot_factory: FakeRobotFactory) -> Iterator[GripperRigs]:
@@ -1478,10 +1481,13 @@ def test_a_rejected_write_is_said_and_the_next_move_works(rigs: GripperRigs) -> 
     wait_until(lambda: len(_rejected(rig, t0)) == 2, 2.0, "the force's notice")
     rig.fake.faults.error_id_by_command = {}
     assert [(e.level, e.message) for e in _rejected(rig, t0)] == [
-        ("warning", "The gripper refused the move to 450 per mille. Look at the jaws before you press again."),
         (
             "warning",
-            "The gripper refused the force setting of 40 percent. Look at the jaws before you press again.",
+            "The gripper refused the move to 450 per mille. " + _LOOK_FIRST,
+        ),
+        (
+            "warning",
+            "The gripper refused the force setting of 40 percent. " + _LOOK_FIRST,
         ),
     ]
     assert rig.ee().comms == "ok"
