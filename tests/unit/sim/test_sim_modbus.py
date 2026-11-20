@@ -69,16 +69,16 @@ def test_a_sixth_master_is_refused_with_minus_one(robot: FakeRobot, dash: Dial) 
     assert allocated(robot) == (True,) * 5
 
 
-def test_three_or_four_arguments_are_accepted_the_isrtu_is_optional(
+def test_three_or_four_arguments_are_well_formed_but_only_rtu_creates_a_master(
     robot: FakeRobot, dash: Dial
 ) -> None:
+    """Ruling 129(j): without `isRTU` (TCP) or with 0 the command is well formed and answers
+    -1, allocating nothing; `test_sim_modbus_create.py` has the whole rule."""
     sock = dash(robot)
-    assert create(sock, "ModbusCreate(127.0.0.1,60000,1)") == create_reply(
-        0, "ModbusCreate(127.0.0.1,60000,1)"
-    )
-    assert create(sock, "ModbusCreate(127.0.0.1,60000,1,0)") == create_reply(
-        1, "ModbusCreate(127.0.0.1,60000,1,0)"
-    )
+    for command in ("ModbusCreate(127.0.0.1,60000,1)", "ModbusCreate(127.0.0.1,60000,1,0)"):
+        assert create(sock, command) == f"-1,{{}},{command};".encode("ascii")
+    assert allocated(robot) == (False,) * 5
+    assert create(sock) == create_reply(0)
 
 
 @pytest.mark.parametrize(

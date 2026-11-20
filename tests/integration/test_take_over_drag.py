@@ -30,6 +30,7 @@ from tests.integration.test_api_drag import (
     commands,
     drag_server,
     drag_stop,
+    drag_token,
     in_drag_mode,
     phase_locked_server,
     state_of,
@@ -510,6 +511,54 @@ def test_when_the_controller_ignores_the_first_stop_drag_the_rule_ends_in_drag_s
     assert "halt_failed" not in [
         m["code"] for m in other.snapshot() if m["type"] == "control_state"
     ]
+
+
+def test_a_drag_stop_owed_while_drag_start_is_pending_survives_another_tab_taking_the_lock(
+    server_factory: Any, clients: Clients
+) -> None:
+    """Ruling 129(i): the holder releases the lock while its `drag_start` is still pending (the
+    controller starts drag mode 1 s after `StartDrag()`, `start_drag_delay_s`), and another tab
+    takes the free lock before drag mode is on. The `drag_stop` owed by the rule "nobody holds
+    control" stays owed (it is refused `busy` while the start is pending) and is carried out once
+    drag mode is on: `StopDrag()` arrives after `StartDrag()`, drag mode ends, the notice is
+    published, nothing latched, and the new holder sent nothing but its lock request.
+
+    Breaking the product: `_end_drag_when_free` forgetting the owed `drag_stop` when the lock is
+    held (the code before ruling 129(i)) made it fail: drag mode stayed on, no `StopDrag()`."""
+    rig = drag_server(server_factory)
+    holder = clients.tab(rig)
+    other = clients.tab(rig)
+    watcher = clients.watcher(rig, other.client_id)
+    enable_robot(rig, holder.client_id)
+    wait_until(lambda: state_of(rig)["control"]["at_rest"], 6.0, "at rest")
+    rig.fakes[0].faults.start_drag_delay_s = 1.0 * 20.0  # 1 s at the fake's time scale of 20
+    token = drag_token(rig, holder.client_id)
+    rig.fakes[0].clear_received()
+    accepted = request(
+        rig, "POST", "/robots/r0/drag/start", client_id=holder.client_id,
+        json={"confirm_token": token},
+    )  # fmt: skip
+    assert accepted.status_code == 202, accepted.text
+    mark = other.mark()
+    holder.lock_message("lock_release")
+    other.wait_state_after(
+        mark, lambda m: m["lock"]["holder_label"] is None, 3.0, "r0", "the lock free"
+    )
+    mark = other.mark()
+    other.lock_message("lock_request")
+    other.wait_state_after(mark, lambda m: m["you_hold"], 3.0, "r0", "the other tab holds")
+    assert rig.fakes[0].snapshot().dragging is False, "precondition: drag mode is not on yet"
+    assert commands(rig) == ["startdrag"]
+    wait_until(lambda: stop_drags(rig) != [], 4.0, "StopDrag() once drag mode is on")
+    wait_until(lambda: rig.fakes[0].snapshot().dragging is False, 3.0, "drag mode off")
+    start_ns = next(r.time_ns for r in rig.fakes[0].received() if r.name == "startdrag")
+    assert stop_drags(rig)[0] > start_ns
+    assert commands(rig) == ["startdrag", "stopdrag"]
+    _server_drag_stop(watcher)
+    _unattended_notice(watcher)
+    assert state_of(rig)["control"]["stop"]["latched"] is False
+    assert other.holds()
+    assert holder.client_id not in watcher.everything()  # ruling 5
 
 
 def test_enable_then_take_over_without_drag_mode_still_passes_the_lock(

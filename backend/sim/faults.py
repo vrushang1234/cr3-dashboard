@@ -147,6 +147,9 @@ class Faults:
         self.start_drag_delay_s: float = 0.0
         self.drag_mode_not_reported: bool = False
         self.modbus_create_fails: bool = False
+        # BOARD.md ruling 129(j): a dashboard connection that closes frees the masters it created
+        # (the other plausible behaviour; by default they survive every disconnect)
+        self.modbus_masters_freed_on_disconnect: bool = False
         # the gripper (fake-robot.md 9.3)
         self.gripper_first_transaction_fails: bool = False
         self.gripper_silent: str = "off"  # "off", "error" (-1 after 0.2 s) or "timeout" (no reply)
