@@ -1478,10 +1478,10 @@ def test_a_rejected_write_is_said_and_the_next_move_works(rigs: GripperRigs) -> 
     wait_until(lambda: len(_rejected(rig, t0)) == 2, 2.0, "the force's notice")
     rig.fake.faults.error_id_by_command = {}
     assert [(e.level, e.message) for e in _rejected(rig, t0)] == [
-        ("warning", "The gripper refused the move to 450 per mille; the jaws were not moved."),
+        ("warning", "The gripper refused the move to 450 per mille. Look at the jaws before you press again."),
         (
             "warning",
-            "The gripper refused the force setting of 40 percent; the force was not changed.",
+            "The gripper refused the force setting of 40 percent. Look at the jaws before you press again.",
         ),
     ]
     assert rig.ee().comms == "ok"

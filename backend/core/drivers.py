@@ -109,8 +109,9 @@ class RobotUnit(Protocol):
 
     def refuse_commands_for_shutdown(self) -> None:
         """Shutdown step 1 (session.md 10.1; BOARD.md ruling 129(a)): from the return of this
-        call, every command is refused with ``shutting_down`` except ``stop`` and those of
-        origin ``shutdown`` or ``server``. Decided under the same lock as a command's admission;
+        call, every command is refused with ``shutting_down`` except ``stop`` and
+        ``motion_stop`` (a command that only stops is always accepted: ruling 137(f)) and those
+        of origin ``shutdown`` or ``server``. Decided under the same lock as a command's admission;
         never blocks on robot I/O; idempotent."""
         ...
 

@@ -665,10 +665,10 @@ def test_a_rejected_move_and_a_rejected_force_publish_the_write_rejected_notice(
     rig.run_for(1.0)
     notices = [e for e in rig.notices() if e.data.get("code") == "end_effector_write_rejected"]
     assert [(e.level, e.message) for e in notices] == [
-        ("warning", "The gripper refused the move to 450 per mille; the jaws were not moved."),
+        ("warning", "The gripper refused the move to 450 per mille. Look at the jaws before you press again."),
         (
             "warning",
-            "The gripper refused the force setting of 40 percent; the force was not changed.",
+            "The gripper refused the force setting of 40 percent. Look at the jaws before you press again.",
         ),
     ]
     assert rig.view().comms == "ok"

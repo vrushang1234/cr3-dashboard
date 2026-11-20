@@ -810,13 +810,20 @@ it on the main connection.
 operation can be on its way to the controller when Stop is latched (the check before an
 operation's command is written, ruling 130(f), leaves only the instant between the check and the
 bytes leaving), and drag mode can be started from outside the dashboard at any time. On a robot
-with the `drag` grant whose arm reads enabled, fresh feedback that shows drag mode on after the
-latch's last `StopDrag()` was ANSWERED (or dropped unwritten; or, when the latch sent none,
-feedback received after the latch) is never left alone. A `StopDrag()` that was written and not
-answered is not followed by another (ruling 127(b), BOARD.md ruling 135(a)): the next rung is the
-remedy, and a second unanswered command would hold its connection for another reply timeout. While the sequence is in progress
-one more `StopDrag()` is issued per run of the sequence, and the escalation continues (drag mode
-on is not motionless). When the sequence is at rest it is started again from its first rung under
+with the `drag` grant whose arm reads enabled, fresh feedback that shows drag mode on under the
+latch is never left alone. Two records decide what is done (BOARD.md rulings 135(a) and
+137(b)). **While the sequence is in progress**, one more `StopDrag()` is issued per run of the
+sequence, and only when the latch's last `StopDrag()` was ANSWERED (or dropped unwritten, or the
+latch sent none): one that was written and not answered is not followed by another (ruling
+127(b)), because a second unanswered command would hold its connection for another reply timeout
+and delay the rungs behind it; the escalation continues either way (drag mode on is not
+motionless) and ends in the disable. **When the sequence is at rest**, the restart below is made
+when the latch's last `StopDrag()` has ENDED in any way (answered, timed out, closed, or
+dropped), or the latch sent none: at rest no rung waits behind anything. While a `StopDrag()` of
+the latch is still queued or its exchange open, neither is done. Clear Stop is refused
+`stop_in_progress` whenever the newest fresh view shows drag mode on with the arm enabled,
+whatever the state of that `StopDrag()`, until the dashboard has given up for the latch (ruling
+137(i)). At rest the sequence is started again from its first rung under
 the SAME latch (number, cause and origin kept; not a fault latch), `StopDrag()` first, then
 `ResetRobot()` and `DisableRobot()` at the usual times from the restart if drag mode does not end;
 a `warning` notice `stop_sequence_restarted` says "Drag mode came on while Stop was set; the Stop
