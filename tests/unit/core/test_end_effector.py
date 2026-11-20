@@ -343,8 +343,10 @@ def test_a_read_out_of_range_or_not_an_integer_at_connect_is_a_failed_read(
         ("0", "1000", True, 0, 1000),
         ("150", "1000", True, 150, 1000),
         ("65535", "1000", True, 65535, 1000),
-        ("50", "4000", True, 50, 4000),
-        ("50", "4000", False, 50, 4000),  # out of 0..1000: reported as read, not converted
+        ("50", "4000", True, 50, None),  # out of 0..1000: no value (ruling 134(f), R4A-N8)
+        ("50", "4000", False, 50, None),
+        ("65535", "65535", True, 65535, None),
+        ("50", "1001", True, 50, None),
         ("50", "300", False, 50, 700),
     ],
 )
@@ -354,9 +356,11 @@ def test_setting_registers_read_at_connect_are_accepted_as_any_u16(
     reference: str,
     open_at_1000: bool,
     force_seen: int,
-    target_seen: int,
+    target_seen: int | None,
 ) -> None:
-    """Ruling 120(a): registers 257 and 259 are accepted as any 16-bit value and reported."""
+    """Ruling 120(a): registers 257 and 259 are accepted as any 16-bit value READ: the Connect
+    succeeds (`comms` ok) whatever they hold. The force is reported as read; a target register
+    outside 0 to 1000 is reported as no value (ruling 134(f), R4A-N8), never converted."""
     status = "1,1,1000" if open_at_1000 else "1,1,0"
     rig = scripted(
         connect_script(status=status, force=force, reference=reference),
@@ -534,12 +538,11 @@ def test_rejections_count_in_a_row_and_unsent_counts_nothing(model: ModelFactory
     assert kinds == ["rejected", *["unsent"] * 5, "rejected", "rejected"]
 
 
-@pytest.mark.parametrize("outcome", [TIMEOUT, CLOSED])
-def test_a_timeout_fails_with_reason_timeout_and_no_close(
-    model: ModelFactory, outcome: ExchangeOutcome
-) -> None:
+def test_a_timeout_fails_with_reason_timeout_and_no_close(model: ModelFactory) -> None:
+    """gripper.md 4: no reply within the reply timeout on a connection that stayed open is the
+    exchange's own failure (ruling 134(e): only `timeout`; `closed` is a lost link, below)."""
     rig = connected(model, gripper_initialised=True)
-    rig.model.when(POLL, outcome)
+    rig.model.when(POLL, TIMEOUT)
     before = len(rig.calls)
     rig.run_until(lambda: rig.view().comms == "failed", within_s=2.0)
     assert rig.view().reason == "timeout"
@@ -551,6 +554,129 @@ def test_a_timeout_fails_with_reason_timeout_and_no_close(
     before = len(rig.calls)
     rig.connect_ok()
     assert rig.commands(before)[:6] == [CLOSE0, *connect_commands()]
+
+
+# == ruling 134(e): an exchange whose connection closed under it is a lost link ===================
+
+
+def _assert_lost(rig: Rig) -> None:
+    view = rig.view()
+    assert (view.comms, view.reason, view.connecting) == ("not_connected", "link_lost", False)
+    events = rig.ee_events()
+    assert ("disconnected", "link_lost") in events, events
+    assert not any(what == "comms_failed" for what, _ in events), events
+
+
+def test_a_closed_poll_is_a_lost_link_never_a_failure(model: ModelFactory) -> None:
+    """Ruling 134(e): `closed` is `not_connected`/`link_lost` with the `disconnected` event,
+    never `failed`/`timeout`; nothing is sent after the reconnect; the next Connect closes the
+    index made on the lost connection first.
+
+    Proven by breaking the product: `closed` mapped to `timeout` in `_classify` made it fail."""
+    rig = connected(model, gripper_initialised=True)
+    rig.model.when(POLL, CLOSED)
+    before = len(rig.calls)
+    rig.run_until(lambda: rig.view().comms != "ok", within_s=2.0)
+    _assert_lost(rig)
+    rig.facts.link_back()
+    rig.run_for(QUIET_S)
+    assert rig.commands(before) == [POLL]
+    before = len(rig.calls)
+    rig.connect_ok()
+    assert rig.commands(before)[:6] == [CLOSE0, *connect_commands()]
+
+
+def test_rejections_before_a_closed_exchange_do_not_make_it_a_failure(
+    model: ModelFactory,
+) -> None:
+    """Ruling 134(e): `closed` is not counted towards `FAILURES_TO_DOWN`: two rejected polls,
+    then one whose connection closed: a lost link, not `failed`/`rejected`."""
+    rig = connected(model, gripper_initialised=True)
+    rig.model.when(POLL, REJECTED, times=2)
+    rig.model.when(POLL, CLOSED)
+    rig.run_until(lambda: rig.view().comms != "ok", within_s=5.0)
+    _assert_lost(rig)
+
+
+@pytest.mark.parametrize("step", [0, 1, 2, 4])
+def test_a_closed_exchange_during_connect_is_a_lost_link(
+    scripted: ScriptFactory, step: int
+) -> None:
+    """Ruling 134(e) and gripper.md 3 (the dashboard link lost during a Connect): at any step
+    of the open procedure, `not_connected`/`link_lost`, never `failed`; an index already
+    returned is closed first by the next Connect."""
+    rig = scripted([*connect_script()[:step], CLOSED])
+    assert rig.manager.connect() is None
+    for _ in range(step + 1):
+        rig.cycle()
+    assert rig.commands() == connect_commands()[: step + 1]
+    _assert_lost(rig)
+    rig.facts.link_back()
+    no_command_for(rig, 5.0)
+    if step >= 1:  # the index returned is stale: closed first
+        rig.link.add(OK)
+    rig.link.add(*connect_script())
+    rig.connect_ok()
+    first = rig.commands()[step + 1]
+    assert first == (CLOSE0 if step >= 1 else CREATE), rig.commands()
+
+
+def test_a_closed_read_during_a_home_is_a_lost_link_and_ends_the_home(
+    model: ModelFactory,
+) -> None:
+    rig = connected(model)
+    assert rig.manager.home() is None
+    rig.cycle()  # the write of register 256
+    rig.model.when(lambda c: c.startswith("GetHoldRegs"), CLOSED)
+    rig.run_until(lambda: rig.view().comms != "ok", within_s=2.0)
+    _assert_lost(rig)
+    assert rig.ee_events()[-1] == ("home_failed", "comms")
+    assert rig.view().homing is False
+
+
+@pytest.mark.parametrize("closed", ["the write", "its read-back"])
+def test_a_closed_exchange_during_a_move_is_a_lost_link(model: ModelFactory, closed: str) -> None:
+    rig = homed(model)
+    if closed == "the write":
+        rig.model.when("SetHoldRegs(0,259,", CLOSED)
+    else:
+        rig.model.when("GetHoldRegs(0,259,", CLOSED)
+    assert rig.manager.move(450, None) is None
+    rig.run_until(lambda: rig.view().comms != "ok", within_s=2.0)
+    _assert_lost(rig)
+    assert not [e for e in rig.notices() if e.data.get("code") == "end_effector_write_rejected"]
+
+
+# == ruling 130(e)/134(f): a rejected write is said ================================================
+
+
+def test_a_rejected_move_and_a_rejected_force_publish_the_write_rejected_notice(
+    model: ModelFactory,
+) -> None:
+    """Ruling 130(e) (R4A-N4): the `warning` notice `end_effector_write_rejected` with the
+    words of `docs/troubleshooting.md`; the gripper stays `ok` (two rejections, a poll between);
+    the next move is written and verified."""
+    rig = homed(model)
+    rig.model.when("SetHoldRegs(0,259,", REJECTED)
+    assert rig.manager.move(450, None) is None
+    rig.run_for(1.0)
+    rig.model.when("SetHoldRegs(0,257,", REJECTED)
+    assert rig.manager.set_force(40) is None
+    rig.run_for(1.0)
+    notices = [e for e in rig.notices() if e.data.get("code") == "end_effector_write_rejected"]
+    assert [(e.level, e.message) for e in notices] == [
+        ("warning", "The gripper refused the move to 450 per mille; the jaws were not moved."),
+        (
+            "warning",
+            "The gripper refused the force setting of 40 percent; the force was not changed.",
+        ),
+    ]
+    assert rig.view().comms == "ok"
+    before = len(rig.calls)
+    assert rig.manager.move(300, None) is None
+    rig.run_for(1.0)
+    assert rig.writes(before) == ["SetHoldRegs(0,259,1,{300},U16)"]
+    assert rig.view().target_permille == 300
 
 
 def test_unsent_polls_change_nothing(model: ModelFactory) -> None:

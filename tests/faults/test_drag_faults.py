@@ -227,7 +227,12 @@ def test_stop_pressed_while_a_drag_stop_is_pending_keeps_the_operator_cause(
     core_factory: CoreFactory,
 ) -> None:
     """gripper.md 11.1: with Stop already latched, a pending `drag_stop` fails `stopped`, nothing
-    changes and the first cause is kept (that Stop has already sent `StopDrag()`)."""
+    changes and the first cause is kept (that Stop has already sent `StopDrag()`).
+
+    The `StopDrag()` commands (the controller answers each and ignores it): the toggle's, the
+    Stop's at the latch, and, by ruling 134(b) (`motion.md` 12), one more in this run of the
+    sequence once fresh feedback shows drag mode still on after the Stop's was answered; no
+    other until the sequence's own disable ends drag mode and the sequence is at rest."""
     rig = drag_rig(core_factory)
     rig.start_drag()
     rig.fake.faults.stop_drag_ignored = True
@@ -237,10 +242,12 @@ def test_stop_pressed_while_a_drag_stop_is_pending_keeps_the_operator_cause(
     assert rig.stop().accepted
     end = rig.operation_end("drag_stop", t0)
     assert (end.data["what"], end.data["code"]) == ("failed", "stopped"), end.data
-    time.sleep(0.3)
+    wait_until(lambda: len(rig.drag_commands(t0)) >= 3, 1.0, "one more StopDrag() in the run")
+    rig.wait_stop_event("at_rest", t0, timeout_s=5.0)
     assert [e.data["cause"] for e in rig.latches(t0)] == ["operator"]
     assert rig.snap().control.stop.cause == "operator"
-    assert len(rig.drag_commands(t0)) == 2  # the toggle's and the Stop's
+    assert rig.drag_commands(t0) == ["stopdrag"] * 3  # the toggle's, the Stop's, one more
+    assert rig.notices("stop_sequence_restarted", t0) == []
 
 
 # -- a fault latch in drag mode -------------------------------------------------------------------

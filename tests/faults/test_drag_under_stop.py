@@ -1,0 +1,586 @@
+"""T6.25 tests, BOARD.md ruling 134(b) and (c): drag mode that comes on under a latched Stop, and
+an operation's command queued before a Stop latch, through `RobotCore` on the fake robot, black
+box.
+
+The rule (`motion.md` 12, "Drag mode that comes on under a latched Stop"): on a robot with the
+`drag` grant whose arm reads enabled, fresh feedback that shows drag mode on after the latch's
+last `StopDrag()` was settled (or, when the latch sent none, after the latch) is never left
+alone. While the sequence is in progress one more `StopDrag()` is issued per run; at rest the
+sequence is started again from its first rung under the SAME latch (number, cause and origin
+kept, not a fault latch), `StopDrag()` first, then `ResetRobot()` and `DisableRobot()` at the
+usual times from the restart; the `warning` notice `stop_sequence_restarted`; Clear Stop refused
+`stop_in_progress` while a restart is due or runs; at most three restarts per latch, then the
+`error` notice `drag_on_under_stop` and nothing more for that latch.
+
+The latch number is not published; that the latch is the same one is read from the events: no
+second `latched` stop event, no `cleared` one, the cause unchanged and the latch set at every
+sample until Clear Stop.
+
+A fault latch at rest (decided from `motion.md` 12): the rule names no kind of latch, so drag
+mode on under a fault latch at rest restarts the sequence too, from the planned-stop rung
+("not a fault latch": `StopDrag()` first, no `ResetRobot()` at once), with the fault's cause kept.
+
+Ruling 134(c) (`core.md` 4.4): an operation's command is checked under the state lock just
+before it is written, and not written when Stop has been latched since it was queued, unless it
+is a disable. Produced by holding the main dashboard connection with a `GetErrorID()` whose reply
+the fake delays, so that the operation's job waits in the queue while Stop is pressed.
+
+Proven by breaking the product (each change made in the working tree, run, seen to fail and
+reverted, never committed; the report of T6.25-tests lists them): the restart from rest removed
+from `_supervise_drag_under_stop_locked`; the bound of three restarts removed; the latch check of
+an operation's command before it is written removed.
+
+Tests that measure the Stop rungs' times are `serial` (ruling 82). Cost (measured): about 40 s in
+the serial pass (9 tests) and about 8 s in the parallel pass (6 tests).
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+import pytest
+
+from backend.core.capabilities import ALL_CAPABILITIES, Capability
+from backend.core.events import Event
+from backend.core.snapshot import StopPhase
+from backend.core.state_machine import CommandKind, RobotState
+from backend.sim import FakeRobotConfig
+from tests.conftest import CoreFactory
+from tests.dragutil import DragRig, drag_rig
+from tests.motionrig import RUNG_TOLERANCE_S, STOP_PLANNED_TIMEOUT_S, STOP_RESET_TIMEOUT_S, stays
+from tests.support import wait_until
+
+RESTART_CODE = "stop_sequence_restarted"
+RESTART_TEXT = "Drag mode came on while Stop was set; the Stop sequence runs again."
+GIVE_UP_CODE = "drag_on_under_stop"
+GIVE_UP_TEXT = (
+    "Drag mode is on although Stop is set and the dashboard could not turn it off. "
+    "Use the physical E-stop."
+)
+STOP_COMMANDS = frozenset({"stopdrag", "resetrobot", "disablerobot"})
+QUIET_S = 3.0  # "nothing more is sent": a bounded wait by nature
+NOTHING_S = 1.5  # nothing sent at all where the rule does not apply
+START_DRAG_HELD_S = 0.5  # the fake holds the reply of StartDrag(); the command acts after it
+SLOW_REPLY_S = 1.0  # a GetErrorID() whose reply holds the main dashboard connection
+
+
+# -- helpers --------------------------------------------------------------------------------------
+
+
+def _rig(core_factory: CoreFactory, *, reserved: bool = False, **kwargs: Any) -> DragRig:
+    """An enabled drag rig; with `reserved`, the reserved Stop connection up and polled."""
+    extra = {"reserve_stop_connection": True} if reserved else None
+    rig = drag_rig(core_factory, robot_extra=extra, **kwargs)
+    if reserved:
+        wait_until(
+            lambda: rig.fake.snapshot().connections_open["dashboard"] >= 2,
+            6.0,
+            "the reserved Stop connection",
+        )
+
+        def polled() -> bool:
+            main = {r.connection_id for r in rig.dashboard_named("geterrorid")}
+            return bool({r.connection_id for r in rig.dashboard_named("robotmode")} - main)
+
+        wait_until(polled, 4.0, "a poll on the reserved connection")
+    return rig
+
+
+def _core_sees_drag(rig: DragRig) -> bool:
+    feedback = rig.snap().feedback
+    return feedback is not None and feedback.packet.drag_status == 1
+
+
+def _phase(rig: DragRig) -> StopPhase | None:
+    return rig.snap().control.stop.phase
+
+
+def _wait_at_rest_latched(rig: DragRig, timeout_s: float = 4.0) -> None:
+    wait_until(lambda: _phase(rig) is StopPhase.AT_REST, timeout_s, "the Stop sequence at rest")
+
+
+def _stop_commands(rig: DragRig, after_ns: int) -> list[Any]:
+    return [r for r in rig.dashboard_received(after_ns) if r.name in STOP_COMMANDS]
+
+
+def _restarts(rig: DragRig, after_ns: int = 0) -> list[Event]:
+    return rig.notices(RESTART_CODE, after_ns)
+
+
+def _assert_same_latch(rig: DragRig, t0: int, cause: str) -> None:
+    """One `latched` stop event since `t0`, no `cleared` one, the cause unchanged."""
+    whats = [e.data.get("what") for e in rig.stop_events(t0)]
+    assert whats.count("latched") == 1, whats
+    assert "cleared" not in whats, whats
+    assert {e.data.get("cause") for e in rig.stop_events(t0)} == {cause}
+    stop = rig.snap().control.stop
+    assert (stop.latched, stop.cause) == (True, cause), stop
+
+
+def _restart_notice_ok(event: Event) -> None:
+    assert (event.level, event.message) == ("warning", RESTART_TEXT), (event.level, event.message)
+
+
+class ClearStopWatch:
+    """From the moment the core's newest view shows drag mode, Clear Stop every 10 ms until it is
+    accepted; the latch is checked at every try."""
+
+    def __init__(self, rig: DragRig, timeout_s: float) -> None:
+        wait_until(lambda: _core_sees_drag(rig), 3.0, "the core sees drag mode on")
+        self.seen_ns = time.perf_counter_ns()
+        self.refused: list[tuple[int, str | None]] = []
+        deadline = time.perf_counter() + timeout_s
+        while True:
+            assert time.perf_counter() < deadline, f"Clear Stop never accepted: {self.refused[-3:]}"
+            assert rig.snap().control.stop.latched, "the latch went away before Clear Stop"
+            before = time.perf_counter_ns()
+            result = rig.submit(CommandKind.CLEAR_STOP)
+            if result.accepted:
+                self.accepted_ns = before
+                return
+            self.refused.append((before, result.code))
+            time.sleep(0.01)
+
+    def codes(self) -> set[str | None]:
+        return {code for _, code in self.refused}
+
+
+# -- ruling 134(b): a StartDrag() in flight when Stop is pressed with the arm at rest -------------
+
+
+@pytest.mark.serial
+@pytest.mark.parametrize("ignored", [False, True], ids=["stop-drag-obeyed", "stop-drag-ignored"])
+@pytest.mark.parametrize("reserved", [False, True], ids=["one-connection", "reserved"])
+def test_start_drag_in_flight_at_stop_restarts_the_sequence_under_the_same_latch(
+    core_factory: CoreFactory, reserved: bool, ignored: bool
+) -> None:
+    """Ruling 134(b), `motion.md` 12: `StartDrag()` written, its reply (and its effect) held
+    0.5 s by the fake; Stop pressed with the arm at rest. The sequence is at rest before drag mode
+    comes on.
+
+    With the reserved Stop connection the latch's `StopDrag()` is answered before `StartDrag()`
+    acts, so drag mode comes on after it: the sequence runs again under the same latch (one
+    `latched` event, cause `operator`), the `warning` notice with its exact text, `StopDrag()` the
+    first Stop command after drag mode came on, drag mode off, the latch kept; Clear Stop refused
+    `stop_in_progress` from the moment the core sees drag mode until the restarted sequence is at
+    rest, accepted after.
+
+    With one connection the latch's `StopDrag()` is written after `StartDrag()`'s reply on the same
+    connection: that one ends drag mode, and nothing is restarted (the rule needs drag mode seen
+    on after the latch's last `StopDrag()` was settled).
+
+    With `stop_drag_ignored` (both connection set-ups) the latch's `StopDrag()` is answered and
+    drag mode stays on: the restart, one more `StopDrag()` in its run, then `ResetRobot()`
+    `STOP_PLANNED_TIMEOUT_S` after the restart and `DisableRobot()` `STOP_RESET_TIMEOUT_S` after
+    the reset (within `RUNG_TOLERANCE_S`), the arm disabled and drag mode off.
+
+    Proven by breaking the product: the restart from rest removed (`_supervise_drag_under_stop_
+    locked` returning at rest) made the restarting cases fail (no notice; drag mode stayed on)."""
+    rig = _rig(core_factory, reserved=reserved)
+    rig.fake.faults.reply_delay_by_command = {"startdrag": START_DRAG_HELD_S}
+    rig.fake.faults.stop_drag_ignored = ignored
+    rig.wait_core_at_rest()
+    t0 = time.perf_counter_ns()
+    assert rig.drag_start().accepted
+    rig.wait_dashboard("startdrag", t0)
+    assert rig.stop().accepted
+    latched = rig.wait_stop_event("latched", t0)
+    assert latched.data["cause"] == "operator"
+    first_rest = rig.wait_stop_event("at_rest", t0, timeout_s=START_DRAG_HELD_S)
+    assert not rig.fake.snapshot().dragging, "precondition: at rest before drag mode came on"
+
+    if not reserved and not ignored:
+        # The latch's StopDrag() follows StartDrag() on the one connection and ends drag mode.
+        stop_drag = rig.wait_dashboard("stopdrag", t0, timeout_s=2.0)
+        start_drag = rig.dashboard_named("startdrag", t0)[0]
+        assert stop_drag.time_ns > start_drag.time_ns
+        wait_until(lambda: not rig.fake.snapshot().dragging, 2.0, "drag mode off")
+        t_quiet = time.perf_counter_ns()
+        stays(lambda: not rig.fake.snapshot().dragging, 0.5, "drag mode came on again")
+        assert _restarts(rig, t0) == []
+        assert [r.name for r in _stop_commands(rig, t0)] == ["stopdrag"]
+        assert rig.drag_commands(t_quiet) == []
+        _assert_same_latch(rig, t0, "operator")
+        rig.clear_stop()
+        return
+
+    watch = ClearStopWatch(rig, timeout_s=6.0)
+    notices = _restarts(rig, t0)
+    assert len(notices) == 1, [e.message for e in notices]
+    restart = notices[0]
+    _restart_notice_ok(restart)
+    assert restart.t_ns > first_rest.t_ns
+    assert watch.refused, "Clear Stop accepted at once although drag mode was on under the latch"
+    assert watch.codes() == {"stop_in_progress"}, watch.codes()
+    rests = [e for e in rig.stop_events(restart.t_ns) if e.data.get("what") == "at_rest"]
+    assert rests, "the restarted sequence never reached at rest"
+    assert watch.accepted_ns > rests[0].t_ns - int(0.03e9), "Clear Stop accepted before rest"
+    whats = [e.data.get("what") for e in rig.stop_events(t0) if e.t_ns < watch.accepted_ns]
+    assert whats.count("latched") == 1, whats
+    assert "cleared" not in whats, whats
+    assert {e.data.get("cause") for e in rig.stop_events(t0)} == {"operator"}
+    assert not rig.fake.snapshot().dragging
+    on_ns = rig.dashboard_named("startdrag", t0)[0].time_ns  # drag mode came on after this
+    after_on = [r.name for r in _stop_commands(rig, on_ns) if r.time_ns > restart.t_ns - int(5e6)]
+    assert after_on[:1] == ["stopdrag"], after_on
+    if not ignored:
+        assert after_on == ["stopdrag"], after_on
+        return
+    assert after_on == ["stopdrag", "stopdrag", "resetrobot", "disablerobot"], after_on
+    reset = rig.dashboard_named("resetrobot", restart.t_ns)[0]
+    disable = rig.dashboard_named("disablerobot", restart.t_ns)[0]
+    reset_s = (reset.time_ns - restart.t_ns) / 1e9
+    disable_s = (disable.time_ns - reset.time_ns) / 1e9
+    assert abs(reset_s - STOP_PLANNED_TIMEOUT_S) <= RUNG_TOLERANCE_S, reset_s
+    assert abs(disable_s - STOP_RESET_TIMEOUT_S) <= RUNG_TOLERANCE_S, disable_s
+    assert not rig.fake.snapshot().enabled, "the arm was not disabled"
+
+
+@pytest.mark.serial
+@pytest.mark.parametrize("reply", ["answered-ignored", "never-answered"])
+@pytest.mark.parametrize("reserved", [False, True], ids=["one-connection", "reserved"])
+def test_only_an_answered_stop_drag_is_followed_by_another(
+    core_factory: CoreFactory, reserved: bool, reply: str
+) -> None:
+    """Ruling 135(a), `motion.md` 12 as amended: Stop pressed in drag mode of ours. A `StopDrag()`
+    the controller ANSWERS and ignores (`stop_drag_ignored`) is followed by exactly one more in
+    this run of the sequence; one it never answers (`silent_commands`) is followed by NO other
+    `StopDrag()` for that latch (ruling 127(b): the next rung is the remedy), on one connection
+    and on two. Either way the reset and disable rungs follow and end drag mode, the arm
+    disabled; no restart (drag mode is off when the sequence is at rest). Only the count of
+    `StopDrag()` is asserted here: the rungs' times are those of `test_stop_carrying.py`.
+
+    Proven by breaking the product: the condition `ended == "reply"` removed in
+    `_end_stop_exchange_locked` made the never-answered cases fail (a second `StopDrag()` after
+    the reply timeout)."""
+    rig = _rig(core_factory, reserved=reserved)
+    rig.start_drag()
+    if reply == "never-answered":
+        rig.fake.faults.silent_commands = frozenset({"stopdrag"})
+    else:
+        rig.fake.faults.stop_drag_ignored = True
+    t0 = time.perf_counter_ns()
+    assert rig.stop().accepted
+    rig.wait_stop_event("at_rest", t0, timeout_s=8.0)
+    t_rest = time.perf_counter_ns()
+    rig.fake.faults.silent_commands = frozenset()
+    stays(lambda: not rig.dashboard_named("stopdrag", t_rest), 0.5, "a StopDrag() after rest")
+    expected = 1 if reply == "never-answered" else 2
+    assert rig.drag_commands(t0) == ["stopdrag"] * expected, rig.drag_commands(t0)
+    assert len(rig.dashboard_named("resetrobot", t0)) == 1
+    assert len(rig.dashboard_named("disablerobot", t0)) == 1
+    assert _restarts(rig, t0) == []
+    snap = rig.fake.snapshot()
+    assert (snap.enabled, snap.dragging) == (False, False), snap
+
+
+@pytest.mark.serial
+def test_drag_mode_started_from_outside_under_a_latched_stop_at_rest_is_ended(
+    core_factory: CoreFactory,
+) -> None:
+    """Ruling 134(b): drag mode turned on from outside (`set_dragging`) under a latched Stop at
+    rest, the arm enabled: the same restart as above; `StopDrag()` within 0.1 s of drag mode
+    coming on, drag mode off, the latch kept; Clear Stop refused `stop_in_progress` until the
+    restarted sequence is at rest."""
+    rig = _rig(core_factory)
+    t0 = time.perf_counter_ns()
+    assert rig.stop().accepted
+    _wait_at_rest_latched(rig)
+    time.sleep(0.1)
+    t_on = time.perf_counter_ns()
+    rig.fake.set_dragging(True)
+    watch = ClearStopWatch(rig, timeout_s=4.0)
+    assert watch.codes() == {"stop_in_progress"}, watch.codes()
+    notices = _restarts(rig, t0)
+    assert len(notices) == 1
+    _restart_notice_ok(notices[0])
+    commands = _stop_commands(rig, t_on)
+    assert [r.name for r in commands] == ["stopdrag"], [r.name for r in commands]
+    assert (commands[0].time_ns - t_on) / 1e9 <= 0.1
+    whats = [e.data.get("what") for e in rig.stop_events(t0) if e.t_ns < watch.accepted_ns]
+    assert whats.count("latched") == 1, whats
+    assert "cleared" not in whats, whats
+    assert not rig.fake.snapshot().dragging
+
+
+@pytest.mark.parametrize("case", ["arm-disabled", "no-drag-grant"])
+def test_drag_mode_under_stop_where_the_rule_does_not_apply_sends_nothing(
+    core_factory: CoreFactory, case: str
+) -> None:
+    """Ruling 134(b): the rule needs an arm that reads enabled and the `drag` grant. Drag mode
+    turned on from outside under a latched Stop at rest, with the arm disabled, or on a robot
+    without `drag` in its grant (the arm enabled): no Stop command, no notice, for 1.5 s."""
+    if case == "arm-disabled":
+        rig = _rig(core_factory, enable=False)
+        rig.wait_state(RobotState.DISABLED)
+    else:
+        granted = frozenset(c for c in ALL_CAPABILITIES if c is not Capability.DRAG)
+        rig = _rig(core_factory, granted=granted)
+    t0 = time.perf_counter_ns()
+    assert rig.stop().accepted
+    _wait_at_rest_latched(rig)
+    rig.fake.set_dragging(True)
+    wait_until(lambda: _core_sees_drag(rig), 2.0, "the core sees drag mode on")
+    stays(lambda: not _stop_commands(rig, t0), NOTHING_S, "a Stop command was sent")
+    codes = {e.data.get("code") for e in rig.events_of("notice", t0)}
+    assert not codes & {RESTART_CODE, GIVE_UP_CODE}, codes
+    assert rig.fake.snapshot().dragging
+    rig.fake.set_dragging(False)
+
+
+@pytest.mark.serial
+def test_at_most_three_restarts_per_latch_then_the_error_notice_and_nothing_more(
+    core_factory: CoreFactory,
+) -> None:
+    """Ruling 134(b): the fake turning drag mode on again whenever the sequence is at rest after a
+    `StopDrag()`: exactly three restarts (three `warning` notices), then the `error` notice
+    `drag_on_under_stop` with its exact text, then no drag command for 3 s, and no other Stop
+    command either.
+
+    Proven by breaking the product: the bound removed (`record.restarts >= _DRAG_RESTARTS_MAX`
+    never true) made it fail (a fourth restart)."""
+    rig = _rig(core_factory)
+    t0 = time.perf_counter_ns()
+    assert rig.stop().accepted
+    for round_ in range(4):
+        _wait_at_rest_latched(rig)
+        wait_until(lambda: not _core_sees_drag(rig), 2.0, "drag mode seen off")
+        t_on = time.perf_counter_ns()
+        rig.fake.set_dragging(True)
+        if round_ < 3:
+            wait_until(lambda n=round_: len(_restarts(rig, t0)) == n + 1, 2.0, "a restart")
+            rig.wait_dashboard("stopdrag", t_on, timeout_s=2.0)
+            wait_until(lambda: not rig.fake.snapshot().dragging, 2.0, "drag mode off")
+    wait_until(lambda: bool(rig.notices(GIVE_UP_CODE, t0)), 2.0, "the error notice")
+    t_given_up = time.perf_counter_ns()
+    stays(lambda: not _stop_commands(rig, t_given_up), QUIET_S, "a Stop command after giving up")
+    codes = [
+        (e.level, e.data.get("code"))
+        for e in rig.events_of("notice", t0)
+        if e.data.get("code") in (RESTART_CODE, GIVE_UP_CODE)
+    ]
+    assert codes == [*[("warning", RESTART_CODE)] * 3, ("error", GIVE_UP_CODE)], codes
+    assert rig.notices(GIVE_UP_CODE, t0)[0].message == GIVE_UP_TEXT
+    assert rig.fake.snapshot().dragging
+    _assert_same_latch(rig, t0, "operator")
+    assert rig.drag_commands(t0) == ["stopdrag"] * 3
+    rig.fake.set_dragging(False)
+
+
+@pytest.mark.serial
+def test_drag_mode_on_while_the_sequence_is_in_progress_gets_one_more_stop_drag_per_run(
+    core_factory: CoreFactory,
+) -> None:
+    """Ruling 130(f) and 134(b): the arm drifting (the fake's joint speeds), Stop pressed (no drag
+    mode: the latch sends no `StopDrag()`); drag mode turned on during the planned stop: one
+    `StopDrag()`; the drift and drag mode turned on again: no second one in this run, no restart;
+    the escalation goes on from the latch (reset, then disable, which ends drag mode), and the
+    sequence reaches rest with the arm disabled."""
+    rig = _rig(core_factory)
+    drift = [3.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    rig.fake.set_joint_speeds(drift)
+    wait_until(lambda: not rig.snap().control.at_rest, 2.0, "the arm drifting")
+    t0 = time.perf_counter_ns()
+    assert rig.stop().accepted
+    latched = rig.wait_stop_event("latched", t0)
+    time.sleep(0.2)
+    assert _phase(rig) is StopPhase.PLANNED_STOP, "precondition: the sequence in progress"
+    assert _stop_commands(rig, t0) == []
+    t_on = time.perf_counter_ns()
+    rig.fake.set_dragging(True)
+    rig.wait_dashboard("stopdrag", t_on, timeout_s=1.0)
+    wait_until(lambda: not rig.fake.snapshot().dragging, 1.0, "drag mode off")
+    rig.fake.set_joint_speeds(drift)  # the fake's StopDrag() stops the drift: drift again
+    rig.fake.set_dragging(True)
+    rig.wait_stop_event("at_rest", t0, timeout_s=5.0)
+    assert rig.drag_commands(t0) == ["stopdrag"], rig.drag_commands(t0)
+    assert _restarts(rig, t0) == []
+    reset = rig.dashboard_named("resetrobot", t0)[0]
+    assert abs((reset.time_ns - latched.t_ns) / 1e9 - STOP_PLANNED_TIMEOUT_S) <= RUNG_TOLERANCE_S
+    assert rig.dashboard_named("disablerobot", t0)
+    assert not rig.fake.snapshot().enabled
+    assert not rig.fake.snapshot().dragging
+    time.sleep(0.3)
+    assert _restarts(rig, t0) == []
+
+
+@pytest.mark.serial
+def test_drag_mode_under_a_fault_latch_at_rest_restarts_from_the_planned_stop_rung(
+    core_factory: CoreFactory,
+) -> None:
+    """`motion.md` 12, decided for a fault latch: the rule names no kind of latch, and the restart
+    is "not a fault latch". A fault latch (a `stop` the server builds with cause `halt_failed`:
+    `ResetRobot()` at once) at rest, then drag mode on from outside: the restart notice,
+    `StopDrag()` first and alone (no second `ResetRobot()` at once), drag mode off, the cause
+    `halt_failed` kept, one latch."""
+    rig = _rig(core_factory)
+    t0 = time.perf_counter_ns()
+    assert rig.server_command(CommandKind.STOP, cause="halt_failed").accepted
+    latched = rig.wait_stop_event("latched", t0)
+    assert latched.data["phase"] == "reset_robot"
+    rig.wait_dashboard("resetrobot", t0)
+    _wait_at_rest_latched(rig)
+    time.sleep(0.1)
+    t_on = time.perf_counter_ns()
+    rig.fake.set_dragging(True)
+    watch = ClearStopWatch(rig, timeout_s=4.0)
+    assert watch.codes() == {"stop_in_progress"}, watch.codes()
+    assert len(_restarts(rig, t0)) == 1
+    assert [r.name for r in _stop_commands(rig, t_on)] == ["stopdrag"]
+    assert len(rig.dashboard_named("resetrobot", t0)) == 1
+    whats = [e.data.get("what") for e in rig.stop_events(t0) if e.t_ns < watch.accepted_ns]
+    assert whats.count("latched") == 1, whats
+    assert "cleared" not in whats, whats
+    assert {e.data.get("cause") for e in rig.stop_events(t0)} == {"halt_failed"}
+    assert not rig.fake.snapshot().dragging
+
+
+@pytest.mark.serial
+def test_a_restart_keeps_the_fence_and_admits_no_servoj_until_clear_stop(
+    core_factory: CoreFactory,
+) -> None:
+    """Ruling 134(b): a restart never weakens what the Stop already did. A fault latch during a
+    jog (fenced, `ResetRobot()` at once); at rest, drag mode on from outside: the restart. A jog
+    is refused during the restart and after it, until Clear Stop; no `ServoJ` reaches the robot
+    after the reset; after Clear Stop a jog works."""
+    rig = _rig(core_factory)
+    _, result = rig.jog(2, 1)
+    assert result.accepted, result
+    rig.wait_fake_moving(2, 0.5)
+    t0 = time.perf_counter_ns()
+    assert rig.server_command(CommandKind.STOP, cause="halt_failed").accepted
+    rig.stop_heartbeats()
+    reset = rig.wait_dashboard("resetrobot", t0)
+    _wait_at_rest_latched(rig)
+    rig.wait_fake_at_rest()
+    t_on = time.perf_counter_ns()
+    rig.fake.set_dragging(True)
+    wait_until(lambda: bool(_restarts(rig, t_on)), 2.0, "the restart")
+    _, refused = rig.jog(2, 1, heartbeats=False)
+    assert not refused.accepted, refused
+    wait_until(lambda: not rig.fake.snapshot().dragging, 2.0, "drag mode off")
+    _wait_at_rest_latched(rig)
+    _, refused = rig.jog(2, 1, heartbeats=False)
+    assert not refused.accepted, refused
+    time.sleep(0.2)
+    rig.assert_no_servoj_after(reset)
+    rig.clear_stop()
+    rig.wait_state(RobotState.ENABLED_IDLE)
+    rig.jog_works()
+
+
+def test_a_restart_keeps_a_reset_that_is_still_owed(core_factory: CoreFactory) -> None:
+    """Ruling 134(b) with ruling 114(a): a fault latch whose `ResetRobot()` waits behind a held
+    reply on the one connection; the sequence at rest, drag mode on from outside: the restart,
+    and the reset is still owed: Clear Stop refused `stop_in_progress` until it is written; it is
+    written once, before the restart's `StopDrag()` (the one Stop queue, in order of issue)."""
+    rig = _rig(core_factory)
+    time.sleep(0.6)  # the alarm refresh just made: the slow one below is the next exchange
+    rig.fake.faults.reply_delay_by_command = {"geterrorid": SLOW_REPLY_S}
+    t0 = time.perf_counter_ns()
+    assert rig.submit(CommandKind.REFRESH_ALARMS).accepted
+    rig.wait_dashboard("geterrorid", t0)
+    assert rig.server_command(CommandKind.STOP, cause="halt_failed").accepted
+    _wait_at_rest_latched(rig, timeout_s=0.5)
+    rig.fake.set_dragging(True)
+    wait_until(lambda: bool(_restarts(rig, t0)), 0.5, "the restart while the reset is owed")
+    assert rig.dashboard_named("resetrobot", t0) == [], "precondition: the reset not yet written"
+    clear = rig.submit(CommandKind.CLEAR_STOP)
+    assert (clear.accepted, clear.code) == (False, "stop_in_progress"), clear
+    rig.fake.faults.reply_delay_by_command = {}
+    reset = rig.wait_dashboard("resetrobot", t0, timeout_s=3.0)
+    stop_drag = rig.wait_dashboard("stopdrag", t0, timeout_s=3.0)
+    assert reset.time_ns < stop_drag.time_ns
+    wait_until(lambda: not rig.fake.snapshot().dragging, 2.0, "drag mode off")
+    rig.clear_stop()
+    assert len(rig.dashboard_named("resetrobot", t0)) == 1
+
+
+# -- ruling 134(c): an operation's command queued before the latch --------------------------------
+
+
+def _hold_main_connection(rig: DragRig) -> int:
+    """A `GetErrorID()` written whose reply the fake holds `SLOW_REPLY_S`: the next job waits."""
+    time.sleep(0.6)  # just after a periodic alarm refresh, so ours is written at once
+    rig.fake.faults.reply_delay_by_command = {"geterrorid": SLOW_REPLY_S}
+    t0 = time.perf_counter_ns()
+    assert rig.submit(CommandKind.REFRESH_ALARMS).accepted
+    rig.wait_dashboard("geterrorid", t0)
+    return t0
+
+
+@pytest.mark.parametrize(
+    ("kind", "command"),
+    [
+        (CommandKind.DRAG_START, "startdrag"),
+        (CommandKind.ENABLE, "enablerobot"),
+        (CommandKind.POWER_ON, "poweron"),
+        (CommandKind.CLEAR_ERROR, "clearerror"),
+    ],
+)
+def test_an_operation_command_queued_before_a_stop_latch_is_never_written(
+    core_factory: CoreFactory, kind: CommandKind, command: str
+) -> None:
+    """Ruling 134(c): the operation is accepted while the main connection waits for a held reply,
+    so its command waits in the queue; Stop is pressed: the command is never written (2 s after
+    the reply), and the operation ends as Stop ends it, `failed` with `stopped`.
+
+    Proven by breaking the product: the latch check of an operation's command before it is
+    written removed made it fail (the command written after the held reply)."""
+    if kind is CommandKind.POWER_ON:
+        rig = drag_rig(
+            core_factory,
+            enable=False,
+            fake_config=FakeRobotConfig(time_scale=20.0, initial_powered=False),
+        )
+        rig.wait_state(RobotState.POWERED_OFF)
+    elif kind is CommandKind.CLEAR_ERROR:
+        rig = drag_rig(core_factory, enable=False)
+        rig.fake.set_alarms(controller=[17])
+        rig.wait_state(RobotState.ERROR)
+    else:
+        rig = drag_rig(core_factory, enable=kind is CommandKind.DRAG_START)
+    t0 = _hold_main_connection(rig)
+    result = rig.submit(kind, confirmation_ok=True)
+    assert result.accepted, result
+    op = kind.value
+    assert rig.snap().control.operation is not None
+    assert rig.stop().accepted
+    rig.fake.faults.reply_delay_by_command = {}
+    end = rig.operation_end(op, t0, timeout_s=3.0)
+    assert (end.data["what"], end.data["code"]) == ("failed", "stopped"), end.data
+    wait_until(lambda: len(rig.dashboard_named("geterrorid", t0)) >= 2, 3.0, "the held reply over")
+    t_after = time.perf_counter_ns()
+    stays(lambda: not rig.dashboard_named(command, t0), 1.0, f"{command} written after Stop")
+    assert (time.perf_counter_ns() - t_after) / 1e9 >= 1.0
+
+
+def test_a_disable_queued_before_the_latch_is_written_and_one_under_it_at_once(
+    core_factory: CoreFactory,
+) -> None:
+    """Ruling 134(c): a disable is the exception. One accepted while the main connection waits
+    for a held reply, then Stop: `DisableRobot()` is written after the reply and the operation
+    succeeds. Then, enabled again, Stop at rest and Disable pressed under the latch:
+    `DisableRobot()` written within 0.1 s."""
+    rig = _rig(core_factory)
+    t0 = _hold_main_connection(rig)
+    assert rig.submit(CommandKind.DISABLE).accepted
+    assert rig.stop().accepted
+    held = rig.dashboard_named("geterrorid", t0)[0]
+    rig.fake.faults.reply_delay_by_command = {}
+    disable = rig.wait_dashboard("disablerobot", t0, timeout_s=3.0)
+    assert (disable.time_ns - held.time_ns) / 1e9 >= SLOW_REPLY_S - 0.05
+    end = rig.operation_end("disable", t0)
+    assert end.data["what"] == "succeeded", end.data
+    rig.clear_stop()
+    rig.enable()
+    assert rig.stop().accepted
+    _wait_at_rest_latched(rig)
+    t1 = time.perf_counter_ns()
+    result = rig.submit(CommandKind.DISABLE)
+    assert result.accepted, result
+    disable = rig.wait_dashboard("disablerobot", t1, timeout_s=1.0)
+    assert (disable.time_ns - t1) / 1e9 <= 0.1
+    rig.wait_state(RobotState.DISABLED)
+    assert rig.snap().control.stop.latched
