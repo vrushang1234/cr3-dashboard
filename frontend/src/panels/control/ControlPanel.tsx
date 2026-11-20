@@ -127,6 +127,7 @@ export function ControlPanel({ robot }: ControlPanelProps): ReactElement {
           </Button>
           <Button
             data-testid="disable"
+            data-press-free=""
             disabled={!canCommand || !stateIn(DISABLE_STATES)}
             onClick={operation('disable')}
           >

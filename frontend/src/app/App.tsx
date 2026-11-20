@@ -74,6 +74,7 @@ export function RefusalPage({ refusal }: { refusal: Refusal }): ReactElement {
           type="button"
           className="btn btn--primary btn--md"
           data-testid="refusal-reload"
+          data-press-free=""
           onClick={reloadPage}
         >
           <span className="btn__label">Reload</span>

@@ -123,6 +123,7 @@ export function LogList({
       {!pinned && (
         <button
           type="button"
+          data-press-free=""
           className="loglist__jump"
           onClick={() => {
             setPinned(true);

@@ -346,6 +346,7 @@ export function ArmViewer3D({
         <Button
           size="sm"
           variant="ghost"
+          data-press-free=""
           disabled={status !== 'ready'}
           onClick={() => {
             const v = viewerRef.current;

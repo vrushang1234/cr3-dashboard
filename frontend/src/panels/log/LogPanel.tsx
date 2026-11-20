@@ -58,7 +58,7 @@ export function LogPanel(): ReactElement {
               ]}
             />
           </span>
-          <span data-testid="log-exchanges">
+          <span data-testid="log-exchanges" data-press-free="">
             <Toggle
               label="Hide exchanges"
               checked={hideExchanges}

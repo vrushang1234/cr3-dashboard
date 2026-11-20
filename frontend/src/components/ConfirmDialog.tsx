@@ -22,6 +22,10 @@ export interface ConfirmDialogProps {
   cancelLabel?: string;
   onConfirm: () => void;
   onCancel: () => void;
+  /** Disables the confirm button (ruling 138(b)); a press already under way sends nothing. */
+  confirmDisabled?: boolean;
+  /** Why the confirm button is unavailable, in words (role alert). Cancel still closes. */
+  unavailableReason?: string | null;
   /** A warning tone for confirmations with physical consequences (enable, drag mode). */
   tone?: 'default' | 'warning';
 }
@@ -42,6 +46,8 @@ export function ConfirmDialog({
   cancelLabel = 'Cancel',
   onConfirm,
   onCancel,
+  confirmDisabled = false,
+  unavailableReason = null,
   tone = 'default',
 }: ConfirmDialogProps): ReactElement | null {
   const host = useModalHost();
@@ -106,12 +112,17 @@ export function ConfirmDialog({
         </h2>
         <div id={bodyId} className="confirm-dialog__body">
           {children}
+          {unavailableReason !== null && (
+            <p className="control-hint" role="alert" data-testid="confirm-unavailable">
+              {unavailableReason}
+            </p>
+          )}
         </div>
         <div className="confirm-dialog__actions">
-          <Button ref={cancelRef} onClick={onCancel}>
+          <Button ref={cancelRef} data-press-free="" onClick={onCancel}>
             {cancelLabel}
           </Button>
-          <Button variant="primary" onClick={onConfirm}>
+          <Button variant="primary" disabled={confirmDisabled} onClick={onConfirm}>
             {confirmLabel}
           </Button>
         </div>
