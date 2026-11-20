@@ -244,6 +244,25 @@ class StopSequencer:
             return self._enter(_ESTOP_REQUIRED, since_ns + self._rung_ns[phase])
         return ()  # estop_required never escalates
 
+    def restart(self, now_ns: int) -> tuple[StopAction, ...]:
+        """Start the sequence of the present latch again from its first rung (BOARD.md ruling
+        134: drag mode seen on under a latched Stop at rest). The latch and its cause are kept;
+        the sequence is in ``planned_stop``, armed, counted from ``now_ns``, and every action may
+        be issued once more; returns ``SEND_STOP_DRAG``. ``ValueError`` unless at ``at_rest``.
+        """
+        status = self._status
+        if status.phase != _AT_REST:
+            raise ValueError("The stop sequence can be started again only from at_rest.")
+        self._status = StopStatus(
+            latched=True,
+            phase=_PLANNED_STOP,
+            cause=status.cause,
+            armed=True,
+            phase_since_ns=now_ns,
+        )
+        self._issued = set()
+        return self._issue(StopAction.SEND_STOP_DRAG)
+
     def clear(self) -> None:
         """End the sequence and release the latch.
 

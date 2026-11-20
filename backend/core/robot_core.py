@@ -440,6 +440,13 @@ _GRIPPER_COMMANDS: Final[frozenset[CommandKind]] = frozenset(
 _IDLE_STATES: Final[frozenset[RobotState]] = frozenset(
     {RobotState.ENABLED_IDLE, RobotState.ENABLED_UNCLAIMED, RobotState.STOP_LATCHED}
 )
+# BOARD.md ruling 134: drag mode on under a latched Stop.
+_DRAG_RESTARTS_MAX: Final = 3
+_DRAG_RESTART_TEXT: Final = "Drag mode came on while Stop was set; the Stop sequence runs again."
+_DRAG_ON_UNDER_STOP_TEXT: Final = (
+    "Drag mode is on although Stop is set and the dashboard could not turn it off. "
+    "Use the physical E-stop."
+)
 _STOP_ESTOP_TEXT: Final[str] = (
     "The arm has not stopped. Press the emergency stop button now. The dashboard's Stop did not "
     "stop it."
@@ -578,7 +585,11 @@ class Job:
     number of the Stop latch whose sequence queued it (``stop_latch``, BOARD.md ruling 86), its
     place in the order of issue (``stop_seq``) and how often it has been written
     (``stop_writes``, at most twice, BOARD.md ruling 127). A gripper exchange (M6) carries its
-    ``register`` waiter.
+    ``register`` waiter. An operation's command carries the Stop latch number of the moment it
+    was queued (``queued_latch``, BOARD.md ruling 130(f)). A gripper exchange carries the Stop
+    latch, dashboard connection and stream numbers of the facts the manager last read
+    (``queued_latch``, ``queued_connection``, ``queued_stream``), checked when the job is put and
+    again just before it is written (rulings 130(a) and 134).
     """
 
     job_class: JobClass
@@ -590,6 +601,9 @@ class Job:
     register: _RegisterWaiter | None = field(default=None, compare=False)
     stop_seq: int = field(default=0, compare=False)
     stop_writes: int = field(default=0, compare=False)
+    queued_latch: int | None = field(default=None, compare=False)
+    queued_connection: int | None = field(default=None, compare=False)
+    queued_stream: int | None = field(default=None, compare=False)
 
 
 JobPutResult = Literal["queued", "merged", "dropped", "busy"]
@@ -840,6 +854,16 @@ class _StopClaim:
     fenced: bool  # a ResetRobot() whose fence was set in the claim (ruling 83)
     write_after_ns: int | None  # the end of the fence wait; None: no wait
     written_ns: int | None  # the time of writing; None while not yet written
+
+
+@dataclass(slots=True)
+class _DragUnderStop:
+    """What one latch has done about drag mode seen on under it (BOARD.md ruling 134)."""
+
+    latch: int
+    restarts: int = 0  # how often the sequence was started again from at rest
+    reissued: bool = False  # the present run of the sequence has sent StopDrag() once more
+    given_up: bool = False  # the drag_on_under_stop notice is out; nothing more is sent
 
 
 @dataclass(slots=True)
@@ -1355,6 +1379,7 @@ class RobotCore:
         )
         self._disable_name = command_name(disable_robot_command())
         self._reset_name = command_name(reset_robot_command())
+        self._stop_drag_name = command_name(stop_drag_command())
         self._error_id_name = command_name(get_error_id_command())
         created_ns = _now_ns()
         self._attendance: Callable[[], int] = (
@@ -1406,6 +1431,17 @@ class RobotCore:
         self._calibration_source = calibration_source
         self._stop_sequencer = StopSequencer(planned_timeout_s=self._times.stop_planned_timeout_s)
         self._stop_latches = 0  # state lock: +1 per Stop latch set (ruling 86)
+        self._streams_admitted = 0  # state lock: +1 per admitted stream (ruling 130(c))
+        # State lock (ruling 134): the (latch, connection, stream) numbers of the facts last given
+        # to the end-effector manager; its register jobs are built on them.
+        self._ee_numbers: tuple[int, int, int] | None = None
+        # State lock (rulings 130(f) and 134): drag mode under a latched Stop. The time of the
+        # present latch; (latch, time) the latch's last StopDrag() was queued and the time its
+        # exchange last ended or it was dropped; what has been done about it for the latch.
+        self._latch_ns: int | None = None
+        self._stop_drag_issued: tuple[int, int] | None = None
+        self._stop_drag_settled: tuple[int, int] | None = None
+        self._drag_under_stop: _DragUnderStop | None = None
         # State lock: the number of the latch whose fault ResetRobot() is queued and not yet
         # written (ruling 114(a)); owed only while that latch is the current one.
         self._reset_owed_latch: int | None = None
@@ -1420,7 +1456,7 @@ class RobotCore:
         self._stop_drag_latch: int | None = None
         self._drag_end_joint: int | None = None  # state lock: the joint of the last limit rule
         self._pending: _PendingOperation | None = None
-        self._live_operation_id: str | None = None  # read by the workers without the lock
+        self._live_operation_id: str | None = None  # state lock: the pending operation's id
         self._recorded_speed_scaling: float | None = None
         self._replies: deque[tuple[str, str, ReplyResult]] = deque()  # (operation id, name, result)
         self._idle_fired_for_ns: int | None = None  # the attendance time the idle timer acted on
@@ -1772,12 +1808,17 @@ class RobotCore:
             )
             if not verdict.allowed:
                 code = verdict.code
+                refusal_data: Mapping[str, Any] | None = None
                 if code == "not_homed":
                     # gripper.md 7, ruling 125(c): a home in progress is checked before G11.
                     manager = self._ee_manager
                     if manager is not None and manager.view().homing:
                         code = "busy"
-                return CommandResult(False, code, state, None)
+                elif code == "busy" and self._pending is None:
+                    # Ruling 130(b): busy because the gripper is connecting; the name of what
+                    # is in progress, as a pending operation's kind names it.
+                    refusal_data = MappingProxyType({"operation": "gripper_connect"})
+                return CommandResult(False, code, state, None, refusal_data)
             control_before = self._control
             ee_before = self._end_effector_view
             admission = self._admit_locked(command, now_ns)
@@ -1976,6 +2017,7 @@ class RobotCore:
         first = not before.latched
         if first:
             self._stop_latches += 1  # ruling 86: the number of this latch's sequence
+            self._latch_ns = now_ns  # ruling 134: drag mode on after this is watched
         actions = self._stop_sequencer.latch(
             cause, self._stop_inputs_locked(control, now_ns), fault=fault
         )
@@ -2191,12 +2233,19 @@ class RobotCore:
         mode 1 or 3: stale feedback keeps the master (BOARD.md ruling 120(b)). The dashboard
         connection number changes at every reconnect. ``may_exchange`` is false during a Stop
         sequence and true once it is at rest, latched or not: a read (the read-back of a write
-        that went out before the latch, ruling 123(b)) may then go; a write may not."""
+        that went out before the latch, ruling 123(b)) may then go; a write may not. The number
+        of admitted streams and the shutdown's first act are given as the latch number is
+        (ruling 130(c))."""
         now_ns = _now_ns()
         with self._state_lock:
             control = self._control
             view = self._view
             fresh = self._fresh_locked(view, now_ns)
+            self._ee_numbers = (
+                self._stop_latches,
+                self._dashboard_connections,
+                self._streams_admitted,
+            )
             return EndEffectorFacts(
                 link_up=self._links["dashboard"].state is LinkState.UP,
                 powered=not (fresh and view is not None and view.packet.robot_mode in (1, 3)),
@@ -2207,6 +2256,9 @@ class RobotCore:
                 # Ruling 123(c): rises with every new latch, never repeats (Job.stop_latch), so
                 # a Stop set and cleared between two manager cycles is still seen.
                 stop_latch_number=self._stop_latches,
+                # Ruling 130(c): rises with every admitted stream, for the same reason.
+                stream_number=self._streams_admitted,
+                shutting_down=self._shutting_down,
             )
 
     def _publish_end_effector(self, view: EndEffectorView) -> None:
@@ -2242,9 +2294,12 @@ class RobotCore:
         a create or a close and ``QUERY`` for a read, so that a ``STOP`` job never waits behind
         more than the one exchange already being written. Refused ``unsent`` under the state
         lock when ``_register_refusal_locked`` says so or the class is full; otherwise queued,
-        and the outcome is awaited outside the lock. The worker checks the same conditions once
-        more just before it writes the job (``_run_register_job``). Blocks at most
-        ``EE_EXCHANGE_WAIT_S``; never raises (an unexpected error is logged, ``unsent``)."""
+        and the outcome is awaited outside the lock. The job carries the Stop latch, dashboard
+        connection and stream numbers of the facts the manager last read, and is refused
+        ``unsent`` when they no longer hold (``_register_numbers_hold_locked``, rulings 130(a)
+        and 134). The worker checks the same conditions and numbers once more just before it
+        writes the job (``_run_register_job``). Blocks at most ``EE_EXCHANGE_WAIT_S``; never
+        raises (an unexpected error is logged, ``unsent``)."""
         try:
             driver = self._ee_driver
             if driver is None:
@@ -2254,10 +2309,27 @@ class RobotCore:
             waiter = _RegisterWaiter(
                 write=write, claim_by_ns=queued_ns + round(_REGISTER_CLAIM_S * _NS_PER_S)
             )
-            job = Job(job_class, command, origin, register=waiter)
             with self._state_lock:
                 if self._register_refusal_locked(write=write) is not None:
                     return _UNSENT
+                numbers = self._ee_numbers
+                if numbers is None:  # no facts read yet: the present ones
+                    numbers = (
+                        self._stop_latches,
+                        self._dashboard_connections,
+                        self._streams_admitted,
+                    )
+                job = Job(
+                    job_class,
+                    command,
+                    origin,
+                    register=waiter,
+                    queued_latch=numbers[0],
+                    queued_connection=numbers[1],
+                    queued_stream=numbers[2],
+                )
+                if not self._register_numbers_hold_locked(job, write=write):
+                    return _UNSENT  # built on facts that are no longer true (ruling 134)
                 if self._jobs.put(job) != "queued":
                     return _UNSENT
             return waiter.wait(
@@ -2890,10 +2962,18 @@ class RobotCore:
                 and not self._reset_owed_locked()
                 and not self._stop_claimed_locked()
                 and not self._disable_outstanding_locked(now_ns)
+                # Ruling 134: drag mode on under the latch is acted on before Stop clears.
+                and not self._drag_restart_due_locked(now_ns)
             )
         elif kind in (CommandKind.DISABLE, CommandKind.AUTO_DISABLE):
             # Guard G4 in LATCH (ruling 127(g)): the sequence's DisableRobot() outstanding.
             stop_at_rest = stop_at_rest and not self._disable_outstanding_locked(now_ns)
+        operation_pending = self._pending is not None
+        if kind in (CommandKind.ENABLE, CommandKind.POWER_ON) and ee_view is not None:
+            # Ruling 130(b): a Connect gripper in progress answers ``busy`` (step 3 of core.md
+            # 7.3), as a pending operation does: an exchange of its open procedure that times
+            # out drops the dashboard link and would cost the session just enabled.
+            operation_pending = operation_pending or ee_view.connecting
         return GuardFacts(
             dashboard_up=self._links["dashboard"].state is LinkState.UP,
             feedback_fresh=self._fresh_locked(view, now_ns),
@@ -2902,7 +2982,7 @@ class RobotCore:
             stop_latched=control.stop.latched,
             stop_at_rest=stop_at_rest,
             external_latched=control.external_latched,
-            operation_pending=self._pending is not None,
+            operation_pending=operation_pending,
             limits_configured=self._robot.joint_limits_deg is not None,
             gate_ready=gate_ready,
             command_late=params.get("late") is True,
@@ -3083,6 +3163,7 @@ class RobotCore:
                 self._queue_stop_job_locked(stop_drag_command())
                 if self._power:
                     self._stop_drag_latch = self._stop_latches
+                    self._stop_drag_issued = (self._stop_latches, now_ns)  # ruling 134
 
     def _advance_stop_locked(self, now_ns: int) -> None:
         """One supervisor cycle of the Stop sequence."""
@@ -3115,6 +3196,7 @@ class RobotCore:
                     "stale_feedback": None,
                 },
             )
+        self._supervise_drag_under_stop_locked(now_ns)
         if not self._power and after.phase == StopPhase.AT_REST.value:
             # Without ``power`` nothing can clear the latch, so the server clears it itself once
             # the arm is at rest (BOARD.md, rulings on M4-M6).
@@ -3133,6 +3215,95 @@ class RobotCore:
                     "stale_feedback": None,
                 },
             )
+
+    def _drag_on_under_stop_locked(self, now_ns: int) -> bool:
+        """BOARD.md ruling 134: under a latched Stop, on a robot with ``drag`` granted, a fresh
+        view of an arm that reads enabled shows drag mode on, received after the latch's last
+        ``StopDrag()`` was answered (its exchange ended, or it was dropped unwritten), or after
+        the latch when it has sent none. False while the last ``StopDrag()`` is still on its
+        way."""
+        if not (self._control.stop.latched and self._drag and self._power):
+            return False
+        view = self._view
+        if (
+            view is None
+            or view.packet.drag_status != 1
+            or view.packet.enable_status != 1
+            or not self._fresh_locked(view, now_ns)
+        ):
+            return False
+        latch = self._stop_latches
+        issued = self._stop_drag_issued
+        if issued is None or issued[0] != latch:
+            since = self._latch_ns
+        else:
+            settled = self._stop_drag_settled
+            if settled is None or settled[0] != latch or settled[1] < issued[1]:
+                return False
+            since = settled[1]
+        return since is not None and view.t_rx_ns > since
+
+    def _drag_restart_due_locked(self, now_ns: int) -> bool:
+        """Ruling 134: drag mode is on under the latched Stop and the dashboard has not given up
+        on it for this latch (Clear Stop waits for the supervisor to act on it)."""
+        record = self._drag_under_stop
+        if record is not None and record.latch == self._stop_latches and record.given_up:
+            return False
+        return self._drag_on_under_stop_locked(now_ns)
+
+    def _supervise_drag_under_stop_locked(self, now_ns: int) -> None:
+        """BOARD.md rulings 130(f) and 134, one supervisor cycle after the Stop sequence's own
+        step: drag mode on under the latched Stop (``_drag_on_under_stop_locked``) is never left
+        alone. While the sequence is in progress, ``StopDrag()`` is queued once more, once per
+        run of the sequence; the escalation goes on as it does (drag mode on is not motionless).
+        At rest, the sequence of the same latch is started again from its first rung
+        (``StopSequencer.restart``: same number, cause and origin; ``StopDrag()`` first, then
+        ``ResetRobot()`` and ``DisableRobot()`` at the usual times), at most three times per
+        latch, with a ``warning`` notice; seen on again after the third has come to rest, an
+        ``error`` notice ``drag_on_under_stop`` and nothing more is sent for the latch."""
+        if not self._drag_on_under_stop_locked(now_ns):
+            return
+        latch = self._stop_latches
+        record = self._drag_under_stop
+        if record is None or record.latch != latch:
+            record = _DragUnderStop(latch=latch)
+            self._drag_under_stop = record
+        if record.given_up:
+            return
+        sequencer = self._stop_sequencer
+        if sequencer.status.phase != StopPhase.AT_REST.value:
+            if record.reissued:
+                return
+            record.reissued = True
+            self._pending_logs.append(
+                (
+                    logging.WARNING,
+                    (
+                        "drag mode was on under Stop after the sequence's StopDrag(); "
+                        "StopDrag() is sent once more"
+                    ),
+                    {"latch": latch},
+                )
+            )
+            self._carry_out_stop_locked((StopAction.SEND_STOP_DRAG,), now_ns)
+            return
+        if record.restarts >= _DRAG_RESTARTS_MAX:
+            record.given_up = True
+            self._pending_logs.append(
+                (
+                    logging.ERROR,
+                    "drag mode is on under Stop and could not be ended",
+                    {"latch": latch},
+                )
+            )
+            self._event("notice", "error", _DRAG_ON_UNDER_STOP_TEXT, {"code": "drag_on_under_stop"})
+            return
+        record.restarts += 1
+        record.reissued = False
+        actions = sequencer.restart(now_ns)
+        self._sync_stop_view_locked()
+        self._event("notice", "warning", _DRAG_RESTART_TEXT, {"code": "stop_sequence_restarted"})
+        self._carry_out_stop_locked(actions, now_ns)
 
     def _start_operation_locked(
         self, kind: OperationKind, command: Command, now_ns: int
@@ -3167,11 +3338,18 @@ class RobotCore:
     def _queue_operation_commands_locked(
         self, pending: _PendingOperation, names: tuple[str, ...]
     ) -> bool:
-        """Queue an operation's commands as ``COMMAND`` jobs; False if the queue is full."""
+        """Queue an operation's commands as ``COMMAND`` jobs, with the Stop latch number of now
+        (ruling 130(f)); False if the queue is full."""
         operation_id = pending.operation.operation_id
         for name in names:
             text = self._operation_commands[name.lower()]
-            job = Job(JobClass.COMMAND, text, pending.exchange_origin, operation_id)
+            job = Job(
+                JobClass.COMMAND,
+                text,
+                pending.exchange_origin,
+                operation_id,
+                queued_latch=self._stop_latches,
+            )
             if self._jobs.put(job) == "busy":
                 return False
         return True
@@ -3576,6 +3754,7 @@ class RobotCore:
         assert loop is not None
         self._motion_epoch = self._control.session_epoch
         self._motion_admitted_ns = now_ns
+        self._streams_admitted += 1  # ruling 130(c): the end-effector manager's fact
         self._motion_plan = None if plan_id is None else (request.motion_id, plan_id)
         self._control = replace(
             self._control,
@@ -5042,6 +5221,7 @@ class RobotCore:
                 self._note_stop_log_locked(
                     "a Stop command was not answered and is not written again", job, channel
                 )
+            self._note_stop_drag_settled_locked(job)
             if (
                 ended in ("reply", "timeout", "closed")
                 and command_name(job.command) == self._reset_name
@@ -5070,6 +5250,7 @@ class RobotCore:
         """A ``STOP`` job leaves without being written (again): ruling 86's log line; for the
         sequence's ``DisableRobot()`` never written, its outstanding record ends (core.md 7.3)."""
         self._note_stop_unwanted_locked(job, channel)
+        self._note_stop_drag_settled_locked(job)
         record = self._disable_outstanding
         if (
             job.stop_writes == 0
@@ -5078,6 +5259,17 @@ class RobotCore:
             and command_name(job.command) == self._disable_name
         ):
             self._disable_outstanding = None
+
+    def _note_stop_drag_settled_locked(self, job: Job) -> None:
+        """Ruling 134: a ``StopDrag()`` of the present latch whose exchange has ended (it is not
+        written again) or that was dropped: fresh feedback after now that shows drag mode on is
+        drag mode that came on after it (``_drag_on_under_stop_locked``)."""
+        if (
+            job.stop_latch is not None
+            and job.stop_latch == self._stop_latches
+            and command_name(job.command) == self._stop_drag_name
+        ):
+            self._stop_drag_settled = (job.stop_latch, _now_ns())
 
     def _note_stop_unwanted_locked(self, job: Job, channel: DashboardChannel) -> None:
         """Log (after the lock is released) a Stop job dropped by ruling 86."""
@@ -5500,10 +5692,13 @@ class RobotCore:
         under the state lock (``_drop_unsent_locked``; BOARD.md, rulings after the second
         Phase 2 review, ruling 17). A ``STOP`` job handed in here is claimed as it is and
         carried as a claimed job (``_carry_stop_job``); the workers take ``STOP`` jobs only by
-        a claim from the queue (BOARD.md ruling 127).
+        a claim from the queue (BOARD.md ruling 127). An operation's command is checked under
+        the state lock just before it is written (``_operation_job_wanted_locked``).
         """
-        if job.operation_id is not None and job.operation_id != self._live_operation_id:
-            return None  # its operation has ended: nothing more is sent for it
+        if job.operation_id is not None:
+            with self._state_lock:
+                if not self._operation_job_wanted_locked(job):
+                    return None  # its operation has ended, or Stop: nothing is sent for it
         if job.register is not None:
             self._run_register_job(client, job, channel)
             return None
@@ -5561,6 +5756,21 @@ class RobotCore:
         self._report_reply(job, reply_name, "ok")
         return None
 
+    def _operation_job_wanted_locked(self, job: Job) -> bool:
+        """An operation's command may be written now (BOARD.md ruling 130(f)), under the state
+        lock just before it is written: its operation is still the pending one, and, unless that
+        is a disable, no Stop has been latched since the command was queued. A Stop latch ends
+        every pending operation but a disable (``_latch_locked``: failed, ``stopped``), whose
+        ``DisableRobot()`` the table allows under a latched Stop (guard G4) and which continues
+        through a latch (ruling 11); a held-back command is simply not written, its operation
+        having ended there."""
+        pending = self._pending
+        if pending is None or job.operation_id != pending.operation.operation_id:
+            return False
+        if pending.operation.kind is OperationKind.DISABLE:
+            return True
+        return job.queued_latch == self._stop_latches
+
     def _run_query_job(
         self, client: ReadOnlyDashboard, job: Job, channel: DashboardChannel
     ) -> str | None:
@@ -5587,21 +5797,37 @@ class RobotCore:
         waiter.done("ok", reply.body)
         return None
 
+    def _register_numbers_hold_locked(self, job: Job, *, write: bool) -> bool:
+        """The numbers a gripper exchange was built on are still the present ones (BOARD.md
+        rulings 130(a), 130(c) and 134): the dashboard connection for any exchange (an index is
+        never used on another connection than the one that made it); for a write also the Stop
+        latch number (no latch set, and perhaps cleared, since) and the stream number (no stream
+        admitted, and perhaps ended, since)."""
+        if job.queued_connection != self._dashboard_connections:
+            return False
+        return not write or (
+            job.queued_latch == self._stop_latches and job.queued_stream == self._streams_admitted
+        )
+
     def _run_register_job(
         self, client: ReadOnlyDashboard, job: Job, channel: DashboardChannel
     ) -> None:
         """A gripper exchange (M6 section 8.3), checked once more just before it is written:
-        under the state lock the conditions of ``_register_refusal_locked`` and the waiter's
-        claim, so that no exchange queued before a stream was admitted or Stop was pressed is
-        started during it, and none the manager gave up on is sent. The outcome is handed to the
-        waiter: ErrorID other than 0 ``rejected``; no reply in time ``timeout``; a connection
-        that closed or a malformed reply ``closed``; never written ``unsent``. A link failure is
-        raised for the worker, which marks the link down; the job is not queued again."""
+        under the state lock the conditions of ``_register_refusal_locked``, the numbers the job
+        was built on (``_register_numbers_hold_locked``) and the waiter's claim, so that no
+        exchange queued before a stream was admitted or Stop was pressed is started during or
+        after it, and none the manager gave up on is sent. The outcome is handed to the waiter
+        (ruling 130(g)): ErrorID other than 0 ``rejected``; the connection closed under it
+        ``closed``; no reply in time or an unusable reply ``timeout``; never written
+        ``unsent``. A link failure is raised for the worker, which marks the link down; the job
+        is not queued again."""
         waiter = job.register
         assert waiter is not None
         with self._state_lock:
-            claimed = self._register_refusal_locked(write=waiter.write) is None and waiter.claim(
-                _now_ns()
+            claimed = (
+                self._register_refusal_locked(write=waiter.write) is None
+                and self._register_numbers_hold_locked(job, write=waiter.write)
+                and waiter.claim(_now_ns())
             )
         if not claimed:
             waiter.done(_UNSENT)
@@ -5623,16 +5849,23 @@ class RobotCore:
             waiter.done(_UNSENT)
             return
         except NotInTcpMode, TransportError, ProtocolError:
+            # Ruling 130(g), by the transport's outcome alone, never by timing: ``closed`` (the
+            # peer closed or reset the connection after the write, before a reply; the channel
+            # is closed by then) is the lost link and is reported ``closed``; ``timeout`` (no
+            # reply within the reply timeout on a connection open until then; the transport
+            # closes it afterwards, as a consequence) and a reply that came but could not be
+            # used (``reply``: malformed, or not in TCP mode) are the exchange's own failure
+            # and are reported ``timeout`` (gripper.md 4's class); never written ``unsent``.
             outcome = getattr(self._local, "last_outcome", None)
             if outcome in (None, "send_failed"):
                 waiter.done(_UNSENT)
-            elif outcome == "timeout":
-                waiter.done(ExchangeOutcome("timeout"))
-            else:
+            elif outcome == "closed":
                 waiter.done(ExchangeOutcome("closed"))
+            else:
+                waiter.done(ExchangeOutcome("timeout"))
             raise
         except BaseException:
-            waiter.done(ExchangeOutcome("closed"))
+            waiter.done(ExchangeOutcome("timeout"))  # an unexpected error: not a lost link
             raise
         waiter.done(ExchangeOutcome("ok", body=reply.body))
 

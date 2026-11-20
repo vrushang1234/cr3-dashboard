@@ -24,6 +24,8 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal
 
+from backend.control.planner import FRAME_TOL
+
 if TYPE_CHECKING:
     from backend.control.planner import PlannedPath
 
@@ -82,10 +84,17 @@ class PlanRecord:
     point_revision: int | None = None
 
     def tool_matches(self, tool_index: int, tool_frame: tuple[float, ...]) -> bool:
-        """The active tool (index and definition) is the one recorded; true if none was."""
+        """The active tool is the one recorded: the same index, and each component of the
+        definition within ``FRAME_TOL``, as ``frames_match`` compares (BOARD.md rulings 129(f)
+        and 130(h)); true if none was recorded."""
         if self.tool_index is None or self.tool_frame is None:
             return True
-        return tool_index == self.tool_index and tuple(tool_frame) == self.tool_frame
+        recorded = self.tool_frame
+        return (
+            tool_index == self.tool_index
+            and len(tool_frame) == len(recorded)
+            and all(abs(a - b) <= FRAME_TOL for a, b in zip(tool_frame, recorded, strict=True))
+        )
 
     def with_status(self, status: PlanStatus, **changes: Any) -> PlanRecord:
         """A copy with ``status`` and the other fields given."""
