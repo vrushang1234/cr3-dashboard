@@ -214,13 +214,19 @@ from backend.safety.gate import GateInputs, check_gate
 from backend.safety.guard import Thresholds
 from backend.safety.limits import JointLimits, jog_goal
 from backend.safety.speed import jog_caps_deg_s, lever_arms_mm
-from backend.safety.stop import StopAction, StopInputs, StopSequencer
+from backend.safety.stop import (
+    STOP_DISABLE_TIMEOUT_S,
+    StopAction,
+    StopInputs,
+    StopSequencer,
+)
 
 __all__ = [
     "COMMAND_BOUND",
     "DOBOT_CR_V3_DRIVER",
     "QUERY_BOUND",
     "RETRY_DELAYS_S",
+    "STOP_ORDER_WAIT_S",
     "DobotCrV3Driver",
     "ExchangeOrigin",
     "ExchangeRecord",
@@ -241,6 +247,9 @@ RETRY_DELAYS_S: Final[tuple[float, ...]] = (0.2, 0.5, 1.0, 2.0)  # then 2.0 for 
 TCP_MODE_RETRY_S: Final[float] = 2.0
 CONNECT_TIMEOUT_S: Final[float] = 3.0  # protocol.md 3.6
 REPLY_TIMEOUT_S: Final[float] = 2.0
+# motion.md 2 (provisional; BOARD.md ruling 127): a later Stop command of the same latch is
+# claimed no sooner than this after an earlier one that is claimed and still unanswered.
+STOP_ORDER_WAIT_S: Final[float] = 0.1
 SUPERVISOR_PERIOD_S: Final[float] = 0.02
 REPUBLISH_AFTER_S: Final[float] = 0.1
 RECORDING_REFRESH_S: Final[float] = 0.25
@@ -256,6 +265,8 @@ _RECEIVE_SLICE_S: Final[float] = 0.1  # the byte deadline is checked between sli
 _WAIT_SLICE_S: Final[float] = 0.1
 # Ruling 77: ResetRobot() is written no earlier than one tick period after the last ServoJ.
 _RESET_AFTER_SERVOJ_NS: Final[int] = round(TICK_PERIOD_S * _NS_PER_S)
+_STOP_ORDER_WAIT_NS: Final[int] = round(STOP_ORDER_WAIT_S * _NS_PER_S)
+_STOP_DISABLE_TIMEOUT_NS: Final[int] = round(STOP_DISABLE_TIMEOUT_S * _NS_PER_S)
 _RATE_WINDOW_NS: Final[int] = 1 * _NS_PER_S
 # Ruling 89 (A8): two supervisor cycles in a row with a motion shown and no stream in the loop,
 # counted only from two tick periods after the motion was admitted.
@@ -564,8 +575,10 @@ class Job:
     A job queued for an operation carries its ``operation_id``; it is dropped unsent once that
     operation has ended, and its reply is reported to that operation only. A planner query
     (M5) carries its ``waiter``, which receives the reply instead. A ``STOP`` job carries the
-    number of the Stop latch whose sequence queued it (``stop_latch``, BOARD.md ruling 86). A
-    gripper exchange (M6) carries its ``register`` waiter.
+    number of the Stop latch whose sequence queued it (``stop_latch``, BOARD.md ruling 86), its
+    place in the order of issue (``stop_seq``) and how often it has been written
+    (``stop_writes``, at most twice, BOARD.md ruling 127). A gripper exchange (M6) carries its
+    ``register`` waiter.
     """
 
     job_class: JobClass
@@ -575,6 +588,8 @@ class Job:
     waiter: QueryWaiter | None = field(default=None, compare=False)
     stop_latch: int | None = None
     register: _RegisterWaiter | None = field(default=None, compare=False)
+    stop_seq: int = field(default=0, compare=False)
+    stop_writes: int = field(default=0, compare=False)
 
 
 JobPutResult = Literal["queued", "merged", "dropped", "busy"]
@@ -597,6 +612,7 @@ class JobQueue:
         self._bounds: Mapping[JobClass, int] = MappingProxyType(
             {JobClass.QUERY: query_bound, JobClass.COMMAND: command_bound}
         )
+        self._kicked = False  # set by ``kick``; the next ``get`` returns None at once
 
     def put(self, job: Job) -> JobPutResult:
         """Queue ``job`` and say what happened to it."""
@@ -614,20 +630,60 @@ class JobQueue:
             self._condition.notify()
             return "queued"
 
-    def get(self, timeout_s: float) -> Job | None:
-        """The next job, waiting at most ``timeout_s``; ``None`` if none came or on ``wake``."""
+    def get(self, timeout_s: float, *, skip_stop: bool = False) -> Job | None:
+        """The next job, waiting at most ``timeout_s``; ``None`` if none came, on ``wake``, or
+        when ``kick`` was called since the last ``get`` (also before this call, so a kick is
+        never lost). With ``skip_stop`` a ``STOP`` job is never taken: those are claimed under
+        the state lock (core.md 4.4, BOARD.md ruling 127)."""
         with self._condition:
-            job = self._take_locked()
+            if self._kicked:
+                self._kicked = False
+                return None
+            job = self._take_locked(skip_stop)
             if job is None:
                 self._condition.wait(max(timeout_s, 0.0))
-                job = self._take_locked()
+                if self._kicked:
+                    self._kicked = False
+                    return None
+                job = self._take_locked(skip_stop)
             return job
 
+    def kick(self) -> None:
+        """Make the waiting ``get``, or the next one, return None at once: something the
+        worker decides under the state lock may have changed (a ``STOP`` job queued or put
+        back, an exchange ended, a connection up, down or busy)."""
+        with self._condition:
+            self._kicked = True
+            self._condition.notify_all()
+
     def put_front(self, job: Job) -> None:
-        """Queue ``job`` first in its class (a Stop job re-queued after it failed elsewhere)."""
+        """Queue ``job`` first in its class."""
         with self._condition:
             self._classes[job.job_class].appendleft(job)
             self._condition.notify()
+
+    def put_stop_back(self, job: Job) -> None:
+        """Put a ``STOP`` job back at the head of the Stop queue, before every pending job
+        issued after it (``stop_seq``), so that the order of issue is kept (ruling 127)."""
+        with self._condition:
+            pending = self._classes[JobClass.STOP]
+            index = 0
+            while index < len(pending) and pending[index].stop_seq < job.stop_seq:
+                index += 1
+            pending.insert(index, job)
+            self._condition.notify()
+
+    def stop_head(self) -> Job | None:
+        """The first pending ``STOP`` job, left in the queue."""
+        with self._condition:
+            pending = self._classes[JobClass.STOP]
+            return pending[0] if pending else None
+
+    def take_stop_head(self) -> Job | None:
+        """Remove and return the first pending ``STOP`` job."""
+        with self._condition:
+            pending = self._classes[JobClass.STOP]
+            return pending.popleft() if pending else None
 
     def drop_operation(self, operation_id: str) -> tuple[Job, ...]:
         """Remove and return the pending jobs queued for ``operation_id``."""
@@ -648,8 +704,10 @@ class JobQueue:
             pending.clear()
             return removed
 
-    def _take_locked(self) -> Job | None:
-        for pending in self._classes:
+    def _take_locked(self, skip_stop: bool = False) -> Job | None:
+        for job_class, pending in zip(JobClass, self._classes, strict=True):
+            if skip_stop and job_class is JobClass.STOP:
+                continue
             if pending:
                 return pending.popleft()
         return None
@@ -769,6 +827,33 @@ class _Admission:
     code: str | None = None
     operation_id: str | None = None
     data: Mapping[str, Any] | None = None
+
+
+@dataclass(slots=True)
+class _StopClaim:
+    """A ``STOP`` job taken by one connection, from its claim to the end of its exchange
+    (core.md 4.4, BOARD.md ruling 127). Created, changed and ended under the state lock only;
+    only the worker that claimed it writes its job."""
+
+    job: Job
+    channel: DashboardChannel
+    fenced: bool  # a ResetRobot() whose fence was set in the claim (ruling 83)
+    write_after_ns: int | None  # the end of the fence wait; None: no wait
+    written_ns: int | None  # the time of writing; None while not yet written
+
+
+@dataclass(slots=True)
+class _OutstandingDisable:
+    """The Stop sequence's ``DisableRobot()`` of one latch (core.md 7.3, ruling 127(g))."""
+
+    latch: int
+    first_claim_ns: int | None = None
+    last_claim_ns: int | None = None
+
+
+# What a worker's claim attempt found: the claim, or the time to sleep to (the order wait).
+type _ClaimAttempt = tuple[_StopClaim | None, int | None]
+_NO_CLAIM: Final[_ClaimAttempt] = (None, None)
 
 
 def _ascii(text: str) -> str:
@@ -1298,9 +1383,14 @@ class RobotCore:
         self._dashboard_go = threading.Event()
         self._feedback_go = threading.Event()
         self._threads: tuple[threading.Thread, ...] = ()
+        # The main worker's queue. Its STOP class is the robot's one Stop queue, claimed by
+        # either connection under the state lock (core.md 4.4, BOARD.md ruling 127).
         self._jobs = JobQueue()
-        self._stop_jobs = JobQueue()  # served by the reserved Stop connection only
+        self._stop_jobs = JobQueue()  # the reserved Stop connection's own polls only
         self._stop_channel_up = False  # written under the state lock
+        self._stop_channel_busy = False  # state lock: the reserved connection has a request out
+        self._stop_claims: list[_StopClaim] = []  # state lock: claimed, exchange not ended
+        self._stop_issued = 0  # state lock: +1 per STOP job queued (its ``stop_seq``)
         self._next_stop_poll_ns: int | None = None  # state lock; set while the channel is up
         self._outbox: deque[_PendingEvent] = deque()
         self._exchange_lock = threading.Lock()
@@ -1319,6 +1409,8 @@ class RobotCore:
         # State lock: the number of the latch whose fault ResetRobot() is queued and not yet
         # written (ruling 114(a)); owed only while that latch is the current one.
         self._reset_owed_latch: int | None = None
+        # State lock: the sequence's DisableRobot() while it is outstanding (core.md 7.3).
+        self._disable_outstanding: _OutstandingDisable | None = None
         self._external = ExternalDetector()
         # M6 (gripper.md 11): drag_ours and the drag rules; every call under the state lock.
         self._drag_sup = DragSupervisor()
@@ -2788,15 +2880,27 @@ class RobotCore:
         # M6 section 8.3: G10 from the manager's view's ``comms``, G11 from its ``homed``.
         manager = self._ee_manager
         ee_view = manager.view() if manager is not None else None
+        stop_at_rest = control.stop.phase is StopPhase.AT_REST
+        if kind is CommandKind.CLEAR_STOP:
+            # Guard G2 (rulings 114(a) and 127): a fault's reset still owed, a Stop command of
+            # the current latch claimed with its exchange not ended, or the sequence's
+            # DisableRobot() outstanding.
+            stop_at_rest = (
+                stop_at_rest
+                and not self._reset_owed_locked()
+                and not self._stop_claimed_locked()
+                and not self._disable_outstanding_locked(now_ns)
+            )
+        elif kind in (CommandKind.DISABLE, CommandKind.AUTO_DISABLE):
+            # Guard G4 in LATCH (ruling 127(g)): the sequence's DisableRobot() outstanding.
+            stop_at_rest = stop_at_rest and not self._disable_outstanding_locked(now_ns)
         return GuardFacts(
             dashboard_up=self._links["dashboard"].state is LinkState.UP,
             feedback_fresh=self._fresh_locked(view, now_ns),
             at_rest=self._at_rest_locked(view, control, now_ns),
             enable_status=view.packet.enable_status if view is not None else 0,
             stop_latched=control.stop.latched,
-            # Ruling 114(a): Clear Stop waits for a fault's reset that has not been written.
-            stop_at_rest=control.stop.phase is StopPhase.AT_REST
-            and not (kind is CommandKind.CLEAR_STOP and self._reset_owed_locked()),
+            stop_at_rest=stop_at_rest,
             external_latched=control.external_latched,
             operation_pending=self._pending is not None,
             limits_configured=self._robot.joint_limits_deg is not None,
@@ -2913,21 +3017,28 @@ class RobotCore:
             self._control = replace(self._control, stop=view)
 
     def _queue_stop_job_locked(self, command: str) -> None:
-        """A ``STOP`` job: on the reserved connection when it is up, else on the main worker.
+        """A ``STOP`` job at the tail of the robot's one Stop queue, in the order of issue,
+        with one connection or two (core.md 4.4, BOARD.md ruling 127); both workers are woken
+        and the first that may claims it.
 
         Queued whenever ``power`` is granted, also while the dashboard link is known to be down
         (BOARD.md ruling 85): whether it is still written at the reconnect is decided there
         (rulings 8 and 19: dropped once the sequence is at rest, except a fault's reset that is
-        still owed, ruling 114(a)), and again just before it is written (ruling 86). Without
-        ``power`` nothing is queued.
+        still owed, ruling 114(a)), and again in the claim (ruling 86). Without ``power``
+        nothing is queued.
         """
         if not self._power:
             return
-        job = Job(JobClass.STOP, command, "server", stop_latch=self._stop_latches)
-        if self._stop_channel_up:
-            self._stop_jobs.put(job)
-        else:
-            self._jobs.put(job)
+        self._stop_issued += 1
+        job = Job(
+            JobClass.STOP,
+            command,
+            "server",
+            stop_latch=self._stop_latches,
+            stop_seq=self._stop_issued,
+        )
+        self._jobs.put(job)
+        self._wake_stop_workers()
 
     def _carry_out_stop_locked(
         self, actions: tuple[StopAction, ...], now_ns: int, *, abort_cause: str | None = None
@@ -2939,7 +3050,14 @@ class RobotCore:
         escalation of the operator's Stop. The ``ResetRobot()`` queued for a fault (a fault latch,
         or a fault during an operator's planned stop, ruling 84) is owed until it has been
         written (ruling 114(a)); without ``power`` nothing is queued and nothing is owed.
+
+        Called every supervisor cycle (20 ms) while latched (``_advance_stop_locked``), so the
+        record of an outstanding ``DisableRobot()`` (core.md 7.3) is checked against the newest
+        view each cycle: a view that shows the arm disabled ends it even when the arm is
+        enabled again before any guard looks.
         """
+        if self._disable_outstanding is not None:
+            self._disable_outstanding_locked(now_ns)
         for action in actions:
             if action is StopAction.SEND_RESET:
                 self._queue_stop_job_locked(reset_robot_command())
@@ -2952,6 +3070,9 @@ class RobotCore:
                     self._control, now_ns, "link_lost", stream_cause=None
                 )
                 self._queue_stop_job_locked(disable_robot_command())
+                if self._power:
+                    # core.md 7.3 (ruling 127(g)): outstanding from its queueing.
+                    self._disable_outstanding = _OutstandingDisable(latch=self._stop_latches)
             elif action is StopAction.ABORT_STREAM:
                 # Rung 2 (motion.md 12): the stream ends at once; nothing more is sent.
                 self._abort_stream_locked(abort_cause, self._control.motion)
@@ -4730,30 +4851,27 @@ class RobotCore:
         return stop.latched and stop.phase is not StopPhase.AT_REST
 
     def _reset_owed_locked(self) -> bool:
-        """Ruling 114(a): the ``ResetRobot()`` of the current fault latch has not been written.
+        """Rulings 114(a), 116(f) and 127: the ``ResetRobot()`` of the current fault latch is
+        still owed.
 
-        It is owed from the moment it is queued (only with ``power``) until it has been written,
-        on either connection; one written whose reply did not come counts as written. It stays
-        owed only while its latch is the current one.
+        It is owed from the moment it is queued (only with ``power``) until its exchange has
+        ended with a reply, or with the wait for the reply run out, or with a closed connection
+        on its second write (``_end_stop_exchange_locked``); one never written, or whose
+        connection closed on its first write, stays owed. It stays owed only while its latch is
+        the current one.
         """
         owed = self._reset_owed_latch
         return owed is not None and self._control.stop.latched and owed == self._stop_latches
 
     def _owed_reset_job_locked(self, job: Job) -> bool:
         """``job`` is the owed ``ResetRobot()`` (ruling 114(a)): kept across a reconnect and a
-        hand-over at rest or not; rulings 8 and 19 apply to every other Stop job."""
+        return to the queue, at rest or not; rulings 8 and 19 apply to every other Stop job."""
         return (
             job.job_class is JobClass.STOP
             and job.stop_latch == self._reset_owed_latch
             and command_name(job.command) == self._reset_name
             and self._reset_owed_locked()
         )
-
-    def _note_reset_written(self, job: Job) -> None:
-        """The owed ``ResetRobot()`` of ``job``'s latch has been written (ruling 114(a))."""
-        with self._state_lock:
-            if job.stop_latch is not None and job.stop_latch == self._reset_owed_latch:
-                self._reset_owed_latch = None
 
     def _stop_write_wanted_locked(self, job: Job) -> bool:
         """Ruling 86: the sequence that queued ``job`` still wants it: the Stop latch that
@@ -4766,46 +4884,302 @@ class RobotCore:
         """
         return self._control.stop.latched and job.stop_latch == self._stop_latches
 
-    def _stop_write_ready(self, job: Job, name: str, channel: DashboardChannel) -> bool:
-        """Ruling 86: a ``STOP`` job is written only if its sequence still wants it, checked
-        just before it is written, on whichever connection; False drops it unsent.
+    def _stop_claimed_locked(self) -> bool:
+        """Ruling 127(f): a ``STOP`` job of the current latch is claimed and its exchange has
+        not ended (guard G2)."""
+        latch = self._stop_latches
+        return self._control.stop.latched and any(
+            claim.job.stop_latch == latch for claim in self._stop_claims
+        )
 
-        For ``ResetRobot()`` the check and the fence of ruling 83 are made in one state-lock
-        section, so a reset the sequence no longer wants can never fence a stream admitted
-        after Clear Stop. After the wait of up to one tick period (rulings 77 and 83) the check
-        is made once more. Called on the thread that is about to write the job; the state lock
-        is never held across the wait or any I/O.
-        """
-        is_reset = name == self._reset_name
-        sink = self._servo_sink
-        last_ns: int | None = None
-        fenced = False
-        with self._state_lock:
-            if not self._stop_write_wanted_locked(job):
-                self._note_stop_unwanted_locked(job, channel)
-                return False
-            if is_reset and sink is not None:
-                last_ns = sink.fence()
-                fenced = True
-        if not fenced:
-            return True
-        if last_ns is not None:
-            _sleep_until_ns(last_ns + _RESET_AFTER_SERVOJ_NS)
-        with self._state_lock:
-            if self._stop_write_wanted_locked(job):
-                return True
-            self._note_stop_unwanted_locked(job, channel)
+    def _disable_outstanding_locked(self, now_ns: int) -> bool:
+        """core.md 7.3 (ruling 127(g)): the Stop sequence's ``DisableRobot()`` of the current
+        latch is outstanding, from its queueing until the first of: it is dropped unwritten
+        (``_drop_stop_job_locked``); a fresh view received after its claim shows
+        ``enable_status == 0``; ``STOP_DISABLE_TIMEOUT_S`` has passed since its last claim. A
+        record that has ended, or whose latch is gone, is forgotten."""
+        record = self._disable_outstanding
+        if record is None:
             return False
+        if not self._control.stop.latched or record.latch != self._stop_latches:
+            self._disable_outstanding = None
+            return False
+        first_ns = record.first_claim_ns
+        last_ns = record.last_claim_ns
+        if first_ns is None or last_ns is None:
+            return True  # queued and not yet claimed
+        view = self._view
+        if (
+            view is not None
+            and view.t_rx_ns > first_ns
+            and view.packet.enable_status == 0
+            and self._fresh_locked(view, now_ns)
+        ) or now_ns - last_ns >= _STOP_DISABLE_TIMEOUT_NS:
+            self._disable_outstanding = None
+            return False
+        return True
+
+    def _wake_stop_workers(self) -> None:
+        """R11 of ruling 127: wake both workers to try a claim. A kick is never lost: one made
+        before a worker waits ends its next wait at once (``JobQueue.get``)."""
+        self._jobs.kick()
+        self._stop_jobs.kick()
+
+    def _claim_stop_locked(self, channel: DashboardChannel, now_ns: int) -> _ClaimAttempt:
+        """One claim attempt by ``channel``'s worker, which is up and has no request in flight
+        (core.md 4.4, BOARD.md ruling 127, R2 to R4). Under the state lock.
+
+        The head of the one Stop queue is dropped, with ruling 86's log line, while its latch
+        is gone (and the next looked at). The main worker leaves the head to the reserved
+        connection while that one is up and free. The head is held while an earlier job of the
+        same latch is claimed, its exchange not ended, and less than ``STOP_ORDER_WAIT_S`` has
+        passed since it was written (a claimed job not yet written holds it too): then the
+        time to sleep to is returned. Otherwise the job is taken from the queue and claimed.
+        Nothing is claimed once the core has been told to stop.
+        """
+        if self._stopping.is_set() or (channel == "stop" and not self._stop_channel_up):
+            return _NO_CLAIM
+        jobs = self._jobs
+        while True:
+            head = jobs.stop_head()
+            if head is None:
+                return _NO_CLAIM
+            if self._stop_write_wanted_locked(head):
+                break
+            jobs.take_stop_head()
+            self._drop_stop_job_locked(head, channel)
+        if channel == "main" and self._stop_channel_up and not self._stop_channel_busy:
+            return _NO_CLAIM  # the reserved connection is up and free: it claims at once
+        hold_ns: int | None = None
+        for claim in self._stop_claims:
+            earlier = claim.job
+            if earlier.stop_latch != head.stop_latch or earlier.stop_seq >= head.stop_seq:
+                continue
+            if claim.written_ns is not None:
+                until_ns = claim.written_ns + _STOP_ORDER_WAIT_NS
+            else:
+                # Not yet written (its fence wait): held at least until the order wait after
+                # the earliest it can be written; tried again then.
+                after_ns = claim.write_after_ns if claim.write_after_ns is not None else now_ns
+                until_ns = max(after_ns, now_ns) + _STOP_ORDER_WAIT_NS
+            if now_ns < until_ns:
+                hold_ns = until_ns if hold_ns is None else max(hold_ns, until_ns)
+        if hold_ns is not None:
+            return None, hold_ns
+        jobs.take_stop_head()
+        return self._register_claim_locked(head, channel, now_ns), None
+
+    def _claim_job_locked(
+        self, job: Job, channel: DashboardChannel, now_ns: int
+    ) -> _StopClaim | None:
+        """Claim ``job`` as it is, a ``STOP`` job handed to ``_run_job`` directly rather than
+        taken from the queue: ruling 86's check, then the claim; None when it is dropped."""
+        if self._stopping.is_set():
+            return None
+        if not self._stop_write_wanted_locked(job):
+            self._drop_stop_job_locked(job, channel)
+            return None
+        return self._register_claim_locked(job, channel, now_ns)
+
+    def _register_claim_locked(
+        self, job: Job, channel: DashboardChannel, now_ns: int
+    ) -> _StopClaim:
+        """Record ``job`` as claimed by ``channel`` (the same state-lock section as ruling 86's
+        check). For ``ResetRobot()`` the motion sink's fence is set here (rulings 77 and 83):
+        from now on no ``ServoJ`` is written, and the reset is written one tick period after the
+        last one at the earliest. Any other job counts as written from its claim, which its
+        write follows at once."""
+        sink = self._servo_sink
+        fenced = sink is not None and command_name(job.command) == self._reset_name
+        write_after_ns: int | None = None
+        if fenced and sink is not None:
+            last_ns = sink.fence()
+            if last_ns is not None:
+                write_after_ns = last_ns + _RESET_AFTER_SERVOJ_NS
+        claim = _StopClaim(
+            job=job,
+            channel=channel,
+            fenced=fenced,
+            write_after_ns=write_after_ns,
+            written_ns=None if fenced else now_ns,
+        )
+        self._stop_claims.append(claim)
+        if channel == "stop":
+            self._stop_channel_busy = True
+            self._wake_stop_workers()  # the main worker may now claim the next head
+        record = self._disable_outstanding
+        if (
+            record is not None
+            and record.latch == job.stop_latch
+            and command_name(job.command) == self._disable_name
+        ):
+            if record.first_claim_ns is None:
+                record.first_claim_ns = now_ns
+            record.last_claim_ns = now_ns
+        return claim
+
+    def _end_stop_exchange_locked(self, claim: _StopClaim, ended: str | None) -> None:
+        """The end of a claimed job's exchange (ruling 127, R5 to R7), by how it ended: never
+        written (``None``, ``send_failed``): back to the head, not counted as a write;
+        ``unwanted`` (ruling 86's second check): dropped; ``reply`` (of any kind) or
+        ``not_allowed``: done; ``timeout``: done, never written again; ``closed``: back to the
+        head once if this was its first write, else done. The claim is released and both
+        workers are woken. The owed reset is no longer owed once its exchange ended with
+        ``reply`` or ``timeout``, or ``closed`` on its second write."""
+        self._stop_claims.remove(claim)
+        if claim.channel == "stop":
+            self._stop_channel_busy = False
+        job = claim.job
+        channel = claim.channel
+        if ended is None or ended == "send_failed":
+            self._stop_job_back_locked(job, channel, rewrite=False)
+        elif ended == "unwanted":
+            self._drop_stop_job_locked(job, channel)
+        elif ended == "closed" and job.stop_writes == 0:
+            self._stop_job_back_locked(replace(job, stop_writes=1), channel, rewrite=True)
+        else:
+            if ended == "timeout":
+                self._note_stop_log_locked(
+                    "a Stop command was not answered and is not written again", job, channel
+                )
+            if (
+                ended in ("reply", "timeout", "closed")
+                and command_name(job.command) == self._reset_name
+                and job.stop_latch is not None
+                and job.stop_latch == self._reset_owed_latch
+            ):
+                self._reset_owed_latch = None
+        self._wake_stop_workers()
+
+    def _stop_job_back_locked(self, job: Job, channel: DashboardChannel, *, rewrite: bool) -> None:
+        """R6 of ruling 127: ``job`` goes back to the head of the one Stop queue, unless the
+        sequence has reached at rest or its latch is gone (rulings 8, 19 and 86); the owed
+        reset goes back whatever the phase while its latch is current (ruling 114(a))."""
+        if (
+            self._stop_jobs_wanted_locked() and self._stop_write_wanted_locked(job)
+        ) or self._owed_reset_job_locked(job):
+            self._jobs.put_stop_back(job)
+            if rewrite:
+                self._note_stop_log_locked(
+                    "a Stop command is written again after its connection closed", job, channel
+                )
+            return
+        self._drop_stop_job_locked(job, channel)
+
+    def _drop_stop_job_locked(self, job: Job, channel: DashboardChannel) -> None:
+        """A ``STOP`` job leaves without being written (again): ruling 86's log line; for the
+        sequence's ``DisableRobot()`` never written, its outstanding record ends (core.md 7.3)."""
+        self._note_stop_unwanted_locked(job, channel)
+        record = self._disable_outstanding
+        if (
+            job.stop_writes == 0
+            and record is not None
+            and record.latch == job.stop_latch
+            and command_name(job.command) == self._disable_name
+        ):
+            self._disable_outstanding = None
 
     def _note_stop_unwanted_locked(self, job: Job, channel: DashboardChannel) -> None:
         """Log (after the lock is released) a Stop job dropped by ruling 86."""
-        self._pending_logs.append(
-            (
-                logging.INFO,
-                "a Stop command was no longer wanted and was not sent",
-                {"command": job.command, "channel": channel},
-            )
+        self._note_stop_log_locked(
+            "a Stop command was no longer wanted and was not sent", job, channel
         )
+
+    def _note_stop_log_locked(self, text: str, job: Job, channel: DashboardChannel) -> None:
+        """Queue one INFO line about a Stop job; it is logged after the state lock is released."""
+        self._pending_logs.append(
+            (logging.INFO, text, {"command": job.command, "channel": channel})
+        )
+
+    def _release_unwritten(self, attempt: _ClaimAttempt | None) -> None:
+        """A claim this worker will not write (the core is stopping): ended as never written."""
+        if attempt is None or attempt[0] is None:
+            return
+        with self._state_lock:
+            self._end_stop_exchange_locked(attempt[0], None)
+        self._flush_events()
+
+    def _carry_stop_job(
+        self,
+        client: ReadOnlyDashboard,
+        claim: _StopClaim,
+        channel: DashboardChannel,
+        *,
+        claim_next: bool = True,
+    ) -> tuple[str | None, _ClaimAttempt]:
+        """Write one claimed ``STOP`` job and end its exchange (core.md 4.4, ruling 127).
+
+        After the claim: for ``ResetRobot()`` the fence wait and ruling 86's second check (with
+        the stopping flag) and its time of writing; then the transport call. No lock is held
+        across the wait or the call. The end of the exchange is recorded by the transport's
+        outcome, in one state-lock section that also makes this worker's next claim when its
+        connection is still usable (``claim_next``), or marks the reserved connection not up
+        when it is not. Returns (a link reason when a ``DisableRobot()`` got no reply and the
+        connection is gone, else None; the next claim attempt). Raises ``NotInTcpMode``,
+        ``TransportError`` or ``ProtocolError`` when the connection failed, after the end of
+        the exchange has been recorded.
+        """
+        job = claim.job
+        if claim.fenced:
+            if claim.write_after_ns is not None:
+                _sleep_until_ns(claim.write_after_ns)
+            with self._state_lock:
+                if self._stopping.is_set():
+                    self._end_stop_exchange_locked(claim, None)
+                    return None, _NO_CLAIM
+                if not self._stop_write_wanted_locked(job):
+                    self._end_stop_exchange_locked(claim, "unwanted")
+                    attempt = (
+                        self._claim_stop_locked(channel, _now_ns()) if claim_next else _NO_CLAIM
+                    )
+                    return None, attempt
+                claim.written_ns = _now_ns()
+        local = self._local
+        local.last_outcome = None
+        ended: str | None = None
+        usable = False
+        lost: str | None = None
+        attempt = _NO_CLAIM
+        try:
+            if command_name(job.command) == self._disable_name and isinstance(
+                client, ControlDashboard
+            ):
+                if self._exchange(client.disable_robot, job.origin, channel) == "no_reply":
+                    # The channel is closed now (protocol.md 4.2); confirmed from feedback.
+                    if channel == "main":
+                        self._disable_closed_link = True
+                    ended = getattr(local, "last_outcome", None)
+                    lost = "reply_timeout" if ended == "timeout" else "closed_by_robot"
+                else:
+                    ended = "reply"
+                    usable = True
+            else:
+                self._exchange(lambda: client.send(job.command), job.origin, channel)
+                ended = "reply"
+                usable = True
+        except CommandRejected:
+            ended = "reply"  # a rejection fails only this job
+            usable = True
+        except CommandNotAllowed:
+            # Never sent: the client's allow-list (the phase lock at the socket) refused it.
+            _log.warning(
+                "robot %s: the dashboard client refused %s; nothing was sent",
+                self.robot_id,
+                job.command,
+                extra={"robot_id": self.robot_id},
+            )
+            ended = "not_allowed"
+            usable = True
+        finally:
+            if ended is None:
+                ended = getattr(local, "last_outcome", None)
+            with self._state_lock:
+                self._end_stop_exchange_locked(claim, ended)
+                if usable and claim_next:
+                    attempt = self._claim_stop_locked(channel, _now_ns())
+                elif not usable and channel == "stop":
+                    self._stop_channel_up = False  # this connection is gone
+        return lost, attempt
 
     def _fence_before_reset(self) -> None:
         """Rulings 77 and 83, on the thread about to write ``ResetRobot()``; never under the
@@ -5038,7 +5412,15 @@ class RobotCore:
         return POWER_COMMANDS | DRAG_COMMANDS if self._drag else POWER_COMMANDS
 
     def _serve_dashboard(self, client: ReadOnlyDashboard) -> str | None:
-        """Bring the link up with ``RobotMode()``, then serve jobs. Returns the failure reason."""
+        """Bring the link up with ``RobotMode()``, then serve jobs. Returns the failure reason.
+
+        Nothing is written once the core has been told to stop, not even this connection's
+        ``RobotMode()``: the flag is read after ``connect()`` has returned and immediately
+        before every request (core.md 4.4, BOARD.md ruling 127(h)). ``STOP`` jobs are taken
+        only by a claim (``_claim_stop_locked``), before any other job.
+        """
+        if self._stopping.is_set():
+            return None
         with self._state_lock:
             # AlarmView.error_ids is None until the first GetErrorID() of this connection.
             self._error_ids = None
@@ -5063,16 +5445,40 @@ class RobotCore:
                 for job in self._jobs.drop_class(JobClass.STOP):
                     if self._owed_reset_job_locked(job):
                         self._jobs.put(job)  # the class was just emptied: order is kept
+                    else:
+                        self._drop_stop_job_locked(job, "main")
             self._set_link_locked("dashboard", LinkState.UP, None, now_ns, attempts=0, next_ns=None)
             self._jobs.put(Job(JobClass.QUERY, get_error_id_command(), "server"))
             self._next_poll_ns = now_ns + self._poll_period_ns
             self._publish_locked(now_ns)
+            self._wake_stop_workers()
         self._flush_events()
-        while not self._stopping.is_set():
-            job = self._jobs.get(_WAIT_SLICE_S)
-            if job is None:
-                continue
+        attempt: _ClaimAttempt | None = None
+        while True:
+            if self._stopping.is_set():
+                self._release_unwritten(attempt)
+                return None
             try:
+                if attempt is None:
+                    with self._state_lock:
+                        attempt = self._claim_stop_locked("main", _now_ns())
+                claim, hold_ns = attempt
+                attempt = None
+                if claim is not None:
+                    lost, attempt = self._carry_stop_job(client, claim, "main")
+                    self._flush_events()
+                    if lost is not None:
+                        return lost
+                    continue
+                if hold_ns is not None:
+                    _sleep_until_ns(hold_ns)  # the order wait (ruling 127, R4 and R11)
+                    continue
+                job = self._jobs.get(_WAIT_SLICE_S, skip_stop=True)
+                if job is None:
+                    continue  # woken (a kick) or nothing came: try a claim first
+                if self._stopping.is_set():
+                    self._jobs.put_front(job)  # reported unsent at the exit
+                    return None
                 lost = self._run_job(client, job, "main")
             except NotInTcpMode as exc:
                 return "tcp_mode_closed" if exc.form == "closed" else "tcp_mode_reply"
@@ -5080,7 +5486,6 @@ class RobotCore:
                 return _transport_reason(exc)
             if lost is not None:
                 return lost
-        return None
 
     def _run_job(
         self, client: ReadOnlyDashboard, job: Job, channel: DashboardChannel
@@ -5092,8 +5497,10 @@ class RobotCore:
         when the connection failed. A rejected or refused command fails only this job. A job
         whose request was never written is unsent, not unanswered: on the main connection it
         goes back to the front of the queue, where the link loss that follows decides its fate
-        under the state lock (``_drop_unsent_locked``); on the reserved connection the caller
-        hands it over (BOARD.md, rulings after the second Phase 2 review, ruling 17).
+        under the state lock (``_drop_unsent_locked``; BOARD.md, rulings after the second
+        Phase 2 review, ruling 17). A ``STOP`` job handed in here is claimed as it is and
+        carried as a claimed job (``_carry_stop_job``); the workers take ``STOP`` jobs only by
+        a claim from the queue (BOARD.md ruling 127).
         """
         if job.operation_id is not None and job.operation_id != self._live_operation_id:
             return None  # its operation has ended: nothing more is sent for it
@@ -5102,12 +5509,18 @@ class RobotCore:
             return None
         if job.waiter is not None:
             return self._run_query_job(client, job, channel)
+        if job.job_class is JobClass.STOP:
+            with self._state_lock:
+                claim = self._claim_job_locked(job, channel, _now_ns())
+            if claim is None:
+                self._flush_events()
+                return None  # ruling 86: the sequence no longer wants it; nothing is written
+            lost, _ = self._carry_stop_job(client, claim, channel, claim_next=False)
+            self._flush_events()
+            return lost
         name = command_name(job.command)
         reply_name = job.command.split("(", 1)[0]
-        if job.job_class is JobClass.STOP and not self._stop_write_ready(job, name, channel):
-            return None  # ruling 86: the sequence no longer wants it; nothing is written
         self._local.last_outcome = None
-        stop_reset = job.job_class is JobClass.STOP and name == self._reset_name
         try:
             if name == self._error_id_name:
                 error_ids = self._exchange(client.get_error_ids, job.origin, channel)
@@ -5121,8 +5534,8 @@ class RobotCore:
                     outcome = getattr(self._local, "last_outcome", None)
                     return "reply_timeout" if outcome == "timeout" else "closed_by_robot"
             else:
-                if name == self._reset_name and job.job_class is not JobClass.STOP:
-                    # Rulings 77 and 83 (a Stop job's reset is fenced by _stop_write_ready).
+                if name == self._reset_name:
+                    # Rulings 77 and 83 (a Stop job's reset is fenced in its claim).
                     self._fence_before_reset()
                 self._exchange(lambda: client.send(job.command), job.origin, channel)
         except CommandRejected:
@@ -5145,15 +5558,6 @@ class RobotCore:
             else:
                 self._report_reply(job, reply_name, "no_reply")
             raise
-        finally:
-            # Ruling 114(a): a Stop's reset that reached the connection is no longer owed, also
-            # when its reply did not come; one never written (no exchange, or the write
-            # failed) stays owed.
-            if stop_reset and getattr(self._local, "last_outcome", None) not in (
-                None,
-                "send_failed",
-            ):
-                self._note_reset_written(job)
         self._report_reply(job, reply_name, "ok")
         return None
 
@@ -5629,10 +6033,11 @@ class RobotCore:
         """``reserve_stop_connection`` (M4 section 7.1): a second channel for ``STOP`` jobs only.
 
         It connects only while the main dashboard link is up, and counts as up only after a
-        ``RobotMode()`` answer; while up it is polled like the main link, and a Stop job that fails
-        on it is re-queued at the front of the main worker (BOARD.md, rulings after the Phase 1
-        and 2 review, ruling 3). While it is not up, Stop jobs go to the main worker. Its failures
-        never change a ``LinkStatus``.
+        ``RobotMode()`` answer; while up it is polled like the main link (BOARD.md, rulings
+        after the Phase 1 and 2 review, ruling 3). It claims ``STOP`` jobs from the robot's one
+        Stop queue, which the main worker claims from too (core.md 4.4, BOARD.md ruling 127);
+        nothing is handed from one connection to the other. "Up" and "a request in flight" are
+        kept under the state lock. Its failures never change a ``LinkStatus``.
         """
         failures = 0
         while not self._stopping.is_set():
@@ -5657,9 +6062,13 @@ class RobotCore:
                 )
                 self._stopping.wait(_retry_delay_s(failures, exc.reason))
                 continue
+            if self._stopping.is_set():
+                # Ruling 127(h): a connect that returns after the stop was requested is closed
+                # with nothing written.
+                channel.close()
+                break
             self._stop_connections += 1
             client = ControlDashboard(channel, extra_commands=self._control_commands())
-            failed: list[Job] = []
             reason: str | None = None
             came_up = False
             try:
@@ -5668,8 +6077,10 @@ class RobotCore:
                     came_up = True
                     with self._state_lock:
                         self._stop_channel_up = True
+                        self._stop_channel_busy = False
                         self._next_stop_poll_ns = _now_ns() + self._poll_period_ns
-                    reason = self._serve_stop_channel(client, failed)
+                        self._wake_stop_workers()
+                    reason = self._serve_stop_channel(client)
             except Exception:  # noqa: BLE001 - logged; the channel is retried, the thread lives
                 _log.exception(
                     "the reserved Stop connection of robot %s failed",
@@ -5680,23 +6091,14 @@ class RobotCore:
             finally:
                 channel.close()
                 with self._state_lock:
-                    # Under the state lock, so no Stop job is queued here after this point. The
-                    # failed job goes first, then the ones that were waiting; polls are dropped.
-                    # None is handed over once the sequence is at rest or the latch is clear
-                    # (BOARD.md, rulings after the second Phase 2 review, ruling 19), except the
-                    # owed reset of the current fault latch (ruling 114(a)).
+                    # Not up from here on: the main worker claims the head (ruling 127). This
+                    # connection's polls are dropped.
                     self._stop_channel_up = False
+                    self._stop_channel_busy = False
                     self._next_stop_poll_ns = None
-                    waiting = self._stop_jobs.clear(keep_stop=False)
-                    wanted = self._stop_jobs_wanted_locked()
-                    for job in waiting:
-                        if job.job_class is JobClass.STOP and (
-                            wanted or self._owed_reset_job_locked(job)
-                        ):
-                            self._jobs.put(job)
-                    for job in reversed(failed):
-                        if wanted or self._owed_reset_job_locked(job):
-                            self._jobs.put_front(job)
+                    self._stop_jobs.clear(keep_stop=False)
+                    self._wake_stop_workers()
+                self._flush_events()
             if reason is None or self._stopping.is_set():
                 break
             # The back-off grows while the channel never comes up (no RobotMode() answer).
@@ -5710,7 +6112,11 @@ class RobotCore:
             self._stopping.wait(_retry_delay_s(failures, reason))
 
     def _stop_channel_up_check(self, client: ControlDashboard) -> str | None:
-        """``RobotMode()`` on the fresh reserved channel; None when answered with ErrorID 0."""
+        """``RobotMode()`` on the fresh reserved channel; None when answered with ErrorID 0.
+        Nothing is written once the core has been told to stop (ruling 127(h)): None then, and
+        the caller does not bring the channel up."""
+        if self._stopping.is_set():
+            return None
         try:
             self._exchange(client.robot_mode, "server", "stop")
         except NotInTcpMode as exc:
@@ -5721,31 +6127,79 @@ class RobotCore:
             return _transport_reason(exc)
         return None
 
-    def _serve_stop_channel(self, client: ControlDashboard, failed: list[Job]) -> str | None:
-        """Serve ``STOP`` jobs and polls until the channel fails (its reason) or the unit stops.
+    def _serve_stop_channel(self, client: ControlDashboard) -> str | None:
+        """Claim and write ``STOP`` jobs, and write this connection's own polls, until the
+        channel fails (its reason) or the unit stops (None).
 
-        A ``STOP`` job whose request failed on this channel is appended to ``failed``.
+        A claim is tried before every poll (ruling 127, R2); a poll is started in the same
+        state-lock section that found nothing to claim, with the connection marked as having a
+        request in flight, so that the main worker claims meanwhile. This connection carries
+        nothing else (R9).
         """
-        while not self._stopping.is_set():
-            job = self._stop_jobs.get(_WAIT_SLICE_S)
-            if job is None:
-                continue
+        attempt: _ClaimAttempt | None = None
+        while True:
+            if self._stopping.is_set():
+                self._release_unwritten(attempt)
+                return None
             try:
-                lost = self._run_job(client, job, "stop")
+                if attempt is None:
+                    with self._state_lock:
+                        attempt = self._claim_stop_locked("stop", _now_ns())
+                claim, hold_ns = attempt
+                attempt = None
+                if claim is not None:
+                    lost, attempt = self._carry_stop_job(client, claim, "stop")
+                    self._flush_events()
+                    if lost is not None:
+                        # A disable that was written and got no reply: not a failure
+                        # (protocol.md 4.2); the Stop sequence confirms it from feedback. This
+                        # channel reconnects.
+                        return lost
+                    continue
+                if hold_ns is not None:
+                    _sleep_until_ns(hold_ns)  # the order wait (ruling 127, R4 and R11)
+                    continue
+                job = self._stop_jobs.get(_WAIT_SLICE_S)
+                if job is None:
+                    continue  # woken (a kick) or nothing came: try a claim first
+                with self._state_lock:
+                    attempt = self._claim_stop_locked("stop", _now_ns())
+                    start_poll = attempt == _NO_CLAIM and not self._stopping.is_set()
+                    if start_poll:
+                        self._stop_channel_busy = True
+                        self._wake_stop_workers()  # the main worker claims while this is busy
+                if not start_poll:
+                    self._stop_jobs.put_front(job)  # a Stop job first; the poll after it
+                    continue
+                lost, attempt = self._run_stop_poll(client, job)
+                if lost is not None:
+                    return lost
             except NotInTcpMode as exc:
-                if job.job_class is JobClass.STOP:
-                    failed.append(job)
                 return "tcp_mode_closed" if exc.form == "closed" else "tcp_mode_reply"
             except (TransportError, ProtocolError) as exc:
-                if job.job_class is JobClass.STOP:
-                    failed.append(job)
                 return _transport_reason(exc)
-            if lost is not None:
-                # A disable that was written and got no reply: not a failure (protocol.md 4.2);
-                # the Stop sequence confirms it from feedback. This channel reconnects. One that
-                # was never written raised above and is handed over (ruling 17).
-                return lost
-        return None
+
+    def _run_stop_poll(
+        self, client: ControlDashboard, job: Job
+    ) -> tuple[str | None, _ClaimAttempt]:
+        """One poll of the reserved connection (``RobotMode()``). Its end is recorded in one
+        state-lock section with the next claim (ruling 127, R3 and R11); a poll that failed
+        marks the connection not up there, and its error is raised."""
+        ok = False
+        lost: str | None = None
+        attempt = _NO_CLAIM
+        try:
+            lost = self._run_job(client, job, "stop")
+            ok = lost is None
+        finally:
+            with self._state_lock:
+                self._stop_channel_busy = False
+                if ok:
+                    attempt = self._claim_stop_locked("stop", _now_ns())
+                else:
+                    self._stop_channel_up = False
+                self._wake_stop_workers()
+        return lost, attempt
 
     # ------------------------------------------------------------------ recording figures
 
