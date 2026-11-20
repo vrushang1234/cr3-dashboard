@@ -2,12 +2,14 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './design/base.css';
 import { initTheme } from './design/theme.ts';
+import { installFocusGuard } from './lib/focusGuard.ts';
 import { createApiClient } from './api/client.ts';
 import { App } from './app/App.tsx';
 import { ApiProvider, LiveStoreProvider } from './live/hooks.ts';
 import { createLiveStore } from './live/store.ts';
 
 initTheme();
+installFocusGuard();
 
 const api = createApiClient();
 const store = createLiveStore(api);

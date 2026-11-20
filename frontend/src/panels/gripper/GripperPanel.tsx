@@ -13,7 +13,7 @@ import { Panel } from '../../components/display.tsx';
 import { useApi, useControl } from '../../live/hooks.ts';
 import { useNewEvents } from '../points/events.ts';
 import { useClearWhenChanged, useConfirmationExpired } from '../points/panelState.ts';
-import { DialogReason, PressButton, usePressedConfirm } from '../points/PressButton.tsx';
+import { PressButton, usePressedConfirm } from '../points/PressButton.tsx';
 import { CONFIRM_CONTROL_LOST, CONFIRM_EXPIRED } from '../points/text.ts';
 import '../control/control.css';
 import '../jog/jog.css';
@@ -342,6 +342,8 @@ export function GripperPanel({ robot }: GripperPanelProps): ReactElement {
         title="Home the gripper?"
         tone="warning"
         confirmLabel="Home the gripper"
+        confirmDisabled={dialogReason !== null}
+        unavailableReason={dialogReason}
         onConfirm={confirmHome}
         onCancel={() => {
           setConfirmation(null);
@@ -349,7 +351,6 @@ export function GripperPanel({ robot }: GripperPanelProps): ReactElement {
       >
         <div data-testid="confirm-gripper-home">
           <p className="control-confirm-text">{confirmation?.message ?? ''}</p>
-          <DialogReason reason={dialogReason} />
         </div>
       </ConfirmDialog>
     </Panel>

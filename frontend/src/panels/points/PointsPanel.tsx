@@ -21,7 +21,6 @@ import { DragSection } from './DragSection.tsx';
 import { useNewEvents } from './events.ts';
 import { GotoSection } from './GotoSection.tsx';
 import { useClearWhenChanged } from './panelState.ts';
-import { DialogReason } from './PressButton.tsx';
 import { HINT_STOP_LATCHED } from '../jog/text.ts';
 import {
   CONFIRM_CONTROL_LOST,
@@ -413,11 +412,12 @@ export function PointsPanel({ robot }: PointsPanelProps): ReactElement {
         open={dialog?.kind === 'save'}
         title="Save this position?"
         confirmLabel="Save point"
+        confirmDisabled={dialogReason !== null}
+        unavailableReason={dialogReason}
         onConfirm={confirmSave}
         onCancel={closeDialog}
       >
         <div data-testid="confirm-point-save">
-          <DialogReason reason={dialogReason} />
           <p className="control-confirm-text">
             The arm&apos;s present position will be stored under the name{' '}
             <strong data-testid="confirm-point-name">{name.trim()}</strong>.
@@ -430,11 +430,12 @@ export function PointsPanel({ robot }: PointsPanelProps): ReactElement {
         open={dialog?.kind === 'rename'}
         title="Rename the point"
         confirmLabel="Rename"
+        confirmDisabled={dialogReason !== null}
+        unavailableReason={dialogReason}
         onConfirm={confirmRename}
         onCancel={closeDialog}
       >
         <div data-testid="confirm-point-rename">
-          <DialogReason reason={dialogReason} />
           <div className="text-field">
             <label htmlFor={renameId}>New name</label>
             <input
@@ -462,11 +463,12 @@ export function PointsPanel({ robot }: PointsPanelProps): ReactElement {
         title="Replace the stored position?"
         tone="warning"
         confirmLabel="Re-teach"
+        confirmDisabled={dialogReason !== null}
+        unavailableReason={dialogReason}
         onConfirm={confirmReteach}
         onCancel={closeDialog}
       >
         <div data-testid="confirm-point-reteach">
-          <DialogReason reason={dialogReason} />
           {dialog?.kind === 'reteach' && (
             <>
               <p className="control-confirm-text">
@@ -488,11 +490,12 @@ export function PointsPanel({ robot }: PointsPanelProps): ReactElement {
         title="Delete the point?"
         tone="warning"
         confirmLabel="Delete point"
+        confirmDisabled={dialogReason !== null}
+        unavailableReason={dialogReason}
         onConfirm={confirmDelete}
         onCancel={closeDialog}
       >
         <div data-testid="confirm-point-delete">
-          <DialogReason reason={dialogReason} />
           {dialog?.kind === 'delete' && (
             <p className="control-confirm-text">
               Delete the point <strong>{dialog.point.name}</strong>? This cannot be undone.

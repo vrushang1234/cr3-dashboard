@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type ReactElement, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactElement, type ReactNode } from 'react';
 import { Button } from '../../components/controls.tsx';
 import { ALLOW_UNTRUSTED } from '../../hold/holdToRun.ts';
 
@@ -110,28 +110,4 @@ export function usePressedConfirm(open: boolean): () => boolean {
     flag.current = false;
     return value;
   };
-}
-
-/**
- * Inside a `ConfirmDialog`'s body (ruling 136(d)): while `reason` is not null the dialog stays, its
- * confirm button is disabled and the reason is shown in words. `ConfirmDialog` has no prop for a
- * disabled confirm button, so this sets the attribute on the dialog's own primary button.
- */
-export function DialogReason({ reason }: { reason: string | null }): ReactElement {
-  const slot = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const button = slot.current
-      ?.closest('.confirm-dialog__box')
-      ?.querySelector<HTMLButtonElement>('.confirm-dialog__actions .btn--primary');
-    if (button) button.disabled = reason !== null;
-  }, [reason]);
-  return (
-    <div ref={slot}>
-      {reason !== null && (
-        <p className="control-hint" role="alert" data-testid="confirm-unavailable">
-          {reason}
-        </p>
-      )}
-    </div>
-  );
 }

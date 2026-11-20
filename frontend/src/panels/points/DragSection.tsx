@@ -7,7 +7,7 @@ import { useControlAccess } from '../control/access.ts';
 import type { MotionAccess } from '../jog/access.ts';
 import { HINT_MOTION, HINT_OPERATION, stateWords } from '../jog/text.ts';
 import type { PointsView } from './access.ts';
-import { DialogReason, PressButton, usePressedConfirm } from './PressButton.tsx';
+import { PressButton, usePressedConfirm } from './PressButton.tsx';
 import { useClearWhenChanged, useConfirmationExpired } from './panelState.ts';
 import {
   CONFIRM_CONTROL_LOST,
@@ -194,6 +194,8 @@ export function DragSection({ robot, access, view }: DragSectionProps): ReactEle
         title="Turn on drag mode?"
         tone="warning"
         confirmLabel="Turn on drag mode"
+        confirmDisabled={dialogReason !== null}
+        unavailableReason={dialogReason}
         onConfirm={confirm}
         onCancel={() => {
           setConfirmation(null);
@@ -201,7 +203,6 @@ export function DragSection({ robot, access, view }: DragSectionProps): ReactEle
       >
         <div data-testid="confirm-drag">
           <p className="control-confirm-text">{confirmation?.message ?? ''}</p>
-          <DialogReason reason={dialogReason} />
         </div>
       </ConfirmDialog>
     </div>

@@ -24,6 +24,7 @@ export function StopButton({
   return (
     <button
       type="button"
+      data-press-free=""
       className="stop-button"
       data-testid={rest['data-testid']}
       aria-label={`Stop ${caption}`}

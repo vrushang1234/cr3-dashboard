@@ -99,6 +99,7 @@ export function LimitsSection({ robot }: { robot: RobotDescriptor }): ReactEleme
           <Button
             size="sm"
             data-testid="limits-toggle"
+            data-press-free=""
             aria-expanded={shown}
             onClick={() => {
               setRequested((v) => !v);
@@ -168,6 +169,7 @@ export function LimitsSection({ robot }: { robot: RobotDescriptor }): ReactEleme
                 </Button>
                 <Button
                   data-testid="limits-confirm-back"
+                  data-press-free=""
                   onClick={() => {
                     setConfirming(null);
                   }}

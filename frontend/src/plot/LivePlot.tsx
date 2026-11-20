@@ -439,6 +439,7 @@ export function LivePlot({
               <li key={sr.id}>
                 <button
                   type="button"
+                  data-press-free=""
                   className="liveplot__legend-item"
                   aria-pressed={!hidden.has(k)}
                   onClick={() => {
@@ -467,6 +468,7 @@ export function LivePlot({
         <Button
           size="sm"
           variant="ghost"
+          data-press-free=""
           aria-pressed={view === 'table'}
           onClick={() => {
             if (view === 'chart') snapshotTable();
@@ -476,7 +478,7 @@ export function LivePlot({
           {view === 'chart' ? 'Table view' : 'Chart view'}
         </Button>
         {view === 'table' && (
-          <Button size="sm" variant="ghost" onClick={snapshotTable}>
+          <Button size="sm" variant="ghost" data-press-free="" onClick={snapshotTable}>
             Refresh
           </Button>
         )}
