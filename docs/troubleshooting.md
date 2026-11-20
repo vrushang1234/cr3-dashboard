@@ -172,7 +172,8 @@ A refusal is shown next to the control, and nothing was sent to the robot.
 | Notice: "No browser has been connected for {n} minutes. The arm has been disabled." | The idle timer disabled the arm. | Enable it again when you need it. |
 | The dashboard starts and says the arm is enabled but not by this session | The server was killed or crashed, or the PC lost power, so it could not disable the arm; or someone enabled it. | Press Enable (confirm) or Disable. |
 | The arm is still enabled after you closed the window or pressed Ctrl+C | The shutdown did not finish within 4 seconds, or Windows ended the dashboard early. | Start the dashboard and press Disable. Save diagnostics. Always press Disable before logging off or shutting Windows down. |
-| The arm is not disabled when the arm was in error, paused or in drag mode at exit | The dashboard never disables from those states. | Disable it when the state allows. |
+| The arm is not disabled when the arm was in error or paused at exit | The dashboard never disables from those states. | Disable it when the state allows. |
+| The arm is still enabled and in drag mode after the dashboard was closed (from Phase 4) | The robot did not answer `StopDrag()` at the exit, and without the reserved Stop connection the disable could not be sent behind it (`docs/operator-guide.md`, section 13). | Keep a hand on the arm, or press the physical E-stop. Start the dashboard and press Stop (section 10). Use the reserved Stop connection where the preflight allows it (`docs/setup-guide.md`, section 4, step 6). |
 
 ### After the physical E-stop
 
@@ -274,7 +275,7 @@ planned." with a reason (the request failed), and "Planning the step." (wait).
 | Stopped: this tab lost control. | Another tab took over. |
 | Stopped: Stop was pressed or set. | Section 8. |
 | Stopped: the arm was halted. | A take-over or the shutdown halted it. |
-| Stopped: the dashboard detected a fault. | Stop is set with a cause (also when the cause was an alarm, the E-stop or a lost link); read the next table. `ResetRobot()` was sent at once; the Log shows it. |
+| Stopped: the dashboard detected a fault. | Stop is set with a cause (also when the cause was an alarm, the E-stop or a lost link); read the next table. `ResetRobot()` was sent as the first command of the Stop sequence; the Log shows it. |
 
 ### Causes of a Stop that a motion can set
 
@@ -289,7 +290,7 @@ one of three forms:
 - "Stop latched." or "Stop latched ({reason})." when Stop was pressed.
 
 The line "Motion ended (...: {name})." names the same cause. A Stop set by a fault sends
-`ResetRobot()` at once (a Log line that begins with `ResetRobot()`), and `DisableRobot()` follows
+`ResetRobot()` as its first command (a Log line that begins with `ResetRobot()`), and `DisableRobot()` follows
 if the arm is not at rest about a second later. Press Clear Stop when the arm is at rest. **If the
 arm is still moving, the physical E-stop.** The page's words are the same in
 `docs/operator-guide.md`, section 19:
@@ -570,7 +571,8 @@ Shown next to the control (or as the motion status); nothing was sent to the rob
 | There is no such point. (`not_found`) | The point was deleted (maybe in another tab). | The list updates by itself; reload if not. |
 | The request is malformed or a value is out of range. (`invalid_request`) with a name problem | A name must be 1 to 40 characters after the blanks around it are removed, without control characters, and not used by another point of the robot (capitals do not count): "A point needs a name.", "A point name is at most 40 characters.", "A point name must not contain control characters.", "Another point is already called '...'.". Also "A robot has room for 500 points." | Choose another name or delete a point. |
 | `storage_error`: could not write points.json ... | The points file could not be written. Nothing was saved or changed. | Check that the `data` folder can be written and has room; try again. Save diagnostics if it repeats. |
-| a points file "was written by a newer version of this software" | The installed version is older than the one that wrote the file; it is never overwritten. | Update to the version that wrote it (`scripts\update.bat --to phase-4`). |
+| An error notice <!-- T6.21: notice name --> names the points file (`data\points.json`): it "was written by a newer version of this software". Saved points and go-to are unavailable; Save, Rename, Re-teach and Delete answer `storage_error`. | The installed version is older than the one that wrote the file. The dashboard starts all the same: monitoring, power, jog and Stop work. The file is never renamed, rewritten or read further. | Close the dashboard and update to the version that wrote the file (`scripts\update.bat --to` the tag you were told to use). Do not edit or delete the file. |
+| another operation is still running (`busy`), from **Enable** or **Power On** | The gripper is connecting (Connect gripper was pressed and Connection reads neither "ok" nor "failed" yet). An exchange of the connection that times out drops the dashboard's link to the robot, which would cost an enabled session, so Enable and Power On are refused meanwhile. Nothing was sent. | Wait until Connection reads "ok" or "failed" (at most 10 seconds), then press Enable again. |
 
 ### Refusals of a path to a point
 
@@ -652,9 +654,15 @@ Close stay greyed out.
 | The gripper refused the homing command. (`rejected`) | The write of register 256 was refused. Press Home again once; save diagnostics if it repeats. |
 | The gripper did not start homing. (`not_started`) | Register 256 did not read 1 within 1.5 seconds. Also when Stop was set before the first write: nothing was written. Press Home again. |
 | Homing did not finish in time. (`timeout`; the Log: in {n} seconds) | The gripper did not finish within 15 seconds. Look at the jaws; check the cable. |
-| The gripper stopped away from an end of its travel. Remove anything between the jaws and home again. (`no_end`; the Log gives the register value) | The jaws did not reach an end: something is between them. Remove it and press Home again. |
-| The gripper's position register runs the other way from the configuration. Open and Close stay locked. Check the jaws by eye, then set end_effector.open_at_1000 in config.yaml. (`direction_mismatch`) | After homing open, the register read the end the configuration calls closed. Look at the jaws, set `open_at_1000` to the other value in `config.yaml`, restart, press Connect gripper and Home again. The dashboard never flips it by itself. |
+| The gripper stopped away from an end of its travel. Remove anything between the jaws and home again. (`no_end`; the Log gives the register value) | The jaws did not reach an end: something is between them. Close the dashboard first (then nothing can be sent to the gripper), take the object out without reaching between the jaws, start the dashboard, press Connect gripper and Home again. |
+| The gripper's position register runs the other way from the configuration. Open and Close stay locked. Check the jaws by eye, then set end_effector.open_at_1000 in config.yaml. (`direction_mismatch`) | After homing, the register read the end the configuration calls closed. Look at the jaws. **Open:** the register runs the other way; set `open_at_1000` to the other value in `config.yaml`, restart, press Connect gripper and Home again. **Closed:** the gripper homed by closing; do not change `open_at_1000` (see below). The dashboard never flips it by itself. |
 | The gripper stopped answering while it was homing. (`comms`) | The gripper failed during the home: see the table above. |
+
+**Homed "yes" but the jaws are visibly closed** (after a Home, or a direction mismatch with the
+jaws closed): the gripper homed by closing although it reported opening. Do not press Home, Open,
+Close or the slider again, stop using the gripper, save diagnostics and report it (the dashboard's
+protection against homing by closing does not hold for this gripper). Changing `open_at_1000`
+cannot change the direction in which the gripper homes.
 
 **Reading the gripper.** Grip: "moving"; "at its target, holding nothing"; "holding an object" (the
 jaws stopped before their target); "the object was lost" (it was held, then let go; kept by the
@@ -665,7 +673,8 @@ while the arm moves."). The readings are marked stale after two seconds without 
 **What Stop does to the gripper: nothing.** If the object must be released, press Open. A move
 that was waiting when Stop was pressed is discarded; press Open or Close again after Clear Stop.
 Without the reserved Stop connection a Stop pressed with the arm at rest can wait up to 1.3 seconds
-behind one gripper exchange.
+behind one gripper exchange, and a Stop command waits 2 seconds or more behind a `StopDrag()` the
+robot does not answer (`docs/setup-guide.md`, section 4, step 6).
 
 | Notice in the Log | What to do |
 |---|---|

@@ -18,10 +18,6 @@ which phases have been marked as passed on it (`scripts\phase.bat status` shows 
   also save the arm's position as a named point, move the arm to a saved point while you hold a
   button, let you move the arm by hand (drag mode), and operate the DH gripper. Sections 20 to 23
   apply as well. In this guide "from Phase 4" means these features.
-- **Phase 3 passed: Phase 4 features, points, go-to, drag mode and the gripper.** The dashboard can
-  also save the arm's position as a named point, move the arm to a saved point while you hold a
-  button, let you move the arm by hand (drag mode), and operate the DH gripper. Sections 20 to 23
-  apply as well. In this guide "from Phase 4" means these features.
 
 **The physical emergency stop is the safety device.** The dashboard's Stop button is a convenience
 and is not a safety function. Keep the physical E-stop within reach whenever the robot is
@@ -104,8 +100,6 @@ says what to do. When the cause is removed the dashboard reconnects by itself; d
 - **Jog and steps** (from Phase 3). Sections 15 to 19.
 - **Points** (from Phase 4). Saved points, go-to and the drag-mode toggle. Sections 20 to 22.
 - **Gripper** (from Phase 4, only when the robot has a gripper in `config.yaml`). Section 23.
-- **Points** (from Phase 4). Saved points, go-to and the drag-mode toggle. Sections 20 to 22.
-- **Gripper** (from Phase 4, only when the robot has a gripper in `config.yaml`). Section 23.
 - **Plots.** Joint angle, speed, current and temperature for the last minute. A gap in a plot
   means data stopped arriving there.
 - **3D view.** The arm, driven by the joint angles the robot reports. Nothing is commanded from
@@ -160,14 +154,14 @@ which one you are.
   itself: after the holding tab closes, the lock is free and you press Take control.
 - **Release control** gives it up.
 - **Take Over** (in a tab that does not hold control) first halts the arm and waits for it to be at
-  rest, for up to 3 seconds. **While the arm is in drag mode Take Over is refused** (section 22). **While the arm is in drag mode Take Over is refused** (section 22). Then control passes to your tab and the other tab's controls are
+  rest, for up to 3 seconds; then control passes to your tab and the other tab's controls are
   disabled. If the arm does not come to rest in 3 seconds the dashboard sets Stop for that robot and
   the take-over fails: the message says the arm did not stop for the take-over, and control stays
-  where it was.
+  where it was. **While the arm is in drag mode Take Over is refused** (section 22).
 - When the holding tab is closed, control is kept for 5 seconds in case it comes back, and is then
   free. A tab whose page has been frozen for 5 seconds is disconnected by the server in the same
   way; reload it.
-- The Stop button works in every tab, whoever holds control.
+- The Stop button is available in every tab, whoever holds control.
 - Monitoring, recording, diagnostics, the self-test and Refresh alarms need no control.
 
 A dialog or request that belongs to one tab stops being valid if control moves to another tab.
@@ -207,7 +201,7 @@ time limit) and then the result in words.
 **Stop is a convenience, not a safety function. The physical E-stop is the safety device.**
 
 - Press the **Stop** button once. It is in the Stop region on every tab, and it is never disabled.
-  It needs no control and works from any tab. It is accepted in every state.
+  It needs no control and can be pressed in any tab. It is accepted in every state.
 - Stop sets the **Stop latch**. The arm stays enabled. Control that would move the arm is refused
   until the latch is cleared. The top bar shows "Stopped. Press Clear Stop to allow motion
   again." and the Stop status says what the dashboard is doing.
@@ -231,19 +225,24 @@ time limit) and then the result in words.
   effect when the arm is enabled next. Clear it with Clear Stop.
 - While Stop is set the dashboard offers Clear Stop, Enable and Disable (other controls that need
   control are disabled). **Disable is available while stopped.** Clear Stop is the normal way on.
-- **From Phase 4, in drag mode:** Stop sends `StopDrag()` at once (also for drag mode that this
-  dashboard session did not start), and the Stop sequence is finished only when drag mode is off and
-  the arm is at rest (section 22).
+- **From Phase 4, in drag mode:** Stop sends `StopDrag()` as its first command (also for drag mode
+  that this dashboard session did not start), and the Stop sequence is finished only when drag mode
+  is off and the arm is at rest (section 22). If drag mode does not turn off, the sequence goes on
+  to the reset, the disable and the E-stop instruction: use the physical E-stop.
 - **From Phase 4, the gripper:** Stop, Clear Stop, Disable, the idle timer and closing the dashboard
   **never move or open the gripper**. A gripper that holds an object keeps holding it. Jaws that
   are already moving finish their stroke. A gripper move that is waiting to be sent when Stop is
   pressed is thrown away and is not sent after Clear Stop (section 23).
 - **From Phase 4, a delay:** without the reserved Stop connection (`reserve_stop_connection:
-  false`, `docs/setup-guide.md`, section 4) a Stop pressed while the arm is at rest can wait **up to
-  1.3 seconds** behind one gripper exchange that is already on its way (about 1 millisecond with
-  it). The dashboard starts no gripper exchange while the arm moves or a Stop sequence runs, so
-  this meets only a Stop pressed at rest. **If a gripper is configured, use the reserved Stop
-  connection when the Phase 0 report allows it.** The physical E-stop is the quick way in any case.
+  false`, `docs/setup-guide.md`, section 4) a Stop command waits behind any command the robot has
+  not answered. A Stop pressed while the arm is at rest can wait **up to 1.3 seconds** behind one
+  gripper exchange that is already on its way (about 1 millisecond with it); the dashboard starts
+  no gripper exchange while the arm moves or a Stop sequence runs, so this meets only a Stop
+  pressed at rest. Behind a `StopDrag()` the robot does not answer, the Stop sequence's next
+  command waits 2 seconds or more; and a dashboard closed while the robot does not answer
+  `StopDrag()` leaves the arm enabled and in drag mode (section 13). **Where drag mode or a
+  gripper is used, use the reserved Stop connection when the Phase 0 report allows it.** The
+  physical E-stop is the quick way in any case.
 
 ## 11. When something else controls the robot (from Phase 2)
 
@@ -288,11 +287,16 @@ Closing only the browser tab does not stop the server; the console window stays 
 page can be opened again.
 
 From Phase 4: if the arm is in drag mode when the dashboard is closed in an orderly way, it sends
-`StopDrag()` first and then disables the arm. If the gripper is connected it sends `ModbusClose`
-for its connection; it sends no command that moves the gripper. If the dashboard is killed in drag
-mode, the arm stays in drag mode, held by the controller, until someone acts; the next start says
-"The arm is in drag mode that this dashboard session did not start. Press Stop to turn drag mode
-off." and Stop ends it.
+`StopDrag()` first and then disables the arm. If the robot does not answer that `StopDrag()`, the
+disable reaches the robot only over the reserved Stop connection (section 10): without it the
+arm is left **enabled and in drag mode** when the window closes, and the server's log records it
+as an error. If the gripper is connected it sends `ModbusClose` for its connection; it sends no
+command that moves the gripper. If the dashboard is killed in drag mode, or leaves the arm in drag
+mode as above, the arm stays in drag mode (compliant: it moves under any push and may sink if the
+payload is wrong; not yet observed on this robot) until someone acts; keep a hand on it, or press
+the E-stop. The next start says "The arm is in drag mode that this dashboard session did not
+start. Press Stop to turn drag mode off." Press Stop with a hand on the arm; if drag mode does not
+turn off, use the physical E-stop.
 
 Only one dashboard server can run on a PC. If you start a second one it refuses and names the
 one that is running.
@@ -469,8 +473,8 @@ The top bar reads "Stopped. Press Clear Stop to allow motion again." and the Sto
 - "Stop latched." or "Stop latched ({reason})." when someone pressed Stop.
 
 A line "Motion ended (...: {name})." names the same cause. **When the dashboard ends a motion
-because of a fault it also sends the robot `ResetRobot()` at once**, so that the controller drops
-the target it was following; the Log shows it as a line beginning with `ResetRobot()`. If the arm
+because of a fault it also sends the robot `ResetRobot()` as the first command of the Stop
+sequence**, so that the controller drops the target it was following; the Log shows it as a line beginning with `ResetRobot()`. If the arm
 is still not at rest about a second later, `DisableRobot()` follows. The Stop status then shows
 "Sent a reset to the robot" and "Sent a disable to the robot" for as long as each step lasts, and
 "The arm is at rest" at the end. The physical E-stop is the safety device; none of this replaces
@@ -654,9 +658,10 @@ the arm from the moment you confirm.
   and nothing is sent to the robot. End drag mode in the tab that holds control, or press Stop in
   any tab, or close the holding tab: drag mode then ends by itself after its five seconds, and Take
   control (or Take Over) is possible.
-- **Stop always works.** In every tab, whoever holds control: it ends drag mode (`StopDrag()` is
-  the first command), the arm holds, and Clear Stop is possible once drag mode is off and the arm
-  is at rest. If drag mode does not turn off, the Stop sequence escalates (section 10).
+- **Stop is available in every tab**, whoever holds control. It sends `StopDrag()` first; when the
+  controller accepts it, drag mode ends and the arm holds. Clear Stop is possible once drag mode
+  is off and the arm is at rest. If drag mode does not turn off, the Stop sequence escalates
+  (section 10): use the physical E-stop.
 - **Drag mode that this session did not start.** The page says "The arm is in drag mode that this
   dashboard session did not start. Press Stop to turn drag mode off." (for example after the
   dashboard was killed in drag mode and started again). Press Stop.
@@ -701,9 +706,13 @@ touch press only; a key on a button or on the slider changes nothing.
   already initialised and was confirmed at an earlier Home (the confirmation is kept in
   `data\state\end-effector\`) shows Homed "yes" after Connect gripper without a new Home, also after
   the dashboard was restarted with an object held; changing `open_at_1000` in `config.yaml`
-  needs a new Home. After Home **look at the jaws: they must be open.** If the page says homed and
-  the jaws are shut, the configuration runs the other way: do not use Open or Close; see the
-  setup guide, section 4.
+  needs a new Home. After Home **look at the jaws: they must be open.** If the page says Homed
+  "yes" but the jaws are visibly closed, the gripper homed by closing although it reported
+  opening: do not press Home, Open, Close or the slider again, stop using the gripper, save
+  diagnostics and report it (the dashboard's protection against homing by closing does not hold
+  for this gripper). Changing `open_at_1000` cannot change the direction in which it homes. That
+  setting is changed only when Home ends with "The gripper's position register runs the other way
+  from the configuration." and the jaws are seen open (`docs/setup-guide.md`, section 4).
 - **Open, Close and the slider.** **Open** moves to 1000, **Close** to 0, the slider to the value you
   choose (at most four moves a second while you drag, and the final value once when you let go).
   They are greyed out until the gripper is homed, and while a motion or an operation runs. They
@@ -711,7 +720,12 @@ touch press only; a key on a button or on the slider changes nothing.
   Stop is set.
 - **Force.** The box **Force (20 to 100 %)** shows the force read from the gripper; it starts empty
   when none was read. Type a whole number from 20 to 100 and press **Apply**. It takes effect at the
-  next move. Grasp a first object that is soft and worthless, at the lowest force.
+  next move. Grasp a first object that is soft and worthless, at the lowest force. **Never hold an
+  object between the jaws:** stand it there on a box or a block so that it stays by itself, take
+  both hands away from the gripper, one near the E-stop, and only then press Close.
+- **A move waiting when a motion starts.** A move or a force that is still waiting to be sent when
+  a jog, a step or a go-to starts, or when the dashboard is closed, is discarded as at Stop: press
+  Open or Close again afterwards.
 - **What Stop does to the gripper: nothing.** "Stop does not open or stop the gripper. Jaws that
   are moving finish their stroke." A held object stays held. Stop, Disable, the idle timer and
   closing the dashboard send no gripper command, and a move that is waiting to be sent when Stop is
