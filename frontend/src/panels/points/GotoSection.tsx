@@ -4,9 +4,10 @@ import { HoldButton } from '../../components/HoldButton.tsx';
 import { abortAllHolds } from '../../hold/holdToRun.ts';
 import { useBootstrap, useConnection, useLiveStore } from '../../live/hooks.ts';
 import type { MotionAccess } from '../jog/access.ts';
-import { END_REASON_WORDS, HINT_HEARTBEAT_TIMING } from '../jog/text.ts';
+import { END_REASON_WORDS } from '../jog/text.ts';
+import { DROP_CONTINUE_STATES } from './access.ts';
 import { useNewEvents } from './events.ts';
-import { GOTO_NOTE, voidWords } from './text.ts';
+import { GOTO_NOTE, HINT_POINTS_HEARTBEAT_TIMING, voidWords } from './text.ts';
 import type { GotoPath } from './types.ts';
 import type { GotoPlan, PlanCard } from './useGotoPlan.ts';
 
@@ -47,7 +48,7 @@ export function GotoSection({
   const heartbeatTimeoutMs = bootstrap?.control.heartbeat_timeout_ms ?? 300;
   // The stall limit is the midpoint rule of the jog buttons (ruling 103(b)); a timeout that is
   // not above the interval leaves no limit, and then there is no hold at all.
-  const timingProblem = heartbeatTimeoutMs > heartbeatMs ? null : HINT_HEARTBEAT_TIMING;
+  const timingProblem = heartbeatTimeoutMs > heartbeatMs ? null : HINT_POINTS_HEARTBEAT_TIMING;
   const stallLimitMs =
     timingProblem === null ? (heartbeatMs + heartbeatTimeoutMs) / 2 : heartbeatMs * 2;
 
@@ -110,7 +111,13 @@ export function GotoSection({
   // plan moves nothing; the motion still needs a new press. Asked once per ended motion.
   const canAsk =
     access.youHold && access.atRest && access.state === 'enabled_idle' && access.blocked === null;
-  const stillWanted = continueFor !== null && access.youHold && pointExists(continueFor.pointId);
+  // Dropped, too, when Stop is latched, at an alarm and at Disable (R4C-N3): the page does not ask
+  // for a plan by itself minutes after the operator ended the go-to some other way.
+  const stillWanted =
+    continueFor !== null &&
+    access.youHold &&
+    (access.state === null || !DROP_CONTINUE_STATES.includes(access.state)) &&
+    pointExists(continueFor.pointId);
   if (continueFor !== null && !stillWanted) setContinueFor(null);
   const asked = useRef<object | null>(null);
   useEffect(() => {
@@ -129,13 +136,14 @@ export function GotoSection({
       abortAllHolds();
       return;
     }
-    goto.started(planId);
     const id = store.startMotion(robot.id, { kind: 'plan', plan_id: planId });
     holdId.current = id;
     if (id === null) {
+      // Nothing was sent: the plan is not used up (R4C-N4).
       abortAllHolds();
       return;
     }
+    goto.started(planId);
     lastMotionId.current = id;
     run.current = { pointId: card.pointId, path: card.path };
     setMotion(null);

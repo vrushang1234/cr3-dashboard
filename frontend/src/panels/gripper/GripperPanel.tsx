@@ -12,6 +12,7 @@ import { ConfirmDialog } from '../../components/ConfirmDialog.tsx';
 import { Panel } from '../../components/display.tsx';
 import { useApi, useControl } from '../../live/hooks.ts';
 import { useNewEvents } from '../points/events.ts';
+import { useClearWhenChanged, useConfirmationExpiry } from '../points/panelState.ts';
 import { PressButton, usePressedConfirm } from '../points/PressButton.tsx';
 import '../control/control.css';
 import '../jog/jog.css';
@@ -74,8 +75,31 @@ export function GripperPanel({ robot }: GripperPanelProps): ReactElement {
     else if (event.data.what === 'homing' || event.data.what === 'homed') setHomeResult(null);
   });
 
-  // A confirmation is dropped when control is lost under it.
-  if (confirmation !== null && control?.youHold !== true) setConfirmation(null);
+  // A confirmation is dropped when control is lost under it, when Stop is latched or the state no
+  // longer allows Home (`access.home` is the button's own refusal: it covers Stop), and when the
+  // server's token has run out (its lifetime is the server's, from the response).
+  if (confirmation !== null && (control?.youHold !== true || access.home !== null)) {
+    setConfirmation(null);
+  }
+  useConfirmationExpiry(confirmation?.token ?? null, confirmation?.expires_in_s ?? null, () => {
+    setConfirmation(null);
+  });
+  // R4C-N6: the error message goes when its cause is gone: the end effector's connection (or its
+  // homing or connecting), the arm's state, Stop, or control changed.
+  useClearWhenChanged(
+    [
+      ee?.comms ?? '',
+      String(ee?.connecting),
+      String(ee?.homing),
+      String(ee?.homed),
+      view?.state ?? '',
+      String(view?.latched),
+      String(control?.youHold),
+    ].join('|'),
+    () => {
+      setError(null);
+    },
+  );
 
   const send = async <T,>(
     method: 'POST' | 'PUT',

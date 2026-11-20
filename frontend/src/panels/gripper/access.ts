@@ -13,6 +13,7 @@ import { HINT_NOT_AT_REST } from '../points/text.ts';
 import {
   GRIPPER_CONNECTING,
   GRIPPER_HOMING,
+  HINT_CONNECT_POWERED_OFF,
   HINT_CONNECT_STATE,
   HINT_GRIPPER_NOT_CONNECTED,
   HINT_GRIPPER_STATE,
@@ -108,7 +109,7 @@ export function useGripperAccess(robot: RobotDescriptor, view: GripperView | nul
 
   let connect = common;
   if (connect === null && view !== null && !CONNECT_STATES.includes(view.state)) {
-    connect = HINT_CONNECT_STATE;
+    connect = view.state === 'powered_off' ? HINT_CONNECT_POWERED_OFF : HINT_CONNECT_STATE;
   }
 
   let command = common;

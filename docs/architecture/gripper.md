@@ -178,7 +178,8 @@ gripper has made `comms` `ok` again.
 | `reason` | With `comms` | Message of the event |
 |---|---|---|
 | `no_master` | `failed` | "The robot could not open a connection to the gripper (all its Modbus connections are in use). Press Connect gripper to try again." |
-| `no_answer`, `rejected` | `failed` | "The gripper does not answer. Check its cable and that the arm is powered, then press Connect gripper." |
+| `no_answer` | `failed` | "The gripper does not answer. Check its cable and that the arm is powered, then press Connect gripper." |
+| `rejected` | `failed` | "The gripper answered with an error instead of a value. Check its cable and that the arm is powered, then press Connect gripper." (BOARD.md ruling 131(d): an error answer is not silence) |
 | `timeout` | `failed` | "The robot did not answer a gripper request in time, and the dashboard reconnected to the robot. Check the gripper's cable. Connect gripper can be pressed again while the arm is disabled or not yet enabled by this dashboard." |
 | `write_not_verified` | `failed` | "The gripper did not accept a setting (register {addr}: wrote {v}, read {r}). Press Connect gripper to try again." |
 | `connect_timeout` | `failed` | "The gripper was not connected within {n} seconds. Press Connect gripper again." |

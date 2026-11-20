@@ -598,8 +598,14 @@ decimals, and where it occurred (the row's `u` as a percentage of the way from s
 `Result: PASS` when the largest deviation is at most `--max-mm` (default 1.0, range 0.1 to 10.0),
 else `Result: FAIL`.
 
-A recording too short to hold two rest windows (under 0.5 s), or with too few rows in a rest
-window, is refused with a line saying so. The rest rule here (0.05 mm per coordinate) is about
+A `line` recording in which two consecutive rows are more than 0.1 s apart, anywhere, is refused
+in the words of the drift rule ("The recording has a gap of {t} s at line {n}; record again."):
+a move that was not recorded cannot be measured (BOARD.md ruling 129(d); the gap is compared in
+whole microseconds). A row whose number of cells differs from the header's is refused naming its
+line, and the file is read as `utf-8-sig`. A recording too short to hold two rest windows (under
+0.5 s), or with too few rows in a rest window, is refused with a line saying so; with the gap rule
+in force a rest window always holds at least two rows, so of that refusal only a window spanning
+between 0.15 and 0.19 s can still occur (the two-row test is kept as a second line of defence). The rest rule here (0.05 mm per coordinate) is about
 seven times stricter than the product's own rest rule at a 400 mm reach, so an arm the dashboard
 already shows at rest can be refused as moving at its end: the checklist tells the operator to
 wait three seconds before stopping the recording, and to record again when refused. Every limit

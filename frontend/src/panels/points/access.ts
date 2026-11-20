@@ -2,8 +2,22 @@ import { useMemo } from 'react';
 import type { RobotDescriptor, RobotState } from '../../api/types.ts';
 import { useConnection, useRobot, useStale } from '../../live/hooks.ts';
 import { useControlAccess } from '../control/access.ts';
-import { HINT_STALE } from '../jog/text.ts';
-import { HINT_NOT_AT_REST } from './text.ts';
+import type { MotionAccess } from '../jog/access.ts';
+import { HINT_LIMITS_NOT_CONFIGURED, HINT_STALE } from '../jog/text.ts';
+import { HINT_NOT_AT_REST, HINT_POINTS_LIMITS_NOT_CONFIGURED } from './text.ts';
+
+/** When the state becomes one of these the plan card is cleared (`M6` 10). */
+export const CLEARING_STATES: readonly string[] = ['drag', 'stop_latched', 'error', 'disconnected'];
+
+/** The same and `disabled`: the automatic re-plan after a short release is dropped (R4C-N3). */
+export const DROP_CONTINUE_STATES: readonly string[] = [...CLEARING_STATES, 'disabled'];
+
+/** The jog panel's access, with its one hint that names the jog panel's controls reworded. */
+export function forPointsPanel(access: MotionAccess): MotionAccess {
+  return access.blocked === HINT_LIMITS_NOT_CONFIGURED
+    ? { ...access, blocked: HINT_POINTS_LIMITS_NOT_CONFIGURED }
+    : access;
+}
 
 /** The part of one robot's newest state the Points panel shows or decides on. */
 export interface PointsView {
