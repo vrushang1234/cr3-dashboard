@@ -16,7 +16,18 @@ import type {
 } from '../../../src/api/types.ts';
 import { ApiProvider, LiveStoreProvider } from '../../../src/live/hooks.ts';
 import type { ControlView } from '../../../src/live/store.ts';
+import { HINT_OTHER_TAB } from '../../../src/panels/control/text.ts';
+import { HINT_STOP_LATCHED, stateWords } from '../../../src/panels/jog/text.ts';
 import { PointsPanel } from '../../../src/panels/points/PointsPanel.tsx';
+import {
+  CONFIRM_CONTROL_LOST,
+  CONFIRM_EXPIRED,
+  DRAG_ALREADY_ON,
+  DRAG_TOGGLE_ON_OTHER_STATE,
+  dragOtherStateWords,
+  HINT_DRAG_STATE,
+  HINT_NOT_AT_REST,
+} from '../../../src/panels/points/text.ts';
 import type { PointView } from '../../../src/panels/points/types.ts';
 import { FakeLiveStore } from '../live/fakeStore.ts';
 import { bootstrap, robotDescriptor, robotState } from '../live/fixtures.ts';
@@ -347,11 +358,17 @@ describe('the drag sentence (ruling 131(b))', () => {
   it.each(cases)('$state with $label says "$words"', async ({ state, control, patch, words }) => {
     await mount({ state: withFeedback(stateOf(state, control), patch) });
     expect(screen.getByTestId('drag-state').textContent).toBe(`${words}${SUFFIX}`);
-    // The toggle follows the state, not the sentence.
+    // `data-on` follows the state, not the sentence.
     expect(btn('drag-toggle').getAttribute('data-on')).toBe(String(state === 'drag'));
-    expect(btn('drag-toggle').textContent).toBe(
-      state === 'drag' ? 'Turn drag mode off' : 'Turn drag mode on',
-    );
+    // The label: off in `drag`; "Drag mode is on" (disabled) when the flag is on in another state
+    // (ruling 136(e)); otherwise the offer.
+    const flagOn = patch?.drag === true;
+    if (state === 'drag') expect(btn('drag-toggle').textContent).toBe('Turn drag mode off');
+    else if (flagOn) {
+      expect(btn('drag-toggle').textContent).toBe(DRAG_TOGGLE_ON_OTHER_STATE);
+      expect(btn('drag-toggle').textContent).toBe('Drag mode is on');
+      expect(btn('drag-toggle').disabled).toBe(true);
+    } else expect(btn('drag-toggle').textContent).toBe('Turn drag mode on');
   });
 
   it('says the flag is on even when the feedback is not fresh', async () => {
@@ -416,6 +433,9 @@ describe('no automatic re-plan after a state that ended the go-to some other way
     ['disabled', { session_enabled: false }],
     ['disconnected', {}],
     ['drag', {}],
+    ['external_control', {}],
+    ['paused', {}],
+    ['powered_off', {}],
   ] as const)('%s, then enabled_idle: asks for nothing', async (state, control) => {
     const { store, api } = await releasedShort();
     act(() => {
@@ -432,6 +452,40 @@ describe('no automatic re-plan after a state that ended the go-to some other way
     await flush(5000);
     expect(planPosts(api)).toBe(1);
   });
+});
+
+describe('the automatic re-plan is kept through the motion it waits for (ruling 138(c))', () => {
+  it.each(['streaming', 'queue_move'] as const)(
+    'after %s the re-plan is asked once, when the state is enabled_idle again',
+    async (state) => {
+      const mounted = await withReadyPlan();
+      pressHold('goto-run');
+      act(() => {
+        mounted.store.pushState(stateOf('streaming', { at_rest: false }));
+      });
+      await flush(300);
+      act(() => {
+        window.dispatchEvent(pointer('pointerup', { buttons: 0 }));
+        mounted.store.pushMotionState(motionState({ status: 'ended', end_reason: 'released' }));
+      });
+      await flush(50);
+      act(() => {
+        mounted.store.pushState(stateOf(state, { at_rest: false }));
+      });
+      await flush(1000);
+      const posts = (): number =>
+        mounted.api.sent.filter((r) => r.method === 'POST' && r.path === PLANS).length;
+      expect(posts()).toBe(1);
+      act(() => {
+        mounted.store.pushState(stateOf());
+      });
+      await flush(300);
+      expect(posts()).toBe(2);
+      await flush(5000);
+      expect(posts()).toBe(2);
+      expect(btn('goto-run').textContent).toContain('Hold to continue');
+    },
+  );
 });
 
 describe('a plan is marked started only when the start was sent (R4C-N4)', () => {
@@ -464,14 +518,18 @@ describe('a plan is marked started only when the start was sent (R4C-N4)', () =>
   });
 });
 
-describe('dialogs close under their own confirm button (R4C-N5, ruling 132(b))', () => {
+describe('a dialog whose action is no longer possible stays (ruling 136(d), 138(c))', () => {
+  let tokens = 0;
   const dragHandlers = (expires: number): Record<string, Handler> => ({
-    [`POST ${CONFIRMATIONS}`]: () => ({
-      action: 'drag_start',
-      expires_in_s: expires,
-      message: 'Turn on drag mode?',
-      token: 'tok1',
-    }),
+    [`POST ${CONFIRMATIONS}`]: () => {
+      tokens += 1;
+      return {
+        action: 'drag_start',
+        expires_in_s: expires,
+        message: 'Turn on drag mode?',
+        token: `tok${String(tokens)}`,
+      };
+    },
     'POST /robots/cr3/drag/start': () => ({ operation_id: 'o1' }),
     [`POST ${POINTS}`]: () => point('p9', 'New'),
     [`PATCH ${POINTS}/p2`]: () => AWAY,
@@ -486,67 +544,223 @@ describe('dialogs close under their own confirm button (R4C-N5, ruling 132(b))',
     return mounted;
   }
 
-  const CLOSERS: [string, (store: FakeLiveStore) => void][] = [
+  /** The dialog is still there, with its backdrop, and its confirm button says why it is off. */
+  function expectStays(testId: string, reason: string, confirmName: string): void {
+    expect(q('confirm-dialog')).not.toBeNull();
+    expect(q(testId)).not.toBeNull();
+    expect(document.querySelector('.confirm-dialog__backdrop')).not.toBeNull();
+    expect(dialogButton(confirmName).disabled).toBe(true);
+    const alert = within(screen.getByTestId('confirm-dialog')).getByTestId('confirm-unavailable');
+    expect(alert.getAttribute('role')).toBe('alert');
+    expect(alert.textContent).toBe(reason);
+    expect(dialogButton('Cancel').disabled).toBe(false);
+  }
+  function expectEnabled(confirmName: string): void {
+    expect(q('confirm-unavailable')).toBeNull();
+    expect(dialogButton(confirmName).disabled).toBe(false);
+  }
+  const restore = (s: FakeLiveStore): void => {
+    s.pushState(stateOf());
+    s.setControl('cr3', HOLD);
+  };
+
+  it('the words of the product are the words of the ruling', () => {
+    expect(CONFIRM_EXPIRED).toBe('The confirmation has expired. Cancel and ask again.');
+    expect(DRAG_ALREADY_ON).toBe('Drag mode is already on.');
+    expect(CONFIRM_CONTROL_LOST).toBe('This tab no longer holds control.');
+    expect(HINT_STOP_LATCHED).toBe('Stop is set. Clear Stop before moving the arm.');
+  });
+
+  const DRAG_REASONS: [string, (s: FakeLiveStore) => void, string][] = [
     [
       'Stop is latched',
       (s) => {
         s.pushState(stateOf('stop_latched', { stop: LATCHED }));
       },
+      HINT_STOP_LATCHED,
     ],
     [
-      'the state no longer allows the action',
+      'the state no longer allows drag mode',
       (s) => {
         s.pushState(stateOf('error'));
       },
+      `The robot is ${stateWords('error')}. ${HINT_DRAG_STATE}`,
     ],
     [
       'the arm is no longer at rest',
       (s) => {
         s.pushState(stateOf('enabled_idle', { at_rest: false }));
       },
+      HINT_NOT_AT_REST,
     ],
     [
       'control is lost',
       (s) => {
         s.setControl('cr3', OTHER);
       },
+      HINT_OTHER_TAB,
+    ],
+    [
+      'drag mode is already on (the state)',
+      (s) => {
+        s.pushState(stateOf('drag'));
+      },
+      DRAG_ALREADY_ON,
+    ],
+    [
+      'drag mode is already on (the flag, under a latched Stop)',
+      (s) => {
+        s.pushState(
+          withFeedback(stateOf('stop_latched', { stop: LATCHED }), { fresh: true, drag: true }),
+        );
+      },
+      DRAG_ALREADY_ON,
     ],
   ];
 
-  it.each(CLOSERS)(
-    'the drag dialog closes when %s, and nothing is sent after',
-    async (_l, close) => {
+  it.each(DRAG_REASONS)(
+    'the drag dialog stays when %s: the confirm is off, nothing is sent, Cancel closes',
+    async (_l, trigger, reason) => {
       const { store, api } = await dragDialog();
       const confirmButton = dialogButton('Turn on drag mode');
       pressDown(confirmButton); // the press is already under way
       act(() => {
-        close(store);
+        trigger(store);
       });
       await flush(300);
-      expect(q('confirm-drag')).toBeNull();
+      expectStays('confirm-drag', reason, 'Turn on drag mode');
       fireEvent.pointerUp(confirmButton, { pointerId: 1, isPrimary: true, button: 0 });
       fireEvent.click(confirmButton);
+      mouseClick(dialogButton('Turn on drag mode'));
       await flush(100);
+      expect(api.sent.map((s) => s.path)).toEqual([CONFIRMATIONS]);
+      expectStays('confirm-drag', reason, 'Turn on drag mode');
+      fireEvent.click(dialogButton('Cancel'));
+      await flush();
+      expect(q('confirm-dialog')).toBeNull();
       expect(api.sent.map((s) => s.path)).toEqual([CONFIRMATIONS]);
     },
   );
 
-  it('the drag dialog closes at the server expires_in_s (5 s), not at 30 s', async () => {
-    const { api } = await dragDialog(5);
-    await flush(4800);
-    expect(q('confirm-drag')).not.toBeNull();
-    await flush(400);
-    expect(q('confirm-drag')).toBeNull();
-    await flush(30_000);
+  it.each(DRAG_REASONS)(
+    'the drag dialog: when %s goes away again the confirm works at once (token not expired)',
+    async (_l, trigger) => {
+      const { store, api } = await dragDialog();
+      act(() => {
+        trigger(store);
+      });
+      await flush(300);
+      expect(dialogButton('Turn on drag mode').disabled).toBe(true);
+      act(() => {
+        restore(store);
+      });
+      await flush(300);
+      expectEnabled('Turn on drag mode');
+      mouseClick(dialogButton('Turn on drag mode'));
+      await flush();
+      expect(api.sent.filter((s) => s.path === '/robots/cr3/drag/start')).toEqual([
+        {
+          method: 'POST',
+          path: '/robots/cr3/drag/start',
+          body: { confirm_token: `tok${String(tokens)}` },
+        },
+      ]);
+      expect(q('confirm-dialog')).toBeNull();
+    },
+  );
+
+  it('Escape closes a dialog that stays, and sends nothing', async () => {
+    const { store, api } = await dragDialog();
+    act(() => {
+      store.pushState(stateOf('stop_latched', { stop: LATCHED }));
+    });
+    await flush(300);
+    expect(q('confirm-dialog')).not.toBeNull();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await flush();
+    expect(q('confirm-dialog')).toBeNull();
     expect(api.sent.map((s) => s.path)).toEqual([CONFIRMATIONS]);
   });
 
-  it('the drag dialog stays open at 20 s when the server said 30 s', async () => {
+  it('a key on the disabled confirm button sends nothing either', async () => {
+    const { store, api } = await dragDialog();
+    act(() => {
+      store.pushState(stateOf('stop_latched', { stop: LATCHED }));
+    });
+    await flush(300);
+    const confirmButton = dialogButton('Turn on drag mode');
+    fireEvent.keyDown(confirmButton, { key: 'Enter' });
+    fireEvent.keyDown(confirmButton, { key: ' ' });
+    fireEvent.click(confirmButton);
+    await flush(100);
+    expect(api.sent.map((s) => s.path)).toEqual([CONFIRMATIONS]);
+  });
+
+  it('the drag dialog at the server expires_in_s (5 s): it stays, says expired, sends nothing', async () => {
+    const { api } = await dragDialog(5);
+    await flush(4800);
+    expectEnabled('Turn on drag mode');
+    await flush(400);
+    expectStays('confirm-drag', CONFIRM_EXPIRED, 'Turn on drag mode');
+    mouseClick(dialogButton('Turn on drag mode'));
+    await flush(30_000);
+    expectStays('confirm-drag', CONFIRM_EXPIRED, 'Turn on drag mode');
+    expect(api.sent.map((s) => s.path)).toEqual([CONFIRMATIONS]);
+  });
+
+  it('a press under way at the moment of expiry sends nothing', async () => {
+    const { api } = await dragDialog(5);
+    await flush(4900);
+    const confirmButton = dialogButton('Turn on drag mode');
+    pressDown(confirmButton);
+    await flush(300);
+    fireEvent.pointerUp(confirmButton, { pointerId: 1, isPrimary: true, button: 0 });
+    fireEvent.click(confirmButton);
+    await flush(100);
+    expect(api.sent.map((s) => s.path)).toEqual([CONFIRMATIONS]);
+  });
+
+  it('expiry is not undone when the other reason goes away: the confirm stays off', async () => {
+    const { store, api } = await dragDialog(5);
+    act(() => {
+      store.pushState(stateOf('stop_latched', { stop: LATCHED }));
+    });
+    await flush(5500);
+    // Both reasons stand: the dialog names the expiry (the one that cannot go away).
+    expectStays('confirm-drag', CONFIRM_EXPIRED, 'Turn on drag mode');
+    act(() => {
+      restore(store);
+    });
+    await flush(300);
+    expectStays('confirm-drag', CONFIRM_EXPIRED, 'Turn on drag mode');
+    mouseClick(dialogButton('Turn on drag mode'));
+    await flush(100);
+    expect(api.sent.map((s) => s.path)).toEqual([CONFIRMATIONS]);
+  });
+
+  it('the drag dialog stays enabled at 20 s when the server said 30 s, expires at 30', async () => {
     await dragDialog(30);
     await flush(20_000);
-    expect(q('confirm-drag')).not.toBeNull();
+    expectEnabled('Turn on drag mode');
     await flush(10_500);
-    expect(q('confirm-drag')).toBeNull();
+    expectStays('confirm-drag', CONFIRM_EXPIRED, 'Turn on drag mode');
+  });
+
+  it('a new confirmation asked after Cancel works and has its own count', async () => {
+    const { api } = await dragDialog(5);
+    await flush(5100);
+    fireEvent.click(dialogButton('Cancel'));
+    await flush();
+    expect(q('confirm-dialog')).toBeNull();
+    mouseClick(btn('drag-toggle'));
+    await flush();
+    expectEnabled('Turn on drag mode');
+    await flush(4000);
+    expectEnabled('Turn on drag mode');
+    mouseClick(dialogButton('Turn on drag mode'));
+    await flush();
+    expect(api.sent.filter((s) => s.path === '/robots/cr3/drag/start')).toHaveLength(1);
+    expect(q('confirm-dialog')).toBeNull();
   });
 
   /** The four dialogs without a token, opened. */
@@ -588,47 +802,106 @@ describe('dialogs close under their own confirm button (R4C-N5, ruling 132(b))',
     're-teach': 'Re-teach',
     delete: 'Delete point',
   };
+  const PLAIN_REASONS: [string, (s: FakeLiveStore) => void, string][] = [
+    [
+      'Stop is latched',
+      (s) => {
+        s.pushState(stateOf('stop_latched', { stop: LATCHED }));
+      },
+      HINT_STOP_LATCHED,
+    ],
+    [
+      'control is lost',
+      (s) => {
+        s.setControl('cr3', OTHER);
+      },
+      HINT_OTHER_TAB,
+    ],
+  ];
 
   for (const [dialog, testId, open] of OPENERS) {
-    const closers = CLOSERS.filter(([label]) => {
-      if (label === 'the state no longer allows the action') return false;
-      if (label === 'the arm is no longer at rest')
-        return dialog === 'save' || dialog === 're-teach';
-      return true;
-    });
-    it.each(closers)(
-      `the ${dialog} dialog closes when %s, and nothing is sent after`,
-      async (_l, close) => {
+    const label = LABELS[dialog] ?? '';
+    it.each(PLAIN_REASONS)(
+      `the ${dialog} dialog stays when %s: the confirm is off, nothing is sent, Cancel closes`,
+      async (_l, trigger, reason) => {
         const { store, api } = await mount({ handlers: dragHandlers(30) });
         open();
         expect(q(testId)).not.toBeNull();
-        const confirmButton = dialogButton(LABELS[dialog] ?? '');
+        const confirmButton = dialogButton(label);
         pressDown(confirmButton);
         act(() => {
-          close(store);
+          trigger(store);
         });
         await flush(300);
-        expect(q(testId)).toBeNull();
-        expect(q('confirm-dialog')).toBeNull();
+        expectStays(testId, reason, label);
         fireEvent.pointerUp(confirmButton, { pointerId: 1, isPrimary: true, button: 0 });
         fireEvent.click(confirmButton);
+        mouseClick(dialogButton(label));
         await flush(100);
+        expect(api.sent).toEqual([]);
+        expectStays(testId, reason, label);
+        fireEvent.click(dialogButton('Cancel'));
+        await flush();
+        expect(q('confirm-dialog')).toBeNull();
         expect(api.sent).toEqual([]);
       },
     );
+
+    it(`the ${dialog} dialog: Stop cleared again enables the confirm, and it sends`, async () => {
+      const { store, api } = await mount({ handlers: dragHandlers(30) });
+      open();
+      act(() => {
+        store.pushState(stateOf('stop_latched', { stop: LATCHED }));
+      });
+      await flush(300);
+      expect(dialogButton(label).disabled).toBe(true);
+      act(() => {
+        restore(store);
+      });
+      await flush(300);
+      expectEnabled(label);
+      mouseClick(dialogButton(label));
+      await flush();
+      expect(api.sent).toHaveLength(1);
+      expect(q('confirm-dialog')).toBeNull();
+    });
   }
 
-  it('the save dialog also closes when the arm is merely at rest no more, with the name kept', async () => {
-    const { store } = await mount({ handlers: dragHandlers(30) });
-    fireEvent.change(btn('point-name'), { target: { value: 'New' } });
-    fireEvent.click(btn('point-save'));
-    act(() => {
-      store.pushState(stateOf('streaming', { at_rest: false }));
-    });
-    await flush(300);
-    expect(q('confirm-point-save')).toBeNull();
-    expect((btn('point-name') as unknown as HTMLInputElement).value).toBe('New');
-  });
+  // Ruling 136(d): the save and re-teach dialogs no longer judge "at rest"; the server decides.
+  it.each([
+    ['save', 'POST', POINTS],
+    ['re-teach', 'PATCH', `${POINTS}/p2`],
+  ] as const)(
+    'the %s dialog with the arm not at rest stays enabled, sends, and shows the refusal',
+    async (dialog, method, path) => {
+      const refusal = 'The arm is not at rest (the server).';
+      const { store, api } = await mount({
+        handlers: {
+          [`${method} ${path}`]: () => {
+            throw new ApiError(409, {
+              code: 'state_refused',
+              message: refusal,
+              robot_id: 'cr3',
+              details: {},
+            });
+          },
+        },
+      });
+      const [, testId, open] = OPENERS.find(([n]) => n === dialog) ?? [];
+      open?.();
+      expect(q(testId ?? '')).not.toBeNull();
+      act(() => {
+        store.pushState(stateOf('enabled_idle', { at_rest: false }));
+      });
+      await flush(300);
+      expect(q(testId ?? '')).not.toBeNull();
+      expectEnabled(LABELS[dialog] ?? '');
+      mouseClick(dialogButton(LABELS[dialog] ?? ''));
+      await flush();
+      expect(api.sent.map((s) => `${s.method} ${s.path}`)).toEqual([`${method} ${path}`]);
+      expect(screen.getByTestId('point-error').textContent).toBe(refusal);
+    },
+  );
 });
 
 describe('error messages go with their cause (R4C-N6)', () => {
