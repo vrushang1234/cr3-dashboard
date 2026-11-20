@@ -665,9 +665,12 @@ active, drag mode of ours was on, or fresh feedback showed the arm not motionles
 - **Drag mode (Phase 4).** The core gives the sequencer `drag_ours` true when drag mode of ours
   is on, or when the newest view shows `drag_status == 1` and `drag` is granted, so that
   `StopDrag()` is issued for both. While a `StopDrag()` of the current latch has been issued and
-  fresh feedback still shows `drag_status == 1`, the core gives `motionless` false: an arm still in
-  drag mode is never at rest for this sequence, however still it is, so a Stop whose `StopDrag()`
-  was ignored escalates to `ResetRobot()` and `DisableRobot()` (`gripper.md` 11.4).
+  fresh feedback still shows `drag_status == 1` on an arm that reads ENABLED, the core gives
+  `motionless` false: an enabled arm still in drag mode is never at rest for this sequence,
+  however still it is, so a Stop whose `StopDrag()` was ignored escalates to `ResetRobot()` and
+  `DisableRobot()` (`gripper.md` 11.4). Once the arm reads disabled the flag no longer counts (a
+  disabled arm is on its brakes; a drag flag that stays on would otherwise keep the sequence, the
+  E-stop instruction and Clear Stop's refusal for ever: BOARD.md ruling 141(b)).
 - Unknown counts as not motionless. An **unarmed** sequence never escalates while the arm stays
   still: it waits in `PLANNED_STOP` until fresh feedback shows the arm motionless. If fresh
   feedback then shows the arm moving, or a stream becomes active, it becomes armed and the first

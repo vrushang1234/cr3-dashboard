@@ -762,9 +762,9 @@ other origin (BOARD.md ruling 114(b)).
 | Guard | Condition | Refusal code |
 |---|---|---|
 | G1 | the dashboard link is up | `dashboard_down` |
-| G2 | the latch is set (`not_latched`); the stop sequence has reached `AT_REST`, no `ResetRobot()` of the current fault latch is still owed, no `STOP` job of the current latch is claimed with its exchange not ended, and no `DisableRobot()` of the sequence is outstanding (`stop_in_progress`; `motion.md` 12, rulings 114(a) and 127); feedback fresh (`feedback_not_fresh`) | as shown |
-| G3 | a valid confirmation token for exactly this action (`confirmation_void`); arm at rest and no stream (`not_at_rest`) | as shown |
-| G4 | in `ERR` and `EXT`: `enable_status == 1` (`state_refused`) and at rest (`not_at_rest`); in `LATCH`: the stop sequence has reached `AT_REST` and no `DisableRobot()` of the sequence is outstanding (`stop_in_progress`; ruling 127) | as shown |
+| G2 | the latch is set (`not_latched`); the stop sequence has reached `AT_REST`, no `ResetRobot()` of the current fault latch is still owed, no `STOP` job of the current latch is claimed with its exchange not ended, no `DisableRobot()` of the sequence is outstanding, and the newest fresh view does not show drag mode on with the arm enabled while the dashboard has not given up for the latch (`stop_in_progress`; `motion.md` 12, rulings 114(a), 127 and 137(i)); feedback fresh (`feedback_not_fresh`) | as shown |
+| G3 | a valid confirmation token for exactly this action (`confirmation_void`); arm at rest and no stream (`not_at_rest`); under a latched Stop also: the stop sequence has reached `AT_REST`, no `DisableRobot()` of the sequence is outstanding and no restart is due (`stop_in_progress`; ruling 141(c): an Enable must not undo the disable rung) | as shown |
+| G4 | in `ERR` and `EXT`: `enable_status == 1` (`state_refused`) and at rest (`not_at_rest`); in `LATCH`: the stop sequence has reached `AT_REST` (`stop_in_progress`); in every state: no `DisableRobot()` of the sequence is outstanding (`stop_in_progress`; rulings 127 and 141(d)) | as shown |
 | G5 | `external_latched` | `not_external` |
 | G6 | joint limits configured (`limits_not_configured`); readiness gate passes (`not_ready`); the command is not late (`late`) | as shown |
 | G7 | joint limits configured; feedback fresh; at rest | `limits_not_configured`, `feedback_not_fresh`, `not_at_rest` |
