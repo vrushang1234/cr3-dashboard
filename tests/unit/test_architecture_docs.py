@@ -29,18 +29,19 @@ from pathlib import Path
 from typing import get_args
 
 from backend.api import models
-from backend.core import external, robot_core, state_machine
+from backend.core import external, procstat, robot_core, state_machine
 from backend.core.end_effector import EndEffectorFacts
 from backend.safety import monitors, stop
 from backend.sim import records as sim_records
-from backend.tools import preflight
+from backend.tools import check_path, preflight
 from tests.unit import test_guides_whole as guides
 
 ROOT = Path(__file__).resolve().parents[2]
 ARCH = ROOT / "docs" / "architecture"
 TASK_FILE = ROOT / "docs" / "tasks" / "M7-hardening.md"
 
-# What each rule finds on `main` today. See the module docstring.
+# What each rule finds on `main` today (the documents of T7.1 and T7.2 are merged; what remains is
+# listed in `KNOWN` with its reason). See the module docstring.
 WHY: dict[str, str] = {
     "events": "api.md and the event union disagree",
     "fake": "the fake robot has it, fake-robot.md does not (or the other way round)",
@@ -52,59 +53,17 @@ WHY: dict[str, str] = {
     "checkpath": "rulings 118(c), 119, 129(d): a refusal or limit of check_path that tools.md 12 "
     "does not give",
     "suspend": "ruling 147 is not in tools.md 10",
-    "m7add": "M7 4.3: the addition is not in the document yet",
+    "m7add": "M7 4.3, 12.1: preflight.py prints a line that preflight.md does not give",
+    "testing_numbers": "a number of the task file's sections 5, 6, 8, 9 that testing.md lacks",
     "testing": "T7.2: testing.md",
     "ui": "T7.1: ui.md",
     "readme": "T7.1, T7.2: the README's index",
     "refs": "a section reference that does not resolve",
 }
 KNOWN: dict[str, frozenset[str]] = {
-    "core62": frozenset(
-        ["core.md 6.2: 'Drag mode of ours' does not say the previous values are kept"]
-    ),
-    "core72": frozenset(["core.md 7.2: no `drag_settle`"]),
-    "job": frozenset(
-        [
-            "gripper.md 4: no `dashboard_connection` (EndEffectorFacts)",
-            "gripper.md 4: no `stop_latch_number` (EndEffectorFacts)",
-            "gripper.md 4: no `stream_number` (EndEffectorFacts)",
-        ]
-    ),
-    "checkpath": frozenset(
-        [
-            "tools.md 12: The recording covers {} s; at least {} s",
-            "tools.md 12: The recording has fewer than two rows. R",
-            "tools.md 12: The recording has too few rows in its fi",
-            "tools.md 12: no `DRIFT_MAX_GAP_S`",
-            "tools.md 12: no `DRIFT_WINDOW_S`",
-            "tools.md 12: no `MIN_MOVE_MM`",
-            "tools.md 12: no `REST_MAX_CHANGE_MM`",
-            "tools.md 12: no `REST_WINDOW_MIN_S`",
-            "tools.md 12: no `REST_WINDOW_S`",
-            "tools.md 12: {} has fewer than two rows. Record for l",
-            "tools.md 12: {} has no column {}. Use a file made wit",
-            "tools.md 12: {} line {}: the row has {} cells, the he",
-            "tools.md 12: {} line {}: {} is not finite.",
-            "tools.md 12: {} line {}: {} is {}, not a number.",
-        ]
-    ),
-    "m7add": frozenset(
-        [
-            "preflight.md: Another dashboard server is already runn",
-            "preflight.md: Stop the dashboard first. The preflight ",
-            "preflight.md: no exit code 5 for a held robot lock",
-            "session.md 3: the preflight is not named among the holders of the robot lock",
-        ]
-    ),
-    "testing": frozenset(["docs/architecture/testing.md does not exist"]),
-    "ui": frozenset(["docs/architecture/ui.md does not exist"]),
-    "readme": frozenset(
-        [
-            "README.md: no index row for testing.md",
-            "README.md: the index names ui.md, which is not there",
-            'README.md: the index still has the row "(no file yet)"',
-        ]
-    ),
+    # preflight.py prints a second line after the tools' common message; preflight.md 1 says only
+    # that it prints the common message (M7 12.1 the same), so the line is nowhere in the documents
+    "m7add": frozenset(["preflight.md: Stop the dashboard first. The preflight "]),
 }
 EXCEPTION_WHY: dict[str, str] = {}
 EXCEPTIONS: dict[str, dict[str, str]] = {}
@@ -273,8 +232,12 @@ def findings_core_external() -> set[str]:
     """Ruling 118(a): while drag mode is ours the detector keeps the previous values it compares
     (the fields of its `_Previous` record), and core.md 6.2's paragraph "Drag mode of ours" says
     so: it says they are kept, and names each (`robot_mode` as "mode")."""
-    paragraph = re.search(r"\*\*Drag mode of ours.*?(?=\n\n)", section_text("core.md", "6.2"), re.S)
-    text = flat(paragraph.group(0)) if paragraph else ""
+    # the paragraph "Drag mode of ours" and the paragraph(s) of the section that cite ruling 118(a)
+    # (the document says it in the paragraph that follows)
+    paragraphs = section_text("core.md", "6.2").split("\n\n")
+    text = flat(
+        " ".join(p for p in paragraphs if p.startswith("**Drag mode of ours") or "118(a)" in p)
+    )
     problems = set()
     if not re.search(r"\b(previous|kept|keeps|comparison)\b", text):
         problems.add("core.md 6.2: 'Drag mode of ours' does not say the previous values are kept")
@@ -414,6 +377,19 @@ def refusals(tool: str) -> set[str]:
     return found
 
 
+def states_value(section: str, name: str) -> bool:
+    """The section gives the limit `name` of `check_path` as a number with its unit ("0.25 s",
+    "20.0 mm", "20 mm"): the document states a limit by its value and its words, not by the name of
+    the constant."""
+    value = float(getattr(check_path, name))
+    unit = name.rsplit("_", 1)[1].lower()
+    forms = {repr(value), f"{value:g}"}
+    text = flat(section)
+    return any(
+        re.search(rf"(?<![\d.]){re.escape(form)}(?![\d.]) ?{unit}\b", text) for form in forms
+    )
+
+
 def findings_check_path_refusals() -> set[str]:
     """Rulings 118(c), 119, 129(d): tools.md 12 names every refusal of `check_path` (every
     `PathRefused` of the tool; the pieces of a message around its fields, twelve characters or
@@ -432,6 +408,7 @@ def findings_check_path_refusals() -> set[str]:
                 and not target.id.startswith("_")
                 and re.search(r"_(S|MM|DEG)$", target.id)
                 and not mentions(section, target.id)
+                and not states_value(section, target.id)
             ):
                 problems.add(f"tools.md 12: no `{target.id}`")
     return problems
@@ -467,6 +444,8 @@ def findings_m7_additions() -> set[str]:
     take = next(
         n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_take_robot_lock"
     )
+    # the common message of a running server is given where the document points for it
+    given = adoc("preflight.md") + section_text("session.md", "3") + section_text("tools.md", "1")
     for node in ast.walk(take):
         if (
             isinstance(node, ast.Constant)
@@ -475,17 +454,32 @@ def findings_m7_additions() -> set[str]:
             and "\n" not in node.value
         ):
             piece = node.value
-            if piece[0].isupper() and not piece_in(adoc("preflight.md"), piece):
+            if piece[0].isupper() and not piece_in(given, piece):
                 problems.add(f"preflight.md: {piece[:40]}")
     if not re.search(r"preflight", section_text("session.md", "3"), re.I):
         problems.add("session.md 3: the preflight is not named among the holders of the robot lock")
-    process = any(
-        "server/process.json" in p.read_text(encoding="utf-8")
-        for p in (ROOT / "backend").rglob("*.py")
-        if "sim" not in p.parts
-    )
-    if process and "process.json" not in section_text("core.md", "12"):
-        problems.add("core.md 12: no `server/process.json`")
+    problems |= findings_process_json()
+    return problems
+
+
+def findings_process_json() -> set[str]:
+    """`core.md` 12 gives the member `server/process.json` and what the product's `procstat` does:
+    the sampling interval, the ring's capacity (as a number with its unit), `format_version`, and
+    the name of the thread. The product's side is read from `backend/core/procstat.py`."""
+    section = flat(section_text("core.md", "12"))
+    problems = set()
+    if "server/process.json" not in section:
+        return {"core.md 12: no `server/process.json`"}
+    member = section.split("server/process.json", 2)[-1]
+    interval = f"{procstat.INTERVAL_S:g} s"
+    if interval not in member:
+        problems.add(f"core.md 12: the sampling interval ({interval}) of server/process.json")
+    if f"{procstat.CAPACITY:,}" not in member and str(procstat.CAPACITY) not in member:
+        problems.add(f"core.md 12: the ring of {procstat.CAPACITY} samples of server/process.json")
+    if f"format_version {procstat.FORMAT_VERSION}" not in member.replace("`", ""):
+        problems.add("core.md 12: the format_version of server/process.json")
+    if "cr3-procstat" not in member:
+        problems.add("core.md 12: the thread cr3-procstat")
     return problems
 
 
@@ -517,8 +511,69 @@ def findings_testing_md() -> set[str]:
     return problems
 
 
+def task_sections(numbers: Iterable[int]) -> str:
+    """The text of the numbered `## N.` sections of the M7 task file."""
+    text = TASK_FILE.read_text(encoding="utf-8")
+    parts = re.split(r"^## (?=\d+\. |Appendix )", text, flags=re.M)
+    wanted = {str(n) for n in numbers}
+    return "\n".join(part for part in parts if part.split(".", 1)[0] in wanted)
+
+
+def numbers_with_units(text: str) -> set[tuple[str, str]]:
+    """Every number with a unit of `text`, in the form the guides' number check uses
+    (`NUMBER_WITH_UNIT`); an inline code mark is dropped so that "`30 s`" is seen."""
+    text = text.replace("`", "").replace(",", "")
+    return {(m.group(1), m.group(2)) for m in guides.NUMBER_WITH_UNIT.finditer(text)}
+
+
+def findings_testing_numbers() -> set[str]:
+    """M7 4 acceptance (1): `testing.md` has every number of sections 6, 8 and 9 of the task file
+    (and 5, the break catalogue's, as the architect's script covered): each number with a unit of
+    those sections occurs in `testing.md`, as written or as the same quantity in another unit."""
+    if not have("testing.md"):
+        return set()
+    have_pairs = numbers_with_units(adoc("testing.md"))
+    have_values = {
+        (guides.UNITS[u][0], round(float(n) * guides.UNITS[u][1], 9)) for n, u in have_pairs
+    }
+    problems = set()
+    for number, unit in sorted(numbers_with_units(task_sections((5, 6, 8, 9)))):
+        family, factor = guides.UNITS[unit]
+        if (number, unit) not in have_pairs and (family, round(float(number) * factor, 9)) not in (
+            have_values
+        ):
+            problems.add(f"testing.md: the number {number} {unit} of the task file is not there")
+    return problems
+
+
 def norm_title(title: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", title.lower()).strip()
+
+
+def page_sources() -> list[Path]:
+    """The `.tsx` files of the built page: the gallery (`frontend/src/gallery/`) is a development
+    page that the server does not serve (ui.md 1.1), so its test ids are not the page's."""
+    src = ROOT / "frontend" / "src"
+    return [p for p in sorted(src.rglob("*.tsx")) if "gallery" not in p.relative_to(src).parts]
+
+
+def all_testids() -> tuple[set[str], list[re.Pattern[str]]]:
+    """Every `data-testid` of the page, on any element (the literals, the templates as patterns):
+    a table row may name the element around a control."""
+    literal: set[str] = set()
+    patterns: list[re.Pattern[str]] = []
+    for path in page_sources():
+        text = path.read_text(encoding="utf-8")
+        literal |= set(re.findall(r'data-testid="([^"]+)"', text))
+        # a field list that gives each field its test id: `{ id: 'payload-mass', label: ... }`
+        literal |= set(re.findall(r"\bid: '([a-z0-9-]+)', label", text))
+        for template in re.findall(r"data-testid=\{`([^`]+)`\}", text):
+            patterns.append(template_pattern(template))
+    return literal, patterns
+
+
+def template_pattern(template: str) -> re.Pattern[str]:
+    return re.compile(re.sub(r"\\\$\\\{[^}]*\\\}", "[a-z0-9-]+", re.escape(template)) + "$")
 
 
 def interactive_testids() -> tuple[set[str], set[str]]:
@@ -530,7 +585,7 @@ def interactive_testids() -> tuple[set[str], set[str]]:
         r"TextField|Toggle|Slider|Checkbox|PositionSlider)\b([^>]*?)>",
         re.S,
     )
-    for path in sorted((ROOT / "frontend" / "src").rglob("*.tsx")):
+    for path in page_sources():
         for match in pattern.finditer(path.read_text(encoding="utf-8")):
             found = re.search(r'data-testid=(?:"([^"]+)"|\{`([^`]+)`\})', match.group(2))
             if found and found.group(1):
@@ -546,14 +601,15 @@ def findings_ui_md() -> set[str]:
     text = adoc("ui.md")
     problems = set()
     section5 = section_text("ui.md", "5")
-    table_ids = set(
-        re.findall(r"`([a-z0-9][a-z0-9-]+)`", "\n".join(re.findall(r"^\|[^\n]*$", section5, re.M)))
-    )
+    # the ids of the first column only (the other columns name the elements that show a refusal, a
+    # dialog, a status); a placeholder such as `jog-jN-minus` is lower-cased to meet its template
+    table_ids: set[str] = set()
+    for row in re.findall(r"^\|[^\n]*$", section5, re.M):
+        first = row.split("|")[1]
+        table_ids |= {i.lower() for i in re.findall(r"`([A-Za-z0-9][A-Za-z0-9-]+)`", first)}
     literal, templates = interactive_testids()
-    patterns = [
-        re.compile(re.sub(r"\\\$\\\{[^}]*\\\}", "[a-z0-9-]+", re.escape(t)) + "$")
-        for t in templates
-    ]
+    patterns = [template_pattern(t) for t in templates]
+    every_literal, every_pattern = all_testids()
     for ident in sorted(literal - table_ids):
         problems.add(f"ui.md 5: no row for the control `{ident}`")
     for pattern in patterns:
@@ -562,12 +618,12 @@ def findings_ui_md() -> set[str]:
     for ident in sorted(table_ids - literal):
         if (
             not any(p.match(ident) for p in patterns)
+            and ident not in every_literal
+            and not any(p.match(ident) for p in every_pattern)
             and "-" in ident
             and re.match(r"[a-z]+-[a-z0-9-]+$", ident)
         ):
-            problems.add(
-                f"ui.md 5: a row for `{ident}`, which is not an interactive control of the page"
-            )
+            problems.add(f"ui.md 5: a row for `{ident}`, which is no test id of the page")
     section7 = section_text("ui.md", "7")
     for table in sorted({t for (t, _) in guides.ts_tables()} | {"codeWords"}):
         if table not in section7:
@@ -614,7 +670,7 @@ def findings_readme() -> set[str]:
 DOC_NAME = re.compile(
     r"(?<![\w/-])`?((?:core|api|motion|tools|session|gripper|protocol|preflight|fake-robot|testing|ui|README)\.md)`?"
 )
-REF = re.compile(r"(?:sections?|§) ?(\d+(?:\.\d+)?)(?:(?:,| and| to) (\d+(?:\.\d+)?))?")
+REF = re.compile(r"(?:[Ss]ections?|§) ?(\d+(?:\.\d+)?)(?:(?:,| and| to) (\d+(?:\.\d+)?))?")
 
 
 def findings_cross_references() -> set[str]:
@@ -634,6 +690,8 @@ def findings_cross_references() -> set[str]:
                 problems.add(f"{name}: {target} {number}")
         for match in REF.finditer(text):
             before = text[max(0, match.start() - 60) : match.start()]
+            if re.search(r"\bM\d\s*$", before):  # "M6 section 13.2": a milestone's task file
+                continue
             if re.search(
                 r"PLAN\.md|M\d[\w-]*\.md|task file|BOARD|ruling|decision|T\d\.\d|the guide|protocol\.md|DobotStudio",  # noqa: E501
                 before[-40:],
@@ -664,6 +722,11 @@ def test_the_collectors_see_the_product() -> None:
     assert len(fault_names()) >= 60
     assert len(snapshot_fields()) >= 30
     assert {f.name for f in dataclasses.fields(EndEffectorFacts)} >= {"stop_latch_number"}
+    assert any(
+        "server/process.json" in p.read_text(encoding="utf-8")
+        for p in (ROOT / "backend").rglob("*.py")
+        if "sim" not in p.parts
+    ), "the product no longer writes server/process.json"
     assert len(outline_of_testing_md()) == 9
     assert {9, 14, 15, 16, 120, 138} <= set(ruling_list())
     assert len(arch_names()) >= 9
@@ -714,6 +777,10 @@ def test_preflight_session_and_core_gain_what_m7_12_adds() -> None:
 
 def test_testing_md_exists_with_its_nine_sections() -> None:
     settle("testing", findings_testing_md())
+
+
+def test_testing_md_has_every_number_of_sections_5_6_8_and_9_of_the_task_file() -> None:
+    settle("testing_numbers", findings_testing_numbers())
 
 
 def test_ui_md_exists_and_agrees_with_the_page_and_its_word_tables_and_the_rulings() -> None:
