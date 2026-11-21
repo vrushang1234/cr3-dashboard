@@ -496,6 +496,10 @@ _TEXT_ABOUT_BAT = (
 _LINUX_ONLY_READER = (
     "read only on Linux: the function returns None first unless sys.platform starts with linux"
 )
+_PLUGIN_TEXT = (
+    "the source text of the pytest plugin the tool writes to a temporary folder; its backslashes "
+    "are the line continuation and escapes of that text, not a path"
+)
 PATH_PINNED: Pin = {
     'backend/tools/_robots.py::say("Fix config.yaml (or run scripts\\\\setup.bat), then try again.")': (
         1,
@@ -548,8 +552,7 @@ PATH_PINNED: Pin = {
     ),
     'scripts/pc_tests.py::PLUGIN_SOURCE = """\\': (
         1,
-        "the source text of the pytest plugin the tool writes to a temporary folder; its backslashes "
-        "are the line continuation and escapes of that text, not a path",
+        _PLUGIN_TEXT,
     ),
 }
 PATH_FINDINGS: Pin = {}
