@@ -6,6 +6,9 @@ routed. The export writes the ring as ``server/process.json`` (``format_version`
 
 What is read, and from where:
 
+Every operating-system call lives in ``backend.core.platform_support`` (the one module that may
+use ``ctypes``); this module asks it and records what comes back, ``None`` meaning no value.
+
 * Linux: one read of ``/proc/self/status`` (``VmRSS``, ``VmHWM``, ``Threads``) and a listing of
   ``/proc/self/fd`` (open file descriptors).
 * Windows, through ``ctypes`` against the system DLLs (nothing is installed):
@@ -34,8 +37,9 @@ import sys
 import threading
 import time
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any, Final
+
+from backend.core import platform_support
 
 __all__ = [
     "CAPACITY",
@@ -66,11 +70,13 @@ _OS_FIGURES: Final = (
     "open_fds",
 )
 
+_UNREADABLE: Final = "the platform gave no value (cause: debug log of cr3.platform)"
+
 _warned: set[str] = set()
 _warned_lock = threading.Lock()
 
 
-def _warn_once(figure: str, error: BaseException) -> None:
+def _warn_once(figure: str, error: object) -> None:
     with _warned_lock:
         if figure in _warned:
             return
@@ -78,169 +84,38 @@ def _warn_once(figure: str, error: BaseException) -> None:
     _log.warning("process figure %s could not be read (recorded as null): %r", figure, error)
 
 
-# ------------------------------------------------------------------------------------ Linux
+# ------------------------------------------------------------------- reading the platform
 
 
 def _linux_figures() -> dict[str, int | None]:
     out: dict[str, int | None] = dict.fromkeys(_OS_FIGURES)
-    try:
-        with Path("/proc/self/status").open(encoding="utf-8") as handle:
-            for line in handle:
-                key, _, rest = line.partition(":")
-                if key == "VmRSS":
-                    out["rss_bytes"] = int(rest.split()[0]) * 1024
-                elif key == "VmHWM":
-                    out["peak_rss_bytes"] = int(rest.split()[0]) * 1024
-                elif key == "Threads":
-                    out["threads"] = int(rest.split()[0])
-    except (OSError, ValueError, IndexError) as error:
-        for name in ("rss_bytes", "peak_rss_bytes", "threads"):
-            if out[name] is None:
-                _warn_once(name, error)
-    try:
-        # The listing itself holds one descriptor open while it runs: not ours.
-        out["open_fds"] = max(sum(1 for _ in Path("/proc/self/fd").iterdir()) - 1, 0)
-    except OSError as error:
-        _warn_once("open_fds", error)
+    status = platform_support.proc_status_figures()
+    if status is None:
+        status = (None, None, None)
+    out["rss_bytes"], out["peak_rss_bytes"], out["threads"] = status
+    for name in ("rss_bytes", "peak_rss_bytes", "threads"):
+        if out[name] is None:
+            _warn_once(name, _UNREADABLE)
+    out["open_fds"] = platform_support.open_fd_count()
+    if out["open_fds"] is None:
+        _warn_once("open_fds", _UNREADABLE)
     return out
 
 
-# ---------------------------------------------------------------------------------- Windows
-
-
-class _Win:
-    """The Windows API as used here, bound once (``ctypes`` against kernel32 only)."""
-
-    def __init__(self) -> None:
-        import ctypes  # noqa: PLC0415
-        from ctypes import wintypes  # noqa: PLC0415
-
-        self.ctypes = ctypes
-        self.dll = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined,unused-ignore]
-        dll = self.dll
-
-        class MemoryCounters(ctypes.Structure):  # PROCESS_MEMORY_COUNTERS_EX
-            _fields_ = (
-                ("cb", wintypes.DWORD),
-                ("PageFaultCount", wintypes.DWORD),
-                ("PeakWorkingSetSize", ctypes.c_size_t),
-                ("WorkingSetSize", ctypes.c_size_t),
-                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
-                ("QuotaPagedPoolUsage", ctypes.c_size_t),
-                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
-                ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
-                ("PagefileUsage", ctypes.c_size_t),
-                ("PeakPagefileUsage", ctypes.c_size_t),
-                ("PrivateUsage", ctypes.c_size_t),
-            )
-
-        class ThreadEntry(ctypes.Structure):  # THREADENTRY32
-            _fields_ = (
-                ("dwSize", wintypes.DWORD),
-                ("cntUsage", wintypes.DWORD),
-                ("th32ThreadID", wintypes.DWORD),
-                ("th32OwnerProcessID", wintypes.DWORD),
-                ("tpBasePri", wintypes.LONG),
-                ("tpDeltaPri", wintypes.LONG),
-                ("dwFlags", wintypes.DWORD),
-            )
-
-        self.MemoryCounters = MemoryCounters
-        self.ThreadEntry = ThreadEntry
-        dll.GetCurrentProcess.restype = wintypes.HANDLE
-        dll.GetCurrentProcess.argtypes = []
-        dll.GetCurrentProcessId.restype = wintypes.DWORD
-        dll.GetCurrentProcessId.argtypes = []
-        dll.K32GetProcessMemoryInfo.restype = wintypes.BOOL
-        dll.K32GetProcessMemoryInfo.argtypes = [
-            wintypes.HANDLE,
-            ctypes.POINTER(MemoryCounters),
-            wintypes.DWORD,
-        ]
-        dll.GetProcessHandleCount.restype = wintypes.BOOL
-        dll.GetProcessHandleCount.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
-        dll.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-        dll.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
-        dll.Thread32First.restype = wintypes.BOOL
-        dll.Thread32First.argtypes = [wintypes.HANDLE, ctypes.POINTER(ThreadEntry)]
-        dll.Thread32Next.restype = wintypes.BOOL
-        dll.Thread32Next.argtypes = [wintypes.HANDLE, ctypes.POINTER(ThreadEntry)]
-        dll.CloseHandle.restype = wintypes.BOOL
-        dll.CloseHandle.argtypes = [wintypes.HANDLE]
-        self.invalid_handle = ctypes.c_void_p(-1).value
-        self.pid = int(dll.GetCurrentProcessId())
-
-    def memory(self) -> tuple[int, int, int]:
-        """(working set, its peak, private bytes) of this process."""
-        counters = self.MemoryCounters()
-        counters.cb = self.ctypes.sizeof(counters)
-        if not self.dll.K32GetProcessMemoryInfo(
-            self.dll.GetCurrentProcess(), self.ctypes.byref(counters), counters.cb
-        ):
-            raise OSError(self.ctypes.get_last_error(), "K32GetProcessMemoryInfo failed")
-        return (
-            int(counters.WorkingSetSize),
-            int(counters.PeakWorkingSetSize),
-            int(counters.PrivateUsage),
-        )
-
-    def handles(self) -> int:
-        """Open handles of this process."""
-        from ctypes import wintypes  # noqa: PLC0415
-
-        value = wintypes.DWORD()
-        if not self.dll.GetProcessHandleCount(
-            self.dll.GetCurrentProcess(), self.ctypes.byref(value)
-        ):
-            raise OSError(self.ctypes.get_last_error(), "GetProcessHandleCount failed")
-        return int(value.value)
-
-    def threads(self) -> int:
-        """The operating system's threads of this process (a snapshot of every thread)."""
-        snapshot = self.dll.CreateToolhelp32Snapshot(0x00000004, 0)  # TH32CS_SNAPTHREAD
-        if snapshot is None or snapshot == self.invalid_handle:
-            raise OSError(self.ctypes.get_last_error(), "CreateToolhelp32Snapshot failed")
-        try:
-            entry = self.ThreadEntry()
-            entry.dwSize = self.ctypes.sizeof(entry)
-            count = 0
-            more = self.dll.Thread32First(snapshot, self.ctypes.byref(entry))
-            while more:
-                if entry.th32OwnerProcessID == self.pid:
-                    count += 1
-                entry.dwSize = self.ctypes.sizeof(entry)
-                more = self.dll.Thread32Next(snapshot, self.ctypes.byref(entry))
-            return count
-        finally:
-            self.dll.CloseHandle(snapshot)
-
-
-_win: _Win | None = None
-
-
 def _windows_figures() -> dict[str, int | None]:
-    global _win  # noqa: PLW0603 - bound once, on the first sample
     out: dict[str, int | None] = dict.fromkeys(_OS_FIGURES)
-    try:
-        if _win is None:
-            _win = _Win()
-    except (OSError, AttributeError, ImportError) as error:
-        for name in ("rss_bytes", "peak_rss_bytes", "private_bytes", "threads", "open_handles"):
-            _warn_once(name, error)
-        return out
-    try:
-        out["rss_bytes"], out["peak_rss_bytes"], out["private_bytes"] = _win.memory()
-    except (OSError, AttributeError) as error:
+    memory = platform_support.windows_memory()
+    if memory is not None:
+        out["rss_bytes"], out["peak_rss_bytes"], out["private_bytes"] = memory
+    else:
         for name in ("rss_bytes", "peak_rss_bytes", "private_bytes"):
-            _warn_once(name, error)
-    try:
-        out["open_handles"] = _win.handles()
-    except (OSError, AttributeError) as error:
-        _warn_once("open_handles", error)
-    try:
-        out["threads"] = _win.threads()
-    except (OSError, AttributeError) as error:
-        _warn_once("threads", error)
+            _warn_once(name, _UNREADABLE)
+    out["open_handles"] = platform_support.windows_handle_count()
+    if out["open_handles"] is None:
+        _warn_once("open_handles", _UNREADABLE)
+    out["threads"] = platform_support.windows_thread_count()
+    if out["threads"] is None:
+        _warn_once("threads", _UNREADABLE)
     return out
 
 

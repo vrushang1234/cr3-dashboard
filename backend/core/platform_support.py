@@ -1,6 +1,7 @@
 """Operating-system specifics: file locks, state directory, keep-awake, exit handlers.
 
 This is the only module that uses ``msvcrt``, ``fcntl``, ``ctypes.windll`` or signal handlers.
+It also holds every ``ctypes`` and ``/proc`` read of the server's own process figures.
 """
 
 from __future__ import annotations
@@ -33,11 +34,16 @@ __all__ = [
     "console_handler",
     "install_exit_handlers",
     "install_release_handlers",
+    "open_fd_count",
+    "proc_status_figures",
     "process_priority",
     "resume_process",
     "set_process_priority",
     "suspend_process",
     "user_state_dir",
+    "windows_handle_count",
+    "windows_memory",
+    "windows_thread_count",
 ]
 
 _log = logging.getLogger("cr3.platform")
@@ -583,3 +589,204 @@ def install_release_handlers(
                 signal.signal(signum, handler)
 
     return restore
+
+
+# -------------------------------------------------------------------- this process's figures
+#
+# What ``backend.core.procstat`` samples. Each function returns ``None`` where the platform
+# cannot answer (the wrong operating system) or the call fails (the cause goes to the debug log);
+# none raises. Linux and Windows readers both live here: this module is everything that differs
+# by operating system.
+
+
+def proc_status_figures() -> tuple[int | None, int | None, int | None] | None:
+    """Linux: ``(resident bytes, peak resident bytes, threads)`` from one read of
+    ``/proc/self/status``. A figure the file lacks, or that was not reached when the read failed,
+    is ``None``; ``None`` altogether when this is not Linux."""
+    if not sys.platform.startswith("linux"):
+        return None
+    rss_bytes: int | None = None
+    peak_rss_bytes: int | None = None
+    threads: int | None = None
+    try:
+        with Path("/proc/self/status").open(encoding="utf-8") as handle:
+            for line in handle:
+                key, _, rest = line.partition(":")
+                if key == "VmRSS":
+                    rss_bytes = int(rest.split()[0]) * 1024
+                elif key == "VmHWM":
+                    peak_rss_bytes = int(rest.split()[0]) * 1024
+                elif key == "Threads":
+                    threads = int(rest.split()[0])
+    except (OSError, ValueError, IndexError) as error:
+        _log.debug("/proc/self/status could not be read: %r", error)
+    return (rss_bytes, peak_rss_bytes, threads)
+
+
+def open_fd_count() -> int | None:
+    """Linux: the open file descriptors of this process; ``None`` if unreadable or not Linux."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        # The listing itself holds one descriptor open while it runs: not ours.
+        return max(sum(1 for _ in Path("/proc/self/fd").iterdir()) - 1, 0)
+    except OSError as error:
+        _log.debug("/proc/self/fd could not be listed: %r", error)
+        return None
+
+
+class _ProcessApi:
+    """The Windows API as used here, bound once (``ctypes`` against kernel32 only)."""
+
+    def __init__(self) -> None:
+        self.ctypes = ctypes
+        self.dll = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined,unused-ignore]
+        dll = self.dll
+
+        class MemoryCounters(ctypes.Structure):  # PROCESS_MEMORY_COUNTERS_EX
+            _fields_ = (
+                ("cb", wintypes.DWORD),
+                ("PageFaultCount", wintypes.DWORD),
+                ("PeakWorkingSetSize", ctypes.c_size_t),
+                ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t),
+                ("PeakPagefileUsage", ctypes.c_size_t),
+                ("PrivateUsage", ctypes.c_size_t),
+            )
+
+        class ThreadEntry(ctypes.Structure):  # THREADENTRY32
+            _fields_ = (
+                ("dwSize", wintypes.DWORD),
+                ("cntUsage", wintypes.DWORD),
+                ("th32ThreadID", wintypes.DWORD),
+                ("th32OwnerProcessID", wintypes.DWORD),
+                ("tpBasePri", wintypes.LONG),
+                ("tpDeltaPri", wintypes.LONG),
+                ("dwFlags", wintypes.DWORD),
+            )
+
+        self.MemoryCounters = MemoryCounters
+        self.ThreadEntry = ThreadEntry
+        dll.GetCurrentProcess.restype = wintypes.HANDLE
+        dll.GetCurrentProcess.argtypes = []
+        dll.GetCurrentProcessId.restype = wintypes.DWORD
+        dll.GetCurrentProcessId.argtypes = []
+        dll.K32GetProcessMemoryInfo.restype = wintypes.BOOL
+        dll.K32GetProcessMemoryInfo.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(MemoryCounters),
+            wintypes.DWORD,
+        ]
+        dll.GetProcessHandleCount.restype = wintypes.BOOL
+        dll.GetProcessHandleCount.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        dll.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        dll.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        dll.Thread32First.restype = wintypes.BOOL
+        dll.Thread32First.argtypes = [wintypes.HANDLE, ctypes.POINTER(ThreadEntry)]
+        dll.Thread32Next.restype = wintypes.BOOL
+        dll.Thread32Next.argtypes = [wintypes.HANDLE, ctypes.POINTER(ThreadEntry)]
+        dll.CloseHandle.restype = wintypes.BOOL
+        dll.CloseHandle.argtypes = [wintypes.HANDLE]
+        self.invalid_handle = ctypes.c_void_p(-1).value
+        self.pid = int(dll.GetCurrentProcessId())
+
+    def memory(self) -> tuple[int, int, int]:
+        """(working set, its peak, private bytes) of this process."""
+        counters = self.MemoryCounters()
+        counters.cb = self.ctypes.sizeof(counters)
+        if not self.dll.K32GetProcessMemoryInfo(
+            self.dll.GetCurrentProcess(), self.ctypes.byref(counters), counters.cb
+        ):
+            raise OSError(self.ctypes.get_last_error(), "K32GetProcessMemoryInfo failed")
+        return (
+            int(counters.WorkingSetSize),
+            int(counters.PeakWorkingSetSize),
+            int(counters.PrivateUsage),
+        )
+
+    def handles(self) -> int:
+        """Open handles of this process."""
+        value = wintypes.DWORD()
+        if not self.dll.GetProcessHandleCount(
+            self.dll.GetCurrentProcess(), self.ctypes.byref(value)
+        ):
+            raise OSError(self.ctypes.get_last_error(), "GetProcessHandleCount failed")
+        return int(value.value)
+
+    def threads(self) -> int:
+        """The operating system's threads of this process (a snapshot of every thread)."""
+        snapshot = self.dll.CreateToolhelp32Snapshot(0x00000004, 0)  # TH32CS_SNAPTHREAD
+        if snapshot is None or snapshot == self.invalid_handle:
+            raise OSError(self.ctypes.get_last_error(), "CreateToolhelp32Snapshot failed")
+        try:
+            entry = self.ThreadEntry()
+            entry.dwSize = self.ctypes.sizeof(entry)
+            count = 0
+            more = self.dll.Thread32First(snapshot, self.ctypes.byref(entry))
+            while more:
+                if entry.th32OwnerProcessID == self.pid:
+                    count += 1
+                entry.dwSize = self.ctypes.sizeof(entry)
+                more = self.dll.Thread32Next(snapshot, self.ctypes.byref(entry))
+            return count
+        finally:
+            self.dll.CloseHandle(snapshot)
+
+
+_process_api: _ProcessApi | None = None
+
+
+def _process_figures_api() -> _ProcessApi | None:
+    """The bound Windows process API, bound once on first use; ``None`` if it cannot be bound."""
+    global _process_api  # noqa: PLW0603 - bound once, on the first sample
+    if not _WINDOWS:
+        return None
+    try:
+        if _process_api is None:
+            _process_api = _ProcessApi()
+    except (OSError, AttributeError, ImportError) as error:
+        _log.debug("the Windows process API could not be bound: %r", error)
+        return None
+    return _process_api
+
+
+def windows_memory() -> tuple[int, int, int] | None:
+    """Windows: ``(working set, its peak, private bytes)`` of this process; ``None`` if the call
+    fails or this is not Windows."""
+    api = _process_figures_api()
+    if api is None:
+        return None
+    try:
+        return api.memory()
+    except (OSError, AttributeError) as error:
+        _log.debug("K32GetProcessMemoryInfo failed: %r", error)
+        return None
+
+
+def windows_handle_count() -> int | None:
+    """Windows: the open handles of this process; ``None`` if the call fails or not Windows."""
+    api = _process_figures_api()
+    if api is None:
+        return None
+    try:
+        return api.handles()
+    except (OSError, AttributeError) as error:
+        _log.debug("GetProcessHandleCount failed: %r", error)
+        return None
+
+
+def windows_thread_count() -> int | None:
+    """Windows: the operating system's threads of this process; ``None`` if the call fails or
+    this is not Windows."""
+    api = _process_figures_api()
+    if api is None:
+        return None
+    try:
+        return api.threads()
+    except (OSError, AttributeError) as error:
+        _log.debug("the thread snapshot failed: %r", error)
+        return None
