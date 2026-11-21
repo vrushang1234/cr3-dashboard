@@ -20,8 +20,10 @@ command is written only while the latch that queued it is still the current one.
   connection lost meanwhile, is written once, by the first connection that is free, at rest.
 - A reset written whose reply never came does not hold Clear Stop.
 - Without the `power` grant nothing is queued, so nothing is owed: the latch clears itself.
-- A latch cleared and set again while an older reset waits: the old reset is never written under
-  the new latch; the new latch's own reset is.
+- A reset of an old latch is never written under a new latch. Since ruling 143(a) (T6.30) it
+  cannot still be queued when a new latch is set: Clear Stop is refused while it is queued, and
+  the queue holds no Stop job once Clear Stop is accepted; the check at the claim that drops
+  such a job is tested at the level of the claim.
 - Clear Stop arriving inside the wait of up to one tick period before the reset is written.
 - Rulings 8 and 19 still drop an operator Stop's reset and `DisableRobot()`, and a fault latch's
   `DisableRobot()`, once the sequence is at rest.
@@ -47,8 +49,10 @@ import backend.core.robot_core as robot_core_module
 from backend.core.capabilities import ALL_CAPABILITIES, Capability
 from backend.core.drivers import Command
 from backend.core.events import Event
+from backend.core.robot_core import Job, JobClass, RobotCore
 from backend.core.snapshot import LinkState, StopPhase
 from backend.core.state_machine import CommandKind
+from backend.robot.wire import reset_robot_command
 from backend.sim.records import ReceivedCommand
 from tests.conftest import CoreFactory
 from tests.dragutil import drag_rig
@@ -358,16 +362,30 @@ def _server_stop(rig: MotionRig) -> Event:
     return latched
 
 
-def test_an_old_latchs_reset_is_never_written_under_a_new_latch(
+def _queued_stop_jobs(core: RobotCore) -> list[str]:
+    """The `STOP` jobs in the core's job queue (`RobotCore.job_queue`, the inspection property)."""
+    return [j.command for j in core.job_queue.pending() if j.job_class is JobClass.STOP]
+
+
+def test_an_old_latchs_reset_cannot_still_be_queued_when_a_new_latch_is_set(
     core_factory: CoreFactory,
 ) -> None:
-    """Rulings 86 and 114(a), (5): an operator Stop on an arm moved from elsewhere reaches its
-    reset rung; that reset (not owed: the operator's Stop is no fault) waits behind a slow
-    exchanges on both connections (ruling 127: one connection busy alone no longer holds it); the
-    arm comes to rest; Clear Stop clears that latch (the old reset is queued, not claimed); a new
-    FAULT latch is set at once, whose own reset is queued behind the old one. When the first
-    exchange ends, the old reset is dropped and the new latch's reset is written, once; Clear
-    Stop is refused until it has been written."""
+    """Rulings 86, 114(a) and 143(a) (T6.30): a reset of an old latch is never written under a
+    new latch, because since ruling 143(a) it can no longer be in the queue when a new latch is
+    set. A latch ends only by Clear Stop, and Clear Stop is refused `stop_in_progress` while a
+    `STOP` job of its latch is queued or claimed; a job carries the latch that queued it and is
+    queued, put back or merged only under that latch; one dropped at a reconnect leaves the queue.
+    So the state "an old latch's reset queued under a new latch", which this test produced before
+    ruling 143(a) (Clear Stop accepted with the operator latch's reset still queued behind two
+    held exchanges), cannot be reached: what the claim does with such a job is shown at the level
+    of the claim (`test_the_claim_drops_a_stop_job_whose_latch_is_gone`).
+
+    Here, the same sequence: an operator Stop on an arm moved from elsewhere reaches its reset
+    rung; that reset (not owed: the operator's Stop is no fault) waits behind slow exchanges on
+    both connections; the arm comes to rest. Clear Stop is refused `stop_in_progress` while the
+    reset is queued (at rest, at least 10 tries), and accepted only after it has been written;
+    once it is accepted the queue holds no `STOP` job. A new FAULT latch set at once then writes
+    its own reset, exactly one `ResetRobot()` under the new latch."""
     rig, conn = reserved_stop_rig(core_factory)
     fake = rig.fake
     try:
@@ -381,6 +399,7 @@ def test_an_old_latchs_reset_is_never_written_under_a_new_latch(
         # before the reset rung at 1.5 s, and the reset is queued while both are busy
         time.sleep(max(0.0, (t0 + 0.85e9 - time.perf_counter_ns()) / 1e9))
         held = hold_both(rig, conn, SLOW_S)
+        fake.faults.reply_delay_by_command = {}  # only those two are held (ruling 143(b))
         escalated = rig.wait_stop_event("escalated", t0, "reset_robot", 2.0)
         assert max(held.reserved_ns, held.main_ns) < escalated.t_ns, (
             "precondition: both slow exchanges came first"
@@ -389,26 +408,63 @@ def test_an_old_latchs_reset_is_never_written_under_a_new_latch(
         wait_until(
             lambda: rig.snap().control.stop.phase is StopPhase.AT_REST, 3.0, "the sequence at rest"
         )
+        rest_ns = time.perf_counter_ns()
         assert not _resets(rig, t0), "precondition: the old reset is still waiting"
-        cleared = rig.submit(CommandKind.CLEAR_STOP)
-        assert cleared.accepted, f"an operator Stop's reset is not owed (ruling 114(a)): {cleared}"
+        assert _queued_stop_jobs(rig.core) == ["ResetRobot()"], _queued_stop_jobs(rig.core)
+        tries = clear_stop_until_accepted(rig, SLOW_S + 2.0)
+        assert not _queued_stop_jobs(rig.core), "a Stop job queued when Clear Stop was accepted"
+        resets = _resets(rig, t0)
+        assert len(resets) == 1, [ms(r.time_ns - rest_ns) for r in resets]
+        written = resets[0]
+        assert written.time_ns < tries.accepted_ns, "Clear Stop accepted before the reset"
+        assert written.time_ns >= held.first_free_ns - int(0.05e9), "precondition: it was held"
+        assert tries.codes() == {"stop_in_progress"}, tries.refused
+        queued = [t for t, _ in tries.refused if rest_ns <= t < written.time_ns]
+        assert len(queued) >= 10, "precondition: Clear Stop tried at rest with the reset queued"
         wait_until(lambda: not rig.snap().control.stop.latched, 1.0, "the old latch cleared")
         second = _server_stop(rig)
-        assert not _resets(rig, t0), "precondition: both resets still wait"
-        tries = clear_stop_until_accepted(rig, SLOW_S + 2.0)
-        assert tries.codes() == {"stop_in_progress"}, tries.refused
+        again = clear_stop_until_accepted(rig, SLOW_S + 2.0)
         time.sleep(0.3)
-        resets = _resets(rig, t0)
-        assert len(resets) == 1, (
-            f"{len(resets)} ResetRobot() written; the old latch's reset was written under the "
-            f"new latch: {[ms(r.time_ns - second.t_ns) for r in resets]} ms after it"
-        )
-        assert resets[0].time_ns > second.t_ns
-        assert resets[0].time_ns < tries.accepted_ns
-        assert resets[0].time_ns >= held.first_free_ns - int(0.05e9)
+        under_new = _resets(rig, second.t_ns)
+        assert len(under_new) == 1, [ms(r.time_ns - second.t_ns) for r in under_new]
+        assert under_new[0].time_ns < again.accepted_ns
+        assert not _queued_stop_jobs(rig.core)
     finally:
         fake.set_joint_speeds([0.0] * 6)
         fake.faults.reply_delay_by_command = {}
+
+
+def test_the_claim_drops_a_stop_job_whose_latch_is_gone(core_factory: CoreFactory) -> None:
+    """Rulings 86 and 143(a): the check at the claim. The state it guards against (a `STOP` job
+    of an old latch in the queue while a newer latch is set) cannot be produced through the core
+    since ruling 143(a) (see the test above), and no other test reaches it, so it is made here
+    at the level of the claim, under the allowance of ruling 112(d) as extended by ruling 139:
+    a core that was never started (no worker claims anything), its latch set by a `stop`, a
+    `ResetRobot()` job carrying an older latch number put in the queue by hand, then
+    `_claim_stop_locked` called as the main worker calls it. The old job is dropped (no claim,
+    the queue empty); a job of the current latch put after it is claimed by the same call (so
+    the drop is the check, not a claim that never works).
+
+    Proven by breaking the product: `_stop_write_wanted_locked` made to return True (the claim's
+    check removed) made it fail (the old latch's job claimed)."""
+    rig = core_factory(start=False)
+    core = rig.core
+    assert core.submit(Command("cr3", CommandKind.STOP, {"reason": "t"}, "operator", None)).accepted
+    assert core.snapshot().control.stop.latched
+    latch = core._stop_latches  # ruling 112(d): see the docstring
+    old = Job(JobClass.STOP, reset_robot_command(), "server", stop_latch=latch - 1, stop_seq=1)
+    current = Job(JobClass.STOP, reset_robot_command(), "server", stop_latch=latch, stop_seq=2)
+    assert core.job_queue.put(old) == "queued"
+    with core._state_lock:
+        attempt = core._claim_stop_locked("main", time.perf_counter_ns())
+    assert attempt == (None, None), attempt
+    assert not _queued_stop_jobs(core), "the old latch's job is still queued"
+    assert core.job_queue.put(current) == "queued"
+    with core._state_lock:
+        claim, hold = core._claim_stop_locked("main", time.perf_counter_ns())
+        assert claim is not None, "the current latch's job was not claimed"
+        assert (claim.job.stop_latch, hold) == (latch, None)
+        core._end_stop_exchange_locked(claim, "reply")  # its exchange ended: the claim released
 
 
 class ResetWaitGate:

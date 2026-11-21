@@ -907,10 +907,13 @@ def test_clear_stop_every_2_ms_is_never_accepted_while_the_newest_view_shows_dra
     just after the submit); every refusal is `stop_in_progress`; Clear Stop is accepted within
     7 s of the latch, with drag mode off.
 
-    The polling starts at the first view that shows drag mode on (or, where none ever does,
-    0.1 s after `StartDrag()` acted), not at the latch: polled from the latch, Clear Stop is
-    accepted 3 to 15 ms after it in all four variants, before `StartDrag()` acts (see the
-    report of T6.28-tests), and the case never reaches its drag mode under the latch.
+    The polling starts at the latch. Before ruling 143(a) it had to start at the first view that
+    showed drag mode on: polled from the latch, Clear Stop was accepted 3 to 15 ms after it in
+    all four variants, before `StartDrag()` had acted (the report of T6.28-tests), and the case
+    never reached its drag mode under the latch. Ruling 143(a) closed that: Clear Stop now waits
+    for the `StartDrag()` in flight at the latch and one view after its end
+    (`tests/faults/test_clear_stop_window.py` tests that window itself); here every try from
+    the latch on is kept, so the guard of ruling 137(i) is exercised in the same run.
 
     Proven by breaking the product: Clear Stop's drag guard removed (`_drag_restart_due_locked`
     not consulted for `clear_stop`) made it fail (accepted with the newest view showing drag
@@ -921,18 +924,11 @@ def test_clear_stop_every_2_ms_is_never_accepted_while_the_newest_view_shows_dra
     rig.wait_core_at_rest()
     t0 = time.perf_counter_ns()
     assert rig.drag_start().accepted
-    start_drag = rig.wait_dashboard("startdrag", t0)
+    rig.wait_dashboard("startdrag", t0)
     assert rig.stop().accepted
-    latched = rig.wait_stop_event("latched", t0)
-    acted_ns = start_drag.time_ns + int(START_DRAG_HELD_S * 1e9)
-
-    def started() -> bool:
-        view = _view(rig)
-        on = view is not None and view.packet.drag_status == 1 and view.t_rx_ns > latched.t_ns
-        return on or time.perf_counter_ns() > acted_ns + int(0.1e9)
-
-    with ClearStopPoller(rig, 0.002, 7.0, started) as poller:
+    with ClearStopPoller(rig, 0.002, 7.0) as poller:  # from the latch (ruling 143(a))
         accepted = poller.wait_accepted()
+    latched = rig.wait_stop_event("latched", t0)
     assert poller.started_ns is not None
     seen = {
         "started_ms": (poller.started_ns - latched.t_ns) / 1e6,
@@ -946,7 +942,8 @@ def test_clear_stop_every_2_ms_is_never_accepted_while_the_newest_view_shows_dra
         ],
     }
     assert not poller.violations(), (poller.violations(), seen)
-    assert poller.codes() <= {"stop_in_progress"}, seen
+    assert (poller.started_ns - latched.t_ns) / 1e9 < 0.05, seen  # polled from the latch
+    assert poller.codes() == {"stop_in_progress"}, seen  # refused from the latch on
     if reserved or ignored:
         # Drag mode comes on after the latch's StopDrag() was answered: the guard was exercised.
         assert poller.refused_while_on() > 0, seen
