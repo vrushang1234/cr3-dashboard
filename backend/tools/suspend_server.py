@@ -189,14 +189,17 @@ def _suspend_server(argv: Sequence[str] | None, *, process_is_ending: bool) -> i
             "server. Nothing was changed."
         )
         return EXIT_FAILED
-    say(
-        f"Freezing the dashboard server (pid {pid}) in {_fmt(options.after)} s "
-        f"for {_fmt(options.freeze_s)} s. Ctrl+C cancels."
-    )
     freeze_at_s = time.perf_counter() + options.after
     release = _Release(pid, freeze_at_s + options.freeze_s)
-    release.start()
+    # From the line that says "Ctrl+C cancels" on, a Ctrl+C before the freeze is answered with
+    # "Nothing was changed.": the `try` begins before that line is printed, not after the release
+    # thread has been started (an interrupt in between was answered with a bare "Interrupted.").
     try:
+        say(
+            f"Freezing the dashboard server (pid {pid}) in {_fmt(options.after)} s "
+            f"for {_fmt(options.freeze_s)} s. Ctrl+C cancels."
+        )
+        release.start()
         _sleep_until(freeze_at_s)
         # From here until the tool ends, Ctrl+C and every request to end only ask for the release.
         restore = install_release_handlers(release.request, release.wait_done)
