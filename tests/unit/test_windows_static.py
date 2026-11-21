@@ -493,6 +493,9 @@ def literal_paths(source: str) -> list[tuple[int, str]]:
 _TEXT_ABOUT_BAT = (
     "text for the operator that names the Windows wrapper `scripts\\<name>.bat`; not a path used"
 )
+_LINUX_ONLY_READER = (
+    "read only on Linux: the function returns None first unless sys.platform starts with linux"
+)
 PATH_PINNED: Pin = {
     'backend/tools/_robots.py::say("Fix config.yaml (or run scripts\\\\setup.bat), then try again.")': (
         1,
@@ -514,6 +517,39 @@ PATH_PINNED: Pin = {
     'backend/tools/setup.py::"import sys\\n"': (
         1,
         "source text run by the child interpreter; its only backslash is the `\\n` of a `print`",
+    ),
+    # The Linux readers of the process figures (M7 12.2), in the platform module since T7.6b: each
+    # function returns None at once unless `sys.platform` starts with "linux" (an early return, which
+    # the branch recognition of this rule does not follow).
+    'backend/core/platform_support.py::with Path("/proc/self/status").open(encoding="utf-8") as handle:': (
+        1,
+        _LINUX_ONLY_READER,
+    ),
+    'backend/core/platform_support.py::return max(sum(1 for _ in Path("/proc/self/fd").iterdir()) - 1, 0)': (
+        1,
+        _LINUX_ONLY_READER,
+    ),
+    'backend/core/platform_support.py::_log.debug("/proc/self/status could not be read: %r", error)': (
+        1,
+        "a log text that names the file the Linux reader could not read; not a path used",
+    ),
+    'backend/core/platform_support.py::_log.debug("/proc/self/fd could not be listed: %r", error)': (
+        1,
+        "a log text that names the folder the Linux reader could not list; not a path used",
+    ),
+    # The bench report tool (M7 11.2).
+    'scripts/pc_tests.py::for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():': (
+        1,
+        "inside `other_os_facts`, which the tool calls only off Windows (Windows has `windows_facts`)",
+    ),
+    'scripts/pc_tests.py::path = r"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"': (
+        1,
+        "a Windows registry key read with `winreg` on Windows only; not a file path",
+    ),
+    'scripts/pc_tests.py::PLUGIN_SOURCE = """\\': (
+        1,
+        "the source text of the pytest plugin the tool writes to a temporary folder; its backslashes "
+        "are the line continuation and escapes of that text, not a path",
     ),
 }
 PATH_FINDINGS: Pin = {}
