@@ -60,11 +60,8 @@ WHY: dict[str, str] = {
     "readme": "T7.1, T7.2: the README's index",
     "refs": "a section reference that does not resolve",
 }
-KNOWN: dict[str, frozenset[str]] = {
-    # preflight.py prints a second line after the tools' common message; preflight.md 1 says only
-    # that it prints the common message (M7 12.1 the same), so the line is nowhere in the documents
-    "m7add": frozenset(["preflight.md: Stop the dashboard first. The preflight "]),
-}
+# No finding is known today: the architecture documents agree with the product on every rule here.
+KNOWN: dict[str, frozenset[str]] = {}
 EXCEPTION_WHY: dict[str, str] = {}
 EXCEPTIONS: dict[str, dict[str, str]] = {}
 

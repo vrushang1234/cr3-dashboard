@@ -27,7 +27,7 @@ It is owned by the implementer (`backend/tools/preflight.py` and the helper modu
 
   | | |
   |---|---|
-  | The lock is held by another process | the tool prints the tools' common message for a running server (`tools.md` 1; `session.md` 3), opens no connection, writes no diagnostics file, and exits with code 5 |
+  | The lock is held by another process | the tool prints the tools' common message for a running server (`tools.md` 1; `session.md` 3) and, on a second line, "Stop the dashboard first. The preflight did not connect to the robot.", opens no connection, writes no diagnostics file, and exits with code 5 |
   | The lock is free | the tool holds it until it has closed its last socket, on every way out: pass, fail, Ctrl+C, an internal error |
   | A server is started while the tool runs | the server is refused by the same lock, with its own "already running" refusal (exit 5) |
   | `--host` is a loopback address (`127.0.0.0/8`, `localhost`, `::1`) | the lock is not taken: a fake robot is not the robot |
