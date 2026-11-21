@@ -107,6 +107,9 @@ pytestmark = pytest.mark.serial
 
 SLOW_MAIN_S = 1.8  # a slow GetErrorID(), below the 2.0 s reply timeout
 SLOW_POLL_S = 1.9  # criterion 10: RobotMode() answered after 1.9 s
+# Ruling 143(b): a Stop command whose connection closed is written again "at once" on the first
+# connection that is free; measured within 1.4 ms (62 runs), so 0.03 s is a wide margin.
+REWRITE_AT_ONCE_S = 0.03
 # Criterion 14(b): "the fake robot's disable taking 0.3 s", its real duration (the rigs of the
 # other scenarios run the fake's slow operations 20 times faster: 15 ms).
 REAL_TIME = FakeRobotConfig(time_scale=1.0)
@@ -1345,17 +1348,42 @@ def test_c18_an_operator_stop_in_drag_mode_with_everything_answered_is_as_before
 # -- the owed reset of a fault latch, whatever happens ---------------------------------------------
 
 
+def _dashboard_record(rig: DragRig, after_ns: int, ref_ns: int) -> str:
+    """Ruling 143(b): the fake robot's whole dashboard record from `after_ns`, for a failure's
+    message: (connection, kind, command, seconds from `ref_ns`)."""
+    kinds = connection_kinds(rig.fake.received(), True)
+    rows = [
+        (r.connection_id, kinds.get(r.connection_id), r.name, round((r.time_ns - ref_ns) / 1e9, 4))
+        for r in rig.fake.received()
+        if r.port == "dashboard" and r.time_ns >= after_ns
+    ]
+    return f"record from {(after_ns - ref_ns) / 1e9:.3f} s: {rows}"
+
+
 def test_the_owed_reset_is_written_whatever_happens_both_held_and_closed_at_rest(
     core_factory: CoreFactory,
 ) -> None:
     """Rulings 114(a), 116(f) and 127: a fault latch during a jog, the arm held back (it reads
     at rest at once); both connections busy with slow exchanges, so the reset is not written
     before the sequence is at rest; its first write is then closed by the fake robot. The owed
-    reset goes back to the queue at rest and is written once more, on the other connection as
-    soon as that one is free (its own slow exchange answered), and carried out; Clear Stop is
+    reset goes back to the queue at rest and is written once more, at once, on the first
+    connection that is free (the other one once its own slow exchange is answered, or the closed
+    one once it is up again), and carried out; Clear Stop is
     refused `stop_in_progress` until the first write, and is not accepted before the second;
     nothing is written a third time. (The reconnect: tests/faults/test_owed_reset.py, the
     `dashboard_down` cases.)
+
+    Ruling 143(b), settled from a failing run's record (1 run in 56, no process stall): both held
+    exchanges ended within 0.1 ms of each other; the main connection claimed the reset (closed
+    by the fake), and the reserved connection, free with nothing it could claim, wrote its
+    overdue poll, itself held 1.8 s, as was the main connection's reconnect `RobotMode()`: so no
+    connection was free until 1.8 s later, and the re-write then was what the rule asks. The
+    test's assumption ("the other connection stays free") was wrong, not the product. Only the
+    two exchanges of `hold_both` are now held; every later poll is answered at once, and the
+    second write is asserted no later than `REWRITE_AT_ONCE_S` after the first connection was
+    free again (measured over 62 runs: 0.5 to 1.4 ms after the other connection's held exchange
+    ended, or after the closed connection's reconnect when that came first). On failure the
+    message carries the fake's dashboard record.
 
     Break that makes it fail: a `closed` job not put back (one reset only; Clear Stop accepted
     with the reset never carried out)."""
@@ -1370,6 +1398,10 @@ def test_the_owed_reset_is_written_whatever_happens_both_held_and_closed_at_rest
         rig.wait_fake_moving(1, 3.0)
         time.sleep(0.2)
         held = hold_both(rig, reserved, SLOW_MAIN_S)
+        # Ruling 143(b): only these two exchanges are held (the fake fixed their delay when they
+        # arrived); every later poll is answered at once, so that each connection is free from
+        # the end of its held exchange on, whichever claims the reset first.
+        faults.reply_delay_by_command = {}
         faults.close_on_commands = frozenset({"resetrobot"})
         faults.close_on_commands_count = 1
         faults.follower_frozen = True
@@ -1395,21 +1427,36 @@ def test_the_owed_reset_is_written_whatever_happens_both_held_and_closed_at_rest
         time.sleep(1.0)
         resets = rig.dashboard_named("resetrobot", t0)
         where = [(r.connection_id, round((r.time_ns - at_rest_ns) / 1e9, 3)) for r in resets]
-        assert len(resets) == 2, where
+        where_s = f"{where}; {_dashboard_record(rig, held.reserved_ns - int(0.6e9), at_rest_ns)}"
+        assert len(resets) == 2, where_s
         first, second = resets
-        assert first.time_ns > at_rest_ns, where
+        assert first.time_ns > at_rest_ns, where_s
         tol_ns = int(ARRIVAL_TOL_S * 1e9)
-        assert held.first_free_ns - tol_ns <= first.time_ns, where
-        assert first.time_ns <= held.first_free_ns + int(RUNG_TOL_S * 1e9), where
+        assert held.first_free_ns - tol_ns <= first.time_ns, where_s
+        assert first.time_ns <= held.first_free_ns + int(RUNG_TOL_S * 1e9), where_s
         reserved_free_ns = held.reserved_ns + int(SLOW_MAIN_S * 1e9)
         other_free_ns = held.main_free_ns if first.connection_id == reserved else reserved_free_ns
-        assert second.connection_id != first.connection_id, where
-        due_ns = max(other_free_ns, first.time_ns)
-        assert second.time_ns - due_ns <= int(RUNG_TOL_S * 1e9), (
-            f"written again {(second.time_ns - due_ns) / 1e9:.3f} s after the other connection "
-            f"was free: {where}"
+        assert second.connection_id != first.connection_id, where_s
+        # Ruling 143(b): the first connection really free after the first write: the other one
+        # when its held exchange was answered, or the closed one once it is up again (its new
+        # connection's `RobotMode()`), whichever came first.
+        before_conns = {
+            r.connection_id
+            for r in rig.fake.received()
+            if r.port == "dashboard" and r.time_ns <= first.time_ns
+        }
+        reconnected = [
+            r.time_ns
+            for r in rig.dashboard_named("robotmode", first.time_ns)
+            if r.connection_id not in before_conns
+        ]
+        free_ns = min([other_free_ns, *reconnected[:1]])
+        due_ns = max(free_ns, first.time_ns)
+        assert first.time_ns <= second.time_ns <= due_ns + int(REWRITE_AT_ONCE_S * 1e9), (
+            f"written again {(second.time_ns - due_ns) / 1e9:.4f} s after a connection was free "
+            f"({(free_ns - at_rest_ns) / 1e9:.4f} s): {where_s}"
         )
-        assert second.time_ns < before_ns, f"Clear Stop accepted before the second write: {where}"
+        assert second.time_ns < before_ns, f"Clear Stop accepted before the second write: {where_s}"
         # Until the first write the refusal is the owed reset's; the close of a write on the main
         # connection then takes the link down for a moment (refused for the state as well).
         early = {code for t, code in refused if t < first.time_ns}
