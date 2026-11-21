@@ -26,6 +26,7 @@ from backend.core.config import Config, config_to_json
 from backend.core.diagnostics import DiagnosticsContext
 from backend.core.drivers import Command
 from backend.core.platform_support import KeepAwake
+from backend.core.procstat import ProcessSampler
 from backend.core.registry import DeviceRegistry, is_loopback
 from backend.core.selftest import SelfTest
 from backend.core.sim_process import SimProcess
@@ -160,6 +161,7 @@ class ServerRuntime:
         self.restart_pending = False
         self.selftest = SelfTest(self.registry, data_dir=options.data_dir)
         self.keep_awake = KeepAwake()
+        self.procstat = ProcessSampler(start_ns=self.server_start_ns)
 
     def mark_points_file_unavailable(self, robot_ids: frozenset[str], message: str) -> None:
         """The descriptors of ``robot_ids`` show ``points`` and ``goto`` unavailable with reason
@@ -258,6 +260,7 @@ class ServerRuntime:
             },
             server_start_ns=self.server_start_ns,
             robot_state_json=state_json,
+            process_json=self.procstat.document,
         )
 
     # ------------------------------------------------------------------ life cycle
@@ -276,6 +279,8 @@ class ServerRuntime:
         for name, target in (
             ("cr3-shutdown", self._shutdown_main),
             ("cr3-awake", self._awake_main),
+            # Ends on `_aux_stop`, which step 6 sets first; a daemon thread nobody joins.
+            ("cr3-procstat", lambda: self.procstat.run(self._aux_stop)),
         ):
             thread = threading.Thread(target=target, name=name, daemon=True)
             thread.start()

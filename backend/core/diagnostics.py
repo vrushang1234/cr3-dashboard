@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, Final
 import backend
 from backend.core.platform_support import process_priority
 from backend.core.points import points_path
+from backend.core.procstat import ProcessSampler
 from backend.core.storage import write_atomic
 
 if TYPE_CHECKING:
@@ -104,6 +105,8 @@ class DiagnosticsContext:
     descriptors: Mapping[str, Mapping[str, Any]]  # robot id -> RobotDescriptor as JSON
     server_start_ns: int  # time.perf_counter_ns() at server start
     robot_state_json: Callable[[RobotSnapshot], Mapping[str, Any]]  # snapshot -> API RobotState
+    # The server's process figures as ``server/process.json`` (M7 12.2); None: one sample now.
+    process_json: Callable[[], Mapping[str, Any]] | None = None
 
 
 def _plain(value: Any) -> Any:
@@ -391,6 +394,7 @@ def export_diagnostics(
     emit("phase_lock.json", lambda: _dumps(_phase_lock(data_dir)))
     emit("events.jsonl", lambda: _events(registry, start_ns))
     emit("selftest.json", lambda: _dumps(_latest_selftest(data_dir)))
+    emit("server/process.json", lambda: _dumps(_process_figures(context), indent=None))
     emit("points.json", lambda: _points_copy(data_dir, sim=context.sim))
     optional_log("server.jsonl")
     optional_log("server.jsonl.1")
@@ -444,6 +448,13 @@ def export_diagnostics(
     write_atomic(path, buffer.getvalue())
     _announce(registry, path, created)
     return path
+
+
+def _process_figures(context: DiagnosticsContext) -> Mapping[str, Any]:
+    """The server's process figures: the sampler's ring, or, without one, a single sample."""
+    if context.process_json is not None:
+        return context.process_json()
+    return ProcessSampler(start_ns=context.server_start_ns).document()
 
 
 def _points_copy(data_dir: Path, *, sim: bool) -> bytes:

@@ -62,8 +62,8 @@ arguments on to both pytest invocations and behaves the same on Windows and Linu
 ## Testing on the bench PC
 
 ```sh
-scripts\test.bat [--quick] [--browser] [--workers N]     # Windows
-scripts/test.sh  [--quick] [--browser] [--workers N]     # elsewhere
+scripts\test.bat [--quick] [--browser] [--workers N] [--soak MINUTES] [--tests PATH...]   # Windows
+scripts/test.sh  [--quick] [--browser] [--workers N] [--soak MINUTES] [--tests PATH...]   # elsewhere
 ```
 
 A one-command run for the PC the dashboard really runs on (BOARD.md ruling 70: Windows is verified
@@ -95,11 +95,74 @@ on the system's Python 3.14 with the standard library only.
   file is not empty, even when the code under test swallowed the error. Not covered: programs that
   are not Python (Node, Chrome, npm, git) and Python started with `-S`, `-I` or a cleared
   environment. The npm and pip downloads are the only other network traffic, before the tests.
-- **Results.** A plain summary, and `data/test-results/test-results-<time>.txt` with the summary,
-  each failure's full output, the machine (system, CPU, cores, Python, Node, process priority, git
-  commit and whether the checkout is clean), the commands, notes and the skipped tests. Exit code
-  0 only if everything that ran passed; 5 if the server is running; 130 after Ctrl+C.
-- It runs no git command that changes anything and writes nothing in `data/` but `test-results/`.
+- **`--soak MINUTES`** adds soak S1 (`tests/soak/test_session.py`, `SOAK_MINUTES`) for that long
+  and S3 (`tests/soak/test_start_exit.py`, 20 cycles), both with `SOAK_OUT` set to a folder of the
+  run's own, `data/test-results/soak-<time>/`; the harness's result text files are copied into the
+  report. A soak file missing from the checkout makes its step fail with that note.
+- **`--tests PATH...`** runs only those files or test ids, still in the two parts the markers
+  make (it is also how the report tells you to run one failed test again with the network guard).
+  An empty run (no test passed or failed) is never a pass.
+- **Results.** A plain summary, and `data/test-results/test-results-<time>.txt`, written also when
+  the set-up failed or the tool crashed (then with the set-up output and the traceback), and a
+  zip with the same stem beside it when anything failed. Exit code 0 only if everything that ran
+  passed; 5 if the server is running; 130 after Ctrl+C. Python tests run through a small pytest
+  plugin the tool writes to a temporary folder (nothing in the repository changes); it records,
+  per test, the time, the failure text, every report section and every `record_property`. The
+  file holds, in this order:
+  - **Line 1**: the commit (`+dirty` if tracked files are modified), the options, the verdict and
+    the counts: passed, failed, failed again alone, passed alone, skipped. Read this first.
+  - A privacy line, then the **summary** (each step's counts and wall time; each failed test with
+    its label).
+  - **Failures**: for each failed test its step, duration, the command that runs it again alone
+    (`.venv-test` python with `-n 0`, and the same through `--tests` with the network guard), its
+    output, its **stall section** ("process stalls during this test", from `tests/conftest.py`;
+    "(no section was recorded)" means the test ran without it), then whatever a fixture attached
+    to the test's report, then the captured output (its end). Cut to 60,000 characters each; the
+    whole file is kept under 14.5 MB by halving every failure's share. **Each failed Python test is
+    run once more, alone, in a process of its own (`-n 0`)** after all steps (at most 25 tests, at
+    most 20 minutes), and is labelled `failed again alone` or `passed alone`; the exit code stays
+    non-zero either way. "Passed alone" is a finding for the stall section, not "load".
+  - **Slowest tests**: each step's wall time and its 50 slowest tests (40 s or more is flagged
+    as near the 60 s limit); **Measurements**: every `record_property` as `name = value` (a unit
+    suffix of the name, `_ms`, `_s`, `_mb`, ..., is printed after the value).
+  - **Machine**, measured before the first test: system, CPU, cores, Python, Node, priority,
+    commit; the real duration of 1,000 `time.sleep(0.001)` and 1,000 `Event.wait(0.001)` (median,
+    99th percentile, largest); `perf_counter`'s resolution; free disk, locale, the checkout
+    path's length and whether it has a blank or a non-ASCII character. On Windows also: version
+    and build, the timer resolution in force (`NtQueryTimerResolution`), the power plan and
+    battery, memory total and free, the console host and code pages, the display's size and
+    scale, the locale name. With `--browser`: the Chromium version and the GPU's renderer name.
+    A fact that cannot be read is `unknown (why)`.
+  - Commands, soak tables, notes, skipped tests, the network guard, the zip.
+- **The zip** (`test-results-<time>.zip`, only when something failed, at most 50 MB): the JUnit
+  files, the plugin's records, the Playwright traces and screenshots of this run, the soak
+  results, and any file a fixture wrote into the folder named by `CR3_REPORT_ATTACH_DIR`. Its
+  text files are scrubbed like the report; screenshots and traces cannot be, so look at them
+  before uploading.
+- **What is never in the file.** The whole text of the report, and every text file in the zip,
+  passes through one scrubber at the end: the checkout's path is removed (paths are relative to
+  it), the home folder is written `~`, any other `C:\Users\<name>`, `/home/<name>` or
+  `/Users/<name>` is `~user`, the account's name is `<user>` and the machine's name is `<host>`
+  (whole words, three characters or more), every IPv4 address but `127.x` and `0.0.0.0` is
+  `<ip>`, full or link-local IPv6 addresses are `<ip6>` and MAC addresses `<mac>`. A network guard
+  refusal therefore says what was tried but not to which address.
+- It runs no git command that changes anything and writes nothing in `data/` but `test-results/`
+  (with `--soak`, a folder of the run's own inside it).
+
+## The server's process figures
+
+The server samples itself every 60 s on a thread of its own (`cr3-procstat`, `backend/core/procstat.py`)
+and keeps the last 1,440 samples (24 h) in a ring that never grows. Every diagnostics export holds
+them as `server/process.json` (`format_version` 1): resident memory (Windows: the working set),
+its peak, private bytes (Windows), the operating system's thread count and the Python thread
+count, open handles (Windows) or file descriptors (elsewhere), the collector's counts, the uptime
+and what taking the sample cost. A figure the system cannot give, or that failed to read, is
+`null` (a failure also logs one warning per figure). Nothing is published and the page shows
+none of it. Linux reads `/proc/self/status` and `/proc/self/fd`; Windows calls
+`K32GetProcessMemoryInfo`, `GetProcessHandleCount` and the Toolhelp thread snapshot through
+`ctypes`, so nothing outside the hashed lock files is needed. The thread sleeps to an absolute
+`perf_counter` deadline in slices of at most 0.25 s, ends on the flag that step 6 of the shutdown
+sets first, and nobody waits for it.
 
 ## Changing dependencies
 
