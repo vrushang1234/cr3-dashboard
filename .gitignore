@@ -12,6 +12,8 @@ dist/
 
 # Node / frontend
 node_modules/
+# also a link named node_modules (a trailing slash matches directories only: one was committed once)
+node_modules
 frontend/dist/
 frontend/build-gallery/
 frontend/.vite/
