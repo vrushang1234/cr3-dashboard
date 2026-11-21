@@ -296,7 +296,7 @@ cr3-dashboard/
 
 - Unit tests: reply parsing, feedback decoding against packets built from the vendor layout, limiter, latch, lock, heartbeats.
 - Integration tests against the fake robot, including lag and the failure cases.
-- **CI:** GitHub Actions runs the backend tests and the UI build on Windows and on Linux after every push, because the code is written on Linux and runs on Windows.
+- **The gate is local; CI runs only by hand:** the gate for merging and pushing is the suite on the development machine (`python scripts/run_tests.py`, the frontend checks and the browser tests in `tests/e2e`). The code is written on Linux and runs on Windows, so Windows is verified on the bench PC itself with `scripts\test.bat`. The GitHub Actions workflow runs the same checks on Windows and on Linux only when it is started by hand, never on a push (`docs/tasks/BOARD.md` ruling 70).
 - A short robot checklist per phase (section 6). The simulator cannot show faults that depend on real servo behaviour, so the robot test is the gate.
 - Robot test loop: the user tests on the PC and uploads the diagnostics file; a Claude Code session reads it, fixes and pushes; the PC pulls. The laptop connects to the robot directly only when needed.
 
@@ -481,7 +481,7 @@ The plan was checked line by line against the vendor guide and for ways it can f
 44. **Plan check.** No path is run unless every sample has a solution inside the joint limits, neighbouring samples do not jump, and the controller's forward kinematics agrees with the intended pose. One speed is used for a whole path, the slowest limit found along it, which is simple and provably inside every cap.
 45. **Tool-speed enforcement.** Planned moves take the tool's travel from the controller's forward kinematics. Jog uses per-joint caps derived from the tool cap and each joint's longest lever arm. The tool speed measured from feedback is an independent monitor that faults at 120% of the cap.
 46. **Orientation convention.** It is verified from feedback (reported angles against the reported quaternion) across varied poses before any straight-line move that changes orientation is allowed, and re-checked continuously afterwards.
-47. **Two simulated robots in CI.** The test suite also runs with two fake robots at once, so "ready for a second arm" is proven on every push rather than assumed.
+47. **Two simulated robots in the local gate.** The test suite also runs with two fake robots at once, so "ready for a second arm" is proven at every run of the gate rather than assumed (the gate is local, and CI runs only by hand: `docs/tasks/BOARD.md` ruling 70).
 
 ### Review decisions (user, 2026-11-16)
 
@@ -526,6 +526,6 @@ Rules of the build:
 
 - **The client and the fake robot are written by different agents from the same specification.** A test that passes therefore shows two independent readings of the protocol agree, not that one author was consistent with itself.
 - **A task is complete only when** its acceptance criteria are met, its tests pass when the orchestrator runs them, and the reviewer's findings on it are resolved.
-- **A phase is ready for the robot only when** its tests pass here, CI is green on Windows and Linux, its robot checklist has been walked through against the fake robot (in a real browser for UI phases), and its section of `docs/robot-day.md` is written.
+- **A phase is ready for the robot only when** its tests pass here in the local gate, `scripts\test.bat` has passed on the bench PC (Windows is verified there, not by a CI run: `docs/tasks/BOARD.md` ruling 70), its robot checklist has been walked through against the fake robot (in a real browser for UI phases), and its section of `docs/robot-day.md` is written.
 - Agents work in separate git worktrees and never push; the orchestrator merges.
 - The implementer, tester and reviewer never open the reference folder. Only the architect's specifications, this brief and the public vendor documents inform the code.

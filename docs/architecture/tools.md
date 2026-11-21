@@ -50,7 +50,7 @@ Contents: 1 common rules · 2 setup · 3 update · 4 start and the server proces
 | 2 | invalid options | all |
 | 3 | wrong Python version | all |
 | 4 | the configuration is missing or invalid | `start`, `doctor`, `phase`, server |
-| 5 | a server is already running | `setup`, `update`, `start`, `phase`, server |
+| 5 | a server is already running | `setup`, `update`, `start`, `phase`, server; since M7 also `preflight`, for the robot lock (`preflight.md` 1) |
 | 6 | the server's port is in use by something else | `start`, server |
 | 7 | the UI build is missing or does not match the server | `start` |
 | 70 | unexpected internal error | all |
@@ -453,6 +453,16 @@ with an enabled arm is the one state this tool must never leave behind, so:
 - A tool that is killed outright (`taskkill /F`, `kill -9`, loss of power) cannot release. The
   checklist says what to do when `RUNNING AGAIN` does not appear.
 
+**A Ctrl+C before the freeze is answered with "Nothing was changed" from the first line on**
+(BOARD.md ruling 147). The tool's own handling of an interrupt begins BEFORE the line
+`Freezing the dashboard server ... Ctrl+C cancels.` is printed, not after the release thread has
+been started. A Ctrl+C in the few hundred microseconds between that line and the start of the
+handling used to be caught by the tools' common guard (section 1) and answered with a bare
+`Interrupted.`, although nothing had been changed in either case (a test that presses Ctrl+C the
+moment it sees the line failed 3 runs in 40; 0 in 40 since). So: from the moment the line that
+offers Ctrl+C can be read, until the freeze, the answer is `Interrupted. Nothing was changed.`,
+the release thread is cancelled, and the exit code is 130.
+
 Messages: after a release `RUNNING AGAIN after {seconds:.2f} s`; after Ctrl+C before the freeze
 `Interrupted. Nothing was changed.` (exit 130); after Ctrl+C or a request to end while frozen,
 `RUNNING AGAIN after {seconds:.2f} s` and `Interrupted.` (exit 130). If the release fails for 3 s:
@@ -611,6 +621,11 @@ already shows at rest can be refused as moving at its end: the checklist tells t
 wait three seconds before stopping the recording, and to record again when refused. Every limit
 is compared with 1e-9 of slack (BOARD.md ruling 119).
 
+As ruled when the tool was built and tested (BOARD.md rulings 118(c) and 119): a rest window is
+judged by the range of each coordinate, not by a speed; a window's end point is included; the
+rest windows are the first and the last 0.25 s (0.2 s as first written: two consecutive missing
+rows at the edge left a window shorter than 0.19 s, and a good recording was refused).
+
 **`drift`.** The recording must hold only hands-off time in drag mode:
 
 | Step | Rule | Refusal (exit 1) |
@@ -623,6 +638,38 @@ is compared with 1e-9 of slack (BOARD.md ruling 119).
 It prints both figures (mm to three decimals, deg to four, with the joint). `Result: PASS` when the
 tool moved at most `--max-mm` (default 2.0, range 0.1 to 50.0) and no joint more than `--max-deg`
 (default 0.2, range 0.01 to 5.0), else `Result: FAIL`.
+
+As ruled (BOARD.md rulings 118(c) and 119): `drag_status` must read exactly 1 in every row; the
+drift window is the first 10.0 s and drift is measured from the first row; a recording whose rows
+are more than 0.1 s apart anywhere in those 10 s is refused (two rows 10 s apart, if equal, would
+otherwise pass).
+
+**Every refusal of `check_path`** (BOARD.md rulings 118(c), 119 and 129(d)). Each is one line and
+exit 1; `{file}` is the file's name, `{n}` a line of the file (the header is line 1), `{t}`
+seconds to three decimals. The file is read as `utf-8-sig`; an empty line is skipped.
+
+| # | Mode | Refused when | Message |
+|---:|---|---|---|
+| 1 | both | the file cannot be opened, read or decoded | "{path} cannot be read: {reason}." |
+| 2 | both | the file has no header row | "{file} is empty." |
+| 3 | both | a needed column is not in the header | "{file} has no column {name}. Use a file made with the Record panel." |
+| 4 | both | a row's number of cells differs from the header's (ruling 129(d), R4B-N4) | "{file} line {n}: the row has {cells} cells, the header has {columns}." |
+| 5 | both | a needed cell is not a number | "{file} line {n}: {name} is {text}, not a number." |
+| 6 | both | a needed cell is not finite | "{file} line {n}: {name} is not finite." |
+| 7 | both | fewer than two rows | "{file} has fewer than two rows. Record for longer." (from the measuring function itself, when it is called with fewer: "The recording has fewer than two rows. Record for longer.") |
+| 8 | both | the controller's time goes backwards between two rows (equal stamps are accepted) | "The controller's clock went back at line {n}." |
+| 9 | `line` | the recording covers less than 0.5 s, twice the rest window (ruling 118(c) said 0.4 s for windows of 0.2 s; ruling 119(b) made the windows 0.25 s) | "The recording covers {t} s; at least 0.5 s are needed (rest at the start, the move, rest at the end): nothing can be measured." |
+| 10 | `line` | two consecutive rows are more than 0.1 s apart, anywhere (ruling 129(d)) | "The recording has a gap of {t} s at line {n}; record again." |
+| 11 | `line` | a rest window holds fewer than two rows or spans less than 0.19 s | "The recording has too few rows in its first or last 0.25 s to see whether the arm was at rest at its {start or end}: nothing can be measured." |
+| 12 | `line` | in a rest window the range of a `tcp` coordinate is above 0.05 mm | "The recording must start before the move and end after it (the arm was moving at its {start or end})." |
+| 13 | `line` | the move is shorter than 20.0 mm | "The move is shorter than 20 mm ({d} mm); nothing can be measured." |
+| 14 | `drift` | a row's `drag_status` is not exactly 1 | "Drag mode was not on for the whole recording (line {n})." |
+| 15 | `drift` | the recording covers less than 10.0 s | "The recording covers {t} s; 10 s are needed." |
+| 16 | `drift` | within the first 10.0 s two consecutive rows are more than 0.1 s apart (ruling 119(a)) | "The recording has a gap of {t} s at line {n}; record again." |
+
+Refusals 1 to 7 come from reading the file, row by row. Then `line` tries 8, 9, 10, 11, 12 and 13
+in that order, and `drift` tries 8, 14, 15 and 16. Every limit is compared with 1e-9 of slack,
+and every difference of two time stamps in whole microseconds.
 
 **Output and exit codes** as `check_speeds`: ASCII, one line per figure, the last line the result;
 exit 0 on PASS, 1 on FAIL or a refused file, 2 for invalid options, 3 for the wrong Python, 70 and

@@ -83,17 +83,17 @@ same codes.
 | `not_found` | 404 | no such route, recording, point, plan or file | |
 | `unknown_robot` | 404 | no robot with that id | |
 | `not_implemented` | 501 | section 3 | `phase` |
-| `shutting_down` | 503 | the server is stopping | |
+| `shutting_down` | 503 | the server is stopping. From the shutdown's first act every unit refuses every command with it except `stop`, `motion_stop` and the sequence's own (`session.md` 10.1, BOARD.md ruling 129(a)); a request that races the shutdown may be answered `not_lock_holder` instead, because the shutdown closes the tabs (ruling 133(b)) | |
 | `not_lock_holder` | 403 | `session.md` 5 | `holder_client_id`, `holder_label` |
 | `lock_held`, `halt_failed` | 409 | `session.md` 5. Since M6 a `take_over` while the robot is in drag mode (on every robot, whatever its grant) is answered `state_refused` with the message "drag mode is on: end it in the tab that has control, or press Stop" (BOARD.md ruling 117(b)) | `holder_client_id` |
 | `phase_locked` | 403 | the capability is not unlocked on this robot | `capability`, `passed`, `needs_passed` |
 | `state_refused` | 409 | the state machine does not allow this command in this state | `state`, `command` |
-| `busy` | 409 | an operation is pending, a job queue is full, or (phase 4) a gripper home or a Connect gripper is in progress | `operation` |
+| `busy` | 409 | an operation is pending, a job queue is full, or (phase 4) a gripper home or a Connect gripper is in progress. While a Connect gripper is in progress `enable` and `power_on` answer it too, with `operation` `gripper_connect` and the message "The gripper is connecting. Try again when it has finished." (BOARD.md rulings 130(b) and 134(f)) | `operation` |
 | `dashboard_down`, `feedback_not_fresh`, `not_at_rest`, `not_ready`, `not_latched`, `stop_in_progress`, `not_external`, `limits_not_configured`, `calibration_inconsistent`, `at_limit`, `no_end_effector`, `end_effector_down`, `not_homed` | 409 | a guard of `core.md` 7.3; `at_limit` (a jog outward from a soft limit; from phase 4 also a `drag_start` with a joint outside its soft range; `details` then holds `joint`) and `calibration_inconsistent` (the applied motion calibration does not fit the configured speed cap) were added with Phase 3 (BOARD.md rulings 61 and 69) | `state`, `command` |
-| `confirmation_void`, `plan_void` | 409 | `session.md` 7; for a go-to plan `reason` may be `point_changed` or `frames_changed` | `reason` |
+| `confirmation_void`, `plan_void` | 409 | `session.md` 7; for a go-to plan `reason` may be `point_changed` or `frames_changed`; a go-to token is never issued for a plan whose point binding is no longer held (`plan_void`, `unknown`; BOARD.md ruling 129(f)). On `/ws/control` a `motion_start` refused `plan_void` carries the reason as data: `MotionState.details` is `{"reason": ...}` for that refusal and null otherwise (rulings 120(c) and 124(d)) | `reason` |
 | `late`, `not_synced`, `motion_active`, `bad_message` | 409 | `session.md` 4 and 6; `bad_message` is also the answer of a WebSocket message that fails strict parsing (section 1) | |
 | `already_recording`, `not_recording`, `disk_low`, `selftest_running` | 409 | | |
-| `storage_error` | 500 | a file could not be read or written | `path` |
+| `storage_error` | 500 | a file could not be read or written. With a points file that cannot be used (`points_file_unavailable`, section 5.1) every changing route of the points answers it, and so does the list of points: an empty list would be a false statement (BOARD.md rulings 129(e) and 133(b)) | `path` |
 | `internal` | 500 | an unexpected error; the traceback is in the log, never in the response | |
 
 ## 3. Not available yet
@@ -170,7 +170,14 @@ Notes:
   `end-effector/connect` has been accepted in this server run; the route starts the open
   procedure of `gripper.md` 3 (`ModbusCreate` and the first reads) and is accepted only with the
   arm `disabled` or `enabled_unclaimed`. After a lost dashboard link, a power-off or a gripper
-  failure it must be called again; nothing is retried by the server.
+  failure it must be called again; nothing is retried by the server. The route takes no body or
+  `{}`, and nothing in the API layer calls Connect by itself (BOARD.md ruling 126(a)).
+- **Order of checks on the gripper and drag routes** (BOARD.md rulings 126(a) and 129(h)): the
+  robot, the control lock, the capability's phase lock (before the body is read), the body, and
+  then the confirmation (`gripper_home`, `drag_start`). `drag/stop` takes no body or `{}`.
+- **The control lock is checked again after the body** (BOARD.md ruling 129(c); `session.md` 1):
+  every changing route checks the lock once more after the body has been read and immediately
+  before it submits, with no await in between, and `motion_start` after its last await.
 - Open and Close of the gripper are `end-effector/move` with `opening_permille` 1000 and 0. The
   four end-effector routes answer `202` when the request was handed to the gripper's manager;
   what the gripper did follows as `end_effector` events and in `RobotState.end_effector`
@@ -181,13 +188,19 @@ Notes:
   nothing is `invalid_request`. A point's `revision` rises at every change. Name problems are
   `422 invalid_request` with `fields` `[{path: "name", problem}]`, `problem` one of `empty`,
   `too_long`, `control_character`, `taken`; the 501st point of a robot is `invalid_request` with
-  path `points` and problem `too_many`. Points of a simulated robot and of a real robot are kept
+  path `points` and problem `too_many`. A name is judged by the store after the blanks around it
+  are removed and it is normalised to NFC: 40 characters at most after trimming (the request
+  model bounds the raw name at 200 characters), a format character (Unicode category Cf) is a
+  `control_character`, and `taken` compares the normalised, case-folded names (BOARD.md rulings
+  124(d), 128(b) and 129(g); `core.md` 9). The list of points is readable without the lock and
+  while phase-locked; every change is not (ruling 120(c)). Points of a simulated robot and of a real robot are kept
   apart and never mixed.
 - **Go-to (phase 4).** A `goto_point` plan request names a stored point and a path; an unknown
   point is `404 not_found`. The plan is run like a step's, by `motion_start` on `/ws/control`, but
   its `run_mode` is `hold`: it moves only while heartbeats arrive.
 - **Drag mode (phase 4).** `drag/start` needs a `drag_start` confirmation; both drag routes start
-  an operation and answer `202 OperationAccepted`.
+  an operation and answer `202 OperationAccepted`. Both check the phase lock before the body
+  (above).
 - `PUT .../config/*` stores the value in `config.yaml` (`core.md` 2.4); it takes effect at the
   next server start, and the response says so.
 - Recording, diagnostics, self-test and alarm refresh change nothing on the robot and need no lock.
@@ -413,7 +426,7 @@ class EndEffectorState(BaseModel):    # phase 4; before it every value is null a
                     "connect_timeout", "link_lost", "powered_off"] | None = None
                                       # why comms is failed, or (the last two) why it is not_connected again;
                                       # null before the first Connect of a server run and while ok (M6)
-    homing: bool = False              # a Home is in progress (M6)
+    homing: bool = False              # a Home is in progress (M6): true from the moment a Home is accepted (BOARD.md ruling 126(a))
     connecting: bool = False          # a Connect gripper is in progress (M6)
 
 class RecordingInfo(BaseModel):
@@ -624,7 +637,7 @@ class JointLimitsRequest(BaseModel):
 class Point(BaseModel):               # phase 4
     point_id: str
     robot_id: str
-    name: str                         # 1..40 characters, unique per robot
+    name: str                         # 1..40 characters after trimming, NFC; unique per robot without regard to case (BOARD.md ruling 129(g))
     revision: int                     # +1 at every change
     joints_deg: list[float]
     pose: list[float]                 # as the controller reported it
@@ -885,6 +898,7 @@ class MotionState(BaseModel):             # phase 3; sent to the motion's owner
     end_reason: Literal["released", "arrived", "heartbeat_lost", "connection_closed", "lock_lost",
                         "stop", "fault", "halted"] | None
     message: str
+    details: dict[str, JsonValue] | None = None   # {"reason": ...} when refused `plan_void`; null otherwise (BOARD.md rulings 120(c), 124(d))
 
 ControlServerMessage = Annotated[
     ControlWelcome | Pong | ControlState | MotionState | Bye | ErrorMessage, Field(discriminator="type")]
@@ -936,7 +950,7 @@ class EventBase(BaseModel):
 | `kind` | Ph | `data` fields |
 |---|---:|---|
 | `server` | 1 | `what`: `started`, `stopping` |
-| `notice` | 1 | `code`: str; free-standing messages (config problems, storage fallbacks, idle disable; `calibration_unusable` and `calibration_inconsistent`, `motion.md` 16; `motion_state_mismatch`, `motion.md` 12; `motion_late_reply`, `motion.md` 3; from phase 4 `drag_ended_limit`, `drag_ended_unattended`, `drag_ended_session`, `gripper.md` 11.3) |
+| `notice` | 1 | `code`: str; free-standing messages (config problems, storage fallbacks, idle disable; `calibration_unusable` and `calibration_inconsistent`, `motion.md` 16; `motion_state_mismatch`, `motion.md` 12; `motion_late_reply`, `motion.md` 3; from phase 4 `drag_ended_limit`, `drag_ended_unattended`, `drag_ended_session`, `gripper.md` 11.3; and by the rulings on M6 as built: `stop_sequence_restarted` and `drag_on_under_stop`, `motion.md` 12 (ruling 134(b)); `end_effector_confirmation_set_aside` and `end_effector_confirmation_not_stored`, `gripper.md` 5 (rulings 120(a), 123(e)); `end_effector_write_rejected`, `gripper.md` 6 (ruling 134(f)); `points_file_unavailable`, `core.md` 9 (ruling 129(e))) |
 | `link` | 1 | `port`: `dashboard`, `feedback`, `motion`; `state`; `reason` |
 | `state` | 1 | `previous`, `current`: `RobotStateName`; `reason` |
 | `alarms` | 1 | `items`: list[`Alarm`] (the full present list); `raised`, `cleared`: lists of `{source, joint, id}` |
@@ -947,7 +961,7 @@ class EventBase(BaseModel):
 | `client` | 1 | `what`: `connected`, `disconnected`; `client_id`; `client_label`; `channel`: `telemetry`, `control` |
 | `control_lock` | 2 | `holder_client_id`, `holder_label`, `previous_client_id` (each or null); `how`: `automatic`, `requested`, `take_over`, `released`, `expired` |
 | `operation` | 2 | `operation_id`; `op` (`OperationInfo.kind`); `what`: `started`, `succeeded`, `failed`; `code`: `ErrorCode` or `timeout`, `rejected`, `link_lost`, `alarm`, or null; `client_id` or null; `origin`: `operator`, `idle_timer`, `shutdown`, and from phase 4 `server` (a `drag_stop` of a drag rule) |
-| `stop` | 2 | `what`: `latched`, `escalated`, `at_rest`, `cleared`; `phase` (`StopInfo.phase`) or null; `cause` (`operator`, a fault's name, or from phase 4 `drag_speed`, `drag_stop_failed`); `client_id` or null; `fault`: on `escalated` the fault that took an operator Stop's planned stop to the reset rung at once (`motion.md` 12), else null; `stale_feedback`: `StaleFeedbackInfo` when the cause (or `fault`) is `stale_feedback`, else null |
+| `stop` | 2 | `what`: `latched`, `escalated`, `at_rest`, `cleared`; `phase` (`StopInfo.phase`) or null; `cause` (`operator`, a fault's name, or from phase 4 `drag_speed`, `drag_stop_failed`); `client_id` or null; `fault`: on `escalated` the fault that took an operator Stop's planned stop to the reset rung at once (`motion.md` 12), else null; a restart of the sequence under the same latch is an `escalated` with phase `planned_stop` (BOARD.md rulings 137(e) and 140); `stale_feedback`: `StaleFeedbackInfo` when the cause (or `fault`) is `stale_feedback`, else null |
 | `external` | 2 | `what`: `detected`, `acknowledged`; `reason` |
 | `config` | 2 | `what`: `saved`; `section`: `payload`, `joint_limits`; `backup_path` |
 | `plan` | 3 | `plan`: `Plan` (sent at every change of its `status`) |

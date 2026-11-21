@@ -241,7 +241,7 @@ class FakeRobot:
     def set_dragging(self, dragging: bool) -> None: ...              # as if drag mode were switched from elsewhere
     def set_gripper_object(self, width_permille: int | None) -> None: ...   # an object of that width between the jaws; None removes it
     def reset_gripper(self) -> None: ...                             # as after a power cycle of the gripper: not initialised
-    def leak_modbus_masters(self, count: int) -> None: ...           # allocate `count` masters (0 to 5) as a crashed client would have
+    def leak_modbus_masters(self, count: int) -> None: ...           # allocate `count` MORE masters (0 to 5, lowest free indexes first) as a crashed client would have; ValueError if more than the free slots (BOARD.md ruling 118(e))
 ```
 
 Semantics of the setters:
@@ -611,6 +611,8 @@ product is tested against both. `StartDrag`, `StopDrag` and the four Modbus comm
   as it is: mode 9 wins the derivation, and `drag_status` still reads 1 until `StopDrag()` succeeds
   after `ClearError`, or the arm is disabled.
 - `set_dragging(True)` switches drag mode on directly, as something else would; `False` off.
+- `set_power` does not end drag mode (BOARD.md ruling 118(e)): it sets the two power fields and
+  forgets the servo target (section 2), and the drag flag stays as it was.
 
 | Fault | Default | Effect |
 |---|---|---|
@@ -632,6 +634,11 @@ other behaviour a real controller may have, BOARD.md rulings 117(e) and 129(j)).
 | `GetHoldRegs(index,addr,count[,type])` | `-1` for a free slot, for a slave id other than `gripper_slave_id`, for a type other than `U16` (or absent), and for an address range that is not wholly inside one of the gripper's register blocks (9.3); `count` outside 1 to 4 is `-40003`; else `count` integers |
 | `SetHoldRegs(index,addr,count,{values}[,type])` | the same failures (`count` outside 1 to 4, or not the number of values, is `-40003`); else writes and answers 0 |
 
+A register command's arguments are checked before the slot is looked at: a malformed command is
+answered with its argument error (a wrong count of arguments, an argument that cannot be parsed
+or is outside its range: section 4.2) also when its index names a free slot, and
+`-1` for the free slot comes only after that (BOARD.md ruling 118(e)).
+
 ### 9.3 The gripper
 
 `FakeRobotConfig` gains `gripper_open_at_1000: bool = True`, `gripper_init_direction: int = 0`,
@@ -649,6 +656,14 @@ when `gripper_open_at_1000` is true and `1000 - o` when it is false.
 | any other address | `-1` |
 
 The register blocks are 256 to 259, 512 to 514, 768 to 773 and 1024 to 1040; register 258 reads 0.
+
+As built and ruled (BOARD.md ruling 120(e)): **a write of several registers is all or nothing**
+(if any value is not acceptable for its register the command answers `-1` and no register
+changes); a read of an address inside a block that the table does not list gives 0, and a write
+there is refused (`-1`) and counted; `gripper_forbidden_writes` counts every register written
+other than 256 with the value 1, 257 and 259, whether or not the write was then carried out.
+What the real gripper does in these cases is not known and is for the Phase 4 robot test; the
+dashboard makes no such write.
 
 The jaws move toward the reference at `(400 + 8 * force) * time_scale` per mille per second, on the
 feedback tick: state 0 while moving, 1 on arrival. With an object of width `w` set, jaws closing

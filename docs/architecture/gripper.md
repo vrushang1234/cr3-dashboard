@@ -83,6 +83,7 @@ sent to the robot, `comms` is `not_connected`, and the panel says so.
 | Who | the tab that holds the control lock; capability `gripper` (`phase_locked` without it) |
 | States | `DISABLED` and `ENABLED_UNCLAIMED` only; anywhere else `state_refused`. Decision: what the controller does when the gripper does not answer is not documented, and an exchange that times out costs the dashboard link (section 4); in these two states that costs no enabled session |
 | Guards | an end effector is configured (`no_end_effector`); refused `state_refused` while the Stop latch is set; `busy` while an operation is pending, or while a connect or a home is already in progress |
+| While it runs | `enable` and `power_on` answer `busy` (`details.operation` `gripper_connect`, "The gripper is connecting. Try again when it has finished."): an exchange of the open procedure that times out drops the dashboard link, and that must not cost an enabled session (BOARD.md rulings 130(b) and 134(f); `core.md` 7.3) |
 | Already connected (`comms` is `ok`) | accepted; nothing is sent |
 | Needs no confirmation | it moves nothing |
 | At acceptance | `connecting` becomes true; the `end_effector` event `connecting`; the open procedure below runs on the manager's thread |
@@ -115,7 +116,7 @@ section 5) and the master is reused, until one of these:
 | the dashboard link is lost | `comms` `not_connected`, reason `link_lost`, event `disconnected`; the index is remembered as stale. Nothing is sent after the reconnect | press Connect gripper; its step 1 closes the stale index first, so reconnects do not leak masters |
 | fresh feedback shows the arm powered off or powering on (`robot_mode` 3 or 1) | the master is released (`ModbusClose`, the server's own master); `comms` `not_connected`, reason `powered_off`, event `disconnected` | press Connect gripper once the arm is powered |
 | a failure of section 4 (`rejected`, `timeout`, `write_not_verified`) | `comms` `failed`; the master is closed if the link is up, and remembered as stale. **Nothing is tried again by the server** | press Connect gripper |
-| the server shuts down | step 5 of `session.md` 10.1: `ModbusClose` | — |
+| the server shuts down | step 5 of `session.md` 10.1: `ModbusClose`. The release first waits for an exchange in flight (within that exchange's own timeout) and only then decides which index to close, so a master made by a `ModbusCreate` that was in flight at the shutdown is closed and not leaked, and no write can go out beside the close (BOARD.md rulings 130(d) and 134(f)) | — |
 | the server is started again | `comms` `not_connected`; no Modbus command is sent | press Connect gripper |
 
 A release that cannot be sent (the link is down at that moment, as it may be right after
@@ -136,15 +137,39 @@ once all five are taken. The Phase 4 robot test writes down the index returned a
 
 Polling resumes by itself when the condition ends. An exchange already in flight when a motion is
 admitted, or when Stop is pressed, is not cut short. A write is additionally never started while
-the Stop latch is set (section 9).
+the Stop latch is set (section 9), and never while the server is shutting down (BOARD.md ruling
+137(a)).
+
+**The core checks every job itself** (BOARD.md rulings 124(c), 130(a), 134(a) and 137(a);
+`core.md` 4.4). The manager decides from facts it reads once per cycle, and its thread can stall
+or be blocked in an exchange; so the conditions are not left to the manager alone. Every register
+job carries **three numbers, those of the facts the manager built it on**: the Stop latch number,
+the dashboard connection number and the stream number. The core keeps the numbers it last gave
+the manager, tags the job with them, and checks when the job is put and once more just before it
+is written, under the state lock:
+
+| A register job is refused as unsent when | Reads | Writes |
+|---|---|---|
+| the dashboard link is down, a stream is active, a Stop sequence is in progress, the core is stopping, or its class is full | yes | yes |
+| the dashboard connection number has changed since its facts (an index is never used on another connection than the one that made it) | yes | yes |
+| Stop is latched, or the Stop latch number has changed since its facts (a Stop that was set and cleared in between) | no: a read is allowed under a latch at rest (the read-back of section 6) | yes |
+| the stream number has changed since its facts (a motion was admitted in between, even one that has already ended) | no | yes |
+| the server is shutting down | no: reads and `ModbusClose` still go | yes |
+
+Measured before these rules: a write queued before Stop went out after Clear Stop when the main
+connection was busy (a window of up to 2.25 s); with the numbers of the moment of the put instead
+of the facts', a Stop set and cleared during a 0.5 s stall of the manager's thread let the write
+out at 519 ms; a write waiting 1.8 s across a 0.2 s jog went out at 1.8 s; and a write queued
+before the shutdown's first act was written 1.19 s into the shutdown, because the manager's
+thread was blocked in that very exchange and could not cut it. Now none is written.
 
 **What a slow exchange may cost.** One request is outstanding per connection (`core.md` 4.4), so
 the bounds are:
 
 | Case | Bound |
 |---|---|
-| a `STOP` job behind a Modbus exchange in flight, without `reserve_stop_connection` | at most `MODBUS_REPLY_TIMEOUT_S` (1.0 s); the same kind of wait as behind any other request (2.0 s) |
-| the same, with `reserve_stop_connection` | none on this PC: `STOP` jobs use the second connection. Whether the controller answers that connection while a Modbus exchange is in flight on the first is not known (Phase 4 records the exchange times; it is not provoked) |
+| a `STOP` job behind a Modbus exchange in flight, without `reserve_stop_connection` | at most **1.3 s** (BOARD.md ruling 124(b); "at most `MODBUS_REPLY_TIMEOUT_S`, 1.0 s" was wrong): behind a reply held 0.9 s the Stop command was written at 0.85 s; when the gripper never answers, the reply timeout of 1.0 s closes the connection and the command is written after the reconnect, 0.2 s later (measured 1.17 s). No exchange is started during a motion or a Stop sequence, so this delay can only meet a Stop pressed while the arm is at rest, or a fault in the first second of a motion that began while an exchange was still in flight (measured during a jog: 0.82 s and 1.13 s, ruling 126(f)) |
+| the same, with `reserve_stop_connection` | 1 to 2 ms on this PC: `STOP` jobs use the second connection (during a jog 30 ms, one tick of the fence, and the reset always after the last `ServoJ`). Whether the controller answers that connection while a Modbus exchange is in flight on the first is not known (Phase 4 records the exchange times; it is not provoked). The guides recommend the reserved Stop connection wherever a gripper or drag mode is used |
 | an operator command behind a poll | one exchange; `COMMAND` jobs go ahead of `QUERY` jobs |
 | an exchange that times out | the transport closes the dashboard connection (M1), so the dashboard link drops and the session is reset as for any link loss: Enable is needed again. No stream can be running (above); drag mode of ours is ended by the server after the reconnect (section 11) |
 
@@ -156,10 +181,11 @@ commands from the diagnostics (pass mark, *provisional*: median at most 50 ms, n
 
 | Outcome | Class | Effect |
 |---|---|---|
-| ErrorID 0 with the expected number of integer values, each in its register's range | success | the failure count returns to 0 |
+| ErrorID 0 with the expected number of integer values, each in its register's range. **Read ranges** (BOARD.md ruling 120(a)): the status registers (256, 512 to 514) keep their ranges; the setting registers 257 and 259 are accepted as any 16-bit value and reported as read, because the real gripper's power-up values are not known | success | the failure count returns to 0 |
 | any other ErrorID; a wrong number of values; a value outside its register's range | rejected | counted; at `FAILURES_TO_DOWN` in a row the gripper is `failed` (reason `rejected`) and the master is closed and remembered as stale. During the open procedure a rejection ends the procedure at once as its table says |
 | no reply within `MODBUS_REPLY_TIMEOUT_S` | timeout | the dashboard link drops (above); the gripper is `failed` (reason `timeout`) |
-| the connection closed, or a malformed reply, during this exchange | timeout | the same |
+| a malformed reply during this exchange | timeout | the same |
+| the connection closed under the exchange (the transport's outcome `closed`) | lost link | **not a failure of the gripper** (BOARD.md ruling 134(e)): `comms` `not_connected`, reason `link_lost`, in every procedure, and nothing is counted towards `FAILURES_TO_DOWN`. The transport's outcome decides, never timing: a read in flight when the dashboard link dropped used to end as `failed` (`timeout`) 3 runs in 5. A reply timeout on a connection that stayed open remains the exchange's own failure (the row above) |
 | never written: the link was already down, the queue was full, the wait of `EE_EXCHANGE_WAIT_S` ran out, or the exchange may not start (above) | unsent | not a failure of the gripper; nothing is counted; tried again when it may |
 
 **After any failure the server tries nothing again by itself** (ruling 117(a)): the operator
@@ -202,14 +228,17 @@ robot state in which the arm is powered and the links are up, including `ERROR`,
 | 512 | 0, 1 | initialised; see `homed` below |
 | 513 | 0, 1, 2, 3 | `grasp`: `moving`, `at_target`, `holding`, `dropped` |
 | 514 | 0–1000 | `opening_permille`, through the conversion |
-| 259 (after each write) | 0–1000 | `target_permille`, through the conversion |
-| 257 (after each write) | 20–100 | `force_percent` |
+| 259 (after each write) | any 16-bit value is accepted as read (ruling 120(a)); a value outside 0–1000 is no value: `target_permille` is then null (rulings 130(e) and 134(f)) | `target_permille`, through the conversion |
+| 257 (after each write) | any 16-bit value is accepted as read (ruling 120(a)); a verified write still needs the read-back to equal what was written (section 6) | `force_percent` |
 
 `age_ms` is the time since the last successful poll, computed when the API message is built from
 the view's `t_poll_ns`. While a stream is active it grows, and the page says that the gripper is
-not read while the arm moves. A change of `grasp` to `holding` publishes `object_caught`; from
-`holding` to `dropped`, `object_dropped`. Vendor: state 3 is kept by the gripper until its next
-command, so a drop during a motion is reported when polling resumes.
+not read while the arm moves. A change of `grasp` to `holding` publishes `object_caught`, except
+on the first read after a Connect (ruling 120(b): what was held before the dashboard connected
+was not caught now). `object_dropped` is published whenever `grasp` becomes `dropped`, whatever
+was read in between (BOARD.md ruling 123(d); "from `holding` to `dropped`" missed the usual case:
+after a loss the jaws travel on, and a poll may see `moving` first). Vendor: state 3 is kept by
+the gripper until its next command, so a drop during a motion is reported when polling resumes.
 
 **The conversion lives in one function** (`PLAN.md` item 24):
 
@@ -234,7 +263,14 @@ gripper (BOARD.md, rulings on M4-M6). The confirmation is the result of a passed
 
 It counts only if `robot_id`, `host`, `driver`, `slave_id` and `open_at_1000` all equal the
 configuration's; a file that cannot be read, or has a higher `format_version`, counts as no
-confirmation (fail closed) and is replaced at the next passed check. So a server restart does not
+confirmation (fail closed). **Reading never renames or rewrites it** (BOARD.md ruling 120(a);
+"is replaced at the next passed check" was not enough: a file a newer version wrote would have
+been overwritten). When a passed home is about to store a new confirmation, the old file is first
+set aside, renamed `<name>.newer-<UTC>` or `<name>.corrupt-<UTC>`, a `warning` notice
+`end_effector_confirmation_set_aside` names both files, and the new one is written. When the new
+confirmation cannot be stored (the file cannot be written), the gripper is homed for this server
+run, and a `warning` notice `end_effector_confirmation_not_stored` says that Home will be needed
+again after a restart (ruling 123(e)). So a server restart does not
 force a new Home and does not release a held object, a changed `open_at_1000` does force one, and
 a gripper that lost power (register 512 reads 0) shows "not homed" until the operator homes it.
 
@@ -264,6 +300,19 @@ read-back as the next exchange. A read-back that differs marks the gripper `fail
 `write_not_verified`), as if `FAILURES_TO_DOWN` had been reached. A write is never repeated by the
 server; the operator repeats the action.
 
+**A write that has gone out is always followed by its read-back** (BOARD.md ruling 123(b)). A
+Stop latch, an admitted stream and the shutdown discard what has not been written (section 9),
+but a write that HAS gone out is followed by its read-back as the next exchange the manager
+makes once exchanges may start again, and by nothing after it; if the read-back differs, the
+link fails as for any unverified write.
+
+**A rejected write is said** (BOARD.md rulings 130(e), 134(f) and 136(f)). An error answer to a
+write publishes the `warning` notice `end_effector_write_rejected`, naming the command that was
+refused: "The gripper refused the move to {n} per mille. Look at the jaws before you press
+again." (and the same for the force). Without it the operator's move was dropped with nothing
+said. The words claim no more than the product knows: an error answer does not prove that the
+gripper did not act.
+
 ## 7. Home and the direction check
 
 `gripper_home` (`POST .../end-effector/home`; guards G10 and G3: a `gripper_home` confirmation, arm
@@ -283,7 +332,20 @@ BOARD.md ruling 125(c)).
 If `comms` turns `failed` while a home is in progress, the home ends as `home_failed` with reason
 `comms` ("The gripper stopped answering while it was homing."). A Stop latched during a home sends
 nothing to the gripper; the home is followed to its end by reads once the sequence is at rest
-(section 9), and its time limit of step 4 does not run while exchanges may not start.
+(section 9). **Both time limits, of step 3 and of step 4, run on a clock that stands still while
+exchanges may not start** (BOARD.md rulings 130(e) and 134(f); as first written only step 4's
+did).
+
+What a Stop latch, an admitted stream or the shutdown does to a home (BOARD.md rulings 120(b),
+123 and 134(d)): a home whose first write has NOT gone out ends `home_failed` with reason
+`not_started`, and nothing is written. A home whose write has gone out is followed by reads. If
+the latch comes right after that write and before the first read, the gripper may finish homing
+while no exchange may start; register 256 is then never read as 1, and the home ends
+`not_started` although the gripper may have homed (accepted as built: Home is pressed again).
+
+`EndEffectorState.homing` is true from the moment a Home is accepted, so that the page shows it
+and further gripper commands are `busy` at once; the `homing` event follows the first write, as
+step 2 orders (BOARD.md ruling 126(a)).
 
 Step 1 is a decision: homing by closing drives the jaws shut on whatever is between them, and the
 maker's default is 0. Step 3 guards against a write that changed nothing; if the real gripper
@@ -341,9 +403,22 @@ Per `core.md` 7.3 no gripper command is accepted in `STREAMING`, `STOP_LATCHED`,
 - **Jaws that are moving when Stop is pressed finish their stroke** (vendor: at most 0.7 s for the
   whole travel, at the force set). The software cannot stop them; the physical E-stop cuts the
   arm's power.
-- **At a Stop latch the manager discards its waiting move** (the slot of section 8) and starts no
-  write while the latch is set. A home whose write has gone out is followed to its end by reads
-  once the sequence is at rest.
+- **At a Stop latch the manager discards its waiting move** (the slot of section 8), a waiting
+  force change, and the rest of a move or force procedure in progress (it is cut before its next
+  write), and starts no write while the latch is set. Nothing is published for a discarded move.
+  A home whose write has gone out is followed to its end by reads once the sequence is at rest;
+  one whose write has not gone out ends `not_started` (section 7).
+- **A Stop that is set and cleared between two of the manager's cycles discards them too**
+  (BOARD.md ruling 123(c)). The manager learns of the latch from the facts it reads once per
+  cycle; the facts carry the core's Stop latch number, which rises with every new latch, and the
+  manager discards whenever that number differs from the one it last saw, latched at that moment
+  or not. Otherwise a waiting move would be written after Clear Stop.
+- **An admitted stream and the beginning of the shutdown do to the gripper what a Stop latch
+  does** (BOARD.md rulings 130(c) and 134(d)): the same discards and the same cut, from the
+  stream number in the facts and the shutdown's flag. Before the rule a move accepted before a
+  motion was written when the motion ended, however much later.
+- **The core refuses what the manager could not cut** (section 4): a write job whose latch number
+  or stream number is no longer the present one, and any write during the shutdown.
 - Only registers 256 (with 1), 257 and 259 are ever written (section 6). A test scans for any
   other, and the write function refuses it.
 - A gripper request is never in flight for more than `MODBUS_REPLY_TIMEOUT_S`, and none is started
@@ -450,6 +525,16 @@ Evaluated every supervisor cycle by `DragSupervisor` while drag mode of ours is 
 
 - A `drag_stop` of rules 2 to 4 that is refused `busy` is submitted again in the next cycle while
   its condition holds. One that fails latches `drag_stop_failed` (11.1).
+- As built and ruled (BOARD.md rulings 118(b) and 121(b)): "inside the soft range" is strictly
+  between the soft limits, for the start of drag mode and for rule 2; "drag mode seen on" and
+  rule 2 need fresh feedback; rule 1 skips a view less than `DRAG_SPEED_SPAN_MS` after its
+  reference and one whose time stamp does not advance, forgets its count on a stale view, counts
+  a speed that is not finite as over the limit, and repeats its latch while the speed stays over;
+  the `drag_speed` Stop message gives the limit and the measured speed goes to the log; an alarm
+  ends "ours" without opening a settle window.
+- Rule 3 is checked by the web layer every 50 ms and at a release of the lock, and a `drag_stop`
+  it owes stays owed until it has been accepted or drag mode has ended, also when another tab
+  takes the lock first (BOARD.md rulings 124(d) and 129(i); `session.md` 5).
 - The limit-margin rule exists because a joint dragged onto the controller's own limit raises an
   alarm that returns on every enable and needs DobotStudio Pro to recover (`PLAN.md` section 3).
   After it, jogging inward is allowed by the limit rule (`PLAN.md` item 13); jogging outward and
@@ -461,7 +546,7 @@ Evaluated every supervisor cycle by `DragSupervisor` while drag mode of ours is 
 
 | Event while drag mode is on | What the server does |
 |---|---|
-| **Stop is pressed** | the latch (cause `operator`); `StopDrag()` at once as a `STOP` job (on the reserved connection when it is up and free); the sequence is armed. For the Stop sequence an arm whose `drag_status` still reads 1 is never "motionless", so the sequence reaches `at_rest` only when drag mode is off and the arm is at rest. Otherwise it escalates on the ordinary schedule: `ResetRobot()` after `STOP_PLANNED_TIMEOUT_S`, `DisableRobot()` after `STOP_RESET_TIMEOUT_S` more, then the E-stop instruction (`motion.md` 12). A `StopDrag()` that is never answered is not written again; with the reserved connection the two later commands are still written on time, and with one connection `ResetRobot()` is written about 2.2 s after the latch instead of 1.5 s and `DisableRobot()` on time (`motion.md` 12, BOARD.md ruling 127). `clear_stop` is refused `stop_in_progress` until `at_rest`, and while a Stop command is still waiting for its reply |
+| **Stop is pressed** | the latch (cause `operator`); `StopDrag()` at once as a `STOP` job (on the reserved connection when it is up and free); the sequence is armed. For the Stop sequence an arm whose `drag_status` still reads 1 is never "motionless", so the sequence reaches `at_rest` only when drag mode is off and the arm is at rest. Otherwise it escalates on the ordinary schedule: `ResetRobot()` after `STOP_PLANNED_TIMEOUT_S`, `DisableRobot()` after `STOP_RESET_TIMEOUT_S` more, then the E-stop instruction (`motion.md` 12). A `StopDrag()` that is never answered is not written again; with the reserved connection the two later commands are still written on time, and with one connection `ResetRobot()` is written about 2.2 s after the latch instead of 1.5 s and `DisableRobot()` on time (`motion.md` 12, BOARD.md ruling 127). `clear_stop` is refused `stop_in_progress` until `at_rest`, while a Stop command of the latch is queued or still waiting for its reply, while fresh feedback shows drag mode on with the arm enabled, and for up to 3.0 s after a `StartDrag()` that the latch interrupted and that was not answered (every refusal and what ends it: `core.md` 7.3; BOARD.md rulings 137(i), 143(a) and 145(a)). Drag mode that comes on again under the latch is ended by one more `StopDrag()` or by a restart of the sequence (`motion.md` 12, ruling 134(b)) |
 | **Stop is pressed and the arm is in drag mode that is not ours** (`drag_started_elsewhere`: the server was killed and started again, or an alarm was cleared with drag mode still on) | the same: `StopDrag()` is sent whenever the newest feedback shows `drag_status == 1` and `drag` is granted. This is the way out of that state from the dashboard; its message says "Press Stop to turn drag mode off." Without `drag` in the grant nothing is sent (the phase lock) |
 | **the speed rule, or a failed `drag_stop`** | Stop latched with cause `drag_speed` or `drag_stop_failed`. These two latches start at the planned-stop rung like the operator's Stop, not at the reset rung: there is no stream and no `ServoJ` target to clear, and the first thing to send is `StopDrag()` |
 | **a fault latch** (none is expected in drag mode: there is no stream; the row covers `internal` and whatever a later change adds) | `StopDrag()`, then the fault latch's `ResetRobot()`, in that order: the reset is written when the `StopDrag()` has been answered, or on the other connection `STOP_ORDER_WAIT_S` (0.1 s) after it if it has not been answered by then; with one connection and no answer, after the reconnect, about 2.2 s later (`core.md` 4.4, BOARD.md ruling 127) |
@@ -469,8 +554,8 @@ Evaluated every supervisor cycle by `DragSupervisor` while drag mode of ours is 
 | **the dashboard or the feedback link drops** | session reset; `drag_ours` stays true; nothing can be sent or seen while the link is down, and the arm stays compliant in the operator's hand. When both links are up again the state is `DRAG` and rule 4 ends drag mode. The operator presses Enable |
 | **Take Over** | **refused while drag mode is on**, ours or not, with `state_refused` and the words "drag mode is on: end it in the tab that has control, or press Stop" (BOARD.md ruling 117(b); `session.md` 5): a second tab must not take the arm out of the hands of the person guiding it. Stop stays available to every tab and ends drag mode. A holder that has gone away is covered by rule 3, after which Take Over is possible |
 | **the idle timer** | never disables from `DRAG`; rule 3 ends drag mode first |
-| **the server shuts down** | step 3 of `session.md` 10.1: `drag_stop` with origin `shutdown`, then the disable of step 4. If `drag_status` still reads 1 after `DRAG_STOP_BUDGET_S`, Stop is latched with cause `drag_stop_failed` and its sequence runs for as long as the shutdown budget lasts; the times for a `StopDrag()` that is never answered, with one connection and with two, are in `session.md` 10.1 (BOARD.md ruling 127) |
-| **the server is killed, or the PC loses power** | nothing runs. The arm stays in drag mode, held by the controller, until someone acts (known limit, `PLAN.md` item 21). At the next start the state is `EXTERNAL_CONTROL` (`drag_started_elsewhere`) and Stop ends drag mode |
+| **the server shuts down** | step 3 of `session.md` 10.1: `drag_stop` with origin `shutdown`, then the disable of step 4. "Drag mode ended" means that feedback newer than the `drag_stop` shows `drag_status` 0 AND drag mode is no longer ours (BOARD.md ruling 126(b)). If it has not ended after `DRAG_STOP_BUDGET_S`, Stop is latched with cause `drag_stop_failed` and its sequence runs for as long as the shutdown budget lasts; the times for a `StopDrag()` that is never answered, with one connection and with two, are in `session.md` 10.1 (BOARD.md ruling 127) |
+| **the server is killed, or the PC loses power** | nothing runs. The arm stays in drag mode, compliant, until someone acts (known limit, `PLAN.md` item 21; the wording of this row was corrected by BOARD.md ruling 131(e): drag mode is not a state in which the controller keeps the arm in place). At the next start the state is `EXTERNAL_CONTROL` (`drag_started_elsewhere`) and Stop ends drag mode |
 
 Drag mode started by something else is `EXTERNAL_CONTROL` (`core.md` 6.2, 7.2). Points may be saved
 in drag mode once the arm is at rest (guard G9). The orientation verifier (`motion.md` 15) keeps
