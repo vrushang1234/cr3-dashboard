@@ -54,6 +54,7 @@ from typing import Any
 
 import pytest
 
+from backend.core.operations import OPERATION_TIMEOUT_S, OperationKind
 from backend.core.snapshot import LinkState, StopPhase
 from backend.core.state_machine import CommandKind, RobotState
 from backend.sim import FakeRobotConfig
@@ -75,6 +76,13 @@ POWER_ON_TIMEOUT_S = 15.0  # the reply timeout of PowerOn()
 # After a reply timeout or a closed connection: the reconnect (R = 0.2 s), its RobotMode(), the
 # next feedback packet, with margin (measured about 0.21 s).
 RECONNECT_BOUND_S = 1.0
+# Ruling 145(a): a `StartDrag()` written and not answered holds Clear Stop for the drag-start
+# operation's own confirmation time, counted from its write. The fake stamps the command's
+# arrival a little after the core stamps its write, so the hold may end up to `HOLD_EARLY_S`
+# before 3.0 s from the arrival; it is over within `HOLD_LATE_S` after.
+DRAG_START_HOLD_S = OPERATION_TIMEOUT_S[OperationKind.DRAG_START]
+HOLD_EARLY_S = 0.01
+HOLD_LATE_S = 0.5
 # The common case: one supervisor cycle (20 ms) after rest, which comes one cycle after the latch
 # at the latest on an arm at rest; 60 ms leaves a cycle of margin.
 NOTHING_BOUND_S = 0.060
@@ -673,7 +681,12 @@ def _silent_case(rig: DragRig, kind: CommandKind, command: str, timeout_s: float
     accepted = _assert_after_end(polled, timeout_ns, seen)
     assert reconnect is not None, seen
     assert reconnect.time_ns < accepted.t_ns, seen
-    assert (accepted.t_ns - timeout_ns) / 1e9 <= RECONNECT_BOUND_S, seen
+    if command == "startdrag":
+        # Ruling 145(a): written and not answered: held 3.0 s from its write, then accepted.
+        held_s = (accepted.t_ns - sent.time_ns) / 1e9
+        assert DRAG_START_HOLD_S - HOLD_EARLY_S <= held_s <= DRAG_START_HOLD_S + HOLD_LATE_S, seen
+    else:
+        assert (accepted.t_ns - timeout_ns) / 1e9 <= RECONNECT_BOUND_S, seen
     assert polled.codes(before_ns=timeout_ns) == {"stop_in_progress"}, seen
     assert polled.codes() <= {"stop_in_progress", "state_refused"}, seen  # the link down
     assert not rig.fake.snapshot().dragging
@@ -688,7 +701,9 @@ def test_an_in_flight_command_never_answered_holds_clear_stop_until_its_timeout_
     2 ms from the latch is refused `stop_in_progress` until the timeout, then (the main connection
     closed, the link down) `state_refused`, and accepted once the core has reconnected and a
     view has come: never before the timeout, and within `RECONNECT_BOUND_S` of it (measured about
-    0.2 s): the refusal ends."""
+    0.2 s): the refusal ends. For `StartDrag()` ruling 145(a) adds its hold: the controller may
+    still carry out a command it never answered, so Clear Stop stays refused until 3.0 s after
+    the command was written, and is accepted then (measured 3.000 s)."""
     if kind is CommandKind.CLEAR_ERROR:
         rig = _drag(core_factory, enable=False)
         rig.fake.set_alarms(controller=[17])
@@ -730,7 +745,7 @@ def _closed_case(rig: DragRig, reserved: bool) -> tuple[int, dict[str, Any]]:
     assert rig.drag_start().accepted
     sent = rig.wait_dashboard("startdrag", t0)
     assert rig.stop().accepted
-    with Poller(rig, 3.0) as poller:
+    with Poller(rig, DRAG_START_HOLD_S + 2.0) as poller:
         latched = rig.wait_stop_event("latched", t0)
         sleep_until_ns(latched.t_ns + int(0.05e9))
         closed_ns = time.perf_counter_ns()
@@ -747,54 +762,53 @@ def _closed_case(rig: DragRig, reserved: bool) -> tuple[int, dict[str, Any]]:
     accepted = _assert_after_end(polled, closed_ns, seen)
     assert reconnect is not None, seen
     assert reconnect.time_ns < accepted.t_ns, seen
-    assert (accepted.t_ns - closed_ns) / 1e9 <= RECONNECT_BOUND_S, seen
+    # Ruling 145(a): written and not answered (its connection closed): held 3.0 s from its write.
+    held_s = (accepted.t_ns - sent.time_ns) / 1e9
+    assert DRAG_START_HOLD_S - HOLD_EARLY_S <= held_s <= DRAG_START_HOLD_S + HOLD_LATE_S, seen
     assert polled.codes(before_ns=closed_ns) == {"stop_in_progress"}, seen
     assert polled.codes() <= {"stop_in_progress", "state_refused"}, seen
+    acts_ns = sent.time_ns + int(HELD_S * 1e9)  # the fake carries the command out here
     stop_drags = rig.dashboard_named("stopdrag", latched.t_ns, accepted.t_ns)
+    assert stop_drags, seen  # drag mode came on under the latch: the restart's StopDrag()
     if reserved:
-        assert stop_drags, seen
         assert stop_drags[0].connection_id != sent.connection_id, seen
     else:
-        assert not stop_drags, f"the queued StopDrag() was written at rest: {seen}"
+        # The latch's own StopDrag(), queued behind StartDrag(), was dropped at the reconnect at
+        # rest (ruling 8): none is written before drag mode has come on.
+        early = [r for r in stop_drags if r.time_ns < acts_ns]
+        assert not early, f"the queued StopDrag() was written at rest: {seen}"
+    assert not rig.fake.snapshot().dragging, seen
     return latched.t_ns, seen
 
 
 @pytest.mark.parametrize("reserved", [False, True], ids=["one-connection", "reserved"])
-def test_an_in_flight_command_whose_connection_closes_holds_clear_stop_until_the_reconnect(
+def test_a_start_drag_whose_connection_closes_holds_clear_stop_for_the_drag_start_time(
     core_factory: CoreFactory, reserved: bool
 ) -> None:
     """Ruling 144: the exchange ends with a closed connection. `StartDrag()` held `HELD_S`; Stop
     pressed; 50 ms after the latch the fake closes the main connection under it. Clear Stop every
     2 ms from the latch is refused `stop_in_progress` until the close, then `state_refused`
-    while the link is down, and accepted once the core has reconnected and a view has come,
-    within `RECONNECT_BOUND_S` of the close (measured about 0.22 s). With one connection the
-    latch's `StopDrag()`, queued behind `StartDrag()`, is dropped at the reconnect (the sequence
-    is at rest: ruling 8); with the reserved connection it was written there at once.
-
-    What the arm does after that is the next test's finding: the fake robot carries out a
-    command whose connection closed while its reply was held, at the end of the hold."""
+    while the link is down, then `stop_in_progress` again: by ruling 145(a) a `StartDrag()` that
+    was written and not answered holds Clear Stop until 3.0 s after its write, because the
+    controller may still carry it out (the fake robot does, at the end of the hold: drag mode
+    comes on under the latch at about 0.5 s and the restart ends it with a `StopDrag()`). With
+    one connection the latch's own `StopDrag()`, queued behind `StartDrag()`, is dropped at the
+    reconnect (the sequence is at rest: ruling 8); with the reserved connection it was written
+    there at once. Clear Stop is accepted at 3.0 s, with drag mode off."""
     _closed_case(_drag(core_factory, reserved=reserved), reserved)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "finding of T6.30-tests: a command whose connection closed may still be carried out by "
-        "the controller after Clear Stop was accepted (ruling 144 ends the wait at the close)"
-    ),
-)
 def test_a_start_drag_carried_out_after_its_connection_closed_leaves_no_drag_mode_unlatched(
     core_factory: CoreFactory,
 ) -> None:
-    """Finding (T6.30-tests), against what ruling 143(a) exists for: the case above, one
-    connection. The fake robot reads `StartDrag()`, holds its reply 0.5 s and carries it out at
-    the end of the hold although its connection was closed 50 ms after the latch (fake-robot.md
-    6 does not say a dropped connection cancels a command being processed; a real controller
-    that has read a command is not known to drop it either). Clear Stop is accepted about 0.27 s
-    after the latch, as ruling 144 says (the exchange ended at the close, a view came after it),
-    and at 0.50 s the arm goes into drag mode with no latch set (state `external_control`, drag
-    mode not ours). Expected failure, strict, until the architect rules; the same window exists
-    for a command answered after its reply timeout."""
+    """Ruling 145(a), the finding it closed: the case above, one connection. The fake robot
+    reads `StartDrag()`, holds its reply 0.5 s and carries it out at the end of the hold although
+    its connection was closed 50 ms after the latch (fake-robot.md 6 does not say a dropped
+    connection cancels a command being processed; a real controller that has read a command is
+    not known to drop it either). Before the ruling Clear Stop was accepted about 0.27 s after
+    the latch and at 0.50 s the arm was in drag mode with no latch set. Now Clear Stop is held
+    3.0 s from the write, drag mode comes on UNDER the latch and is ended by the restart, and the
+    arm is never in drag mode without a latch."""
     rig = _drag(core_factory)
     latched_ns, seen = _closed_case(rig, False)
     _never_in_drag_without_latch(rig, latched_ns, seen, 1.0)
