@@ -127,7 +127,12 @@ from backend.core.events import EventBus, EventLevel
 from backend.core.external import ExternalDetector, ExternalFacts
 from backend.core.models import ROBOT_MODELS, RobotModelSpec
 from backend.core.motion_records import MotionRecordStore, motion_records_path, record_key
-from backend.core.operations import Operation, OperationFacts, OperationKind
+from backend.core.operations import (
+    OPERATION_TIMEOUT_S,
+    Operation,
+    OperationFacts,
+    OperationKind,
+)
 from backend.core.plans import PROGRESS_EVENT_S, PlanBook, PlanRecord
 from backend.core.recording import Recorder, RecordingInfo
 from backend.core.snapshot import (
@@ -269,6 +274,9 @@ _STOPPING_SLICE_S: Final[float] = SUPERVISOR_PERIOD_S
 _RESET_AFTER_SERVOJ_NS: Final[int] = round(TICK_PERIOD_S * _NS_PER_S)
 _STOP_ORDER_WAIT_NS: Final[int] = round(STOP_ORDER_WAIT_S * _NS_PER_S)
 _STOP_DISABLE_TIMEOUT_NS: Final[int] = round(STOP_DISABLE_TIMEOUT_S * _NS_PER_S)
+# Ruling 145(a): an interrupted StartDrag() written and not answered holds Clear Stop this long
+# from its write: the drag-start operation's own confirmation time.
+_DRAG_START_HOLD_NS: Final[int] = round(OPERATION_TIMEOUT_S[OperationKind.DRAG_START] * _NS_PER_S)
 _RATE_WINDOW_NS: Final[int] = 1 * _NS_PER_S
 # Ruling 89 (A8): two supervisor cycles in a row with a motion shown and no stream in the loop,
 # counted only from two tick periods after the motion was admitted.
@@ -909,11 +917,18 @@ class _OperationExchange:
     ended there; marked by ``_latch_locked`` when a latch is set while it is open, and then kept
     as the command that latch interrupted (``_interrupted``); read only through
     ``_interrupted_command_unsettled_locked`` (guard G2). Every field under the state lock.
+
+    Ruling 145(a): a ``StartDrag()`` that was written and whose exchange ended in any way other
+    than a reply (a close, its reply timeout, anything raised) may still be carried out by the
+    controller; ``hold_until_ns`` is then ``written_ns`` plus the drag-start operation's
+    confirmation time, set in ``_run_job``'s ``finally``, and G2 refuses until it has passed.
     """
 
     command: str
+    written_ns: int  # taken in the section that lets it be written, as a Stop claim's written_ns
     interrupted_latch: int | None = None  # the latch set while it was in flight
     ended_ns: int | None = None  # the end of its exchange; None while it is open
+    hold_until_ns: int | None = None  # ruling 145(a); None: nothing held after its end
 
 
 # What a worker's claim attempt found: the claim, or the time to sleep to (the order wait).
@@ -1421,6 +1436,7 @@ class RobotCore:
         self._disable_name = command_name(disable_robot_command())
         self._reset_name = command_name(reset_robot_command())
         self._stop_drag_name = command_name(stop_drag_command())
+        self._start_drag_name = command_name(start_drag_command())
         self._error_id_name = command_name(get_error_id_command())
         created_ns = _now_ns()
         self._attendance: Callable[[], int] = (
@@ -3031,7 +3047,7 @@ class RobotCore:
                 and not self._reset_owed_locked()
                 and not self._stop_claimed_locked()
                 and not self._stop_queued_locked()
-                and not self._interrupted_command_unsettled_locked()
+                and not self._interrupted_command_unsettled_locked(now_ns)
                 and not self._disable_outstanding_locked(now_ns)
                 # Ruling 134: drag mode on under the latch is acted on before Stop clears.
                 and not self._drag_restart_due_locked(now_ns)
@@ -5228,13 +5244,16 @@ class RobotCore:
             for job in self._jobs.pending()
         )
 
-    def _interrupted_command_unsettled_locked(self) -> bool:
+    def _interrupted_command_unsettled_locked(self, now_ns: int) -> bool:
         """Ruling 143(a) (guard G2): the operation's command that was in flight when the current
         latch was set (``_interrupted``) has not ended, or it has and no view received after its
         end has come yet. Its exchange always ends (a reply, its reply timeout, a closed
         connection, never written, or anything raised: ``_run_job``'s ``finally``); the next
-        view received ends the rest. Whether that view is fresh is G2's own check. A record whose
-        latch is gone, or that has been settled, is forgotten."""
+        view received ends the rest. Whether that view is fresh is G2's own check. Ruling
+        145(a): a ``StartDrag()`` written and ended without a reply (``hold_until_ns``) is
+        unsettled until ``now_ns`` reaches that time; time alone ends it. A record whose latch
+        is gone (cleared, or replaced by a new latch's in ``_latch_locked``), or that has been
+        settled, is forgotten."""
         record = self._interrupted
         if record is None:
             return False
@@ -5243,6 +5262,8 @@ class RobotCore:
             return False
         ended_ns = record.ended_ns
         if ended_ns is None:
+            return True
+        if record.hold_until_ns is not None and now_ns < record.hold_until_ns:
             return True
         view = self._view
         if view is not None and view.t_rx_ns > ended_ns:
@@ -5960,14 +5981,26 @@ class RobotCore:
             with self._state_lock:
                 if not self._operation_job_wanted_locked(job):
                     return None  # its operation has ended, or Stop: nothing is sent for it
-                exchange = _OperationExchange(job.command)
+                exchange = _OperationExchange(job.command, written_ns=_now_ns())
                 self._operation_exchange = exchange
+            replied = False
             try:
-                return self._send_command_job(client, job, channel)
+                lost = self._send_command_job(client, job, channel)
+                replied = getattr(self._local, "last_outcome", None) == "reply"
+                return lost
             finally:
                 # Ruling 143(a): the end of its exchange in any way, raised errors included.
+                # Ruling 145(a): the transport's outcome tells written (anything but none and
+                # send_failed) from not; ``replied`` (returned with a reply) from the rest.
+                outcome = getattr(self._local, "last_outcome", None)
                 with self._state_lock:
                     exchange.ended_ns = _now_ns()
+                    if (
+                        not replied
+                        and outcome not in (None, "send_failed")
+                        and command_name(job.command) == self._start_drag_name
+                    ):
+                        exchange.hold_until_ns = exchange.written_ns + _DRAG_START_HOLD_NS
                     if self._operation_exchange is exchange:
                         self._operation_exchange = None
         if job.register is not None:
