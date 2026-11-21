@@ -26,7 +26,6 @@ independent readings of a specification agree. That only works if the specificat
 | `testing.md` | The test strategy: the gate and where it runs, the markers and the rule that decides `serial`, the kinds of test and what each may touch, deliberate breaks of the product, intermittent failures, property tests, two robots, the soak runs, the Windows bench run | M7 |
 | `gripper.md` | The gripper over the controller's Modbus commands, the payload, and drag mode | M6 |
 | `ui.md` | The web page: the window, the data on it, the rules every control follows, the table of every control, each panel's states and words, the word tables, two robots, the index of browser tests. Replaces the page sections of `docs/tasks/T3.0-frontend-foundation.md`, `M3-phase1-ui.md` and the UI sections of `M4`, `M5` and `M6` (follow-up F17) | M7 |
-| `testing.md` | The test strategy: where each kind of test runs, the gate, the rules every test follows (written by T7.2 of `../tasks/M7-hardening.md`) | M7 |
 
 ## 2. Sources and evidence tags
 
