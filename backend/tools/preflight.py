@@ -7,8 +7,10 @@ to upload by hand. Standard library and ``backend.robot`` only.
 
 import argparse
 import io
+import ipaddress
 import logging
 import math
+import os
 import platform
 import re
 import sys
@@ -40,6 +42,7 @@ EXIT_OK: Final[int] = 0
 EXIT_FAILED: Final[int] = 1
 EXIT_WRONG_PYTHON: Final[int] = 3
 EXIT_NOT_WRITTEN: Final[int] = 4
+EXIT_ROBOT_HELD: Final[int] = 5
 EXIT_INTERNAL: Final[int] = 70
 EXIT_INTERRUPTED: Final[int] = 130
 REQUIRED_PYTHON: Final[tuple[int, int]] = (3, 14)
@@ -119,6 +122,42 @@ def _capture_seconds(text: str) -> float:
     if not math.isfinite(value) or not 0.5 <= value <= 30.0:
         raise argparse.ArgumentTypeError("must be from 0.5 to 30 seconds")
     return value
+
+
+def _is_loopback(host: str) -> bool:
+    """True for ``localhost`` and any address in ``127.0.0.0/8`` or ``::1``: a fake robot."""
+    name = host.strip().strip("[]")
+    if name.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(name).is_loopback
+    except ValueError:
+        return False
+
+
+def _take_robot_lock(console: _Console) -> tuple[Any, int | None]:
+    """Take the robot lock (session.md 3) without waiting.
+
+    Returns ``(lock, None)`` with the lock held, or ``(None, 5)`` after the refusal was said.
+    The imports are late so that the Python version check runs first on an older interpreter.
+    The lock is the one the server and ``reset_check`` take: the same file, the same override.
+    """
+    from backend.core.platform_support import FileLock, user_state_dir  # noqa: PLC0415
+    from backend.session.instance_lock import ROBOT_LOCK_ENV, running_server  # noqa: PLC0415
+
+    override = os.environ.get(ROBOT_LOCK_ENV)
+    path = Path(override) if override else user_state_dir() / "cr3-dashboard" / "robot.lock"
+    lock = FileLock(path)
+    if lock.acquire():
+        return lock, None
+    # Best effort: server.json of this checkout names the holder if it is a server of this
+    # checkout; otherwise the holder is unknown (pid 0, port 0, as the other tools say).
+    info = running_server(REPOSITORY_ROOT / "data")
+    pid = info.pid if info is not None else 0
+    port = info.port if info is not None else 0
+    console.line(f"Another dashboard server is already running (process {pid}, port {port}).")
+    console.line("Stop the dashboard first. The preflight did not connect to the robot.")
+    return None, EXIT_ROBOT_HELD
 
 
 def _port(text: str) -> int:
@@ -205,13 +244,37 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     t0_ns = time.perf_counter_ns()
     started = datetime.now(UTC)
-    out_dir = (
-        arguments.out if arguments.out is not None else REPOSITORY_ROOT / "data" / "diagnostics"
-    )
     if 30003 in (arguments.dashboard_port, arguments.feedback_port):
         parser.error("port 30003 (the motion port) may not be used")
     if arguments.dashboard_port == arguments.feedback_port:
         parser.error("--dashboard-port and --feedback-port must differ")
+    robot_lock: Any = None
+    if not _is_loopback(arguments.host):
+        try:
+            robot_lock, refused = _take_robot_lock(console)
+        except KeyboardInterrupt:
+            console.line("Interrupted. No diagnostics file was written.")
+            return EXIT_INTERRUPTED
+        except Exception:  # noqa: BLE001 - exit code 70, no traceback on the console
+            _log.exception("internal error taking the robot lock")
+            console.line("The preflight stopped because of an internal error.")
+            return EXIT_INTERNAL
+        if refused is not None:
+            return refused
+    try:
+        return _main_locked(arguments, t0_ns, started, console)
+    finally:
+        if robot_lock is not None:
+            robot_lock.release()
+
+
+def _main_locked(
+    arguments: argparse.Namespace, t0_ns: int, started: datetime, console: _Console
+) -> int:
+    """Everything that opens a socket; the caller holds the robot lock until this returns."""
+    out_dir = (
+        arguments.out if arguments.out is not None else REPOSITORY_ROOT / "data" / "diagnostics"
+    )
     options = Options(
         host=arguments.host,
         dashboard_port=arguments.dashboard_port,
