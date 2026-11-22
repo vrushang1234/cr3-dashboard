@@ -1,0 +1,14 @@
+{
+ "id": "B145",
+ "source": "tests/unit/core/test_state_table.py::test_drag_flag_gives_drag_when_ours_and_drag_started_elsewhere_when_not#0",
+ "docstring": "Proven by breaking the product: with ``or inputs.drag_status == 1`` removed from D10 in ``derive_state`` the modes 5 and 7 fail.",
+ "product_file": "backend/core/state_machine.py",
+ "patch": "--- a/backend/core/state_machine.py\n+++ b/backend/core/state_machine.py\n@@ -166,7 +166,7 @@\n     if inputs.stop_latched:\n         return RobotState.STOP_LATCHED, inputs.stop_cause\n     # D10 (M6: or the drag flag, gripper.md 11.1)\n-    if mode == 6 or inputs.drag_status == 1:\n+    if mode == 6:\n         if inputs.drag_ours:\n             return RobotState.DRAG, None\n         return RobotState.EXTERNAL_CONTROL, _DRAG_STARTED_ELSEWHERE\n",
+ "caught_by": [
+  "tests/unit/core/test_state_table.py::test_drag_flag_gives_drag_when_ours_and_drag_started_elsewhere_when_not"
+ ],
+ "rule": "Drag mode is recognised from the mode alone, not from the drag flag.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

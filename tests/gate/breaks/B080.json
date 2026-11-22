@@ -1,0 +1,14 @@
+{
+ "id": "B080",
+ "source": "tests/integration/test_drag_mode.py::test_the_arm_moved_by_hand_too_fast_latches_drag_speed_at_the_planned_stop_rung#0",
+ "docstring": "Proven by breaking the product: `fault=False` changed to `fault=True` in the `drag_speed` latch of `_supervise_drag_locked` made it fail (phase `reset_robot`).",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -2242,7 +2242,7 @@\n                 \"(drag_speed).\",\n                 now_ns,\n                 client_id=None,\n-                fault=False,\n+                fault=True,\n             )\n         if decision.end == \"limit\":\n             self._drag_end_joint = decision.joint\n",
+ "caught_by": [
+  "tests/integration/test_drag_mode.py::test_the_arm_moved_by_hand_too_fast_latches_drag_speed_at_the_planned_stop_rung"
+ ],
+ "rule": "drag_speed latches as a fault: the reset goes out at once.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

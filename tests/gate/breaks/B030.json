@@ -1,0 +1,16 @@
+{
+ "id": "B030",
+ "source": "tests/faults/test_drag_under_stop.py::test_an_operation_command_from_before_a_stop_latch_is_never_written#0",
+ "docstring": "Proven by breaking the product: `_operation_job_wanted_locked` made to return True made the `taken` cases fail (the command written after the latch). Removing only its last clause (the latch number) changed nothing: the latch ends every pending operation but a disable, so the clause \"its operation is still the pending one\" already refuses the job (see the report). The `queued` cases are kept from being written by the latch's dropping of the operation's queued jobs; they pass with either break.",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -6075,6 +6075,7 @@\n         ``DisableRobot()`` the table allows under a latched Stop (guard G4) and which continues\n         through a latch (ruling 11); a held-back command is simply not written, its operation\n         having ended there.\"\"\"\n+        return True\n         pending = self._pending\n         if pending is None or job.operation_id != pending.operation.operation_id:\n             return False\n",
+ "caught_by": [
+  "tests/faults/test_drag_under_stop.py::test_an_operation_command_from_before_a_stop_latch_is_never_written"
+ ],
+ "rule": "An operation's command from before the latch may be written.",
+ "status": "runnable",
+ "note": "",
+ "rulings": [
+  "139"
+ ]
+}

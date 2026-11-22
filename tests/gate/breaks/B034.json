@@ -1,0 +1,14 @@
+{
+ "id": "B034",
+ "source": "tests/faults/test_gripper_faults.py::test_a_read_in_flight_when_the_dashboard_link_drops_is_a_lost_link_never_a_timeout#0",
+ "docstring": "Proven by breaking the product: `closed` mapped to `timeout` in `_classify` made every case fail (`failed`, `timeout`).",
+ "product_file": "backend/core/end_effector.py",
+ "patch": "--- a/backend/core/end_effector.py\n+++ b/backend/core/end_effector.py\n@@ -660,7 +660,7 @@\n         if outcome.kind == \"rejected\":\n             return _Result(\"rejected\")\n         if outcome.kind == \"closed\":  # the connection was lost under it (ruling 130(g))\n-            return _Result(\"lost\")\n+            return _Result(\"timeout\")\n         if outcome.kind != \"ok\":  # timeout\n             return _Result(\"timeout\")\n         if request.create:\n",
+ "caught_by": [
+  "tests/faults/test_gripper_faults.py::test_a_read_in_flight_when_the_dashboard_link_drops_is_a_lost_link_never_a_timeout"
+ ],
+ "rule": "A closed connection under a read is a timeout failure.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

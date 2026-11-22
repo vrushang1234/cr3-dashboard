@@ -1,0 +1,14 @@
+{
+ "id": "B075",
+ "source": "tests/integration/test_drag_mode.py::test_drag_start_at_or_beyond_a_soft_limit_is_refused_at_limit_naming_the_lowest_joint#0",
+ "docstring": "Proven by breaking the product: `_limit_joint_locked` with `<=` in place of `<` at both ends (a joint exactly at the soft limit counted as inside) made it fail (J4 named, not J2).",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -2182,7 +2182,7 @@\n         if limits is None or view is None:\n             return None\n         for index, angle in enumerate(view.packet.q_actual_deg):\n-            if not limits.soft_lower(index) < angle < limits.soft_upper(index):\n+            if not limits.soft_lower(index) <= angle <= limits.soft_upper(index):\n                 return index + 1\n         return None\n \n",
+ "caught_by": [
+  "tests/integration/test_drag_mode.py::test_drag_start_at_or_beyond_a_soft_limit_is_refused_at_limit_naming_the_lowest_joint"
+ ],
+ "rule": "A joint exactly at its soft limit counts as inside.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

@@ -1,0 +1,14 @@
+{
+ "id": "B083",
+ "source": "tests/integration/test_drag_mode.py::test_nobody_in_control_for_ten_seconds_ends_drag_mode_and_the_idle_timer_waits_for_it#0",
+ "docstring": "Proven by breaking the product: `unattended_s` fed 0.0 to `DragFacts` made it fail: no `StopDrag()`.",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -2218,7 +2218,7 @@\n                 tool_xyz_mm=(tool[0], tool[1], tool[2]),\n                 timestamp_ms=packet.timestamp_ms if packet is not None else 0,\n                 limit_joint=self._limit_joint_locked(view),\n-                unattended_s=(now_ns - self._attendance()) / _NS_PER_S,\n+                unattended_s=0.0,\n                 tool_speed_cap_mm_s=self._tool_cap_mm_s,\n             )\n         )\n",
+ "caught_by": [
+  "tests/integration/test_drag_mode.py::test_nobody_in_control_for_ten_seconds_ends_drag_mode_and_the_idle_timer_waits_for_it"
+ ],
+ "rule": "Drag mode is never ended for being unattended.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

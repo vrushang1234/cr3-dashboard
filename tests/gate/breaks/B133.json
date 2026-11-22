@@ -1,0 +1,14 @@
+{
+ "id": "B133",
+ "source": "tests/unit/core/test_end_effector.py::test_power_off_while_connected_closes_the_master_once#0",
+ "docstring": "Proven by breaking the product: with ``elif not facts.powered: self._lose(\"powered_off\")`` removed from ``_watch`` this fails (polls go on and no close is sent).",
+ "product_file": "backend/core/end_effector.py",
+ "patch": "--- a/backend/core/end_effector.py\n+++ b/backend/core/end_effector.py\n@@ -468,7 +468,7 @@\n         if connected:\n             if not bound:\n                 self._lose(\"link_lost\")\n-            elif not facts.powered:\n+            elif False:\n                 self._lose(\"powered_off\")\n         if not bound:\n             with self._lock:\n",
+ "caught_by": [
+  "tests/unit/core/test_end_effector.py::test_power_off_while_connected_closes_the_master_once"
+ ],
+ "rule": "Powering the arm off no longer closes the master of a connected gripper.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

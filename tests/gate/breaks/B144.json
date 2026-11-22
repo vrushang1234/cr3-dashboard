@@ -1,0 +1,14 @@
+{
+ "id": "B144",
+ "source": "tests/unit/core/test_external.py::test_an_arm_disabled_during_drag_of_ours_latches_after_it_ends#0",
+ "docstring": "Proven by breaking the product: with ruling 118(a)'s branch in ``update`` removed (the previous values always updated) this never latches.",
+ "product_file": "backend/core/external.py",
+ "patch": "--- a/backend/core/external.py\n+++ b/backend/core/external.py\n@@ -145,7 +145,7 @@\n         After a report it returns ``None`` until ``reset``.\n         \"\"\"\n         previous = self._previous\n-        if facts.drag_ours and previous is not None:\n+        if False and facts.drag_ours and previous is not None:\n             # Ruling 118(a): the first row's comparison values stay as they were.\n             self._previous = _Previous(\n                 previous.robot_mode, previous.enable_status, facts.drag_status\n",
+ "caught_by": [
+  "tests/unit/core/test_external.py::test_an_arm_disabled_during_drag_of_ours_latches_after_it_ends"
+ ],
+ "rule": "The first row's comparison values are updated during drag mode of ours.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

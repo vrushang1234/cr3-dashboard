@@ -1,0 +1,14 @@
+{
+ "id": "B052",
+ "source": "tests/faults/test_shutdown_phase4.py::test_without_the_drag_grant_nothing_drag_related_is_sent_at_exit#0",
+ "docstring": "Proven by breaking the product: step 3 latching Stop for every robot whose drag mode is not ours made it fail on the latch, nothing drag-related being sent (the core's grant held); with, in addition, `drag` taken as granted in the core (`self._drag` without the grant), it failed on `StopDrag()` received.",
+ "product_file": "backend/api/runtime.py",
+ "patch": "--- a/backend/api/runtime.py\n+++ b/backend/api/runtime.py\n@@ -590,6 +590,7 @@\n                 _log.exception(\"robot %s: snapshot on exit failed\", robot_id)\n                 continue\n             if not ours:\n+                self._latch_server_stop(robot_id, \"drag_stop_failed\")\n                 continue\n             leaving[robot_id] = time.perf_counter_ns()\n             if self._submit_quietly(\n",
+ "caught_by": [
+  "tests/faults/test_shutdown_phase4.py::test_without_the_drag_grant_nothing_drag_related_is_sent_at_exit"
+ ],
+ "rule": "Step 3 latches Stop for every robot whose drag mode is not ours.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

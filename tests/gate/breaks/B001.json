@@ -1,0 +1,18 @@
+{
+ "id": "B001",
+ "source": "tests/faults/test_clear_stop_window.py::<module>#0",
+ "docstring": "Proven by breaking the product (each change one line of `backend/core/robot_core.py`, made in the working tree, run, seen to fail and reverted, never committed): the queued-job clause removed from Clear Stop's guard (3 failed: the queued reset behind two held exchanges, the taken `StartDrag()` on one connection, and `test_owed_reset.py`'s old-latch test); the interrupted-command clause removed (11 failed here, 3 in `test_drag_under_stop.py`); the \"view newer than its end\" clause removed (5 failed); the record of the interrupted command never taken at the latch (10 failed); the exchange's end never stamped (14 failed, and the autouse fixture reported an error for each: Clear Stop refused 800 times over 8 s). Real time throughout: the serial pass (BOARD.md ruling 82). Cost: about 50 s (22 cases); the never-answered `PowerOn()`, about 17 s, is marked `slow` and `soak` and left out of the gate.",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -3046,7 +3046,6 @@\n                 stop_at_rest\n                 and not self._reset_owed_locked()\n                 and not self._stop_claimed_locked()\n-                and not self._stop_queued_locked()\n                 and not self._interrupted_command_unsettled_locked(now_ns)\n                 and not self._disable_outstanding_locked(now_ns)\n                 # Ruling 134: drag mode on under the latch is acted on before Stop clears.\n",
+ "caught_by": [
+  "tests/faults/test_clear_stop_window.py::test_a_stop_job_queued_behind_two_held_exchanges_holds_clear_stop_until_claimed_and_answered"
+ ],
+ "rule": "Clear Stop is accepted with the reset still queued.",
+ "status": "runnable",
+ "note": "",
+ "rulings": [
+  "143(a)",
+  "144",
+  "145(a)"
+ ]
+}

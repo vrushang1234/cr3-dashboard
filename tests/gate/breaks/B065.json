@@ -1,0 +1,14 @@
+{
+ "id": "B065",
+ "source": "tests/faults/test_stop_guards.py::test_stop_ends_every_thread_while_the_reserved_worker_waits#0",
+ "docstring": "Proven by breaking the product (the sliced sleep replaced by one `time.sleep` of the whole delay): `stop()` then took 2.0 s.",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -6669,7 +6669,7 @@\n             remaining_ns = deadline_ns - _now_ns()\n             if remaining_ns <= 0:\n                 return\n-            time.sleep(min(remaining_ns / _NS_PER_S, _STOPPING_SLICE_S))\n+            time.sleep(remaining_ns / _NS_PER_S)\n \n     def _stop_channel_up_check(self, client: ControlDashboard) -> str | None:\n         \"\"\"``RobotMode()`` on the fresh reserved channel; None when answered with ErrorID 0.\n",
+ "caught_by": [
+  "tests/faults/test_stop_guards.py::test_stop_ends_every_thread_while_the_reserved_worker_waits"
+ ],
+ "rule": "The reserved worker's wait is one sleep of the whole delay: stop() waits for it.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

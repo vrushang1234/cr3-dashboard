@@ -1,0 +1,14 @@
+{
+ "id": "B053",
+ "source": "tests/faults/test_shutdown_phase4.py::test_a_stop_drag_the_controller_ignores_latches_drag_stop_failed_and_the_arm_ends_disabled#0",
+ "docstring": "Proven by breaking the product: the latch of step 3 removed (`_latch_server_stop(..., \"drag_stop_failed\")` not called) made it fail: the only latch came 3.0 s after the request, from the `drag_stop` operation's own timeout.",
+ "product_file": "backend/api/runtime.py",
+ "patch": "--- a/backend/api/runtime.py\n+++ b/backend/api/runtime.py\n@@ -505,7 +505,7 @@\n                         \", \".join(still),\n                     )\n                     for robot_id in still:\n-                        self._latch_server_stop(robot_id, \"drag_stop_failed\")\n+                        pass\n                     drag_failed = frozenset(still)\n             if halt_failed is not None and drag_failed is not None:\n                 return halt_failed, leaving, drag_failed\n",
+ "caught_by": [
+  "tests/faults/test_shutdown_phase4.py::test_a_stop_drag_the_controller_ignores_latches_drag_stop_failed_and_the_arm_ends_disabled"
+ ],
+ "rule": "Step 3 does not latch drag_stop_failed for a drag mode that did not end.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

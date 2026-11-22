@@ -1,0 +1,14 @@
+{
+ "id": "B131",
+ "source": "tests/unit/core/test_end_effector.py::test_three_rejected_polls_in_a_row_fail_with_one_close_and_nothing_more#0",
+ "docstring": "Proven by breaking the product: with ``self._index = None`` removed from ``_fail`` and the guard of ``_start_next`` changed from ``comms != \"ok\"`` to ``comms == \"not_connected\"`` (the poll is started again after a failure) this fails: polls follow the close. With only ``FAILURES_TO_DOWN`` compared with ``>`` instead of ``>=`` it fails at the third poll.",
+ "product_file": "backend/core/end_effector.py",
+ "patch": "--- a/backend/core/end_effector.py\n+++ b/backend/core/end_effector.py\n@@ -684,7 +684,7 @@\n         if self._active != \"connect\":  # the open procedure ends at a rejection by its table\n             if result.kind == \"rejected\":\n                 self._failures += 1\n-                if self._failures >= FAILURES_TO_DOWN:\n+                if self._failures > FAILURES_TO_DOWN:\n                     self._fail(\"rejected\")\n                     return\n             else:\n",
+ "caught_by": [
+  "tests/unit/core/test_end_effector.py::test_three_rejected_polls_in_a_row_fail_with_one_close_and_nothing_more"
+ ],
+ "rule": "The gripper fails after four rejected polls, not three.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

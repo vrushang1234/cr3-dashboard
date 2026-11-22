@@ -1,0 +1,14 @@
+{
+ "id": "B127",
+ "source": "tests/unit/core/test_end_effector.py::test_nothing_is_sent_before_connect_whatever_the_facts#0",
+ "docstring": "Proven by breaking the product: with ``self._connect_requested_ns`` initialised to ``clock_ns()`` instead of ``None`` in ``EndEffectorManager.__init__`` (as if Connect had been pressed at start), the first cycle sends ``ModbusCreate`` and this test fails.",
+ "product_file": "backend/core/end_effector.py",
+ "patch": "--- a/backend/core/end_effector.py\n+++ b/backend/core/end_effector.py\n@@ -281,7 +281,7 @@\n             force_percent=None,\n         )\n         self._view_dirty = False\n-        self._connect_requested_ns: int | None = None\n+        self._connect_requested_ns: int | None = self._clock_ns()\n         self._home_requested = False\n         self._move_slot: tuple[int, int | None] | None = None\n         self._force_request: int | None = None\n",
+ "caught_by": [
+  "tests/unit/core/test_end_effector.py::test_nothing_is_sent_before_connect_whatever_the_facts"
+ ],
+ "rule": "The manager starts with a Connect already requested.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

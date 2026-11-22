@@ -1,0 +1,14 @@
+{
+ "id": "B013",
+ "source": "tests/faults/test_drag_faults.py::test_a_drag_stop_from_the_toggle_that_is_ignored_latches_after_three_s_and_escalates#0",
+ "docstring": "Proven by breaking the product: `fault=False` changed to `fault=True` in the `drag_stop_failed` latch made it fail (phase `reset_robot`, the reset at once).",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -3604,7 +3604,7 @@\n         ):\n             # gripper.md 11.1: whoever asked for it; a Stop already latched keeps its cause.\n             self._latch_locked(\n-                \"drag_stop_failed\", _DRAG_STOP_FAILED_TEXT, now_ns, client_id=None, fault=False\n+                \"drag_stop_failed\", _DRAG_STOP_FAILED_TEXT, now_ns, client_id=None, fault=True\n             )\n \n     def _advance_operation_locked(self, now_ns: int) -> None:\n",
+ "caught_by": [
+  "tests/faults/test_drag_faults.py::test_a_drag_stop_from_the_toggle_that_is_ignored_latches_after_three_s_and_escalates"
+ ],
+ "rule": "drag_stop_failed latches as a fault: the reset goes out at once.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

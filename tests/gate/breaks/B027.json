@@ -1,0 +1,14 @@
+{
+ "id": "B027",
+ "source": "tests/faults/test_drag_under_stop.py::test_at_most_three_restarts_per_latch_then_the_error_notice_and_nothing_more#0",
+ "docstring": "Proven by breaking the product: the bound removed (`record.restarts >= _DRAG_RESTARTS_MAX` never true) made it fail (a fourth restart).",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -3431,7 +3431,7 @@\n             )\n             self._carry_out_stop_locked((StopAction.SEND_STOP_DRAG,), now_ns)\n             return\n-        if record.restarts >= _DRAG_RESTARTS_MAX:\n+        if False:\n             record.given_up = True\n             self._pending_logs.append(\n                 (\n",
+ "caught_by": [
+  "tests/faults/test_drag_under_stop.py::test_at_most_three_restarts_per_latch_then_the_error_notice_and_nothing_more"
+ ],
+ "rule": "The bound of three restarts is gone.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

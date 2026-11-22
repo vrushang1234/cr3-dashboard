@@ -1,0 +1,14 @@
+{
+ "id": "B116",
+ "source": "tests/unit/core/test_drag.py::test_nothing_is_decided_before_drag_mode_was_seen_on_fresh#0",
+ "docstring": "Proven by breaking the product: with the ``if not self._seen_on`` early return removed from ``update`` this fails on the first update.",
+ "product_file": "backend/core/drag.py",
+ "patch": "--- a/backend/core/drag.py\n+++ b/backend/core/drag.py\n@@ -150,7 +150,7 @@\n         # Rule 2\n         if facts.fresh and facts.drag_status == 1:\n             self._seen_on = True\n-        if not self._seen_on:\n+        if False and not self._seen_on:\n             self._forget_speed()\n             return _decision(ours=True)\n         if facts.fresh and facts.drag_status == 0:\n",
+ "caught_by": [
+  "tests/unit/core/test_drag.py::test_nothing_is_decided_before_drag_mode_was_seen_on_fresh"
+ ],
+ "rule": "The rules decide before drag mode was ever seen on a fresh view.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

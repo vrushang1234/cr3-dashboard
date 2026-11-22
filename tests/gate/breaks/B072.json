@@ -1,0 +1,14 @@
+{
+ "id": "B072",
+ "source": "tests/integration/test_drag_mode.py::test_drag_start_is_refused_with_state_refused_in_every_state_but_enabled_idle#0",
+ "docstring": "Proven by breaking the product: the row of `drag_start` in the state table given `g` in DISABLED made it fail (accepted in DISABLED).",
+ "product_file": "backend/core/state_machine.py",
+ "patch": "--- a/backend/core/state_machine.py\n+++ b/backend/core/state_machine.py\n@@ -349,7 +349,7 @@\n         _C.MOTION_STOP: \"Y Y Y Y Y Y Y Y Y Y Y Y Y Y Y\",\n         _C.PLAN_GOTO: \"- - - - - - - - - g - - - - -\",\n         _C.SAVE_POINT: \"- - - g g g - g g g - - g g g\",\n-        _C.DRAG_START: \"- - - - - - - - - g - - - - -\",\n+        _C.DRAG_START: \"- - - - - - - g - g - - - - -\",\n         _C.DRAG_STOP: \"- - - - - - - - - - - - Y - -\",\n         _C.GRIPPER_HOME: \"- - - - - - - g g g - - g g -\",\n         _C.GRIPPER_MOVE: \"- - - - - - - g g g - - g g -\",\n",
+ "caught_by": [
+  "tests/integration/test_drag_mode.py::test_drag_start_is_refused_with_state_refused_in_every_state_but_enabled_idle"
+ ],
+ "rule": "drag_start is accepted (guarded) in DISABLED.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

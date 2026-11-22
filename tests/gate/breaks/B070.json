@@ -1,0 +1,14 @@
+{
+ "id": "B070",
+ "source": "tests/integration/test_api_goto.py::test_a_frame_definition_within_frame_tol_does_not_void_the_token_and_beyond_it_does#0",
+ "docstring": "Proven by breaking the product: `frames_tol` not passed to `redeem` (bit for bit again) made it fail on the first component (`frames_changed` at 0.0009) (T6.21 tests).",
+ "product_file": "backend/api/ws_control.py",
+ "patch": "--- a/backend/api/ws_control.py\n+++ b/backend/api/ws_control.py\n@@ -1008,7 +1008,7 @@\n                     plan_binding(ctx, robot_id, client_id, plan_id),\n                     arm_tolerance_deg=PLAN_ARM_TOLERANCE_DEG,\n                     now_ns=time.perf_counter_ns(),\n-                    frames_tol=FRAME_TOL,  # as frames_match compares (ruling 129(f))\n+                    frames_tol=0.0,  # as frames_match compares (ruling 129(f))\n                 )\n                 if void is not None:\n                     await refuse(\n",
+ "caught_by": [
+  "tests/integration/test_api_goto.py::test_a_frame_definition_within_frame_tol_does_not_void_the_token_and_beyond_it_does"
+ ],
+ "rule": "A token's frame definition is compared bit for bit.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

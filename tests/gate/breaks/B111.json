@@ -1,0 +1,14 @@
+{
+ "id": "B111",
+ "source": "tests/property/test_end_effector_properties.py::test_the_manager_keeps_its_exchange_rules_whatever_happens#0",
+ "docstring": "Proven by breaking the product, each change on its own: - ``self._connect_requested_ns`` initialised to ``clock_ns()`` in ``__init__``: fails (a command sent before any connect was accepted); - the last line of ``_work`` changed to ``return self._work(facts, self._clock_ns())``: fails (two exchanges in one cycle); - ``facts.may_exchange`` taken out of the condition of ``_work``: fails (an exchange while not allowed); - in ``_latched`` the slot kept and the move not cancelled, and the write check of ``_work`` changed to ``if False:``: fails (a write while the Stop latch is set), on the explicit examples; hypothesis alone needed about 3000 examples to find it.",
+ "product_file": "backend/core/end_effector.py",
+ "patch": "--- a/backend/core/end_effector.py\n+++ b/backend/core/end_effector.py\n@@ -524,7 +524,6 @@\n         (ruling 123(b)). Nothing is published. True when a move or force procedure was in\n         progress.\"\"\"\n         with self._lock:\n-            self._move_slot = None\n             self._force_request = None\n         if self._active not in (\"move\", \"force\"):\n             return False\n@@ -561,7 +560,7 @@\n             step = self._step\n         if not isinstance(step, _Request):\n             return self._clock_ns()\n-        if step.write and facts.stop_latched:\n+        if False:\n             self._latched()\n             return self._clock_ns()\n         proc = self._proc\n",
+ "caught_by": [
+  "tests/property/test_end_effector_properties.py::test_the_manager_keeps_its_exchange_rules_whatever_happens"
+ ],
+ "rule": "A write while the Stop latch is set.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

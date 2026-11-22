@@ -1,0 +1,16 @@
+{
+ "id": "B060",
+ "source": "tests/faults/test_stop_carrying.py::test_f_a_claim_is_released_when_the_flush_after_its_reply_section_raises#0",
+ "docstring": "Proven by breaking the product: the `finally` release removed (`self._release_unwritten( attempt)` in `_serve_dashboard` for `one`, in `_serve_stop_channel` for `two`) made it fail (the reset never written, Clear Stop refused `stop_in_progress` for ever).",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -5957,7 +5957,7 @@\n             # Ruling 137(f): a claim made in an end-of-exchange section and not yet carried is\n             # released on every way out, also when a log handler or the event bus raised in\n             # ``_flush_events`` (else Clear Stop would be refused for ever).\n-            self._release_unwritten(attempt)\n+            pass\n \n     def _run_job(\n         self, client: ReadOnlyDashboard, job: Job, channel: DashboardChannel\n",
+ "caught_by": [
+  "tests/faults/test_stop_carrying.py::test_f_a_claim_is_released_when_the_flush_after_its_reply_section_raises"
+ ],
+ "rule": "A claim is no longer released when the flush after its reply section raises (the main connection).",
+ "status": "runnable",
+ "note": "",
+ "rulings": [
+  "143"
+ ]
+}

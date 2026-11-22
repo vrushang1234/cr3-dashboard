@@ -1,0 +1,14 @@
+{
+ "id": "B086",
+ "source": "tests/integration/test_drag_mode.py::test_drag_mode_not_reported_in_the_mode_is_still_drag_and_admits_no_motion#0",
+ "docstring": "Proven by breaking the product: D10 of `derive_state` reduced to `mode == 6` made it fail (the state never became DRAG). The gate's own R10 is proven by the stream test of the faults file.",
+ "product_file": "backend/core/state_machine.py",
+ "patch": "--- a/backend/core/state_machine.py\n+++ b/backend/core/state_machine.py\n@@ -166,7 +166,7 @@\n     if inputs.stop_latched:\n         return RobotState.STOP_LATCHED, inputs.stop_cause\n     # D10 (M6: or the drag flag, gripper.md 11.1)\n-    if mode == 6 or inputs.drag_status == 1:\n+    if mode == 6:\n         if inputs.drag_ours:\n             return RobotState.DRAG, None\n         return RobotState.EXTERNAL_CONTROL, _DRAG_STARTED_ELSEWHERE\n",
+ "caught_by": [
+  "tests/integration/test_drag_mode.py::test_drag_mode_not_reported_in_the_mode_is_still_drag_and_admits_no_motion"
+ ],
+ "rule": "Drag mode is recognised from the mode alone, not from the drag flag.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

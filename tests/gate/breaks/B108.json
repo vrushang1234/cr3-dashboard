@@ -1,0 +1,14 @@
+{
+ "id": "B108",
+ "source": "tests/property/test_end_effector_properties.py::test_the_manager_keeps_its_exchange_rules_whatever_happens#0",
+ "docstring": "Proven by breaking the product, each change on its own: - ``self._connect_requested_ns`` initialised to ``clock_ns()`` in ``__init__``: fails (a command sent before any connect was accepted); - the last line of ``_work`` changed to ``return self._work(facts, self._clock_ns())``: fails (two exchanges in one cycle); - ``facts.may_exchange`` taken out of the condition of ``_work``: fails (an exchange while not allowed); - in ``_latched`` the slot kept and the move not cancelled, and the write check of ``_work`` changed to ``if False:``: fails (a write while the Stop latch is set), on the explicit examples; hypothesis alone needed about 3000 examples to find it.",
+ "product_file": "backend/core/end_effector.py",
+ "patch": "--- a/backend/core/end_effector.py\n+++ b/backend/core/end_effector.py\n@@ -281,7 +281,7 @@\n             force_percent=None,\n         )\n         self._view_dirty = False\n-        self._connect_requested_ns: int | None = None\n+        self._connect_requested_ns: int | None = self._clock_ns()\n         self._home_requested = False\n         self._move_slot: tuple[int, int | None] | None = None\n         self._force_request: int | None = None\n",
+ "caught_by": [
+  "tests/property/test_end_effector_properties.py::test_the_manager_keeps_its_exchange_rules_whatever_happens"
+ ],
+ "rule": "The manager starts with a Connect already requested.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

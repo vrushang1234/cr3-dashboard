@@ -1,0 +1,14 @@
+{
+ "id": "B113",
+ "source": "tests/unit/control/test_loop_review.py::test_a_plan_from_beyond_a_soft_limit_after_the_arm_moved_0_05_deg_inward_is_refused_arm_moved#0",
+ "docstring": "Proven by breaking the product: without the new check in ``MotionLoop._build_path`` this test fails (the stream starts and ends with ``guard_violation``, latched).",
+ "product_file": "backend/control/loop.py",
+ "patch": "--- a/backend/control/loop.py\n+++ b/backend/control/loop.py\n@@ -874,7 +874,7 @@\n                 raise ValueError(\"the plan has no usable path\")\n             # Rulings 122(b) and 125(b): the same rule as the core's admission; the arm can\n             # have moved since then.\n-            refusal = plan_start_refusal(self._limits, path.samples[0], measured)\n+            refusal = None\n             if refusal is not None:\n                 return (\"fault\", \"arm_moved\", refusal)\n             tool_cap = float(request.tool_cap_mm_s)\n",
+ "caught_by": [
+  "tests/unit/control/test_loop_review.py::test_a_plan_from_beyond_a_soft_limit_after_the_arm_moved_0_05_deg_inward_is_refused_arm_moved"
+ ],
+ "rule": "The loop's first tick no longer refuses a plan that starts beyond a soft limit.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

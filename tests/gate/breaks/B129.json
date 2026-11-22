@@ -1,0 +1,14 @@
+{
+ "id": "B129",
+ "source": "tests/unit/core/test_end_effector.py::test_connect_runs_the_open_procedure_one_exchange_per_cycle#0",
+ "docstring": "Proven by breaking the product: with the last line of ``_work``, ``return self._clock_ns()``, changed to ``return self._work(facts, self._clock_ns())`` (the next exchange in the same cycle) this fails: the rig's guard sees two exchanges in one cycle.",
+ "product_file": "backend/core/end_effector.py",
+ "patch": "--- a/backend/core/end_effector.py\n+++ b/backend/core/end_effector.py\n@@ -579,7 +579,7 @@\n             self._advance(result)\n             if self._cut_after_step and self._proc is proc:  # the read-back is made: no more\n                 self._cancel_proc()\n-        return self._clock_ns()\n+        return self._work(facts, self._clock_ns())\n \n     def _idle_due(self, now: int) -> int:\n         if self._view.comms != \"ok\":\n",
+ "caught_by": [
+  "tests/unit/core/test_end_effector.py::test_connect_runs_the_open_procedure_one_exchange_per_cycle"
+ ],
+ "rule": "The manager runs the next exchange in the same cycle.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

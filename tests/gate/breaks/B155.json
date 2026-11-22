@@ -1,0 +1,12 @@
+{
+ "id": "B155",
+ "source": "tests/integration/test_pc_tests_report_run.py::<module>#0",
+ "docstring": "see the test file: docstring added by T7.5/T7.6/T7.16 after the catalogue was built",
+ "product_file": "",
+ "patch": "",
+ "caught_by": [],
+ "rule": "",
+ "status": "prose",
+ "note": "Docstring added after this catalogue was built; its break is not reproduced as a patch here: the entry keeps the docstring's words (see the test).",
+ "rulings": []
+}

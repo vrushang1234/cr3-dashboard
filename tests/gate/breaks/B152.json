@@ -1,0 +1,12 @@
+{
+ "id": "B152",
+ "source": "BOARD.md ruling 145(b) (copy 1)",
+ "docstring": "Ruling 145(b): the fix of ruling 141(a) has two places that end a record with no claim; two copies of one rule: removing either alone changes nothing observable. This is the copy in _drop_stop_job_locked.",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -5513,10 +5513,6 @@\n             and command_name(job.command) == self._disable_name\n             and (\n                 job.stop_writes == 0\n-                or (\n-                    record.first_claim_ns is None\n-                    and not self._disable_job_live_locked(record.latch)\n-                )\n             )\n         ):\n             self._disable_outstanding = None\n",
+ "caught_by": [],
+ "rule": "`_drop_stop_job_locked` no longer ends a record with no claim.",
+ "status": "redundant",
+ "note": "Ruling 145(b): the fix of ruling 141(a) has two places that end a record with no claim; two copies of one rule: removing either alone changes nothing observable. This is the copy in _drop_stop_job_locked.",
+ "rulings": []
+}

@@ -1,0 +1,12 @@
+{
+ "id": "B071",
+ "source": "tests/integration/test_drag_mode.py::<module>#0",
+ "docstring": "Proven by breaking the product (M6 section 13.1; each change made in a scratch copy, run, seen to fail and reverted, never committed): the docstrings of the tests concerned name the change. Cost: about 73 s of test time, of which about 17 s in the serial pass (3 tests; the unattended rule takes 10 s by specification and is tested once).",
+ "product_file": "",
+ "patch": "",
+ "caught_by": [],
+ "rule": "",
+ "status": "prose",
+ "note": "Module docstring: it names no change of its own, only that the docstrings of the tests concerned do; each of those has its own entry.",
+ "rulings": []
+}

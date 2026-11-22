@@ -1,0 +1,14 @@
+{
+ "id": "B066",
+ "source": "tests/integration/test_api_end_effector.py::test_before_connect_every_route_is_end_effector_down_and_no_modbus_command_is_sent#0",
+ "docstring": "Proven by breaking the product: a manager that polls or creates its master at start, or at Enable, fails this test.",
+ "product_file": "backend/core/end_effector.py",
+ "patch": "--- a/backend/core/end_effector.py\n+++ b/backend/core/end_effector.py\n@@ -281,7 +281,7 @@\n             force_percent=None,\n         )\n         self._view_dirty = False\n-        self._connect_requested_ns: int | None = None\n+        self._connect_requested_ns: int | None = self._clock_ns()\n         self._home_requested = False\n         self._move_slot: tuple[int, int | None] | None = None\n         self._force_request: int | None = None\n",
+ "caught_by": [
+  "tests/integration/test_api_end_effector.py::test_before_connect_every_route_is_end_effector_down_and_no_modbus_command_is_sent"
+ ],
+ "rule": "The manager polls or creates its master at start.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

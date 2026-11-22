@@ -1,0 +1,14 @@
+{
+ "id": "B087",
+ "source": "tests/integration/test_drag_mode.py::test_the_arm_disabled_from_outside_during_drag_mode_is_disabled_elsewhere_after_it#0",
+ "docstring": "Proven by breaking the product: `ExternalFacts.drag_ours` fed false by the core made it fail (latched during drag mode); the kept comparison value of `external.py` made to update (`if False and facts.drag_ours ...`) made it fail too: nothing was ever latched.",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -3690,7 +3690,7 @@\n                 drag_status=packet.drag_status,\n                 speed_scaling=packet.speed_scaling,\n                 recorded_speed_scaling=self._recorded_speed_scaling,\n-                drag_ours=control.drag_ours,\n+                drag_ours=False,\n                 stream_active=control.motion is not None,\n                 in_settle_time=self._in_settle_time_locked(),\n                 explaining_operation=None if pending is None else pending.operation.kind,\n",
+ "caught_by": [
+  "tests/integration/test_drag_mode.py::test_the_arm_disabled_from_outside_during_drag_mode_is_disabled_elsewhere_after_it"
+ ],
+ "rule": "The external-control detector never sees drag mode as ours.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

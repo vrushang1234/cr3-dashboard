@@ -1,0 +1,14 @@
+{
+ "id": "B110",
+ "source": "tests/property/test_end_effector_properties.py::test_the_manager_keeps_its_exchange_rules_whatever_happens#0",
+ "docstring": "Proven by breaking the product, each change on its own: - ``self._connect_requested_ns`` initialised to ``clock_ns()`` in ``__init__``: fails (a command sent before any connect was accepted); - the last line of ``_work`` changed to ``return self._work(facts, self._clock_ns())``: fails (two exchanges in one cycle); - ``facts.may_exchange`` taken out of the condition of ``_work``: fails (an exchange while not allowed); - in ``_latched`` the slot kept and the move not cancelled, and the write check of ``_work`` changed to ``if False:``: fails (a write while the Stop latch is set), on the explicit examples; hypothesis alone needed about 3000 examples to find it.",
+ "product_file": "backend/core/end_effector.py",
+ "patch": "--- a/backend/core/end_effector.py\n+++ b/backend/core/end_effector.py\n@@ -547,7 +547,7 @@\n             self._start_next(now)\n         if pending_close is None and self._proc is None:\n             return self._idle_due(now)\n-        if not (facts.link_up and facts.may_exchange):\n+        if not facts.link_up:\n             return now + round(EE_WAKE_SLICE_S * _NS)\n         if pending_close is not None:\n             if not self._close_own(pending_close):  # unsent: tried again after a wake slice\n",
+ "caught_by": [
+  "tests/property/test_end_effector_properties.py::test_the_manager_keeps_its_exchange_rules_whatever_happens"
+ ],
+ "rule": "An exchange while it is not allowed.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

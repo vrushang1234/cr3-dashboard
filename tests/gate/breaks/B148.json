@@ -1,0 +1,14 @@
+{
+ "id": "B148",
+ "source": "tests/unit/safety/test_gate.py::test_r10_fails_hard_with_drag_at_admission_and_during_a_stream#0",
+ "docstring": "Proven by breaking the product: with R10's check removed from ``check_gate`` this fails. At admission (``starting``) the core reports any gate failure as ``not_ready`` (guard G6, ``test_state_table.py``); during a stream a hard failure ends it with a fault latch.",
+ "product_file": "backend/safety/gate.py",
+ "patch": "--- a/backend/safety/gate.py\n+++ b/backend/safety/gate.py\n@@ -132,6 +132,6 @@\n         return _fail(\"latched\")\n     if inputs.fresh is not True:\n         return _fail(\"stale_feedback\")\n-    if not _is(inputs.drag_status, 0):\n+    if False:\n         return _fail(\"drag\")\n     return _READY\n",
+ "caught_by": [
+  "tests/unit/safety/test_gate.py::test_r10_fails_hard_with_drag_at_admission_and_during_a_stream"
+ ],
+ "rule": "The gate no longer fails with drag when the drag flag is on.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

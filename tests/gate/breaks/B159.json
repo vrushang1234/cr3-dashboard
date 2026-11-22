@@ -1,0 +1,12 @@
+{
+ "id": "B159",
+ "source": "tests/unit/core/test_procstat.py::test_a_hanging_read_does_not_delay_the_shutdown#0",
+ "docstring": "see the test file: docstring added by T7.5/T7.6/T7.16 after the catalogue was built",
+ "product_file": "",
+ "patch": "",
+ "caught_by": [],
+ "rule": "",
+ "status": "prose",
+ "note": "Docstring added after this catalogue was built; its break is not reproduced as a patch here: the entry keeps the docstring's words (see the test).",
+ "rulings": []
+}

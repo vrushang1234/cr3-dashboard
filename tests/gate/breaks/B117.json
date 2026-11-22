@@ -1,0 +1,14 @@
+{
+ "id": "B117",
+ "source": "tests/unit/core/test_drag.py::test_an_alarm_ends_ours_without_ended#0",
+ "docstring": "Proven by breaking the product: with rule 1 removed this fails.",
+ "product_file": "backend/core/drag.py",
+ "patch": "--- a/backend/core/drag.py\n+++ b/backend/core/drag.py\n@@ -144,7 +144,7 @@\n         if not self._ours:\n             return _decision(ours=False)\n         # Rule 1\n-        if facts.alarm:\n+        if False and facts.alarm:\n             self._end_ours()\n             return _decision(ours=False)\n         # Rule 2\n",
+ "caught_by": [
+  "tests/unit/core/test_drag.py::test_an_alarm_ends_ours_without_ended"
+ ],
+ "rule": "An alarm no longer ends drag mode of ours (rule 1).",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

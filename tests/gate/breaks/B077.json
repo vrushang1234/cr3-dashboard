@@ -1,0 +1,14 @@
+{
+ "id": "B077",
+ "source": "tests/integration/test_drag_mode.py::test_drag_start_succeeds_only_once_feedback_shows_drag_mode_and_a_start_pending_is_busy#0",
+ "docstring": "Proven by breaking the product: the drag condition of `operations.py` reduced to the replies alone (the feedback ignored) made it fail: the operation ended at the reply.",
+ "product_file": "backend/core/operations.py",
+ "patch": "--- a/backend/core/operations.py\n+++ b/backend/core/operations.py\n@@ -284,7 +284,7 @@\n         return _NOTHING\n \n     def _advance_drag(self, facts: OperationFacts, *, drag_status: int) -> OperationStep:\n-        if self._all_answered() and facts.fresh and facts.drag_status == drag_status:\n+        if self._all_answered():\n             return self._finish(\"succeeded\", None)\n         return _NOTHING\n \n",
+ "caught_by": [
+  "tests/integration/test_drag_mode.py::test_drag_start_succeeds_only_once_feedback_shows_drag_mode_and_a_start_pending_is_busy"
+ ],
+ "rule": "The drag operations end at the replies, whatever the feedback shows.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

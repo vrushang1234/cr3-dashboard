@@ -1,0 +1,16 @@
+{
+ "id": "B024",
+ "source": "tests/faults/test_drag_under_stop.py::<module>#1",
+ "docstring": "Proven by breaking the product (T6.28-tests): the restart keyed on the answered record again (`answered=True` in `_supervise_drag_under_stop_locked`); Clear Stop's drag guard removed (`_drag_restart_due_locked` not consulted for `clear_stop`). Each failed the tests named in its docstring and was reverted.",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -3049,8 +3049,6 @@\n                 and not self._stop_queued_locked()\n                 and not self._interrupted_command_unsettled_locked(now_ns)\n                 and not self._disable_outstanding_locked(now_ns)\n-                # Ruling 134: drag mode on under the latch is acted on before Stop clears.\n-                and not self._drag_restart_due_locked(now_ns)\n             )\n         elif kind in (CommandKind.DISABLE, CommandKind.AUTO_DISABLE):\n             # Guard G4 in LATCH (ruling 127(g)): the sequence's DisableRobot() outstanding; and\n",
+ "caught_by": [
+  "tests/faults/test_drag_under_stop.py::test_clear_stop_every_2_ms_is_never_accepted_while_the_newest_view_shows_drag_mode_on"
+ ],
+ "rule": "Clear Stop's drag guard is removed.",
+ "status": "runnable",
+ "note": "",
+ "rulings": [
+  "143"
+ ]
+}

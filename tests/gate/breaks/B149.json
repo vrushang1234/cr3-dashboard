@@ -1,0 +1,12 @@
+{
+ "id": "B149",
+ "source": "BOARD.md ruling 139 (ninth break)",
+ "docstring": "Ruling 139: only the latch clause of the operation command's check removed cannot fail any test, because a latch already ends every pending operation but a disable: the clause is redundant and stays as a second line.",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -6080,7 +6080,7 @@\n             return False\n         if pending.operation.kind is OperationKind.DISABLE:\n             return True\n-        return job.queued_latch == self._stop_latches\n+        return True\n \n     def _run_query_job(\n         self, client: ReadOnlyDashboard, job: Job, channel: DashboardChannel\n",
+ "caught_by": [],
+ "rule": "An operation's command from before the latch is checked for its operation only, not its latch number.",
+ "status": "redundant",
+ "note": "Ruling 139: only the latch clause of the operation command's check removed cannot fail any test, because a latch already ends every pending operation but a disable: the clause is redundant and stays as a second line.",
+ "rulings": []
+}

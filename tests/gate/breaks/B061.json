@@ -1,0 +1,14 @@
+{
+ "id": "B061",
+ "source": "tests/faults/test_stop_guards.py::test_the_drag_flag_on_a_disabled_arm_does_not_hold_the_sequence#0",
+ "docstring": "Proven by breaking the product (the `enable_status == 1` condition of the drag override removed): the sequence then never comes to rest.",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -3177,7 +3177,6 @@\n             motionless is True\n             and drag_on\n             and view is not None\n-            and view.packet.enable_status == 1\n             and self._stop_drag_latch == self._stop_latches\n         ):\n             motionless = False\n",
+ "caught_by": [
+  "tests/faults/test_stop_guards.py::test_the_drag_flag_on_a_disabled_arm_does_not_hold_the_sequence"
+ ],
+ "rule": "The drag override of motionless no longer needs the arm enabled.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

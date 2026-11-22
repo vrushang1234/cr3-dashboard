@@ -1,0 +1,14 @@
+{
+ "id": "B040",
+ "source": "tests/faults/test_gripper_stop_window.py::test_a_write_queued_behind_a_held_reply_is_not_written_after_stop_and_clear_stop#0",
+ "docstring": "Proven by breaking the product: the numbers check removed from `_run_register_job` made it fail (the write went out after Clear Stop, about 1 s after the move).",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -6137,7 +6137,6 @@\n         with self._state_lock:\n             claimed = (\n                 self._register_refusal_locked(write=waiter.write) is None\n-                and self._register_numbers_hold_locked(job, write=waiter.write)\n                 and waiter.claim(_now_ns())\n             )\n         if not claimed:\n",
+ "caught_by": [
+  "tests/faults/test_gripper_stop_window.py::test_a_write_queued_behind_a_held_reply_is_not_written_after_stop_and_clear_stop"
+ ],
+ "rule": "The worker no longer checks the numbers a queued gripper exchange was built on.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

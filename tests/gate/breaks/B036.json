@@ -1,0 +1,14 @@
+{
+ "id": "B036",
+ "source": "tests/faults/test_gripper_stop_window.py::<module>#0",
+ "docstring": "Proven by breaking the product (each change made in the working tree, run, seen to fail and reverted, never committed; the report of T6.25-tests lists them): the numbers check before a register write removed (`_register_numbers_hold_locked` in `_run_register_job`); the facts' numbers replaced by the present ones when a job is put (`_register_exchange`); the discard at a stream's admission removed (`_watch`). Tests that measure real time are `serial` (ruling 82). Cost (measured): about 60 s in the serial pass (12 tests). T6.28 adds ruling 137(a), a write queued before the shutdown's first act (about 6 s; the shutdown clause of the register refusal removed made it fail).",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -6137,7 +6137,6 @@\n         with self._state_lock:\n             claimed = (\n                 self._register_refusal_locked(write=waiter.write) is None\n-                and self._register_numbers_hold_locked(job, write=waiter.write)\n                 and waiter.claim(_now_ns())\n             )\n         if not claimed:\n",
+ "caught_by": [
+  "tests/faults/test_gripper_stop_window.py::test_a_write_queued_behind_a_held_reply_is_not_written_after_stop_and_clear_stop"
+ ],
+ "rule": "The worker no longer checks the numbers a queued gripper exchange was built on.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

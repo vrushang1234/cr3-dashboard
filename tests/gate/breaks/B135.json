@@ -1,0 +1,14 @@
+{
+ "id": "B135",
+ "source": "tests/unit/core/test_end_effector.py::test_a_latch_seen_in_one_cycle_only_still_discards_the_waiting_request#0",
+ "docstring": "Proven by breaking the product: with ``self._move_slot = None`` (the ``move`` case) or ``self._force_request = None`` (the ``force`` case) removed from ``_latched`` this fails: the request is written after Clear Stop. (The longer latches of the tests around this one do not show it: a later latched cycle cancels the procedure started from the kept request.)",
+ "product_file": "backend/core/end_effector.py",
+ "patch": "--- a/backend/core/end_effector.py\n+++ b/backend/core/end_effector.py\n@@ -524,7 +524,6 @@\n         (ruling 123(b)). Nothing is published. True when a move or force procedure was in\n         progress.\"\"\"\n         with self._lock:\n-            self._move_slot = None\n             self._force_request = None\n         if self._active not in (\"move\", \"force\"):\n             return False\n",
+ "caught_by": [
+  "tests/unit/core/test_end_effector.py::test_a_latch_seen_in_one_cycle_only_still_discards_the_waiting_request"
+ ],
+ "rule": "A latch no longer discards the waiting move.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

@@ -1,0 +1,14 @@
+{
+ "id": "B011",
+ "source": "tests/faults/test_drag_faults.py::test_stop_in_drag_mode_of_ours_sends_stop_drag_first_and_reaches_rest#0",
+ "docstring": "Proven by breaking the product: the `drag_ours` input of the Stop sequencer fed false made it fail: no `StopDrag()`.",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -3185,7 +3185,7 @@\n             now_ns=now_ns,\n             stream_active=control.motion is not None,\n             motionless=motionless,\n-            drag_ours=self._drag_sup.ours or (self._drag and drag_on),\n+            drag_ours=False,\n         )\n \n     def _sync_stop_view_locked(self) -> None:\n@@ -3406,6 +3406,7 @@\n         ends in the disable. At rest, after the last one ended in any way (or was dropped).\"\"\"\n         sequencer = self._stop_sequencer\n         in_progress = sequencer.status.phase != StopPhase.AT_REST.value\n+        return\n         if not self._drag_on_under_stop_locked(now_ns, answered=in_progress):\n             return\n         latch = self._stop_latches\n",
+ "caught_by": [
+  "tests/faults/test_drag_faults.py::test_stop_in_drag_mode_of_ours_sends_stop_drag_first_and_reaches_rest"
+ ],
+ "rule": "The Stop sequencer is never told that drag mode is ours: no StopDrag(); and nothing acts on drag mode under the latch.",
+ "status": "runnable",
+ "note": "The docstring's one change alone is missed: the drag-under-stop supervisor of ruling 134 sends a StopDrag() anyway; with it also switched off the test fails.",
+ "rulings": []
+}
