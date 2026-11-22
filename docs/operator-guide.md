@@ -5,8 +5,9 @@ which phases have been marked as passed on it (`scripts\phase.bat status` shows 
 
 - **Phase 0 passed: Phase 1 features, monitoring only.** The dashboard **only watches** the
   robot: it shows where the arm is, records what the robot reports and writes diagnostics files. It
-  cannot power on, enable or move the robot, and it has no Stop button. Sections 1 to 7 and 14
-  apply.
+  cannot power on, enable or move the robot. It has no Stop button and **cannot stop the
+  robot**: the Stop region says "Monitoring only. This dashboard is not controlling the robot. To
+  stop the robot use the physical E-stop." Sections 1 to 7 and 14 apply.
 - **Phase 1 passed: Phase 2 features, control.** The dashboard can also power the arm on, enable
   it, disable it and clear its errors, has a Stop button and a control lock, and disables the arm
   when it is left alone or closed. **These features cannot move the arm.** Sections 8 to 13 apply
@@ -344,7 +345,8 @@ mode as above, the arm stays in drag mode (compliant: it moves under any push an
 payload is wrong; not yet observed on this robot) until someone acts; keep a hand on it, or press
 the E-stop. The next start says "The arm is in drag mode that this dashboard session did not
 start. Press Stop to turn drag mode off." Press Stop with a hand on the arm; if drag mode does not
-turn off, use the physical E-stop.
+turn off, use the physical E-stop. (On a robot on which drag mode is still locked, the same
+message ends "Turn drag mode off at the robot." instead: section 22.)
 
 A command that reaches the dashboard while it is closing is refused with "The dashboard server is
 stopping." and nothing is sent to the robot. After an orderly stop the server's log file in
@@ -746,7 +748,10 @@ E-stop.**
   "drag mode is on: end it in the tab that has control, or press Stop". Control stays where it is
   and nothing is sent to the robot. End drag mode in the tab that holds control, or press Stop in
   any tab, or close the holding tab: drag mode then ends by itself after its five seconds, and Take
-  control (or Take Over) is possible.
+  control (or Take Over) is possible. On a robot on which drag mode is still locked (before
+  "Phase 3 passed"), where Stop does not turn drag mode off, the refusal says "drag mode is on:
+  turn it off at the robot" instead: drag mode was started outside the dashboard, and it is turned
+  off there.
 - **Stop is available in every tab**, whoever holds control. It sends `StopDrag()` first; when the
   controller accepts it, drag mode ends and the arm holds. Clear Stop is possible once drag mode
   is off and the arm is at rest. If drag mode does not turn off, the Stop sequence escalates
@@ -759,7 +764,12 @@ E-stop.**
   physical E-stop (the second person does).
 - **Drag mode that this session did not start.** The page says "The arm is in drag mode that this
   dashboard session did not start. Press Stop to turn drag mode off." (for example after the
-  dashboard was killed in drag mode and started again). Press Stop.
+  dashboard was killed in drag mode and started again). Press Stop. That wording is shown only
+  where Stop turns drag mode off: from Phase 4 (once Phase 3 is marked as passed) and on a
+  simulated robot. On a robot on which drag mode is still locked (Phases 1 to 3), drag mode can
+  only have been started outside the dashboard, Stop does not turn it off, and the page says "The
+  arm is in drag mode that this dashboard session did not start. Turn drag mode off at the robot."
+  Turn it off at the robot, with a hand on the arm, or press the physical E-stop.
 - **Saving a point in drag mode** is allowed when the arm is at rest (section 20). In drag mode
   hold the arm at the forearm or wrist, never at the gripper; do not press Open, Close or the
   slider while your hand is on the arm (the gripper's controls work in drag mode, section 23).

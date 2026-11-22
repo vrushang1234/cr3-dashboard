@@ -96,7 +96,7 @@ python -m backend.tools.update [--to REF] [--no-fetch]
 | U3 | clean checkout | `git status --porcelain --untracked-files=no` must be empty; else exit 1 listing the changed files |
 | U4 | record where we are | print `Now at {commit} ({tag or branch}). To come back: update --to {commit}` |
 | U5 | fetch | `git fetch --tags origin`, unless `--no-fetch` |
-| U6 | move | with `--to REF`: `git checkout --detach REF`. Without it, on a branch: `git pull --ff-only`. Without it, on a detached head: exit 1, "This checkout runs a fixed version. Say which one to move to: update --to phase-N." followed by the available `phase-*` tags |
+| U6 | move | with `--to REF`: `git checkout --detach REF`. Without it, on a branch: `git pull --ff-only`. Without it, on a detached head: exit 1, "This checkout runs a fixed version. Say which one to move to: update --to COMMIT (the tested version) or a tag." followed by the available `phase-*` tags |
 | U7 | install and build | run `<same python> -m backend.tools.setup` **as a new process**, so the code just checked out is what runs. Its exit code is the result |
 
 The PC runs a fixed version (`PLAN.md` item 38): moving to it is `update --to REF`, and going back
