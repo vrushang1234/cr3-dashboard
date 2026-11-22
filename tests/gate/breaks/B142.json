@@ -1,0 +1,14 @@
+{
+ "id": "B142",
+ "source": "tests/unit/core/test_end_effector_driver.py::test_write_register_never_builds_a_text_outside_the_allow_list#0",
+ "docstring": "Proven by breaking the product: with ``dh_ag145.check_write(address, value)`` removed from ``DhAg145Driver.write_register`` this fails (hypothesis finds 256 with 165 at once).",
+ "product_file": "backend/core/drivers.py",
+ "patch": "--- a/backend/core/drivers.py\n+++ b/backend/core/drivers.py\n@@ -296,7 +296,6 @@\n     def write_register(self, index: int, address: int, value: int) -> str:\n         \"\"\"``SetHoldRegs`` of one value; only 256 with 1, 257 with 20 to 100 and 259 with 0 to\n         1000 are ever built (gripper.md 6).\"\"\"\n-        dh_ag145.check_write(address, value)\n         return wire.set_hold_regs_command(index, address, (value,))\n \n     def master_index(self, body: str) -> int | None:\n",
+ "caught_by": [
+  "tests/unit/core/test_end_effector_driver.py::test_write_register_never_builds_a_text_outside_the_allow_list"
+ ],
+ "rule": "The driver builds a register write without the allow-list check.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

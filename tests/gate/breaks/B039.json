@@ -1,0 +1,14 @@
+{
+ "id": "B039",
+ "source": "tests/faults/test_gripper_stop_window.py::<module>#0",
+ "docstring": "Proven by breaking the product (each change made in the working tree, run, seen to fail and reverted, never committed; the report of T6.25-tests lists them): the numbers check before a register write removed (`_register_numbers_hold_locked` in `_run_register_job`); the facts' numbers replaced by the present ones when a job is put (`_register_exchange`); the discard at a stream's admission removed (`_watch`). Tests that measure real time are `serial` (ruling 82). Cost (measured): about 60 s in the serial pass (12 tests). T6.28 adds ruling 137(a), a write queued before the shutdown's first act (about 6 s; the shutdown clause of the register refusal removed made it fail).",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -2366,7 +2366,7 @@\n             return \"stopping\"\n         if write and control.stop.latched:\n             return \"stop_latched\"\n-        if write and self._shutting_down:\n+        if False:\n             return \"shutting_down\"\n         return None\n \n",
+ "caught_by": [
+  "tests/faults/test_gripper_stop_window.py::test_a_write_queued_before_the_shutdowns_first_act_is_never_written"
+ ],
+ "rule": "A gripper write is no longer refused once the shutdown has begun.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

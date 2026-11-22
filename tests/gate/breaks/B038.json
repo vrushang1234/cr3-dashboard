@@ -1,0 +1,14 @@
+{
+ "id": "B038",
+ "source": "tests/faults/test_gripper_stop_window.py::<module>#0",
+ "docstring": "Proven by breaking the product (each change made in the working tree, run, seen to fail and reverted, never committed; the report of T6.25-tests lists them): the numbers check before a register write removed (`_register_numbers_hold_locked` in `_run_register_job`); the facts' numbers replaced by the present ones when a job is put (`_register_exchange`); the discard at a stream's admission removed (`_watch`). Tests that measure real time are `serial` (ruling 82). Cost (measured): about 60 s in the serial pass (12 tests). T6.28 adds ruling 137(a), a write queued before the shutdown's first act (about 6 s; the shutdown clause of the register refusal removed made it fail).",
+ "product_file": "backend/core/end_effector.py",
+ "patch": "--- a/backend/core/end_effector.py\n+++ b/backend/core/end_effector.py\n@@ -483,9 +483,7 @@\n             latch_number is not None and latch_number != facts.stop_latch_number\n         ):\n             self._latched()\n-        elif facts.shutting_down or (\n-            stream_number is not None and stream_number != facts.stream_number\n-        ):\n+        elif facts.shutting_down:\n             # Rulings 130(c) and 134: a stream admitted (even one already ended) or the shutdown\n             # begun discards the moves and forces not yet written and ends a home whose first\n             # write has not gone out, exactly as a latch does.\n",
+ "caught_by": [
+  "tests/faults/test_gripper_stop_window.py::test_a_waiting_move_is_discarded_when_a_motion_is_admitted"
+ ],
+ "rule": "A stream's admission no longer discards the waiting move.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

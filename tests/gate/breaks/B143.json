@@ -1,0 +1,14 @@
+{
+ "id": "B143",
+ "source": "tests/unit/core/test_external.py::test_the_three_rows_neither_start_nor_hold_during_drag_of_ours#0",
+ "docstring": "Proven by breaking the product: with the ``_SUSPENDED_IN_DRAG`` check of ``_observe`` removed this fails for every case.",
+ "product_file": "backend/core/external.py",
+ "patch": "--- a/backend/core/external.py\n+++ b/backend/core/external.py\n@@ -191,7 +191,7 @@\n \n     ``seen`` starts an observation; ``holds`` keeps one that has started.\n     \"\"\"\n-    if facts.drag_ours and reason in _SUSPENDED_IN_DRAG:\n+    if False and facts.drag_ours and reason in _SUSPENDED_IN_DRAG:\n         return False, False, False\n     if reason == DISABLED_ELSEWHERE:\n         holds = facts.enable_status == 0 or facts.robot_mode in _DISABLED_MODES\n",
+ "caught_by": [
+  "tests/unit/core/test_external.py::test_the_three_rows_neither_start_nor_hold_during_drag_of_ours"
+ ],
+ "rule": "The three external-control rows keep running during drag mode of ours.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

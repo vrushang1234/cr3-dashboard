@@ -1,0 +1,14 @@
+{
+ "id": "B064",
+ "source": "tests/faults/test_stop_guards.py::test_an_owed_reset_refused_by_the_allow_list_is_no_longer_owed#0",
+ "docstring": "Proven by breaking the product (`not_allowed` no longer ending the owed reset): Clear Stop then refused for good.",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -5463,7 +5463,7 @@\n             # its end in any way still counts for the restart from rest and Clear Stop's guard.\n             self._note_stop_drag_settled_locked(job, answered=ended == \"reply\")\n             if (\n-                ended in (\"reply\", \"timeout\", \"closed\", \"not_allowed\")\n+                ended in (\"reply\", \"timeout\", \"closed\")\n                 and command_name(job.command) == self._reset_name\n                 and job.stop_latch is not None\n                 and job.stop_latch == self._reset_owed_latch\n",
+ "caught_by": [
+  "tests/faults/test_stop_guards.py::test_an_owed_reset_refused_by_the_allow_list_is_no_longer_owed"
+ ],
+ "rule": "A reset refused by the allow-list stays owed for ever.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

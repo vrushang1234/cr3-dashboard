@@ -1,0 +1,14 @@
+{
+ "id": "B120",
+ "source": "tests/unit/core/test_drag.py::test_a_pending_drag_stop_suspends_rule_3#0",
+ "docstring": "Proven by breaking the product: with the ``drag_stop_pending`` check removed from ``update`` this fails on the first pending cycle.",
+ "product_file": "backend/core/drag.py",
+ "patch": "--- a/backend/core/drag.py\n+++ b/backend/core/drag.py\n@@ -157,7 +157,7 @@\n             self._end_ours()\n             return _decision(ours=False, ended=True)\n         # Rule 3\n-        if facts.drag_stop_pending:\n+        if False:\n             self._forget_speed()\n             return _decision(ours=True)\n         speed_mm_s = self._speed_rule(facts)\n",
+ "caught_by": [
+  "tests/unit/core/test_drag.py::test_a_pending_drag_stop_suspends_rule_3"
+ ],
+ "rule": "A pending drag_stop no longer suspends rule 3.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

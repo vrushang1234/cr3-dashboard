@@ -1,0 +1,18 @@
+{
+ "id": "B003",
+ "source": "tests/faults/test_clear_stop_window.py::<module>#0",
+ "docstring": "Proven by breaking the product (each change one line of `backend/core/robot_core.py`, made in the working tree, run, seen to fail and reverted, never committed): the queued-job clause removed from Clear Stop's guard (3 failed: the queued reset behind two held exchanges, the taken `StartDrag()` on one connection, and `test_owed_reset.py`'s old-latch test); the interrupted-command clause removed (11 failed here, 3 in `test_drag_under_stop.py`); the \"view newer than its end\" clause removed (5 failed); the record of the interrupted command never taken at the latch (10 failed); the exchange's end never stamped (14 failed, and the autouse fixture reported an error for each: Clear Stop refused 800 times over 8 s). Real time throughout: the serial pass (BOARD.md ruling 82). Cost: about 50 s (22 cases); the never-answered `PowerOn()`, about 17 s, is marked `slow` and `soak` and left out of the gate.",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -5266,7 +5266,7 @@\n         if record.hold_until_ns is not None and now_ns < record.hold_until_ns:\n             return True\n         view = self._view\n-        if view is not None and view.t_rx_ns > ended_ns:\n+        if view is not None:\n             self._interrupted = None\n             return False\n         return True\n",
+ "caught_by": [
+  "tests/faults/test_clear_stop_window.py::test_a_start_drag_in_flight_holds_clear_stop_until_its_end_and_a_newer_view"
+ ],
+ "rule": "Clear Stop does not wait for a view newer than the interrupted command's end.",
+ "status": "runnable",
+ "note": "",
+ "rulings": [
+  "143(a)",
+  "144",
+  "145(a)"
+ ]
+}

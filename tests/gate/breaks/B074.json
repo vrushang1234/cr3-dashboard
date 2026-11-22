@@ -1,0 +1,14 @@
+{
+ "id": "B074",
+ "source": "tests/integration/test_drag_mode.py::test_drag_start_without_configured_limits_is_refused_limits_not_configured#0",
+ "docstring": "Proven by breaking the product: the guards of `drag_start` set to G3 only made it fail.",
+ "product_file": "backend/core/state_machine.py",
+ "patch": "--- a/backend/core/state_machine.py\n+++ b/backend/core/state_machine.py\n@@ -528,7 +528,7 @@\n         _C.MOTION_STOP: (),\n         _C.PLAN_GOTO: (_g7,),\n         _C.SAVE_POINT: (_g9,),\n-        _C.DRAG_START: (_g3, _g12),\n+        _C.DRAG_START: (_g3,),\n         _C.DRAG_STOP: (),\n         _C.GRIPPER_HOME: (_g10, _g3),\n         _C.GRIPPER_MOVE: (_g10, _g11),\n",
+ "caught_by": [
+  "tests/integration/test_drag_mode.py::test_drag_start_without_configured_limits_is_refused_limits_not_configured"
+ ],
+ "rule": "drag_start no longer needs configured joint limits (guard G12 dropped).",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

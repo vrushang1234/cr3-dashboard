@@ -1,0 +1,14 @@
+{
+ "id": "B006",
+ "source": "tests/faults/test_clear_stop_window.py::test_a_start_drag_in_flight_holds_clear_stop_until_its_end_and_a_newer_view#0",
+ "docstring": "Proven by breaking the product: the interrupted-command clause removed, or its record never taken at the latch, made every variant fail (accepted 3 to 15 ms after the latch, the arm in drag mode with no latch half a second later, ruling 144's \"before\"); the \"view newer than its end\" clause removed made the reserved variants fail (see the report).",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -3047,7 +3047,6 @@\n                 and not self._reset_owed_locked()\n                 and not self._stop_claimed_locked()\n                 and not self._stop_queued_locked()\n-                and not self._interrupted_command_unsettled_locked(now_ns)\n                 and not self._disable_outstanding_locked(now_ns)\n                 # Ruling 134: drag mode on under the latch is acted on before Stop clears.\n                 and not self._drag_restart_due_locked(now_ns)\n",
+ "caught_by": [
+  "tests/faults/test_clear_stop_window.py::test_a_start_drag_in_flight_holds_clear_stop_until_its_end_and_a_newer_view"
+ ],
+ "rule": "Clear Stop ignores the command the latch interrupted.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

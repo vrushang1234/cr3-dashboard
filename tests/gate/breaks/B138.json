@@ -1,0 +1,14 @@
+{
+ "id": "B138",
+ "source": "tests/unit/core/test_end_effector.py::test_no_position_write_after_a_latch_between_the_force_and_the_position#0",
+ "docstring": "Proven by breaking the product: with the line ``if step.write and facts.stop_latched:`` of ``_work`` changed to ``if False:`` and ``_latched`` not cancelling a move (``if self._active in (\"move\", \"force\")`` changed to ``if False``) the rig's guard reports a write while the latch is set.",
+ "product_file": "backend/core/end_effector.py",
+ "patch": "--- a/backend/core/end_effector.py\n+++ b/backend/core/end_effector.py\n@@ -526,7 +526,7 @@\n         with self._lock:\n             self._move_slot = None\n             self._force_request = None\n-        if self._active not in (\"move\", \"force\"):\n+        if True:\n             return False\n         step = self._step\n         if isinstance(step, _Request) and not step.write:  # the read-back of a sent write\n@@ -561,7 +561,7 @@\n             step = self._step\n         if not isinstance(step, _Request):\n             return self._clock_ns()\n-        if step.write and facts.stop_latched:\n+        if False:\n             self._latched()\n             return self._clock_ns()\n         proc = self._proc\n",
+ "caught_by": [
+  "tests/unit/core/test_end_effector.py::test_no_position_write_after_a_latch_between_the_force_and_the_position"
+ ],
+ "rule": "A latch neither cancels a move in progress nor is the write check made.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

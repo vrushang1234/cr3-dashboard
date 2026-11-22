@@ -1,0 +1,14 @@
+{
+ "id": "B088",
+ "source": "tests/integration/test_goto.py::test_heartbeats_stopped_mid_way_end_the_go_to_heartbeat_lost_with_the_arm_stopped#0",
+ "docstring": "Proven by breaking the product: with `run_mode=\"click\"` instead of `\"hold\"` in `RobotCore._plan_goto_locked`, the motion runs on to the point (`arrived`) and this test fails.",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -4131,7 +4131,7 @@\n             kind=\"goto_joint\" if path == \"joint\" else \"goto_linear\",\n             request=MappingProxyType({\"kind\": \"goto_point\", \"point_id\": point_id, \"path\": path}),\n             status=\"planning\",\n-            run_mode=\"hold\",\n+            run_mode=\"click\",\n             progress=0.0,\n             client_id=client_id,\n             epoch=epoch,\n",
+ "caught_by": [
+  "tests/integration/test_goto.py::test_heartbeats_stopped_mid_way_end_the_go_to_heartbeat_lost_with_the_arm_stopped"
+ ],
+ "rule": "A go-to runs in click mode, not hold mode: it no longer stops on lost heartbeats.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

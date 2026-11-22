@@ -1,0 +1,16 @@
+{
+ "id": "B058",
+ "source": "tests/faults/test_stop_carrying.py::<module>#0",
+ "docstring": "Proven by breaking the product (M6 19.8): each break, one line of `backend/core/robot_core.py`, made, run, seen to fail in the tests named in the docstrings below, and reverted. Cost: about 80 s (eight batches of about 7.5 s; the 50 latches of criterion 7, 6.5 s; criterion 16 and the owed reset, about 10 s), all in the serial pass (BOARD.md ruling 82). T6.28 (rulings 137 and 140) adds: ruling 137(d), the reviewer's case of a reserved connection asleep in an order wait and its mirror (10 placed runs each against 10 with one connection, about 13 s together); criterion 12's tolerance tightened from 0.1 s to `INVARIANT_ALLOW_S`; ruling 137(f)(i), a log handler that raises in the flush right after a reply section claimed a Stop job (one and two connections, about 2 s); 137(f)(iii), an operator's Disable from before the latch and the sequence's disable rung (about 5 s); ruling 137(g), Clear Stop at the end of criterion 8(b)'s case (inside its batch). About 20 s more in all.",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -5377,7 +5377,7 @@\n                 hold_ns = until_ns if hold_ns is None else max(hold_ns, until_ns)\n         if hold_ns is not None:\n             if channel == \"stop\":\n-                self._stop_channel_order_wait = True  # until its next claim attempt\n+                pass\n             return None, hold_ns\n         jobs.take_stop_head()\n         return self._register_claim_locked(head, channel, now_ns), None\n",
+ "caught_by": [
+  "tests/faults/test_stop_carrying.py::test_d_a_reserved_connection_asleep_in_an_order_wait_does_not_make_the_reset_later"
+ ],
+ "rule": "The order-wait flag of the reserved channel is never set.",
+ "status": "runnable",
+ "note": "",
+ "rulings": [
+  "143"
+ ]
+}

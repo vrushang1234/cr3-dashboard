@@ -1,0 +1,14 @@
+{
+ "id": "B098",
+ "source": "tests/integration/test_gripper.py::test_a_move_waiting_when_stop_is_pressed_is_never_written#0",
+ "docstring": "Proven by breaking the product: `self._move_slot = None` removed from `_latched` (`backend/core/end_effector.py`) made it fail (the waiting 100 written after Clear Stop).",
+ "product_file": "backend/core/end_effector.py",
+ "patch": "--- a/backend/core/end_effector.py\n+++ b/backend/core/end_effector.py\n@@ -524,7 +524,6 @@\n         (ruling 123(b)). Nothing is published. True when a move or force procedure was in\n         progress.\"\"\"\n         with self._lock:\n-            self._move_slot = None\n             self._force_request = None\n         if self._active not in (\"move\", \"force\"):\n             return False\n",
+ "caught_by": [
+  "tests/integration/test_gripper.py::test_a_move_waiting_when_stop_is_pressed_is_never_written"
+ ],
+ "rule": "A latch no longer discards the waiting move.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

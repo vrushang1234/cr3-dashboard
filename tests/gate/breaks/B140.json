@@ -1,0 +1,14 @@
+{
+ "id": "B140",
+ "source": "tests/unit/core/test_end_effector.py::test_not_homed_when_a_bound_field_of_the_file_differs#0",
+ "docstring": "Proven by breaking the product: with ``\"host\": self._host`` removed from ``_binding`` the ``host`` case fails (homed true).",
+ "product_file": "backend/core/end_effector.py",
+ "patch": "--- a/backend/core/end_effector.py\n+++ b/backend/core/end_effector.py\n@@ -1020,7 +1020,6 @@\n         \"\"\"The five fields a confirmation must match.\"\"\"\n         return {\n             \"robot_id\": self._robot_id,\n-            \"host\": self._host,\n             \"driver\": self._config.driver,\n             \"slave_id\": self._config.slave_id,\n             \"open_at_1000\": self._open_at_1000,\n",
+ "caught_by": [
+  "tests/unit/core/test_end_effector.py::test_not_homed_when_a_bound_field_of_the_file_differs"
+ ],
+ "rule": "The confirmation does not bind the gripper's host.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

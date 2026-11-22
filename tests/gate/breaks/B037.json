@@ -1,0 +1,14 @@
+{
+ "id": "B037",
+ "source": "tests/faults/test_gripper_stop_window.py::<module>#0",
+ "docstring": "Proven by breaking the product (each change made in the working tree, run, seen to fail and reverted, never committed; the report of T6.25-tests lists them): the numbers check before a register write removed (`_register_numbers_hold_locked` in `_run_register_job`); the facts' numbers replaced by the present ones when a job is put (`_register_exchange`); the discard at a stream's admission removed (`_watch`). Tests that measure real time are `serial` (ruling 82). Cost (measured): about 60 s in the serial pass (12 tests). T6.28 adds ruling 137(a), a write queued before the shutdown's first act (about 6 s; the shutdown clause of the register refusal removed made it fail).",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -2395,7 +2395,7 @@\n             with self._state_lock:\n                 if self._register_refusal_locked(write=write) is not None:\n                     return _UNSENT\n-                numbers = self._ee_numbers\n+                numbers = None\n                 if numbers is None:  # no facts read yet: the present ones\n                     numbers = (\n                         self._stop_latches,\n",
+ "caught_by": [
+  "tests/faults/test_gripper_stop_window.py::test_a_stall_between_the_facts_and_the_put_across_stop_and_clear_stop_writes_nothing"
+ ],
+ "rule": "A gripper exchange is built on the present numbers, not the facts' numbers.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

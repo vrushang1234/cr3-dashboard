@@ -1,0 +1,14 @@
+{
+ "id": "B055",
+ "source": "tests/faults/test_shutdown_phase4.py::test_a_connected_gripper_holding_an_object_gets_one_close_and_no_write#0",
+ "docstring": "Proven by breaking the product: `release_end_effector` returning True without the manager's release made it fail (no `ModbusClose`); the release sending `SetHoldRegs` of the open position instead of its close made it fail (`SetHoldRegs(0,259,1,{1000},U16)` at exit).",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -2303,7 +2303,7 @@\n         manager = self._ee_manager\n         if manager is None:\n             return True\n-        return manager.release(timeout_s)\n+        return True\n \n     def _end_effector_facts(self) -> EndEffectorFacts:\n         \"\"\"What the manager reads at the start of every cycle (its own thread, never under its\n",
+ "caught_by": [
+  "tests/faults/test_shutdown_phase4.py::test_a_connected_gripper_holding_an_object_gets_one_close_and_no_write"
+ ],
+ "rule": "The release of the gripper's master is not done at exit.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

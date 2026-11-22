@@ -1,0 +1,14 @@
+{
+ "id": "B033",
+ "source": "tests/faults/test_gripper_faults.py::test_a_dashboard_reconnect_ends_the_connection_and_twenty_rounds_leak_no_master#0",
+ "docstring": "Proven by breaking the product: the manager made to keep its master across a changed dashboard connection (the `link_lost` branch of `_watch` removed) made it fail (polls on the new connection with the old index).",
+ "product_file": "backend/core/end_effector.py",
+ "patch": "--- a/backend/core/end_effector.py\n+++ b/backend/core/end_effector.py\n@@ -466,7 +466,7 @@\n         connected = self._view.comms == \"ok\" or self._active == \"connect\"\n         bound = facts.link_up and facts.dashboard_connection == self._bound_connection\n         if connected:\n-            if not bound:\n+            if False:\n                 self._lose(\"link_lost\")\n             elif not facts.powered:\n                 self._lose(\"powered_off\")\n",
+ "caught_by": [
+  "tests/faults/test_gripper_faults.py::test_a_dashboard_reconnect_ends_the_connection_and_twenty_rounds_leak_no_master"
+ ],
+ "rule": "The manager keeps its master across a changed dashboard connection.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

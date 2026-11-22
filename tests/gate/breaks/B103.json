@@ -1,0 +1,14 @@
+{
+ "id": "B103",
+ "source": "tests/integration/test_phase_lock_phase4.py::<module>#0",
+ "docstring": "Proven by breaking the product: `Capability.GRIPPER: 3` in `CAPABILITY_PHASE` (`backend/core/capabilities.py`) made the test of level 2 fail (the manager's thread ran and `gripper_connect` was not refused `phase_locked`). The core keeps `StopDrag()` from a Stop without the `drag` grant in two places: the Stop's input (`drag_ours=... or (self._drag and drag_on)`) and the client's allow-list (`_control_commands`). Either change alone left the tests passing (the allow-list refused the queued `StopDrag()`, or the core never queued it); both together made the tests of levels 1 and 2 fail (`StopDrag()` reached the fake robot). Cost (measured): about 6 s of test time in the parallel pass (5 tests).",
+ "product_file": "backend/core/capabilities.py",
+ "patch": "--- a/backend/core/capabilities.py\n+++ b/backend/core/capabilities.py\n@@ -33,7 +33,7 @@\n         Capability.POINTS: 4,\n         Capability.GOTO: 4,\n         Capability.DRAG: 4,\n-        Capability.GRIPPER: 4,\n+        Capability.GRIPPER: 3,\n     }\n )\n ALL_CAPABILITIES: Final[frozenset[Capability]] = frozenset(Capability)\n",
+ "caught_by": [
+  "tests/integration/test_phase_lock_phase4.py"
+ ],
+ "rule": "The gripper is unlocked by phase 3 instead of phase 4.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

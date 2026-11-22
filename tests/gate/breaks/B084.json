@@ -1,0 +1,14 @@
+{
+ "id": "B084",
+ "source": "tests/integration/test_drag_mode.py::test_a_drag_stop_from_the_toggle_that_the_controller_ignores_latches_drag_stop_failed#0",
+ "docstring": "Proven by breaking the product: the condition of the `drag_stop_failed` latch of `_finish_operation_locked` made false made it fail (no latch, the arm left compliant); the session-rule variant below failed too.",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -3598,7 +3598,7 @@\n             self._drag_sup.start_failed(view.packet.drag_status if view is not None else None)\n             self._sync_drag_ours_locked()\n         elif (\n-            outcome == \"failed\"\n+            False\n             and operation.kind is OperationKind.DRAG_STOP\n             and not self._stop_sequencer.status.latched\n         ):\n",
+ "caught_by": [
+  "tests/integration/test_drag_mode.py::test_a_drag_stop_from_the_toggle_that_the_controller_ignores_latches_drag_stop_failed"
+ ],
+ "rule": "A drag_stop the controller ignores no longer latches drag_stop_failed.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

@@ -1,0 +1,14 @@
+{
+ "id": "B095",
+ "source": "tests/integration/test_gripper.py::test_nothing_reaches_the_gripper_before_connect_gripper#0",
+ "docstring": "Proven by breaking the product: the manager built with a Connect already requested (`self._connect_requested_ns = clock_ns()` in `EndEffectorManager.__init__`) made it fail (the Connect ran at the start, with the link not yet up: the view said `link_lost`).",
+ "product_file": "backend/core/end_effector.py",
+ "patch": "--- a/backend/core/end_effector.py\n+++ b/backend/core/end_effector.py\n@@ -281,7 +281,7 @@\n             force_percent=None,\n         )\n         self._view_dirty = False\n-        self._connect_requested_ns: int | None = None\n+        self._connect_requested_ns: int | None = self._clock_ns()\n         self._home_requested = False\n         self._move_slot: tuple[int, int | None] | None = None\n         self._force_request: int | None = None\n",
+ "caught_by": [
+  "tests/integration/test_gripper.py::test_nothing_reaches_the_gripper_before_connect_gripper"
+ ],
+ "rule": "The manager starts with a Connect already requested.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

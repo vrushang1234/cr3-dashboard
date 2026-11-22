@@ -1,0 +1,14 @@
+{
+ "id": "B106",
+ "source": "tests/property/test_drag_properties.py::test_no_rule_holds_for_a_cycle_without_end_or_latch#0",
+ "docstring": "Proven by breaking the product: with the session rule's ``return`` replaced by the no-decision return, hypothesis finds a history that fails this.",
+ "product_file": "backend/core/drag.py",
+ "patch": "--- a/backend/core/drag.py\n+++ b/backend/core/drag.py\n@@ -168,7 +168,7 @@\n         if facts.unattended_s >= DRAG_UNATTENDED_S:\n             return _decision(ours=True, end=\"unattended\")\n         if facts.links_up and not facts.session_enabled:\n-            return _decision(ours=True, end=\"session\")\n+            return _decision(ours=True)\n         return _decision(ours=True)\n \n     # -- helpers -----------------------------------------------------------------------------\n",
+ "caught_by": [
+  "tests/property/test_drag_properties.py::test_no_rule_holds_for_a_cycle_without_end_or_latch"
+ ],
+ "rule": "Drag mode of ours is no longer ended when the session ends.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

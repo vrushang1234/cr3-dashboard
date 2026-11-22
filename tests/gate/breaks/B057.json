@@ -1,0 +1,14 @@
+{
+ "id": "B057",
+ "source": "tests/faults/test_shutdown_phase4.py::test_a_gripper_release_does_not_wait_for_another_robots_lengthened_step_4#0",
+ "docstring": "Proven by breaking the product (T6.21 tests): step 5 run only after every robot's step 4 (`_release_modbus_all` with every robot once all were joined) made it fail: r1's `ModbusClose` at about 3.5 s.",
+ "product_file": "backend/api/runtime.py",
+ "patch": "--- a/backend/api/runtime.py\n+++ b/backend/api/runtime.py\n@@ -757,14 +757,14 @@\n             if until <= step_deadline or not thread.is_alive()\n         )\n         if release_deadline is not None:\n-            self._release_modbus_all(release_deadline, first)\n+            self._release_modbus_all(release_deadline, ())\n         for _robot_id, thread, until in workers:\n             thread.join(max(until - time.perf_counter(), 0.0))\n         late_names = [thread.name for _robot_id, thread, _until in workers if thread.is_alive()]\n         if late_names:\n             _log.warning(\"shutdown step 4 overran its budget: %s\", \", \".join(late_names))\n         if release_deadline is not None:\n-            rest = tuple(robot_id for robot_id, _t, _u in workers if robot_id not in first)\n+            rest = tuple(robot_id for robot_id, _t, _u in workers)\n             self._release_modbus_all(release_deadline, rest)\n \n     def _drag_ours_now(self, robot_id: str) -> bool:\n",
+ "caught_by": [
+  "tests/faults/test_shutdown_phase4.py::test_a_gripper_release_does_not_wait_for_another_robots_lengthened_step_4"
+ ],
+ "rule": "Step 5 runs only after every robot's step 4.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

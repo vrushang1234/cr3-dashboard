@@ -1,0 +1,14 @@
+{
+ "id": "B146",
+ "source": "tests/unit/core/test_state_table.py::test_gripper_connect_is_state_refused_in_the_thirteen_other_states#0",
+ "docstring": "Proven by breaking the product: with the row of ``gripper_connect`` given a ``g`` in ``ENABLED_IDLE`` this fails for that state.",
+ "product_file": "backend/core/state_machine.py",
+ "patch": "--- a/backend/core/state_machine.py\n+++ b/backend/core/state_machine.py\n@@ -354,7 +354,7 @@\n         _C.GRIPPER_HOME: \"- - - - - - - g g g - - g g -\",\n         _C.GRIPPER_MOVE: \"- - - - - - - g g g - - g g -\",\n         _C.GRIPPER_SET_FORCE: \"- - - - - - - g g g - - g g -\",\n-        _C.GRIPPER_CONNECT: \"- - - - - - - g g - - - - - -\",\n+        _C.GRIPPER_CONNECT: \"- - - - - - - g g g - - - - -\",\n     }\n )\n \n",
+ "caught_by": [
+  "tests/unit/core/test_state_table.py::test_gripper_connect_is_state_refused_in_the_thirteen_other_states"
+ ],
+ "rule": "gripper_connect is allowed (guarded) in ENABLED_IDLE.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

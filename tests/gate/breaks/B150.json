@@ -1,0 +1,14 @@
+{
+ "id": "B150",
+ "source": "BOARD.md ruling 137(g) (a)",
+ "docstring": "Ruling 137(g): Clear Stop is accepted after the sequence's DisableRobot() was dropped unwritten at a reconnect at rest. Since ruling 141(a)/145(b) two copies of one rule end that record, so the break is both copies removed.",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -5288,8 +5288,7 @@\n         first_ns = record.first_claim_ns\n         last_ns = record.last_claim_ns\n         if first_ns is None or last_ns is None:\n-            if self._disable_job_live_locked(record.latch):\n-                return True  # queued and not yet claimed\n+            return True\n             self._disable_outstanding = None\n             return False\n         view = self._view\n@@ -5519,7 +5518,7 @@\n                 )\n             )\n         ):\n-            self._disable_outstanding = None\n+            pass\n \n     def _note_stop_drag_settled_locked(self, job: Job, *, answered: bool) -> None:\n         \"\"\"Rulings 134, 135(a) and 137(b): a ``StopDrag()`` of the present latch whose exchange\n",
+ "caught_by": [
+  "tests/faults/test_owed_reset.py::test_an_operator_stops_reset_and_disable_are_still_dropped_once_at_rest"
+ ],
+ "rule": "A DisableRobot() dropped unwritten leaves the outstanding record, and a record with no claim never ends: Clear Stop is refused for ever.",
+ "status": "runnable",
+ "note": "Ruling 137(g): Clear Stop is accepted after the sequence's DisableRobot() was dropped unwritten at a reconnect at rest. Since ruling 141(a)/145(b) two copies of one rule end that record, so the break is both copies removed.",
+ "rulings": []
+}

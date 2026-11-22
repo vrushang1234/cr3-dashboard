@@ -1,0 +1,14 @@
+{
+ "id": "B014",
+ "source": "tests/faults/test_drag_faults.py::test_a_fault_latch_in_drag_mode_sends_stop_drag_then_reset_on_one_connection#0",
+ "docstring": "Proven by breaking the product: the `StopDrag()` job of the `SEND_STOP_DRAG` branch of `_carry_out_stop_locked` not queued made it fail.",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -3281,7 +3281,7 @@\n                 # gripper.md 11.4: a STOP job under the rules of every Stop command (rulings 85,\n                 # 86, 104(b)); the sequencer returns it before a fault latch's reset, so both go\n                 # to the same queue in that order.\n-                queued = self._queue_stop_job_locked(stop_drag_command())\n+                queued = None\n                 if queued is not None:\n                     self._stop_drag_latch = self._stop_latches\n                     # Rulings 134 and 141(d): its place in the order of issue, not a time.\n",
+ "caught_by": [
+  "tests/faults/test_drag_faults.py::test_a_fault_latch_in_drag_mode_sends_stop_drag_then_reset_on_one_connection"
+ ],
+ "rule": "The SEND_STOP_DRAG action queues no StopDrag().",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

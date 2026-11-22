@@ -1,0 +1,14 @@
+{
+ "id": "B109",
+ "source": "tests/property/test_end_effector_properties.py::test_the_manager_keeps_its_exchange_rules_whatever_happens#0",
+ "docstring": "Proven by breaking the product, each change on its own: - ``self._connect_requested_ns`` initialised to ``clock_ns()`` in ``__init__``: fails (a command sent before any connect was accepted); - the last line of ``_work`` changed to ``return self._work(facts, self._clock_ns())``: fails (two exchanges in one cycle); - ``facts.may_exchange`` taken out of the condition of ``_work``: fails (an exchange while not allowed); - in ``_latched`` the slot kept and the move not cancelled, and the write check of ``_work`` changed to ``if False:``: fails (a write while the Stop latch is set), on the explicit examples; hypothesis alone needed about 3000 examples to find it.",
+ "product_file": "backend/core/end_effector.py",
+ "patch": "--- a/backend/core/end_effector.py\n+++ b/backend/core/end_effector.py\n@@ -579,7 +579,7 @@\n             self._advance(result)\n             if self._cut_after_step and self._proc is proc:  # the read-back is made: no more\n                 self._cancel_proc()\n-        return self._clock_ns()\n+        return self._work(facts, self._clock_ns())\n \n     def _idle_due(self, now: int) -> int:\n         if self._view.comms != \"ok\":\n",
+ "caught_by": [
+  "tests/property/test_end_effector_properties.py::test_the_manager_keeps_its_exchange_rules_whatever_happens"
+ ],
+ "rule": "Two exchanges in one cycle.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

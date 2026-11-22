@@ -1,0 +1,14 @@
+{
+ "id": "B125",
+ "source": "tests/unit/core/test_drag.py::test_a_stale_view_between_two_overs_forgets_the_count#0",
+ "docstring": "Proven by breaking the product: with ``self._over_count = 0`` removed from the stale branch of the speed rule this latches at 80.",
+ "product_file": "backend/core/drag.py",
+ "patch": "--- a/backend/core/drag.py\n+++ b/backend/core/drag.py\n@@ -176,7 +176,6 @@\n     def _speed_rule(self, facts: DragFacts) -> float | None:\n         \"\"\"The measured speed (mm/s) when the speed rule latches on this view, else ``None``.\"\"\"\n         if not facts.fresh:\n-            self._over_count = 0\n             return None\n         xyz = facts.tool_xyz_mm\n         timestamp_ms = facts.timestamp_ms\n",
+ "caught_by": [
+  "tests/unit/core/test_drag.py::test_a_stale_view_between_two_overs_forgets_the_count"
+ ],
+ "rule": "A stale view between two evaluations over the limit no longer forgets the count.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

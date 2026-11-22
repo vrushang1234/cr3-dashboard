@@ -1,0 +1,14 @@
+{
+ "id": "B046",
+ "source": "tests/faults/test_owed_reset.py::test_the_claim_drops_a_stop_job_whose_latch_is_gone#0",
+ "docstring": "Proven by breaking the product: `_stop_write_wanted_locked` made to return True (the claim's check removed) made it fail (the old latch's job claimed).",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -5223,7 +5223,7 @@\n         frozen arm reads at rest within one supervisor cycle. Only a stream admitted after Clear\n         Stop must never receive it, and admission needs the latch clear.\n         \"\"\"\n-        return self._control.stop.latched and job.stop_latch == self._stop_latches\n+        return True\n \n     def _stop_claimed_locked(self) -> bool:\n         \"\"\"Ruling 127(f): a ``STOP`` job of the current latch is claimed and its exchange has\n",
+ "caught_by": [
+  "tests/faults/test_owed_reset.py::test_the_claim_drops_a_stop_job_whose_latch_is_gone"
+ ],
+ "rule": "A Stop job whose latch is gone is claimed all the same.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

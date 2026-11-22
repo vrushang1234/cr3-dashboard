@@ -1,0 +1,12 @@
+{
+ "id": "B068",
+ "source": "tests/integration/test_api_end_effector.py::test_stop_sends_no_gripper_write_and_a_waiting_move_is_never_written#0",
+ "docstring": "Proven by breaking the product: a Stop that writes the present position to register 259, or a manager that keeps its waiting move across the latch, fails this test.",
+ "product_file": "",
+ "patch": "",
+ "caught_by": [],
+ "rule": "",
+ "status": "prose",
+ "note": "Not reproduced: with the manager's waiting move kept across the latch (the discard removed, with or without the write check of its own cycle), or with a hold-where-you-are move put in the slot, this test still passes: the core's own refusal of a write under a latched Stop (`_register_refusal_locked`) is a third rule, and the test reads only the value 321. Measured: missed. The same one-line break of the manager is caught by test_gripper.py (the entries of the move waiting when Stop is pressed).",
+ "rulings": []
+}

@@ -1,0 +1,14 @@
+{
+ "id": "B025",
+ "source": "tests/faults/test_drag_under_stop.py::test_start_drag_in_flight_at_stop_restarts_the_sequence_under_the_same_latch#0",
+ "docstring": "Proven by breaking the product: the restart from rest removed (`_supervise_drag_under_stop_ locked` returning at rest) made the restarting cases fail (no notice; drag mode stayed on).",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -3431,6 +3431,8 @@\n             )\n             self._carry_out_stop_locked((StopAction.SEND_STOP_DRAG,), now_ns)\n             return\n+        if True:\n+            return\n         if record.restarts >= _DRAG_RESTARTS_MAX:\n             record.given_up = True\n             self._pending_logs.append(\n",
+ "caught_by": [
+  "tests/faults/test_drag_under_stop.py::test_start_drag_in_flight_at_stop_restarts_the_sequence_under_the_same_latch"
+ ],
+ "rule": "No restart of the Stop sequence from rest.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

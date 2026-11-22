@@ -1,0 +1,14 @@
+{
+ "id": "B078",
+ "source": "tests/integration/test_drag_mode.py::test_in_drag_mode_jog_step_goto_and_plans_are_refused_and_no_servoj_is_sent#0",
+ "docstring": "Proven by breaking the product: the DRAG column of `jog_start` in the state table set to `g` made it fail: the table let the jog through and the gate refused it (`not_ready`), so no `ServoJ` was sent even then.",
+ "product_file": "backend/core/state_machine.py",
+ "patch": "--- a/backend/core/state_machine.py\n+++ b/backend/core/state_machine.py\n@@ -342,7 +342,7 @@\n         _C.SET_SPEED: \"Y Y Y Y Y Y Y Y Y Y Y Y Y Y Y\",\n         _C.ACKNOWLEDGE_EXTERNAL: \"g g g g g g g g g g g g g g g\",\n         _C.HALT: \"Y Y Y Y Y Y Y Y Y Y Y Y Y Y Y\",\n-        _C.JOG_START: \"- - - - - - - - - g - - - - -\",\n+        _C.JOG_START: \"- - - - - - - - - g - - g - -\",\n         _C.PLAN_STEP: \"- - - - - - - - - g - - - - -\",\n         _C.RUN_PLAN: \"- - - - - - - - - g - - - - -\",\n         _C.MOTION_HEARTBEAT: \"Y Y Y Y Y Y Y Y Y Y Y Y Y Y Y\",\n",
+ "caught_by": [
+  "tests/integration/test_drag_mode.py::test_in_drag_mode_jog_step_goto_and_plans_are_refused_and_no_servoj_is_sent"
+ ],
+ "rule": "jog_start is accepted (guarded) in DRAG.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

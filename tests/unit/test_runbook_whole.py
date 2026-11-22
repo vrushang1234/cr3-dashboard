@@ -130,7 +130,7 @@ WHY: dict[str, str] = {
     "(M7 13.5 rule 2)"
 }
 KNOWN: dict[str, frozenset[str]] = {
-    "2": frozenset(["Phase 4 check 12", "Phase 4 check 23", "Phase 4 check 24"]),
+    "2": frozenset(),
 }
 EXCEPTION_WHY: dict[str, str] = {
     "template": "the product builds the text from fields in several places; the shared matcher "
@@ -705,11 +705,6 @@ def test_rule_3_the_matcher_finds_a_write_down_without_a_row_and_a_row_without_a
     }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="T7.15 turns the results sheets of Phases 2 to 4 into tables with one row per "
-    "'Write down' item, the check number in the first cell (M7 13.2); today they are paragraphs",
-)
 def test_rule_3_every_write_down_has_a_row_in_the_results_sheet_and_every_row_a_check() -> None:
     assert not findings_rule_3(PHASES)
 
@@ -745,11 +740,6 @@ def test_rule_4_the_matcher_finds_a_row_that_is_missing_or_differs() -> None:
     assert findings_rule_4(text, PHASES) == set()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="T7.15 adds the section 'Questions only this robot can answer' with Appendix B as a "
-    "table (M7 13.2); the runbook has no such section today",
-)
 def test_rule_4_every_row_of_appendix_b_is_in_the_runbooks_questions_table() -> None:
     assert not findings_rule_4(runbook_text(), PHASES)
 

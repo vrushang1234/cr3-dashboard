@@ -1,0 +1,14 @@
+{
+ "id": "B079",
+ "source": "tests/integration/test_drag_mode.py::test_the_arm_coming_to_rest_within_the_settle_window_after_drag_mode_is_never_external#0",
+ "docstring": "Proven by breaking the product: the line of `_supervise_drag_locked` that opens the settle window on `decision.ended` replaced by `pass` made it fail: the drifting arm was `external_control` and `drag_start` was refused `state_refused`.",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -2225,8 +2225,7 @@\n         self._sync_drag_ours_locked()\n         if decision.ended:\n             # gripper.md 11.2: window (b) of core.md 6.2, from the first view showing it off.\n-            self._settle_from_ns = view.t_rx_ns if view is not None else now_ns\n-            self._settle_after_drag = True\n+            pass\n         if decision.latch is not None and not self._stop_sequencer.status.latched:\n             limit_mm_s = DRAG_SPEED_LIMIT_FACTOR * self._tool_cap_mm_s\n             self._pending_logs.append(\n",
+ "caught_by": [
+  "tests/integration/test_drag_mode.py::test_the_arm_coming_to_rest_within_the_settle_window_after_drag_mode_is_never_external"
+ ],
+ "rule": "The end of drag mode no longer opens the settle window.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

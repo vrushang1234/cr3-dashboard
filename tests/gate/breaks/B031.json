@@ -1,0 +1,12 @@
+{
+ "id": "B031",
+ "source": "tests/faults/test_gripper_faults.py::<module>#0",
+ "docstring": "Proven by breaking the product (M6 section 13.1; each change made in the working tree, run, seen to fail and reverted, never committed): the docstrings of the tests concerned name the change. Cost (measured): about 69 s of test time in the parallel pass (12 tests: the 20 rounds of reconnect 27 s, the home that never finishes 15 s, the 10 s of quiet after a failure 11 s) and about 22 s in the serial pass (11 tests). The T6.25 additions (ruling 134(e): a read in flight when the dashboard link drops is a lost link, a reply timeout stays `failed`/`timeout`) add five tests and about 12 s to the parallel pass.",
+ "product_file": "",
+ "patch": "",
+ "caught_by": [],
+ "rule": "",
+ "status": "prose",
+ "note": "Module docstring: it names no change of its own, only that the docstrings of the tests concerned do; each of those has its own entry.",
+ "rulings": []
+}

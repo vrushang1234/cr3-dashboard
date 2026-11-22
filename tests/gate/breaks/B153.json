@@ -1,0 +1,12 @@
+{
+ "id": "B153",
+ "source": "BOARD.md ruling 145(b) (copy 2)",
+ "docstring": "Ruling 145(b), the copy in _disable_outstanding_locked: removing it alone changes nothing observable.",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -5288,8 +5288,7 @@\n         first_ns = record.first_claim_ns\n         last_ns = record.last_claim_ns\n         if first_ns is None or last_ns is None:\n-            if self._disable_job_live_locked(record.latch):\n-                return True  # queued and not yet claimed\n+            return True\n             self._disable_outstanding = None\n             return False\n         view = self._view\n",
+ "caught_by": [],
+ "rule": "`_disable_outstanding_locked` no longer ends a record with no claim.",
+ "status": "redundant",
+ "note": "Ruling 145(b), the copy in _disable_outstanding_locked: removing it alone changes nothing observable.",
+ "rulings": []
+}

@@ -1,0 +1,14 @@
+{
+ "id": "B093",
+ "source": "tests/integration/test_goto_refusals.py::test_with_phase_3_not_passed_save_point_and_plan_goto_are_phase_locked_and_nothing_is_sent#0",
+ "docstring": "Proven by breaking the product: with `Capability.GOTO: 3` in `CAPABILITY_PHASE` (`backend/core/capabilities.py`), this test fails at `passed` 2.",
+ "product_file": "backend/core/capabilities.py",
+ "patch": "--- a/backend/core/capabilities.py\n+++ b/backend/core/capabilities.py\n@@ -31,7 +31,7 @@\n         Capability.JOG: 3,\n         Capability.STEP: 3,\n         Capability.POINTS: 4,\n-        Capability.GOTO: 4,\n+        Capability.GOTO: 3,\n         Capability.DRAG: 4,\n         Capability.GRIPPER: 4,\n     }\n",
+ "caught_by": [
+  "tests/integration/test_goto_refusals.py::test_with_phase_3_not_passed_save_point_and_plan_goto_are_phase_locked_and_nothing_is_sent"
+ ],
+ "rule": "Go-to is unlocked by phase 3 instead of phase 4.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

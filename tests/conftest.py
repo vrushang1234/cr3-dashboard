@@ -43,6 +43,10 @@ settings.load_profile("cr3")
 # (`tests/stallwatch.py`).
 stallwatch.start()
 _TEST_START_NS = pytest.StashKey[int]()
+# What else a failing test attaches (`stallwatch.sections_for`): the fake robots it used, and the
+# attachments it asked for through the `report_attachments` fixture.
+_ROBOTS = pytest.StashKey[list[Any]]()
+_ATTACHMENTS = pytest.StashKey[list[stallwatch.Attachment]]()
 
 
 def pytest_runtest_setup(item: pytest.Item) -> None:
@@ -54,9 +58,32 @@ def pytest_runtest_makereport(item: pytest.Item) -> Iterator[None]:
     outcome: Any = yield
     report = outcome.get_result()
     if report.failed and _TEST_START_NS in item.stash:
+        start_ns = item.stash[_TEST_START_NS]
         report.sections.append(
-            ("process stalls during this test", stallwatch.report_since(item.stash[_TEST_START_NS]))
+            ("process stalls during this test", stallwatch.report_since(start_ns))
         )
+        folder = item.funcargs.get("tmp_path") if hasattr(item, "funcargs") else None
+        report.sections.extend(
+            stallwatch.sections_for(
+                item.stash.get(_ATTACHMENTS, []),
+                folder if isinstance(folder, Path) else None,
+                item.stash.get(_ROBOTS, []),
+                start_ns,
+                item.name,
+            )
+        )
+
+
+@pytest.fixture
+def report_attachments(request: pytest.FixtureRequest) -> Callable[[str, Callable[[], str]], None]:
+    """`attach(heading, supplier)`: if this test fails, its report gets a section `heading` with
+    the text `supplier()` returns then (scrubbed; one that raises is reported as such)."""
+    attached = request.node.stash.setdefault(_ATTACHMENTS, [])
+
+    def attach(heading: str, supplier: Callable[[], str]) -> None:
+        attached.append((heading, supplier))
+
+    return attach
 
 
 @pytest.fixture
@@ -98,13 +125,16 @@ def module_fake_robot() -> Iterator[FakeRobot]:
 
 
 @pytest.fixture
-def fake_robot_factory(_bounded_gc_pauses: None) -> Iterator[FakeRobotFactory]:
+def fake_robot_factory(
+    request: pytest.FixtureRequest, _bounded_gc_pauses: None
+) -> Iterator[FakeRobotFactory]:
     """Build and start a fake robot from a config; every one is stopped afterwards."""
     robots: list[FakeRobot] = []
 
     def make(config: FakeRobotConfig | None = None, *, start: bool = True) -> FakeRobot:
         robot = FakeRobot(config)
         robots.append(robot)
+        request.node.stash.setdefault(_ROBOTS, []).append(robot)  # attached if the test fails
         if start:
             robot.start()
         return robot
@@ -217,7 +247,9 @@ ServerFactory = Callable[..., ServerRig]
 
 
 @pytest.fixture
-def server_factory(tmp_path: Path, _bounded_gc_pauses: None) -> Iterator[ServerFactory]:
+def server_factory(
+    request: pytest.FixtureRequest, tmp_path: Path, _bounded_gc_pauses: None
+) -> Iterator[ServerFactory]:
     """Build real servers (uvicorn in a thread) on fake robots; every one is stopped afterwards."""
     rigs: list[ServerRig] = []
 
@@ -225,6 +257,7 @@ def server_factory(tmp_path: Path, _bounded_gc_pauses: None) -> Iterator[ServerF
         kwargs.setdefault("fake_config", FakeRobotConfig(time_scale=20.0))
         rig = build_server(tmp_path / f"server{len(rigs)}", **kwargs)
         rigs.append(rig)
+        request.node.stash.setdefault(_ROBOTS, []).extend(rig.fakes)  # attached on failure
         return rig
 
     yield make

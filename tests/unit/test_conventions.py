@@ -372,6 +372,7 @@ SERIAL_FINDINGS: dict[str, tuple[int, str]] = {
     "tests/unit/control/test_ticker.py": (1, SERIAL_WHY),
     "tests/unit/core/test_end_effector.py": (3, SERIAL_WHY),
     "tests/unit/core/test_motion_sink.py": (4, SERIAL_WHY),
+    "tests/unit/core/test_procstat.py": (5, SERIAL_WHY),
     "tests/unit/core/test_tracker.py": (1, SERIAL_WHY),
     "tests/unit/robot/test_motion_client.py": (8, SERIAL_WHY),
     "tests/unit/sim/test_sim_feedback.py": (2, SERIAL_WHY),
@@ -457,6 +458,14 @@ PRIVATE_FINDINGS: dict[str, tuple[int, str]] = {
         PRIVATE_WHY,
     ),
     "tests/unit/core/test_suspend_process.py::platform_support._handler_refs.pop()  # the stand-in was never real: leave the list as found": (
+        1,
+        PRIVATE_WHY,
+    ),
+    "tests/unit/test_architecture_docs.py::for f in dataclasses.fields(external._Previous):": (
+        1,
+        PRIVATE_WHY,
+    ),
+    "tests/unit/test_guides_whole.py::from backend.core.snapshot import _LINK_MESSAGES": (
         1,
         PRIVATE_WHY,
     ),

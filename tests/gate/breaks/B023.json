@@ -1,0 +1,16 @@
+{
+ "id": "B023",
+ "source": "tests/faults/test_drag_under_stop.py::<module>#1",
+ "docstring": "Proven by breaking the product (T6.28-tests): the restart keyed on the answered record again (`answered=True` in `_supervise_drag_under_stop_locked`); Clear Stop's drag guard removed (`_drag_restart_due_locked` not consulted for `clear_stop`). Each failed the tests named in its docstring and was reverted.",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -3406,7 +3406,7 @@\n         ends in the disable. At rest, after the last one ended in any way (or was dropped).\"\"\"\n         sequencer = self._stop_sequencer\n         in_progress = sequencer.status.phase != StopPhase.AT_REST.value\n-        if not self._drag_on_under_stop_locked(now_ns, answered=in_progress):\n+        if not self._drag_on_under_stop_locked(now_ns, answered=True):\n             return\n         latch = self._stop_latches\n         record = self._drag_under_stop\n",
+ "caught_by": [
+  "tests/faults/test_drag_under_stop.py::test_drag_mode_on_at_rest_after_an_unanswered_stop_drag_is_acted_on"
+ ],
+ "rule": "The restart is keyed on the answered record again.",
+ "status": "runnable",
+ "note": "",
+ "rulings": [
+  "143"
+ ]
+}

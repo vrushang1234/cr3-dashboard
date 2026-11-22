@@ -1,0 +1,14 @@
+{
+ "id": "B122",
+ "source": "tests/unit/core/test_drag.py::test_the_speed_rule_table#0",
+ "docstring": "Proven by breaking the product: each of these changes makes at least one row fail: ``>`` made ``>=`` (exactly_at_the_limit); the ``DRAG_SPEED_EVALUATIONS`` count made 1 (one_evaluation_over); the non-finite mapping removed (a_nan_position_counts_as_over); the backward stamp not made the reference (a_backward_time_stamp_cannot_switch_the_rule_off).",
+ "product_file": "backend/core/drag.py",
+ "patch": "--- a/backend/core/drag.py\n+++ b/backend/core/drag.py\n@@ -200,7 +200,7 @@\n             self._over_count += 1\n         else:\n             self._over_count = 0\n-        if self._over_count >= DRAG_SPEED_EVALUATIONS:\n+        if self._over_count >= 1:\n             return speed_mm_s\n         return None\n \n",
+ "caught_by": [
+  "tests/unit/core/test_drag.py::test_the_speed_rule_table"
+ ],
+ "rule": "One evaluation over the limit latches.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

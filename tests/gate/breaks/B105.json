@@ -1,0 +1,14 @@
+{
+ "id": "B105",
+ "source": "tests/integration/test_steps.py::test_a_step_planned_beyond_a_soft_limit_run_after_the_arm_moved_inward_is_void_arm_moved#0",
+ "docstring": "Proven by breaking the product: with the core's admission skipping the limit rule this test fails.",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -4211,7 +4211,7 @@\n         else:\n             packet = view.packet\n             # Rulings 122(b) and 125(b): the loop's own first-tick rule, on the same two values.\n-            if plan_start_refusal(limits, planned.path.samples[0], packet.q_actual_deg) is not None:\n+            if any(abs(a - b) > 0.1 for a, b in zip(planned.path.samples[0], packet.q_actual_deg, strict=True)):\n                 reason = \"arm_moved\"\n             elif not record.tool_matches(\n                 packet.tool_index, tuple(float(v) for v in packet.tool_frame)\n",
+ "caught_by": [
+  "tests/integration/test_steps.py::test_a_step_planned_beyond_a_soft_limit_run_after_the_arm_moved_inward_is_void_arm_moved"
+ ],
+ "rule": "The core's admission of a run checks the tolerance alone, not the soft-limit rule.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

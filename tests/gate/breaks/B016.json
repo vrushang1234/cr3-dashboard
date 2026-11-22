@@ -1,0 +1,14 @@
+{
+ "id": "B016",
+ "source": "tests/faults/test_drag_faults.py::test_a_drag_start_whose_reply_is_lost_but_took_effect_stays_ours_and_the_session_rule_ends_it#0",
+ "docstring": "Proven by breaking the product: `start_failed` called with 0 in place of the view's `drag_status` made it fail (never ENABLED_UNCLAIMED); the drag condition of `operations.py` without its \"all answered\" clause made it fail too (the operation succeeded).",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -3595,7 +3595,7 @@\n         if outcome == \"failed\" and operation.kind is OperationKind.DRAG_START:\n             # gripper.md 11.1: ours stays only if the newest view shows drag mode on.\n             view = self._view\n-            self._drag_sup.start_failed(view.packet.drag_status if view is not None else None)\n+            self._drag_sup.start_failed(0)\n             self._sync_drag_ours_locked()\n         elif (\n             outcome == \"failed\"\n",
+ "caught_by": [
+  "tests/faults/test_drag_faults.py::test_a_drag_start_whose_reply_is_lost_but_took_effect_stays_ours_and_the_session_rule_ends_it"
+ ],
+ "rule": "A failed drag_start always ends drag mode as ours.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

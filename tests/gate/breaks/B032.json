@@ -1,0 +1,14 @@
+{
+ "id": "B032",
+ "source": "tests/faults/test_gripper_faults.py::test_a_gripper_answering_errors_fails_after_three_polls_and_nothing_is_retried#0",
+ "docstring": "Proven by breaking the product: the manager made to connect again by itself after a failure (`self._connect_requested_ns = self._clock_ns()` at the end of `_fail`) made it fail.",
+ "product_file": "backend/core/end_effector.py",
+ "patch": "--- a/backend/core/end_effector.py\n+++ b/backend/core/end_effector.py\n@@ -980,6 +980,7 @@\n         self._home = None\n         self._cancel_proc()\n         self._update(comms=\"failed\", reason=reason, connecting=False, homing=False)\n+        self._connect_requested_ns = self._clock_ns()\n         message = _COMMS_MESSAGES[reason].format(n=f\"{CONNECT_TIMEOUT_S:g}\", **values)\n         self._event(\"comms_failed\", message, reason=reason, level=\"warning\")\n         if homing:\n",
+ "caught_by": [
+  "tests/faults/test_gripper_faults.py::test_a_gripper_answering_errors_fails_after_three_polls_and_nothing_is_retried"
+ ],
+ "rule": "The manager connects again by itself after a failure.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

@@ -1,0 +1,14 @@
+{
+ "id": "B147",
+ "source": "tests/unit/core/test_state_table.py::test_gripper_connect_is_state_refused_whenever_stop_is_latched#0",
+ "docstring": "Proven by breaking the product: with ``GRIPPER_CONNECT`` removed from ``_MOTION_STARTING`` this fails in DISABLED and ENABLED_UNCLAIMED. The latch comes before G13.",
+ "product_file": "backend/core/state_machine.py",
+ "patch": "--- a/backend/core/state_machine.py\n+++ b/backend/core/state_machine.py\n@@ -400,7 +400,6 @@\n         _C.GRIPPER_HOME,\n         _C.GRIPPER_MOVE,\n         _C.GRIPPER_SET_FORCE,\n-        _C.GRIPPER_CONNECT,\n     }\n )\n \n",
+ "caught_by": [
+  "tests/unit/core/test_state_table.py::test_gripper_connect_is_state_refused_whenever_stop_is_latched"
+ ],
+ "rule": "gripper_connect is no longer refused outright while Stop is latched.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

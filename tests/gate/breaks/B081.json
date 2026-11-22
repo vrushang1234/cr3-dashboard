@@ -1,0 +1,14 @@
+{
+ "id": "B081",
+ "source": "tests/integration/test_drag_mode.py::test_the_arm_moved_by_hand_just_under_the_drag_speed_limit_latches_nothing#0",
+ "docstring": "Proven by breaking the product: the tool cap given to `DragFacts` as 0.7 times its value (a limit below the hand's speed) made it fail: Stop latched.",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -2219,7 +2219,7 @@\n                 timestamp_ms=packet.timestamp_ms if packet is not None else 0,\n                 limit_joint=self._limit_joint_locked(view),\n                 unattended_s=(now_ns - self._attendance()) / _NS_PER_S,\n-                tool_speed_cap_mm_s=self._tool_cap_mm_s,\n+                tool_speed_cap_mm_s=0.7 * self._tool_cap_mm_s,\n             )\n         )\n         self._sync_drag_ours_locked()\n",
+ "caught_by": [
+  "tests/integration/test_drag_mode.py::test_the_arm_moved_by_hand_just_under_the_drag_speed_limit_latches_nothing"
+ ],
+ "rule": "The drag speed limit is 0.7 times what it should be.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}
