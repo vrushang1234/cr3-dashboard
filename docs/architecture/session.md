@@ -29,6 +29,18 @@ Every request passes these in order; the first failure answers it. Error codes a
 
 Stop skips 6 to 8: it is accepted from any client that passes 1 to 3.
 
+**The control lock is checked twice** (BOARD.md rulings 129(c) and 133(b)). Check 6 is made
+before the request body is awaited, and a tab can lose control while its body is in flight
+(shown: Connect gripper accepted from a tab that had lost the lock). Every changing route checks
+the lock again after the body has been read and immediately before it submits, with no await
+between that check and the submit; `motion_start` does the same after its last await. Fourteen
+routes and `motion_start` do so.
+
+**The phase lock is checked before the body is read** on the gripper routes and on the drag
+routes (BOARD.md rulings 126(a) and 129(h)): in order, the robot, the control lock, the
+capability's phase lock, the body, and then the confirmation (`gripper_home`, `drag_start`). A
+robot whose grant lacks the capability is answered `phase_locked` whatever the body holds.
+
 ## 2. Browser-origin protection [M2]
 
 Any web page open in the PC's browser can send requests to `localhost`. Four independent barriers:
@@ -88,7 +100,7 @@ allowed to use them.
 | Lock | File | Taken by | Purpose |
 |---|---|---|---|
 | checkout lock | `<data dir>/state/server.lock` | every server process, simulated or not | one server per data directory; `update` and `setup` refuse while it is held |
-| robot lock | `<user state dir>/cr3-dashboard/robot.lock` | every server that has at least one robot that is not simulated | two servers on one machine cannot both connect to a robot (`PLAN.md` item 36) |
+| robot lock | `<user state dir>/cr3-dashboard/robot.lock` | every server that has at least one robot that is not simulated; and, while they run, the tools `reset_check` (`tools.md` 9), `characterise apply` (`motion.md` 16) and, since M7, `preflight` (below) | two servers on one machine cannot both connect to a robot (`PLAN.md` item 36), and no tool talks to the robot while a server on this machine holds it |
 
 `<user state dir>` is `%LOCALAPPDATA%` on Windows, and `$XDG_STATE_HOME` or `~/.local/state`
 elsewhere. The environment variable `CR3_ROBOT_LOCK_PATH`, if set, replaces the robot lock's path;
@@ -106,6 +118,18 @@ checkout lock and removes at exit:
 
 `server.json` is information only; the file locks decide. It never contains the token.
 Tools find out whether a server is running by trying to take the lock and releasing it at once.
+
+**Preflight holds the robot lock** (M7, follow-up F1; `docs/tasks/M7-hardening.md` section 12.1;
+`preflight.md` 1 and 2). Before it opens any socket, the preflight tool takes the robot lock, the way
+`reset_check` does, and holds it until it has closed its last socket, on every way out. If the
+lock is held it opens nothing and exits with code 5; a server started while preflight runs is
+refused by the same lock. With `--host` on a loopback address (`127.0.0.0/8`, `localhost`,
+`::1`) the lock is not taken: a fake robot is not the robot. Preflight does not take the checkout
+lock: it changes nothing in the checkout, and it may be run from another clone.
+
+**The lock is per machine.** It cannot see a server on the other machine. `CLAUDE.md` rule 2
+(only one machine talks to the robot at a time) remains the operator's to keep, and the runbook
+says so at Phase 0.
 
 ## 4. Clients [M2]
 
@@ -138,9 +162,9 @@ lock: `available` is false and every request for it is refused with the capabili
 | `lock_request`, lock free | granted |
 | `lock_request`, held by another client | refused, `lock_held` |
 | `take_over` | **halt first**: the core's `halt` command ends any motion with a planned stop. When the arm is at rest and no stream is active, the lock passes to the requester. If that has not happened within 3.0 s the server issues `stop` for that robot with cause `halt_failed` (BOARD.md rulings 100 and 105), which latches Stop as a fault (the stream is aborted and `ResetRobot()` is sent at once, `motion.md` 12), and the take-over fails with `halt_failed`; the lock stays where it was. |
-| `take_over` while the robot is in drag mode, ours or not (M6; BOARD.md ruling 117(b)) | **refused at once** with `state_refused` and the message "drag mode is on: end it in the tab that has control, or press Stop". No halt is submitted and nothing is sent to the robot. A second tab must not take the arm out of the hands of the person guiding it. "In drag mode" means: the robot's snapshot shows `drag_ours`, or its newest feedback view (fresh or not) shows `drag_status == 1` or `robot_mode == 6`; the rule holds on every robot, whatever its grant (without `drag` granted such drag mode was started outside the dashboard, and Stop sends no `StopDrag()`, `gripper.md` 11.4). A take-over that is already pending when drag mode begins fails in the same way at its next poll, without a Stop. Stop stays available to every tab at all times and ends drag mode (`gripper.md` 11.4); a holder that has gone away is covered by the next row but one, after which Take Over is possible |
+| `take_over` while the robot is in drag mode, ours or not (M6; BOARD.md ruling 117(b)) | **refused at once** with `state_refused` and the message "drag mode is on: end it in the tab that has control, or press Stop". No halt is submitted and nothing is sent to the robot. A second tab must not take the arm out of the hands of the person guiding it. "In drag mode" means: the robot's snapshot shows `drag_ours`, or its newest feedback view (fresh or not) shows `drag_status == 1` or `robot_mode == 6`; the rule holds on every robot, whatever its grant (without `drag` granted such drag mode was started outside the dashboard, and Stop sends no `StopDrag()`, `gripper.md` 11.4). A take-over that is already pending when drag mode begins fails in the same way at its next poll, without a Stop, and never as `halt_failed`; a take-over can still be refused for about one supervisor cycle after drag mode has ended (BOARD.md ruling 124(d)). Stop stays available to every tab at all times and ends drag mode (`gripper.md` 11.4); a holder that has gone away is covered by the next row but one, after which Take Over is possible |
 | `lock_release` by the holder | free |
-| the lock becomes free (released, or its grace period expired) while the robot's snapshot shows `drag_ours` (M6) | the web layer submits `drag_stop` with origin `server` and reason `unattended` for that robot: drag mode is never left on with nobody in control (`gripper.md` 11.3, rule 3) |
+| the lock becomes free (released, or its grace period expired) while the robot's snapshot shows `drag_ours` (M6) | the web layer submits `drag_stop` with origin `server` and reason `unattended` for that robot: drag mode is never left on with nobody in control (`gripper.md` 11.3, rule 3). The rule is checked every 50 ms and at a release. **A `drag_stop` owed by this rule stays owed** until it has been accepted or drag mode has ended, also when another tab takes the lock first (BOARD.md rulings 124(d), 129(i) and 133(b)) |
 | the holder's control connection closes | every motion it started ends at once with a planned stop; the lock is kept for 5.0 s (*provisional*) in case the same `client_id` reconnects, then freed |
 | server start | all locks free |
 | the robot's links drop and return | the lock is unchanged |
@@ -206,9 +230,9 @@ Redeeming compares each of these with the present. The token is void, and the re
 | `other_action` | the action or the parameters differ |
 | `session_reset` | the robot's `session_epoch` has changed (link lost, alarm, disable, external control) |
 | `arm_moved` | any joint differs from the bound angles by more than the tolerance: 0.5 deg for confirmations, 0.1 deg for plans (*provisional*) |
-| `tool_changed` | a plan's active tool (index or frame values) is no longer the one recorded when the plan was made; checked by the core at `motion_start`, after its own `arm_moved` check |
+| `tool_changed` | a plan's active tool (index or frame values) is no longer the one recorded when the plan was made; checked by the core at `motion_start`, after its own `arm_moved` check. The frame values are compared within `FRAME_TOL` (`motion.md` 2), not bit for bit (BOARD.md ruling 134(f)) |
 | `point_changed` | the point's `revision` differs (it was renamed or re-taught) or the point is gone |
-| `frames_changed` | the active user or tool frame index or definition differs from the one bound (`PLAN.md` item 26). The planner refuses a plan whose active frames differ from the point's with the plan refusal of the same name |
+| `frames_changed` | the active user or tool frame index differs from the one bound, or a definition differs from the bound one by more than `FRAME_TOL` in a component, the tolerance `frames_match` uses (`PLAN.md` item 26; BOARD.md rulings 129(f) and 133(b): as first built the definitions were compared bit for bit). The planner refuses a plan whose active frames differ from the point's with the plan refusal of the same name |
 
 The session layer checks the reasons from `unknown` to `arm_moved`, then `point_changed` and
 `frames_changed`, in that order, before the core is asked; the core then checks `expired`,
@@ -230,7 +254,9 @@ The `gripper_home` text describes a gripper that homes by opening; one set to ho
 refused by the home itself (`gripper.md` 7).
 
 A plan token is the plan's id. It is issued only for a plan that passed its checks, and redeemed by
-the `motion_start` that runs it.
+the `motion_start` that runs it. **A go-to token is not issued for a plan whose point binding is
+no longer held** (BOARD.md rulings 129(f) and 133(b)): the request is refused `plan_void` with
+reason `unknown`, never answered with a token bound to nothing.
 
 ## 8. Phase lock [M2]
 
@@ -325,18 +351,46 @@ mode did not end (below); it too ends at the deadline of the whole sequence.
 
 | Step | Budget | From |
 |---|---:|---|
-| 1. Refuse new commands (`503 shutting_down`); publish a `server` event `stopping`; ask the web server to stop | — | M2 |
+| 1. Refuse new commands (`503 shutting_down`), in the web layer AND in every unit (below); publish a `server` event `stopping`; ask the web server to stop | — | M2; rulings 129(a), 133(b) |
 | 2. Per robot, in parallel: `halt` (planned stop of any motion). A motion that has not ended within the budget gets Stop latched as a fault with cause `halt_failed` (the stream is aborted and `ResetRobot()` is sent at once, `motion.md` 12) | 1.5 s | M5 |
 | 3. Per robot whose snapshot shows `drag_ours`: `drag_stop` with origin `shutdown` (`StopDrag()`), and wait for `drag_status == 0`. Started together with step 2 (a robot is streaming or in drag mode, never both). A robot whose drag mode is still on at the end of the budget gets `stop` with cause `drag_stop_failed`, origin `server` (`gripper.md` 11.4) | 0.5 s | M6 |
-| 4. Per robot: if the state now allows `auto_disable`, submit it with origin `shutdown` and wait for `enable_status == 0`. A refusal of `busy` or `stop_in_progress` is tried again every 20 ms; for a robot whose halt overran step 2, or whose drag mode did not end in step 3, a refusal of `state_refused` is tried again too | 1.5 s | M4 |
-| 5. Per robot, in parallel: release the Modbus master (`ModbusClose` of the index held; nothing when none is held). No gripper register is written: a held object stays held (`gripper.md` 9) | 0.3 s | M6 |
+| 4. Per robot, when steps 2 and 3 have both ended: **look again for drag mode that is ours** at that moment (a robot that has it gets step 3 and its treatment; rulings 129(a) and 133(b)); then, if the state now allows `auto_disable`, submit it with origin `shutdown` and wait for `enable_status == 0`. A refusal of `busy` or `stop_in_progress` is tried again every 20 ms; for a robot whose halt overran step 2, or whose drag mode did not end in step 3, a refusal of `state_refused` is tried again too | 1.5 s | M4 |
+| 5. Per robot, in parallel: release the Modbus master (`ModbusClose` of the index held; nothing when none is held, and no Modbus command at all for a gripper that was never connected). The release first waits for an exchange in flight, so a master whose `ModbusCreate` was in flight is closed too (rulings 130(d), 134(f)). No gripper register is written: a held object stays held (`gripper.md` 9). One robot's release does not wait for another robot's lengthened step 4 (rulings 129(k), 133(b)) | 0.3 s | M6 |
 | 6. Stop recordings (`stop_reason` `shutdown`); stop the robot threads and close their sockets; stop simulator children; flush logs; remove `server.json`; release keep-awake | 0.5 s | M2 |
+
+**The first act of the sequence, before step 2** (BOARD.md rulings 129(a), 133(b) and 137(f)):
+it tells every unit to refuse every command except `stop`, `motion_stop` and the commands the
+sequence itself submits (origins `shutdown` and `server`), with `shutting_down`. The unit decides
+this under the same state lock as it admits a command, so that once the call has returned no
+operator command can be admitted. Refusing only in the web layer was not enough: a `drag/start`
+(or a confirmed Enable, or Connect gripper) that had already passed the web layer's check
+reached the core while the sequence ran, after step 3 had taken its one look at who is in drag
+mode, and the arm could be left enabled and in drag mode. Tried since: a `drag_start` submitted
+before step 2, between steps 3 and 4 and during step 4 was refused `shutting_down` each time,
+nothing was sent, and the arm ended disabled. A command that only stops is never refused by the
+flag (a `motion_stop` during the shutdown ends its jog `released` at 0.51 s instead of
+`heartbeat_lost` at 0.81 s; ruling 140); a `motion_heartbeat` may be refused, and the motion then
+ends as a lost heartbeat, which is a planned stop. Over HTTP a request that races the shutdown is
+refused earlier, as `not_lock_holder`, because the shutdown closes the tabs: nothing is
+sent either way. From the same first act on, the core refuses every gripper register WRITE; reads
+and `ModbusClose` still go (ruling 137(a); `gripper.md` 4).
+
+**An arm left enabled or in drag mode at exit is always logged at `ERROR`** (rulings 129(a) and
+137(f)). One case is not prevented: an Enable admitted just before the shutdown's first act
+whose arm is still enabled after step 4's time. It is a known limit of this section, and it is
+logged at `ERROR` like every other.
 
 A motion that is running at shutdown ends as `halted` or as `connection_closed` (BOARD.md ruling 81), whichever reaches the core first (step 1 asks the web server to stop, and the web server closing the owner's control socket can come before the halt of step 2); both are planned stops with no latch. A step that overruns its budget is abandoned and logged, and the sequence goes on. Step 4 never
 sends `DisableRobot` from `ERROR`, `PAUSED`, `STREAMING` that could not be halted, or
 `EXTERNAL_CONTROL`. Step 3 is a decision: `PLAN.md` item 20 forbids disabling from drag and item 21
 requires exit to disable; leaving drag first satisfies both, and an arm left in drag mode with no
-server could drift. If `StopDrag()` does not end drag mode, the Stop latched for it runs its
+server could drift. In step 3 "drag mode ended" means that feedback newer than the `drag_stop`
+shows `drag_status` 0 AND drag mode is no longer ours, so a `drag_start` still pending at the
+request also ends in the latch `drag_stop_failed` and the arm is not left in drag mode; a refused
+`drag_stop` is not tried again, the 0.5 s wait decides (BOARD.md ruling 126(b)). Measured on the
+fake robot with drag mode ours: `StopDrag()` at 2 ms, `DisableRobot()` at 23 ms, exit at 0.06 s;
+with `StopDrag()` answered and ignored: the latch at 0.50 s, the reset at 2.02 s, the disable at
+3.02 s, exit at 3.5 s, and a second robot disabled at 0.50 s. If `StopDrag()` does not end drag mode, the Stop latched for it runs its
 sequence: `ResetRobot()` `STOP_PLANNED_TIMEOUT_S` after the latch and `DisableRobot()`
 `STOP_RESET_TIMEOUT_S` later, which with the provisional times is 2.0 s and 3.0 s after the
 shutdown was requested. For such a robot step 4 therefore lasts until 3.5 s after the request

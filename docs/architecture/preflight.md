@@ -20,6 +20,24 @@ It is owned by the implementer (`backend/tools/preflight.py` and the helper modu
 - It never asks the robot for a pose that might be unreachable (section 5, check C12).
 - It never clears an alarm, even one it may have caused. It reports it.
 - It sends nothing anywhere except to the robot. The diagnostics file is written locally.
+- **It never talks to a robot that a server on this PC holds** (M7, follow-up F1;
+  `docs/tasks/M7-hardening.md` section 12.1; `CLAUDE.md` rule 2). Before it opens any socket it
+  takes the robot lock (`session.md` 3: the lock a server takes when it has a robot that is not
+  simulated), the way `reset_check` does.
+
+  | | |
+  |---|---|
+  | The lock is held by another process | the tool prints the tools' common message for a running server (`tools.md` 1; `session.md` 3) and, on a second line, "Stop the dashboard first. The preflight did not connect to the robot.", opens no connection, writes no diagnostics file, and exits with code 5 |
+  | The lock is free | the tool holds it until it has closed its last socket, on every way out: pass, fail, Ctrl+C, an internal error |
+  | A server is started while the tool runs | the server is refused by the same lock, with its own "already running" refusal (exit 5) |
+  | `--host` is a loopback address (`127.0.0.0/8`, `localhost`, `::1`) | the lock is not taken: a fake robot is not the robot |
+  | The checkout lock | never taken: the tool changes nothing in the checkout, and it may be run from another clone |
+
+  The lock is per machine. It cannot see a server on the other machine; rule 2 remains the
+  operator's, and the runbook says so at Phase 0. The tool still imports the standard library
+  only; for the lock the layering test allows it exactly the two imports of `backend` that it
+  allows `setup` and `update` beyond the tools themselves: `backend.session.instance_lock` and
+  `backend.core.platform_support`, both of which use the standard library only.
 
 ## 2. Command line
 
@@ -55,6 +73,7 @@ python -m backend.tools.preflight [options]
 | 2 | Invalid command-line options. |
 | 3 | Wrong Python version. |
 | 4 | The checks ran but the diagnostics file could not be written. The report is still printed. |
+| 5 | A dashboard server on this PC holds the robot lock (section 1). Nothing was opened and no diagnostics file was written. The exit code every tool uses for a running server (`tools.md` 1). |
 | 70 | An unexpected internal error. The console shows one line; the traceback is in the diagnostics file if it could be written. |
 | 130 | Interrupted with Ctrl+C. Sockets are closed; no diagnostics file is written. |
 

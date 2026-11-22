@@ -310,8 +310,17 @@ lock on the calling thread; the stream starts at the motion thread's next tick. 
 | the table and guards of `core.md` 7.3 (includes the gate of section 7) | as there |
 | jog: room in the jog direction is below `JOG_MIN_TRAVEL_DEG` | `at_limit` |
 | plan: its first sample differs from the measured position by more than `START_TOL_DEG` in any joint | `plan_void` (`arm_moved`) |
+| plan: its first sample violates a soft limit by more than the measured position does (a plan made with the arm beyond a soft limit, run after the arm has moved back inward by up to the start tolerance; BOARD.md rulings 122(b) and 125(b)) | `plan_void` (`arm_moved`) |
 | plan: the active tool (index and frame values, as the feedback reports them) is not the one recorded with the plan when it was made | `plan_void` (`tool_changed`) |
 | plan: the orientation verification it relied on is no longer `verified` (section 15) | `plan_void` (`other_action`) |
+
+The soft-limit row is ONE function, used twice on the same two values (the measured position and
+the plan's first sample): by the core at admission, and by the loop at the stream's first tick,
+because the arm can move between the two. Either refusal sends nothing and latches nothing, and
+the plan is void with reason `arm_moved`, not `used`. Before the rule the guard ended such a
+motion on its first tick with `guard_violation`, a fault latch for what is only an arm that moved
+since the plan was made; and while only the loop applied it, the core had admitted the run and
+the client saw the plan voided as `used` (BOARD.md rulings 122(b) and 125(b)).
 
 `at_limit` is a new `ErrorCode` (HTTP 409), listed under "Changes to existing specifications" in
 the M5 task file. An accepted start
@@ -634,7 +643,9 @@ where no stream exists yet, and is unchanged by M5 except for the fault latch de
 Inputs each cycle: the time; `stream_active`; `drag_ours`; and `motionless` (true, false, or
 unknown when feedback is not fresh), which is the reader's rest rule of `core.md` 4.3 without its
 "no stream" clause. Outputs: the phase, and the actions `send_stop_drag`, `abort_stream`,
-`send_reset`, `send_disable`, each issued at most once per sequence.
+`send_reset`, `send_disable`, each issued at most once per run of the sequence (BOARD.md ruling
+141(e): "per sequence" was the wording before a sequence could be started again under one latch,
+below; a restart is a new run and issues its actions again).
 
 **Two kinds of latch.** `latch(cause, inputs, fault=False)` is the Stop the operator pressed, and
 Take Over: the sequence starts in `PLANNED_STOP`. The two drag-mode causes of Phase 4,
@@ -684,7 +695,9 @@ active, drag mode of ours was on, or fresh feedback showed the arm not motionles
   the calls are spaced: for an operator latch 4.0 s (1.5 + 1.0 + 1.5); for a fault latch, whose
   reset rung is counted from the latch, 2.5 s (1.0 + 1.5). At most one phase change happens per
   call.
-- Each change of phase publishes a `stop` event (`escalated`, or `at_rest`).
+- Each change of phase publishes a `stop` event (`escalated`, or `at_rest`). A restart of the
+  sequence from rest (below) is a change of phase like every other: it publishes `escalated` with
+  phase `planned_stop` (BOARD.md rulings 137(e) and 140).
 - A second operator latch while a sequence is running changes nothing, and the first cause is
   kept. A **fault** latch while the planned stop of an operator's Stop (or a Take Over's) is
   running does not restart the sequence but takes it to the `RESET_ROBOT` rung at once, armed:
@@ -739,15 +752,33 @@ by the main one (BOARD.md ruling 127).
   wait for the reply (2 s) has run out; one that was never written (no exchange, or the write
   failed) stays owed, and one whose connection was closed before the reply stays owed until its
   one re-write has ended in any of these ways or was closed too (ruling 127). A reset that the
-  controller never answers therefore holds Clear Stop for up to 2 s more. Rulings 8 and 19 are
+  controller never answers therefore holds Clear Stop for up to 2 s more. An owed reset whose
+  exchange ends as not allowed on its connection is no longer owed either, and that is logged at
+  `ERROR` (BOARD.md ruling 141(e): it cannot happen with today's allow-lists, and it must not hang
+  the day they change). Rulings 8 and 19 are
   unchanged for an operator's Stop and for `DisableRobot()`. Without `power` nothing is queued
   and nothing is owed.
-- **Clear Stop waits for every Stop command in flight** (BOARD.md ruling 127). While a `STOP` job
-  of the current latch is claimed and its exchange has not ended, `clear_stop` is refused with
-  `stop_in_progress`, whether the reset is owed or not, and so is it while a `DisableRobot()` of
-  the sequence is outstanding (`core.md` 7.3). With the check made at the claim this is what
-  keeps a command of a cleared latch from ever being written: no job is claimed for a latch that
-  is gone, and the latch cannot go while a claimed job is unwritten or unanswered.
+- **Clear Stop waits for every Stop command of its latch, queued or in flight** (BOARD.md rulings
+  127 and 143(a)). While a `STOP` job of the current latch is queued, or claimed with its exchange
+  not ended, `clear_stop` is refused with `stop_in_progress`, whether the reset is owed or not,
+  and so is it while a `DisableRobot()` of the sequence is outstanding (`core.md` 7.3). With the
+  check made at the claim this is what keeps a command of a cleared latch from ever being
+  written: no job is claimed for a latch that is gone, and the latch cannot go while a job of it
+  is queued, unwritten or unanswered. ("Queued" was added by ruling 143(a): the guard looked only
+  at claimed jobs, and with one connection a Clear Stop a few milliseconds after Stop dropped the
+  latch's queued `StopDrag()` unwritten.) So the state "an old latch's reset still queued under a
+  new latch" can no longer be reached (ruling 145(c)).
+- **Clear Stop also waits for what the latch interrupted** (BOARD.md rulings 143(a), 144, 145(a)
+  and 146): the command of an operation that was in flight when the latch came must have ended and
+  a fresh view newer than its end must have been received; and a `StartDrag()` that was written
+  and not answered holds Clear Stop until 3.0 s after its write. The complete list of what refuses
+  Clear Stop, with what ends each refusal and the longest each can last, is the table of
+  `core.md` 7.3. Measured on the fake robot, Clear Stop pressed every 2 ms from the latch with a
+  `StartDrag()` in flight: accepted only after that exchange had ended, a newer view had come and
+  drag mode was off (0.50 s where `StopDrag()` is obeyed, 3.05 s where it is ignored and the
+  sequence disables the arm); with the `StartDrag()` closed unanswered 50 ms after the latch:
+  accepted at 3.000 s from the write, drag mode on only under the latch (0.50 to 0.51 s) and ended
+  by the restart; with nothing in flight: 19 to 23 ms after the latch, as before the rulings.
 - **Only the server gives a `stop` a cause** (BOARD.md ruling 114(b)). A `stop` command carries a
   `cause` (`halt_failed`, `drag_stop_failed`) only when its origin is `server`; the core ignores a
   `cause` from any other origin, and the REST Stop never sends one.
@@ -786,19 +817,26 @@ not carried out and its re-write answered: with one connection the re-write is w
 with two connections the re-write is written on the other connection as soon as the close is seen
 and no later rung is late. A request in flight on the main connection that is not a Stop command
 (at most 2.0 s; 1.0 s for Modbus; 15.0 s for `PowerOn`) delays a Stop command by its remaining
-time with one connection (ruling 124(b)), and with two only while the reserved connection is
-waiting for a reply too.
+time with one connection, and by `R + c` more when that request was never answered, because its
+reply timeout closes the connection: 1.3 s at most behind a Modbus exchange, measured 1.17 s
+(BOARD.md ruling 124(b)); and with two only while the reserved connection is waiting for a reply
+too.
 
 **The reserved connection never makes a Stop command later (invariant, BOARD.md ruling 127).**
 For every course of events in which the controller's answer to a command does not depend on which
 of its two connections carries it, each Stop command is first written with the reserved
 connection no later than it would be written with the main connection alone, apart from the time
-for one worker to wake the other (a few ms; the test, which compares two runs, allows 0.1 s). Why
+for one worker to wake the other (a few ms; the test, which compares two runs, allows 0.025 s,
+and the fence's 0.03 s more for a reset after a motion: BOARD.md ruling 143 tightened it from
+0.1 s when the worst measured margin had fallen from +60 ms to +3.5 ms). Why
 the rule keeps it:
 (1) the main worker claims the head of the queue exactly when it would take a `STOP` job alone
 (it is up and has no request in flight), with two exceptions that cannot cost time: it leaves the
 head to the reserved connection only while that one is up and free, and then that one writes it
-at once; and it waits out the order wait only behind a command that, alone, would be in flight on
+at once (a reserved worker that is sleeping out an order wait is not free for this until its next
+claim, `core.md` 4.4, BOARD.md ruling 137(d): as first written the main connection gave the head
+to a reserved worker that was asleep, and a `ResetRobot()` went out at 101 ms with two
+connections against 41 ms with one); and it waits out the order wait only behind a command that, alone, would be in flight on
 the main connection itself and would hold the next one back until its reply or for 2.0 s, not
 0.1 s. (2) The reserved worker puts nothing on the main connection: there is no hand-over and no
 second write of an unanswered command, so the main connection is never busy with work that it
@@ -826,7 +864,10 @@ dropped), or the latch sent none: at rest no rung waits behind anything. While a
 the latch is still queued or its exchange open, neither is done. Clear Stop is refused
 `stop_in_progress` whenever the newest fresh view shows drag mode on with the arm enabled,
 whatever the state of that `StopDrag()`, until the dashboard has given up for the latch (ruling
-137(i)). At rest the sequence is started again from its first rung under
+137(i)). Whether one `StopDrag()` was issued before or after another ended is decided by the
+jobs' order of issue, never by two clocks read at different moments: with clocks, a restart could
+be spent while its new `StopDrag()` was still queued (BOARD.md rulings 141(d) and 142(c)).
+At rest the sequence is started again from its first rung under
 the SAME latch (number, cause and origin kept; not a fault latch), `StopDrag()` first, then
 `ResetRobot()` and `DisableRobot()` at the usual times from the restart if drag mode does not end;
 a `warning` notice `stop_sequence_restarted` says "Drag mode came on while Stop was set; the Stop
@@ -836,7 +877,21 @@ most three restarts per latch: if drag mode is seen on after the third has come 
 could not turn it off. Use the physical E-stop." and nothing more is sent for that latch. Measured
 on the fake robot (Stop pressed at rest with `StartDrag()` in flight): drag mode on at 505 ms,
 `StopDrag()` at 508 ms, off at 510 ms; with `StopDrag()` ignored: reset 1.5 s and disable 2.5 s
-after the restart, the arm disabled.
+after the restart, the arm disabled. With `StopDrag()` never answered at rest: before ruling
+137(b) nothing was sent and Clear Stop was accepted after 8 ms with drag mode on; since, a
+restart at 12 ms, and Clear Stop accepted only after drag mode has ended (ruling 140).
+
+Three more rules of the restart (BOARD.md rulings 137(e), 139 and 134(b)). (1) Under a FAULT
+latch at rest the restart begins at the planned-stop rung like any other, with the cause kept:
+the restart itself issues `StopDrag()` only and no second `ResetRobot()` (the reset that a fault
+latch issues at the latch is not repeated; one follows only if the restarted sequence escalates
+to its reset rung). (2) Under a
+fault latch whose reset is still owed, the restart's `StopDrag()` follows that reset: the queue's
+order of issue stands, and both commands stop. (3) A restart whose arm reads enabled again can
+send a second `DisableRobot()` for one latch on its disable rung: the third allowed place of
+`core.md` 7.3. A restart cannot go on for ever: at most three per latch, a disabled arm ends the
+need for one (the drag flag does not count on an arm that reads disabled, above), and stale
+feedback is guard G2's own refusal.
 
 *Known limits* (BOARD.md ruling 127). (a) **One connection cannot write while it waits for a
 reply**: the "one connection" column above, up to 1.2 s + c for a fault's `DisableRobot()`. The

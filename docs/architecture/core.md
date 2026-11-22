@@ -381,7 +381,10 @@ order is first in, first out.
   is unpowered). With `reserve_stop_connection` a second connection and worker serve `STOP` jobs
   only, so a `STOP` job waits only while both connections have a request in flight (M4; BOARD.md
   ruling 127: "they never wait" was wrong for a job behind an unanswered Stop command or behind
-  that connection's own poll).
+  that connection's own poll). Behind a Modbus exchange the bound with one connection is 1.3 s,
+  not 1.0 s: an exchange that is never answered closes the connection at its reply timeout, and
+  the Stop command is written after the reconnect, 0.2 s later (measured 1.17 s; 0.85 s behind a
+  reply held 0.9 s; 1 to 2 ms with the reserved connection: BOARD.md ruling 124(b)).
 - A `STOP` job is queued whenever the `power` capability is granted, also while the dashboard link
   is known to be down (BOARD.md rulings 85 and 86). When the link returns, the jobs kept through the reconnect are dropped if
   the Stop sequence has reached `AT_REST`. Each job carries the number of the latch that queued
@@ -410,7 +413,12 @@ order is first in, first out.
   "Up" for the reserved connection is its own state (its `RobotMode()` answered, no failure since),
   kept under the state lock together with "has a request in flight"; it stays up while the main
   link is down. The main connection leaves the head to the reserved one only while that one is up
-  and free.
+  and free. **A reserved worker that is sleeping out an order wait (below) is not free for this
+  rule until its next claim** (BOARD.md ruling 137(d)): the main connection then claims the head
+  itself. Without this the reserved connection made a `ResetRobot()` 0.1 s later than one
+  connection alone would have written it (measured: 101 ms with two connections against 41 ms
+  with one; 41 to 42 ms with two since the rule). The mirror case costs nothing: the reserved
+  worker never gives way to the main one.
 
   **Order.** The head is not claimed while an earlier `STOP` job of the same latch is claimed and
   neither its exchange has ended nor `STOP_ORDER_WAIT_S` (0.1 s) has passed since it was written
@@ -426,10 +434,15 @@ order is first in, first out.
   | with a reply of any kind (ErrorID 0, a rejection, a malformed reply) | `reply` | is done |
   | no reply within the reply timeout (2.0 s), the connection open until then | `timeout` | is done: it is **never written again**, on either connection |
   | the peer closed or reset the connection after the write and before a reply | `closed` | goes back to the head of the queue once, at once: a job is written at most twice |
+  | the client refused the command as not allowed on that connection (it cannot happen with today's allow-lists) | none | is done. An owed reset that ends so is no longer owed, and the refusal is logged at `ERROR`: it must not hold Clear Stop for ever the day an allow-list changes (BOARD.md ruling 141(e)) |
 
   A job that goes back is dropped instead of queued when the sequence has reached `AT_REST` or
   its latch is gone (rulings 8, 19 and 86), except the owed reset. Nothing else moves a job from
-  one connection to the other. The reserved connection carries nothing but `STOP` jobs and its
+  one connection to the other. **A claim is released on every way out**: the release is in a
+  `finally` of the exchange, and both workers' serve loops release any claim still held when they
+  end, so that a log handler or the event bus raising between the claim and the end of the
+  exchange cannot leave Clear Stop refused for ever (BOARD.md rulings 137(f) and 140). Every
+  place that makes the head claimable wakes both workers. The reserved connection carries nothing but `STOP` jobs and its
   own `RobotMode()` (the up-check and the poll): never an operator's command, a query or a Modbus
   command.
 
@@ -437,8 +450,10 @@ order is first in, first out.
   the main connection alone would write it* (the proof, the worst-case times and the limits are in
   `motion.md` 12). (2) *No command of a latch is written after Clear Stop*: a job is claimed only
   for the latch that queued it, and `clear_stop` is refused with `stop_in_progress` while a job of
-  the current latch is claimed and its exchange has not ended (guard G2). (3) The Stop sequence's
-  rungs are entered and timed from the latch whatever happens to the commands (`motion.md` 12).
+  the current latch is queued, or claimed with its exchange not ended (guard G2; "queued" was
+  added by BOARD.md ruling 143(a): with one connection a queued `StopDrag()` was dropped unwritten
+  by a Clear Stop pressed a few milliseconds after Stop). (3) The Stop sequence's rungs are
+  entered and timed from the latch whatever happens to the commands (`motion.md` 12).
 - **Nothing is written once the core has been told to stop (BOARD.md ruling 127).** Each worker
   reads the stopping flag after `connect()` has returned and immediately before every request:
   the `RobotMode()` of a new connection, every job, every poll. A connection whose `connect()`
@@ -446,14 +461,49 @@ order is first in, first out.
   reserved connection alike. This covers `STOP` jobs too: the shutdown sequence has given them
   their time before it stops the cores (`session.md` 10.1). A request whose bytes were written
   before the flag was set is not withdrawn.
+- **An operation's command is checked once more just before it is written** (BOARD.md rulings
+  130(f) and 134(c)). Under the state lock, in the section that lets the command be written: it
+  is written only if its operation is still the pending one and, unless it is a disable, Stop has
+  not been latched since it was queued. A `StartDrag()` or an `EnableRobot()` taken from the queue
+  just before a latch is therefore not written after it; what remains is the instant between the
+  check and the bytes leaving, which `motion.md` 12 ("Drag mode that comes on under a latched
+  Stop") and guard G2 cover. The latch clause is a second line: a latch already ends every pending
+  operation but a disable, so no test can fail on that clause alone (ruling 139); it stays. The
+  time of the write is taken in the same section (guard G2 measures from it, ruling 146).
+- **How the workers wait** (BOARD.md rulings 141(e) and 142(b)). The main worker's reconnect is
+  not paced by a timed wait: the supervisor schedules link attempts and sets an event (section
+  4.5). The reserved worker's three waits (its reconnect and link-down waits among them) sleep to
+  an absolute `perf_counter` deadline in slices of 20 ms, never `Event.wait(timeout)`, which on
+  Windows rounds to about 15 ms: the reconnect delay is in the lateness table of `motion.md` 12 (measured
+  unchanged: 0.2195 s and 0.2003 s).
 - **Modbus jobs (M6).** Every exchange with the gripper is one job, queued by the core for the
   end-effector thread, which waits for its outcome (`gripper.md` 1 and 4). None exists before the
-  operator has pressed Connect gripper in this server run (`gripper.md` 3). The core queues none
-  while a stream is active, while a Stop sequence is in progress, or, for a write, while the Stop
-  latch is set; so a `STOP` job waits behind a Modbus exchange only if that exchange was already
-  in flight, and then at most 1.0 s, and with the reserved connection only if that one is waiting
-  for a reply too (BOARD.md ruling 127). The reserved Stop connection never carries a Modbus
-  command.
+  operator has pressed Connect gripper in this server run (`gripper.md` 3). A register job is
+  refused as unsent while the dashboard link is down, a stream is active, a Stop sequence is in
+  progress, the core is stopping or its class is full; a register WRITE also while the Stop latch
+  is set and while the server is shutting down (BOARD.md rulings 124(c) and 137(a)). A read is
+  allowed while Stop is latched and the arm is at rest (the read-back of `gripper.md` 6), and
+  reads and `ModbusClose` still go during the shutdown.
+
+  **Every register job carries three numbers** (BOARD.md rulings 130(a) and 134(a)): the Stop
+  latch number, the dashboard connection number and the stream number **of the facts the manager
+  built the job on**. The core keeps the three numbers it last gave the manager with its facts
+  and tags every job with those, not with the numbers of the moment the job is put (a manager's
+  thread that stalls between reading its facts and the put would otherwise carry a newer number
+  than the one it decided on). The conditions above and the three numbers are checked when the job
+  is put and once more just before it is written, under the state lock:
+
+  | Number | Rises | A job whose number is no longer the present one |
+  |---|---|---|
+  | Stop latch number | with every new latch; a latch that is set and cleared between two of the manager's cycles is seen by it too (ruling 123(c)) | a WRITE is refused as unsent; a read goes |
+  | dashboard connection number | with every new connection of the main dashboard link | every exchange is refused as unsent: a master index is never used on another connection than the one that made it (R4A-N3) |
+  | stream number | with every stream that is admitted | a WRITE is refused as unsent (ruling 134(d): a write waiting 1.8 s across a 0.2 s jog went out afterwards; now none) |
+
+  So a `STOP` job waits behind a Modbus exchange only if that exchange was already in flight,
+  and then at most 1.3 s with one connection (the first bullet of this section), and with the
+  reserved connection only if that one is waiting for a reply too (BOARD.md ruling 127). The
+  reserved Stop connection never carries a Modbus command: the four Modbus commands are on the
+  main dashboard client's allow-list only.
 - Bounds: one pending `POLL` job per command (a second is dropped); `QUERY` 64; `COMMAND` 16; a
   full class refuses the new job with `busy`. `STOP` jobs are never refused; a duplicate of a
   pending one is merged.
@@ -647,6 +697,17 @@ rows for `enable_status`, the speed ratio and motion do not apply (the mode row 
 drag mode of ours has ended the settle window of (b) opens from the moment fresh feedback first
 shows `drag_status == 0`.
 
+**The comparison values are kept while those rows are suspended** (BOARD.md ruling 118(a)). The
+rows `disabled_elsewhere` and `speed_ratio_changed` compare the present view with a value kept
+from before (the last `enable_status` and mode seen; the speed ratio recorded when the enable
+operation finished). While `drag_ours` is true those kept values are not updated: they stay as
+they were when the suspension began. When the suspension ends, the present values are compared
+with them, and the ordinary confirmation time (100 ms) applies. So an arm that was disabled from
+outside DURING our drag mode is noticed when drag mode ends (with values that went on updating
+there would be no transition left to see, and the session would stay "enabled" on a disabled
+arm); and a value that only read differently while drag mode was on and has returned latches
+nothing.
+
 An alarm is never external control: it leads to `ERROR`. The latch is cleared only by the
 `acknowledge_external` command. The message is "Something other than this dashboard changed the
 robot ({detail}). The dashboard is read-only until you acknowledge this and enable again."
@@ -704,13 +765,25 @@ The first rule that applies gives the state and the `reason`. `mode` is `packet.
 | D9 | the Stop latch is set | `STOP_LATCHED` | the latch's cause |
 | D10 | `mode == 6` or (M6) `packet.drag_status == 1` | `DRAG` if `drag_ours`, else `EXTERNAL_CONTROL` | — / `drag_started_elsewhere` |
 | D11 | `mode == 10`, or `session_enabled` and `packet.run_queued_cmd == 0` | `PAUSED` | — |
-| D12 | not `session_enabled` | `ENABLED_UNCLAIMED` if `mode == 5` or the mode is a lingering 7 of our own disable (below), else `EXTERNAL_CONTROL` | — / `moved_elsewhere` |
+| D12 | not `session_enabled` | `ENABLED_UNCLAIMED` if `mode == 5`, or `drag_settle` holds (below), or the mode is a lingering 7 of our own disable (below), else `EXTERNAL_CONTROL` | — / `moved_elsewhere` |
 | D13 | a stream is active | `STREAMING` | — |
 | D14 | a queue move is active | `QUEUE_MOVE` | — |
 | D15 | `mode == 5` | `ENABLED_IDLE` | — |
 | D16 | `mode == 7` (no stream) | `ENABLED_IDLE` while the settle window of section 6.2 is open (after a stream of ours, or after drag mode of ours) or for a lingering 7 of our own disable (below), else `EXTERNAL_CONTROL` | — / `moved_elsewhere` |
 
 **A lingering 7 of our own disable** (BOARD.md ruling 93, F15): the controller's mode can still read 7 ("running") for a moment after the server has asked it to disable. It counts as ours when `mode == 7`, a disable of this server (the operator's, the idle timer's or the shutdown's) is pending, and either the settle window of a stream of ours is still open or the arm is at rest by measurement on fresh feedback (`core.md` 4.3). The state is then `ENABLED_UNCLAIMED` (D12) or `ENABLED_IDLE` (D16), and later `DISABLED`; no `external_control` state is derived, published or logged for it. A moving arm outside the settle window is still `EXTERNAL_CONTROL` (`moved_elsewhere`).
+
+**`drag_settle`** (BOARD.md rulings 121(a) and 124(c)) is an input of the derivation: it is true
+while the settle window that the end of OUR drag mode opened (section 6.2) is still running. The
+server ends drag mode by its own rule also after the session was reset (nobody in control, a link
+that dropped and returned: `gripper.md` 11.3), and the state is then not a session of ours: D12
+applies, not D16, and D16's settle clause would not be reached. While the arm is still coming to
+rest after our own `StopDrag()`, D12 therefore gives `ENABLED_UNCLAIMED`, never
+`EXTERNAL_CONTROL` (`moved_elsewhere`): the arm's own settling after our drag mode is not
+external control (ruling 59 in spirit). The clause covers only a window opened by the end of drag
+mode of ours and only while its time runs; while drag mode is ours the window is held open, so
+that the packet that first shows drag mode off is not taken for external motion (ruling 121(b)).
+The window is supervised also when motion is unavailable (a refused calibration).
 
 Notes: the state does not change merely because feedback is momentarily not fresh; after 0.25 s of
 silence the link goes down and D1 applies. `mode` and `enable_status` disagreeing is counted in
@@ -762,14 +835,10 @@ other origin (BOARD.md ruling 114(b)).
 | Guard | Condition | Refusal code |
 |---|---|---|
 | G1 | the dashboard link is up | `dashboard_down` |
-| G2 | the latch is set (`not_latched`); the stop sequence has reached `AT_REST`, no `ResetRobot()` of the current fault latch is still owed, no `STOP` job of the current latch is queued or claimed with its exchange not ended, the command of an operation that was in flight when the latch came has ended and a view newer than its end has been received (ruling 143(a)), no `DisableRobot()` of the sequence is outstanding, and the newest fresh view does not show drag mode on with the arm enabled while the dashboard has not given up for the latch (`stop_in_progress`; `motion.md` 12, rulings 114(a), 127 and 137(i)); feedback fresh (`feedback_not_fresh`) | as shown |
+| G2 | the latch is set (`not_latched`); the stop sequence has reached `AT_REST`, no `ResetRobot()` of the current fault latch is still owed, no `STOP` job of the current latch is queued or claimed with its exchange not ended, the command of an operation that was in flight when the latch came has ended and a view newer than its end has been received (ruling 143(a)), a `StartDrag()` that the latch interrupted and that was written and not answered is at least 3.0 s old (rulings 145(a) and 146), no `DisableRobot()` of the sequence is outstanding, no restart of the sequence is due or running, and the newest fresh view does not show drag mode on with the arm enabled while the dashboard has not given up for the latch (`stop_in_progress`; `motion.md` 12, rulings 114(a), 127, 134(b) and 137(i)); feedback fresh (`feedback_not_fresh`). The table after the guards says what ends each of these refusals | as shown |
 | G3 | a valid confirmation token for exactly this action (`confirmation_void`); arm at rest and no stream (`not_at_rest`); under a latched Stop also: the stop sequence has reached `AT_REST`, no `DisableRobot()` of the sequence is outstanding and no restart is due (`stop_in_progress`; ruling 141(c): an Enable must not undo the disable rung) | as shown |
 | G4 | in `ERR` and `EXT`: `enable_status == 1` (`state_refused`) and at rest (`not_at_rest`); in `LATCH`: the stop sequence has reached `AT_REST` (`stop_in_progress`); in every state: no `DisableRobot()` of the sequence is outstanding (`stop_in_progress`; rulings 127 and 141(d)) | as shown |
 | G5 | `external_latched` | `not_external` |
-
-`power_on` has no guard in the table, and one refusal after it: under a latched Stop it is
-refused `stop_in_progress` on the same three conditions as `enable` in G3 (BOARD.md ruling
-141(c)).
 | G6 | joint limits configured (`limits_not_configured`); readiness gate passes (`not_ready`); the command is not late (`late`) | as shown |
 | G7 | joint limits configured; feedback fresh; at rest | `limits_not_configured`, `feedback_not_fresh`, `not_at_rest` |
 | G8 | a valid plan token (`plan_void`) | as shown |
@@ -779,14 +848,85 @@ refused `stop_in_progress` on the same three conditions as `enable` in G3 (BOARD
 | G12 | joint limits configured (M6) | `limits_not_configured` |
 | G13 | an end effector is configured (M6) | `no_end_effector` |
 
-**An outstanding `DisableRobot()` of the Stop sequence (BOARD.md ruling 127).** The core does not
-send a second `DisableRobot()` while its own first one is on its way or has not had time to show
-its effect. It knows from one record, kept under the state lock: the `DisableRobot()` of the
-current latch is **outstanding** from the moment the sequence issues it (the `STOP` job is queued)
-until the first of: the job is dropped unwritten (rulings 8, 19, 86); a fresh view received after
-its claim shows `enable_status == 0`; `STOP_DISABLE_TIMEOUT_S` (1.5 s) has passed since its last
-claim. While it is outstanding, `disable`, `auto_disable` (the idle timer's and the shutdown's)
-and `clear_stop` are refused with `stop_in_progress`; the idle timer and shutdown step 4 try again
+`power_on` has no guard in the table, and one refusal after it: under a latched Stop it is
+refused `stop_in_progress` on the same three conditions as `enable` in G3 (BOARD.md rulings
+141(c) and 142(c)). (This paragraph stood inside the guard table and cut it in two; it is moved
+here, unchanged.)
+
+**Enable under a latched Stop** (BOARD.md rulings 141(c) and 142(a)). While the Stop sequence is
+in progress an Enable could undo its disable rung (measured before the rule: accepted 20 ms after
+the rung's `DisableRobot()`, the arm enabled again 1.5 s later), so `enable` and `power_on` are
+refused `stop_in_progress` until the sequence has reached `AT_REST`, no `DisableRobot()` of the
+sequence is outstanding and no restart is due. **At rest under the latch Enable stays allowed**,
+also when the sequence has just disabled the arm (the `g` of the table's `LATCH` and `DIS`
+columns; section 7.4: Stop does not disable an arm at rest, and an operator may enable under the
+latch): no motion is possible until Clear Stop.
+
+**Other refusals after the table.** `enable` and `power_on` answer `busy`, with
+`details.operation` `gripper_connect` and the words "The gripper is connecting. Try again when it
+has finished.", while a Connect gripper is in progress: an exchange of the open procedure that
+times out drops the dashboard link, and that would cost the enabled session (BOARD.md rulings
+130(b) and 134(f)). And every command except `stop`, `motion_stop` and the commands the shutdown
+sequence itself submits (origins `shutdown` and `server`) is refused `shutting_down` once the
+shutdown has told the unit so: the unit decides it under the state lock that admits a command,
+so that after that call has returned no operator command can be admitted (`session.md` 10.1;
+BOARD.md rulings 129(a), 133(b) and 137(f)). A command that only stops is never refused by that
+flag; a `motion_heartbeat` may be, and the motion then ends as a lost heartbeat, which is a
+planned stop.
+
+**What refuses Clear Stop, and what ends each refusal** (guard G2; BOARD.md rulings 143(a), 144,
+145(a) and 146). Every refusal below answers `stop_in_progress` unless the row says otherwise.
+None can last for ever: the last column is why.
+
+| # | Clear Stop is refused while | Ruling | What ends it | Longest |
+|---:|---|---|---|---|
+| 1 | the Stop latch is not set (`not_latched`) | M4 | — | — |
+| 2 | the sequence has not reached `AT_REST` | M4 | fresh feedback shows the arm motionless; else the rungs, and after the last the E-stop instruction stands until the arm is at rest (`motion.md` 12). A drag flag that still reads 1 counts against "motionless" only on an arm that reads enabled (ruling 141(b)) | until the arm is at rest |
+| 3 | a `ResetRobot()` of the current fault latch is still owed | 114(a) | its exchange ends: a reply, its reply timeout, or its one re-write after a close ended or was closed too; or it ends as not allowed (ruling 141(e)) | 2.0 s after it could be written |
+| 4 | a `STOP` job of the current latch is queued | 143(a) | it is claimed (the claim does not look at the phase), or dropped (its latch gone; a main reconnect at rest; going back at rest). It stays queued only while both connections are down, and then row 9 refuses anyway | while no connection is up |
+| 5 | a `STOP` job of the current latch is claimed and its exchange has not ended | 127(f) | the exchange ends in any way; the claim is released on every way out (section 4.4) | its reply timeout, 2.0 s (plus one tick period of fence for a reset) |
+| 6 | the command of an operation that was in flight when the latch came (written, its exchange not ended; a command checked before the latch and written after it counts) has not ended; and after its end until one fresh view newer than that end has been received | 143(a), 144 | the exchange ends on every way out (a reply, its reply timeout, a close, never written); the newer view is the next feedback packet. Queries and gripper writes are not included: no Stop action follows them that an early Clear Stop could skip, and the latch number refuses every later write of their procedure (section 4.4) | a `PowerOn()` never answered: 15 s plus the reconnect |
+| 7 | that command was a `StartDrag()` whose exchange ended in any way other than a reply (a close, a reply timeout, anything raised) after it had been written, and less than the drag-start operation's own confirmation time (3.0 s, the constant the operation uses, imported and not copied) has passed since it was written | 145(a), 146 | the time. A `StartDrag()` that was answered, or never written, holds nothing. The write time is taken in the state-lock section that lets the command be written; the hold is set in the exchange's `finally`, only when the worker's outcome is neither a reply nor "never written" | 3.0 s from the write |
+| 8 | a `DisableRobot()` of the sequence is outstanding (the record below) | 127(g), 141(a) | the record ends (below) | 1.5 s after its last claim |
+| 9 | feedback is not fresh (`feedback_not_fresh`); after 0.1 to 0.25 s of silence the feedback link is declared down, the state is `DISCONNECTED` and the table answers `state_refused` (ruling 143) | M4 | fresh feedback | while the link is down |
+| 10 | the newest fresh view shows drag mode on with the arm enabled, on a robot with the `drag` grant, whatever the state of the latch's `StopDrag()`, and the dashboard has not given up for the latch | 137(i) | drag mode ends; the arm reads disabled; or the give-up after the third restart (`motion.md` 12). It cannot refuse for ever: stale feedback is row 9's own refusal (ruling 140) | three restarts of the sequence |
+| 11 | a restart of the sequence is due or running | 134(b), 137(b) | the restart comes to rest (row 2) | as row 2 |
+
+Why rows 6 and 7 exist: a `StartDrag()` already on its way when Stop is latched can take effect
+after the latch's own `StopDrag()` (ruling 143(a): Clear Stop was accepted 3 to 15 ms after the
+latch, and half a second later the arm was in drag mode with no latch set), and one whose
+exchange ended WITHOUT an answer can still be carried out by the controller afterwards (ruling
+145(a): its connection closed 50 ms after the latch, the command carried out at 0.50 s). With
+row 7 a drag mode that comes on in those 3.0 s comes on under the latch, where row 10 and the
+restart deal with it; one that still comes on later is drag mode not ours (`gripper.md` 11:
+external control, and the page says to press Stop). Only `StartDrag()` is held this way: it is
+the one command whose late effect leaves the arm compliant; a late `EnableRobot()` or `PowerOn()`
+leaves an arm that holds. With nothing in flight Clear Stop is accepted as before, one supervisor
+cycle after rest (measured 19 to 23 ms after the latch), with no added delay. Whether the real
+controller shows the drag flag in the first packet after it answers `StartDrag()` is a robot-day
+question; if it shows it later, the window that remains is that delay.
+
+**An outstanding `DisableRobot()` of the Stop sequence (BOARD.md rulings 127(g), 141(a), 141(d)
+and 142(c)).** The core does not send a second `DisableRobot()` while its own first one is on its
+way or has not had time to show its effect. It knows from one record, kept under the state lock.
+
+| The record | |
+|---|---|
+| Is set | when a disable rung of the current latch issues its `DisableRobot()` (the `STOP` job is queued). **A rung whose job merges into one already pending keeps the existing record** and does not replace it (ruling 141(a)) |
+| Holds | the latch number and, once a job of it has been claimed, the times of its first and its last claim |
+| Ends, with a claim | at the first of: a fresh view received after the first claim shows `enable_status == 0`; `STOP_DISABLE_TIMEOUT_S` (1.5 s) has passed since the last claim |
+| Ends, without a claim | **a record with no claim exists only while a `DisableRobot()` of its latch is queued or claimed**: when the last such job is dropped, whatever its write count (never written, or written once on a connection that then closed), the record ends. The code has two places that end it so; they are two copies of one rule and both stay (ruling 145(b)) |
+| Ends, always | when its latch is cleared or replaced |
+| Is read by | `disable` and `auto_disable` **in every state**, not only under the latch (ruling 141(d): an operator's Disable in `ERROR` or `EXTERNAL_CONTROL` sent a second one inside the 1.5 s); `clear_stop` (G2); `enable` and `power_on` under the latch (G3) |
+
+Invariant: while the record is outstanding, `disable`, `auto_disable` (the idle timer's and the
+shutdown's) and `clear_stop` are refused with `stop_in_progress`, and the refusal ends: at the
+latest 1.5 s after the last claim, or when no `DisableRobot()` of the latch is queued or claimed
+any more. Before ruling 141(a) the record was replaced on every disable rung, also when the new
+job merged into an older one that had been written once; when that older job was dropped at a
+reconnect at rest, the new record, which had no claim time, never ended, and Clear Stop, Disable,
+the idle timer and shutdown step 4 were refused for ever (measured: 160 refusals of 160 over
+8 s). The idle timer and shutdown step 4 try again
 (`session.md` 9 and 10.1). A second `DisableRobot()` for one latch can therefore reach the
 controller in three cases only, all allowed (the command is idempotent and asks for less, never
 more): the one re-write after a `closed` exchange (section 4.4); a `disable` or `auto_disable`
@@ -961,6 +1101,36 @@ config, `config_version`) at its top level.
 Storage calls are made only from worker threads of the web layer or from tools, never from a
 control thread and never on the event loop.
 
+**Three exceptions to the table, ruled for Phase 4.**
+
+- **A points file written by a newer version does not stop the server** (BOARD.md rulings 129(e),
+  132(a) and 133(b); before the ruling the `StorageError` of the table ended the start). The
+  store's constructor raises `PointsFileUnavailable` (a `StorageError` with the path and the
+  reason) before anything is touched. The server starts; `points` and `goto` are unavailable on
+  every robot that uses that file, with the capability reason `points_file_unavailable` (section
+  3.1); every changing route of the points and the list of points itself answer `storage_error`
+  (an empty list would be a false statement); an `error` notice `points_file_unavailable` names
+  the file; and the file is never renamed, rewritten or read further. Monitoring, power, jog and
+  Stop are unaffected.
+- **Readers of the points store take no lock** (BOARD.md rulings 129(b) and 132(a)). The entries
+  are an immutable snapshot that is replaced after a successful write; writers are serialised by a
+  lock of their own. No route or socket handler on the event loop may wait for a lock that is held
+  across file I/O: a write of the points file once held up the event loop, and `POST /stop` with
+  it (measured 328 ms late; the longest `list()` beside a write held open for 0.4 s went from
+  1.55 s to 127 microseconds).
+- **The end effector's direction confirmation is never renamed on reading** (BOARD.md ruling
+  120(a); `gripper.md` 5). A file that cannot be read, or that a newer version wrote, counts as no
+  confirmation. Only when a passed home is about to store a new one is the old file set aside
+  (`<name>.newer-<UTC>` or `<name>.corrupt-<UTC>`) with a `warning` notice
+  `end_effector_confirmation_set_aside`.
+
+**Point names** (BOARD.md rulings 124(d), 128(b) and 129(g)). The store trims the blanks around a
+name, normalises it to NFC, and judges the result: empty (`empty`), longer than 40 characters
+(`too_long`: the length is counted after trimming; the request model bounds the raw name at 200
+characters), a control character or a format character (Unicode category Cf) in it
+(`control_character`), or `taken`, which compares the normalised, case-folded names. A stored
+name that is not NFC is kept by a re-teach and replaced by a rename.
+
 ## 10. Telemetry recording [M2]
 
 One recording at a time per robot. Starting needs the `record` capability and nothing else: it
@@ -1070,7 +1240,27 @@ traceback goes to `internal_error.txt`; the others are still written.
 | `robots/<id>/reset-check/<file name>` | `tools.md` 9 (M5) |
 | `robots/<id>/end_effector.json` | M6: the end-effector view, the master index, the stale indices, the failure counts and back-off, the stored direction confirmation, and the last 100 gripper exchanges with their durations in ms |
 | `points.json` | M6: a copy of the points file in use (real or simulated), or null |
+| `server/process.json` | M7: the server's own process figures (below) |
 | `internal_error.txt` | only if a member failed |
+
+**`server/process.json`** (M7, `docs/tasks/M7-hardening.md` section 12.2; BOARD.md ruling 149(b),
+decision D3). A robot day's only channel is the diagnostics file, and without this member it
+cannot show that the server's memory, threads or handles grew during the day. The server samples
+its own process every 60 s on a thread of its own, `cr3-procstat`, which sleeps to an absolute
+`perf_counter` deadline, is never a control thread (section 1) and does no work when a sample is
+not due. One sample costs under 1 ms.
+
+| | |
+|---|---|
+| Module | `backend/core/procstat.py`; the thread is started and stopped by the server's runtime (`backend/api/runtime.py`) |
+| A sample holds | resident memory; the thread count; open handles (Windows) or open file descriptors (elsewhere); the collector's counts; the uptime |
+| A figure the system cannot give | null, and one warning in the log, once |
+| Kept | the last 1,440 samples (24 h) in a preallocated ring, which never grows |
+| Written | into every diagnostics export as `server/process.json`, `format_version` 1, with at least one sample |
+| Not done | nothing is published as an event, nothing is shown on the page, no route is added |
+
+Soak run S1 compares these figures with its own sampler's from outside the process: within 5 %
+(`testing.md` 8).
 
 All `_ns` times are `perf_counter_ns` minus its value at server start. `feedback_tail.bin` decodes
 with the M1 resynchroniser unchanged, so a real capture becomes a test fixture.
