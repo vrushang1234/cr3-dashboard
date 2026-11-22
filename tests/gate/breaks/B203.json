@@ -1,0 +1,16 @@
+{
+ "id": "B203",
+ "source": "tests/e2e/phase7-stop-command.spec.ts::SC1 SC3",
+ "docstring": "Ruling 167(b): the Stop button (and the Stop status, Clear Stop and the E-stop instruction) drawn for a robot whose `power` is IMPLEMENTED instead of available.",
+ "product_file": "frontend/src/panels/control/access.ts",
+ "patch": "--- a/frontend/src/panels/control/access.ts\n+++ b/frontend/src/panels/control/access.ts\n@@ -18,7 +18,7 @@ export function hasPower(robot: RobotDescriptor): boolean {\n  * Stop status, Clear Stop and the E-stop instruction, and only it is stopped by the Stop button.\n  */\n export function powerAvailable(robot: RobotDescriptor): boolean {\n-  return powerCapability(robot)?.available === true;\n+  return powerCapability(robot)?.implemented === true;\n }\n \n /** The part of one robot's state the control panel and its banners depend on. */\n",
+ "caught_by": [
+  "tests/e2e/phase7-stop-command.spec.ts::SC1 at \"Phase 0 passed\"",
+  "tests/e2e/phase7-stop-command.spec.ts::SC3 two robots"
+ ],
+ "rule": "A robot at \"Phase 0 passed\" is offered the Stop button and counted as stoppable: the monitoring text is gone and the caption says \"all robots\".",
+ "status": "runnable",
+ "rulings": [
+  "167"
+ ]
+}

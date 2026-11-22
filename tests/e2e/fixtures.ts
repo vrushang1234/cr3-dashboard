@@ -1,5 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -413,4 +413,183 @@ export async function openLive(page: Page, server: SimServer): Promise<void> {
 export async function dataValue(page: Page, testId: string): Promise<number> {
   const raw = await page.getByTestId(testId).getAttribute('data-value');
   return Number(raw);
+}
+
+// -- servers on fake robots that are NOT simulated (ruling 167's page tests, T7.16d) ------------
+
+interface ControlReply {
+  ok: boolean;
+  result: Json;
+  error: string | null;
+}
+
+/**
+ * One fake robot in a process of its own (`python -m backend.sim --control-stdin`, every port
+ * taken from the system), steered through its standard input by the line protocol of
+ * `fake-robot.md` 1. A server started without `--sim` treats it as a real robot, so the phase
+ * lock applies to it.
+ */
+export class FakeRobotProcess {
+  private readonly waiting = new Map<number, (reply: ControlReply) => void>();
+  private nextId = 1;
+  private buffer = '';
+
+  private constructor(
+    private readonly child: ChildProcess,
+    readonly ports: { host: string; dashboard_port: number; motion_port: number; feedback_port: number },
+  ) {}
+
+  static async start(): Promise<FakeRobotProcess> {
+    const child = spawnTree(
+      PYTHON,
+      ['-m', 'backend.sim', '--control-stdin', '--dashboard-port', '0', '--motion-port', '0', '--feedback-port', '0'],
+      { cwd: ROOT, env: { ...process.env, PYTHONUNBUFFERED: '1' }, stdio: ['pipe', 'pipe', 'inherit'] },
+    );
+    let pending = '';
+    const first = await new Promise<string>((resolveLine, reject) => {
+      const onData = (chunk: Buffer): void => {
+        pending += chunk.toString('utf-8');
+        const end = pending.indexOf('\n');
+        if (end >= 0) {
+          child.stdout?.off('data', onData);
+          resolveLine(pending.slice(0, end));
+          pending = pending.slice(end + 1);
+        }
+      };
+      child.stdout?.on('data', onData);
+      child.once('exit', () => {
+        reject(new Error('the fake robot exited before it printed its ports'));
+      });
+    });
+    const robot = new FakeRobotProcess(child, JSON.parse(first) as FakeRobotProcess['ports']);
+    robot.read(pending);
+    child.stdout?.on('data', (chunk: Buffer) => {
+      robot.read(chunk.toString('utf-8'));
+    });
+    return robot;
+  }
+
+  private read(text: string): void {
+    this.buffer += text;
+    for (let end = this.buffer.indexOf('\n'); end >= 0; end = this.buffer.indexOf('\n')) {
+      const line = this.buffer.slice(0, end);
+      this.buffer = this.buffer.slice(end + 1);
+      if (line.trim() === '') continue;
+      const reply = JSON.parse(line) as ControlReply & { id: number };
+      this.waiting.get(reply.id)?.(reply);
+      this.waiting.delete(reply.id);
+    }
+  }
+
+  /** One operation of the control protocol; fails the test if the fake robot refuses it. */
+  async control(op: string, args: Record<string, Json> = {}): Promise<Json> {
+    const id = this.nextId;
+    this.nextId += 1;
+    const reply = new Promise<ControlReply>((resolveReply) => {
+      this.waiting.set(id, resolveReply);
+    });
+    this.child.stdin?.write(`${JSON.stringify({ id, op, args })}\n`);
+    const answer = await reply;
+    expect(answer.ok, `fake robot ${op}: ${String(answer.error)}`).toBe(true);
+    return answer.result;
+  }
+
+  async received(): Promise<ReceivedCommand[]> {
+    return (await this.control('received')) as unknown as ReceivedCommand[];
+  }
+
+  async stop(): Promise<void> {
+    await stopTree(this.child);
+  }
+}
+
+/** A robot of a server on fake robots that are not simulated: its id, its name, and the highest
+ * phase passed in the phase-lock file written before the start (null: no record). */
+export interface LockedRobot {
+  id: string;
+  name: string;
+  passed: number | null;
+}
+
+export interface LockedRig {
+  server: SimServer;
+  robots: Record<string, FakeRobotProcess>;
+  close(testInfo: TestInfo): Promise<void>;
+}
+
+/**
+ * A server WITHOUT `--sim` on one fake robot process per entry, with a configuration that names
+ * their ports and a phase-lock file (`session.md` 8.1, as `backend/tools/phase.py` writes it)
+ * written before the start. The first robot must be `cr3` (the start waits for its state).
+ */
+export async function startLocked(robots: LockedRobot[]): Promise<LockedRig> {
+  const dir = mkdtempSync(join(tmpdir(), 'cr3-e2e-locked-'));
+  const fakes: Record<string, FakeRobotProcess> = {};
+  let server: SimServer | null = null;
+  const close = async (testInfo: TestInfo): Promise<void> => {
+    try {
+      if (server !== null) {
+        await server.stop();
+        await server.attachDiagnostics(testInfo);
+      }
+    } finally {
+      for (const fake of Object.values(fakes)) await fake.stop();
+      removeFolder(dir);
+    }
+  };
+  try {
+    for (const robot of robots) fakes[robot.id] = await FakeRobotProcess.start();
+    const config = {
+      config_version: 1,
+      server: { host: '127.0.0.1', port: 8200, idle_disable_s: 600 },
+      limits: { joint_speed_cap_deg_s: 18.0, tool_speed_cap_mm_s: 250.0 },
+      robots: robots.map((robot) => {
+        const ports = fakes[robot.id]?.ports;
+        if (ports === undefined) throw new Error(`no fake robot for ${robot.id}`);
+        return {
+          id: robot.id,
+          name: robot.name,
+          driver: 'dobot_cr_v3',
+          model: 'CR3',
+          address: {
+            host: ports.host,
+            dashboard_port: ports.dashboard_port,
+            motion_port: ports.motion_port,
+            feedback_port: ports.feedback_port,
+          },
+          joint_limits_deg: null,
+          payload: { mass_kg: 1.3, center_mm: [0.0, 0.0, 60.0] },
+        };
+      }),
+    };
+    const configPath = join(dir, 'config.yaml');
+    writeFileSync(configPath, JSON.stringify(config), { encoding: 'utf-8' });
+    const dataDir = join(dir, 'data');
+    mkdirSync(join(dataDir, 'state'), { recursive: true });
+    const records = robots
+      .filter((robot) => robot.passed !== null)
+      .map((robot) => ({
+        robot_id: robot.id,
+        host: fakes[robot.id]?.ports.host ?? '127.0.0.1',
+        passed: robot.passed,
+        history: Array.from({ length: (robot.passed ?? 0) + 1 }, (_, phase) => ({
+          action: 'pass',
+          phase,
+          utc: '2026-11-17T00:00:00Z',
+          server_version: '0.1.0',
+          note: 'e2e fixture',
+        })),
+      }));
+    writeFileSync(
+      join(dataDir, 'state', 'phase-lock.json'),
+      JSON.stringify({ format_version: 1, robots: records }),
+      { encoding: 'utf-8' },
+    );
+    server = new SimServer(await pickPort(), dataDir, configPath, false);
+    await server.start();
+    return { server, robots: fakes, close };
+  } catch (error) {
+    await close(test.info());
+    throw error;
+  }
 }
