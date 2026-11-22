@@ -132,8 +132,10 @@ def test_detached_head_without_to_lists_the_tags(_data_dir: Path) -> None:  # no
     git = Git(branch=None, tags=("phase-0", "phase-1", "phase-2"))
     code, text = run([], git)
     assert code == 1
+    # tools.md U6 (BOARD.md ruling 168(b): the sentence no longer names `phase-N`)
     assert (
-        "This checkout runs a fixed version. Say which one to move to: update --to phase-N." in text
+        "This checkout runs a fixed version. Say which one to move to: "
+        "update --to COMMIT (the tested version) or a tag." in text
     )
     for tag in ("phase-0", "phase-1", "phase-2"):
         assert tag in text

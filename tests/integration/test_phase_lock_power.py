@@ -64,18 +64,34 @@ def test_without_power_every_phase_2_command_is_phase_locked_and_nothing_is_sent
     assert {r.name for r in rig.fake.received()} <= READ_ONLY
 
 
-def test_without_power_stop_latches_and_reports_sent_to_robot_false(
+def test_without_power_stop_is_accepted_never_latches_and_reports_sent_to_robot_false(
     core_factory: CoreFactory,
 ) -> None:
+    """BOARD.md ruling 167(a), `core.md` 3.1, 7.3 and 7.4 (this test said the opposite before the
+    ruling: "latches"): without `power` a `stop` is accepted and has no effect. The result says
+    `latched: false` and `sent_to_robot: false`; the latch is never set, no Stop phase is
+    entered, no `stop` event is published, the state stays `DISABLED`, and nothing but the
+    read-only queries reaches the robot. The API's and the other scenes' tests are in
+    `tests/faults/test_stop_without_power.py`."""
     rig = core_factory(robot_id="r0", fake_config=FAST, granted=MONITOR_ONLY, simulated=False)
     wait_for_state(rig, RobotState.DISABLED)
     rig.fake.clear_received()
+    after_ns = time.perf_counter_ns()
     result = rig.core.submit(command(CommandKind.STOP, "r0", reason="test"))
     assert result.accepted is True
+    assert result.code is None
     assert result.data is not None
     assert result.data["sent_to_robot"] is False
-    assert snap(rig).control.stop.latched is True or snap(rig).control.stop.cause == "operator"
-    time.sleep(0.3)
+    assert result.data["latched"] is False
+    deadline = time.perf_counter() + 0.5
+    while time.perf_counter() < deadline:
+        stop = snap(rig).control.stop
+        assert stop.latched is False, stop
+        assert stop.phase is None, stop
+        assert snap(rig).state is RobotState.DISABLED
+        time.sleep(0.01)
+    events, _ = rig.events.since(0, limit=10000)
+    assert [e for e in events if e.kind == "stop" and e.t_ns >= after_ns] == []
     assert {r.name for r in rig.fake.received()} <= READ_ONLY
     # the dashboard client is the read-only one: nothing but queries reaches the fake robot
     assert rig.fake.snapshot().connections_total["motion"] == 0

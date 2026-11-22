@@ -43,6 +43,9 @@ from tests.wsmotion import enable_robot
 
 FORBIDDEN_ON_REFUSAL = frozenset({"stopdrag", "resetrobot", "disablerobot", "startdrag", "servoj"})
 LOCK_FREE_BOUND_S = 0.5  # M6 9.2 criterion 2
+# session.md 5 (BOARD.md rulings 167(c) and 168(b)): the refusal's words where Stop would not end
+# drag mode (no `drag` grant)
+TAKE_OVER_AT_ROBOT_TEXT = "drag mode is on: turn it off at the robot"
 
 
 @pytest.fixture
@@ -56,11 +59,18 @@ def is_refusal(message: dict[str, Any]) -> bool:
     return message["code"] == "state_refused"
 
 
-def check_refused(tab: LiveTab, after: int, holder: LiveTab, robot_id: str = "r0") -> None:
+def check_refused(
+    tab: LiveTab,
+    after: int,
+    holder: LiveTab,
+    robot_id: str = "r0",
+    words: str = TAKE_OVER_TEXT,
+) -> None:
     """The requester's answer: `state_refused` with exactly the ruled words, not holding, the
-    holder's label but never the holder's id (ruling 5)."""
+    holder's label but never the holder's id (ruling 5). The words are `TAKE_OVER_TEXT` where
+    `power` and `drag` are granted, `TAKE_OVER_AT_ROBOT_TEXT` elsewhere (`session.md` 5)."""
     answer = tab.wait_state_after(after, is_refusal, 2.0, robot_id, "the take-over refused")
-    assert answer["message"] == TAKE_OVER_TEXT
+    assert answer["message"] == words
     assert answer["you_hold"] is False
     assert answer["lock"]["holder_client_id"] is None
     assert answer["lock"]["holder_label"] == holder.label
@@ -243,7 +253,9 @@ def test_take_over_is_refused_in_drag_mode_whatever_the_grant(
     server_factory: Any, clients: Clients, tmp_path: Path
 ) -> None:
     """A robot that has not passed Phase 3 (no `drag` in its grant): drag mode started outside
-    the dashboard still refuses Take Over, and nothing is sent (no `StopDrag()`: phase lock)."""
+    the dashboard still refuses Take Over, and nothing is sent (no `StopDrag()`: phase lock).
+    The refusal does not depend on the grant; its words do (`session.md` 5, BOARD.md ruling
+    168(b)): here Stop would not end drag mode, so they say to turn it off at the robot."""
     rig = phase_locked_server(server_factory, tmp_path, passed=2)
     holder = clients.tab(rig)
     other = clients.tab(rig)
@@ -252,7 +264,7 @@ def test_take_over_is_refused_in_drag_mode_whatever_the_grant(
     wait_until(lambda: _shows(rig, "flag-and-mode"), 3.0, "drag mode on the feedback")
     rig.fakes[0].clear_received()
     after = other.take_over()
-    check_refused(other, after, holder)
+    check_refused(other, after, holder, words=TAKE_OVER_AT_ROBOT_TEXT)
     wait_s(0.5)
     check_lock_unmoved(rig, holder)
     assert nothing_changing(rig) == []

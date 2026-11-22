@@ -1,0 +1,16 @@
+{
+ "id": "B200",
+ "source": "tests/faults/test_stop_without_power.py::test_without_power_stop_is_answered_and_changes_nothing#0",
+ "docstring": "Proven by breaking the product: the latch put back for a robot without `power` (the early return of the Stop without `power` removed in `RobotCore._stop_locked`) fails every case here (B200).",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -2024,8 +2024,6 @@ class RobotCore:\n         event, nothing sent, the state and message unchanged; ``latched`` and ``sent_to_robot``\n         are false. A latched Stop therefore implies ``power``.\n         \"\"\"\n-        if not self._power:\n-            return _Admission(True, data={\"latched\": False, \"sent_to_robot\": False})\n         reason = command.params.get(\"reason\")\n         cause = command.params.get(\"cause\") if command.origin == \"server\" else None\n         if isinstance(cause, str) and cause in _STOP_FAULT_WORDS:\n",
+ "caught_by": [
+  "tests/faults/test_stop_without_power.py::test_without_power_stop_is_answered_and_changes_nothing",
+  "tests/faults/test_stop_without_power.py::test_two_robots_stop_latches_only_the_one_with_power_and_leaves_the_other_alone"
+ ],
+ "rule": "A robot without `power` is latched by Stop again: its state is hidden under the latch and its sequence runs with nothing sent.",
+ "status": "runnable",
+ "rulings": [
+  "167"
+ ]
+}
