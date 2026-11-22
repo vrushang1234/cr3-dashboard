@@ -99,8 +99,11 @@ python -m backend.tools.update [--to REF] [--no-fetch]
 | U6 | move | with `--to REF`: `git checkout --detach REF`. Without it, on a branch: `git pull --ff-only`. Without it, on a detached head: exit 1, "This checkout runs a fixed version. Say which one to move to: update --to phase-N." followed by the available `phase-*` tags |
 | U7 | install and build | run `<same python> -m backend.tools.setup` **as a new process**, so the code just checked out is what runs. Its exit code is the result |
 
-The PC runs a tag (`PLAN.md` item 38): moving forward is `update --to phase-2`, rolling back is
-`update --to phase-1`. If the UI build fails in U7 the previous build is still in place
+The PC runs a fixed version (`PLAN.md` item 38): moving to it is `update --to REF`, and going back
+is `update --to` the commit that step U4 printed. For a test on the robot `REF` is the tested
+version, the commit the accepted bench run ran on, the same for every phase; the phase lock, not an
+older checkout, keeps a later phase's capabilities locked (BOARD.md ruling 157(a)). The tags
+`phase-0` to `phase-2` are history. If the UI build fails in U7 the previous build is still in place
 (section 7), but it no longer matches the server, so `start` refuses with exit 7 until `update`
 succeeds or is rolled back.
 

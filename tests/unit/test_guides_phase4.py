@@ -454,7 +454,8 @@ def source_corpus() -> tuple[str, tuple[tuple[str, ...], ...]]:
                 parts.append(path.read_text(encoding="utf-8"))
     text = "\n".join(parts)
     text = re.sub(r"[\"'`]\s*\+\s*[\"'`]", "", text)  # 'a ' + 'b'
-    text = re.sub(r"[\"']\s*\n\s*[\"']", "", text)  # adjacent Python literals
+    # adjacent Python literals, the second with or without a prefix (f"..." after "...")
+    text = re.sub(r"[\"']\s*\n\s*[fFrRbBuU]{0,2}[\"']", "", text)
     for apostrophe in ("&apos;", "\u2019", "\\'"):
         text = text.replace(apostrophe, "'")
     text = re.sub(r"\s+", " ", text)

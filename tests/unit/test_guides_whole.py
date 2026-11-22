@@ -148,7 +148,6 @@ EXCEPTIONS: dict[str, dict[str, str]] = {
     "4": {
         "ope: 25 %: joints up to 4.5 deg/s, tool up to 62.5 mm/s": "template",
         "ope: Controlled by tab-": "label",
-        "ope: Payload 1.3 kg at (0, 0, 60) mm will be set.": "template",
         "ope: Plan ready: 0.8 s at 12.5 mm/s tool speed.": "template",
         "ope: Tool reach in use: 200 mm. Motion calibration: provisional. ": "template",
         "tro: (... at its end).": "continuation",
@@ -156,15 +155,8 @@ EXCEPTIONS: dict[str, dict[str, str]] = {
         "tro: Feedback stopped: {n} ms between packets received and/or {n}": "template",
         "tro: J{n} + at {f}: needs a released joint jog with at least 1 s ": "template",
         "tro: RUNNING AGAIN after {n} s followed by Interrupted.": "connective",
-        "tro: Something other than this dashboard is controlling the robot": "template",
-        "tro: The 8-degree rule cannot be met at this cap: with the shorte": "template",
-        "tro: The arm must be at rest, with no alarm, disabled or enabled ": "template",
-        "tro: The recording covers {t} s; 10 s are needed.": "template",
-        "tro: The recording has too few rows in its first or last 0.25 s t": "template",
-        "tro: The recording must start before the move and end after it (t": "note",
         "tro: could not set aside the corrupt file points.json: ...": "template",
         "tro: joint_limits_deg[{n}]: [...] leaves no room to move inside t": "template",
-        "tro: {file} covers only {t} s by the controller's clock: nothing ": "template",
         "tro: {file} line {n}: {column} is '{text}', not a number.": "template",
         "tro: {zip} has no robots/{id}/motion_records.jsonl.": "template",
     }

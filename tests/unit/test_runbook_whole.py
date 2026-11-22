@@ -133,12 +133,9 @@ EXCEPTION_WHY: dict[str, str] = {
 EXCEPTIONS: dict[str, dict[str, str]] = {
     "7": {
         "Phase 2: Controlled by tab-": "template",
-        "Phase 2: The dashboard server stopped unexpectedly (exit code ...). Restarting ": "template",  # noqa: E501
         "Phase 3: Plan ready: ... s at ... mm/s tool speed.": "template",
         "Phase 3: Saved. Takes effect when the dashboard is restarted.": "template",
         "Phase 3: Stop latched by the motion loop: loop_stalled (gap_s ..., limit_s 0.15": "template",  # noqa: E501
-        "Phase 3: The dashboard server stopped unexpectedly (exit code ...). Restarting ": "template",  # noqa: E501
-        "Phase 3: The robot has no joint solution for ... the move leaves its reach or n": "template",  # noqa: E501
         "Phase 3: Used: N of M records, the newest server run that has any (server run(s": "template",  # noqa: E501
     }
 }
