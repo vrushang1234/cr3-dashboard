@@ -197,12 +197,12 @@ export function GotoSection({
         >
           {continuing ? 'Hold to continue' : 'Hold to run'}
         </HoldButton>
+        {hint !== null && (
+          <p className="control-hint" data-testid="goto-hint">
+            {hint}
+          </p>
+        )}
       </div>
-      {hint !== null && (
-        <p className="control-hint" data-testid="goto-hint">
-          {hint}
-        </p>
-      )}
       <GotoStatus motion={motion} arrival={arrival} />
     </div>
   );
