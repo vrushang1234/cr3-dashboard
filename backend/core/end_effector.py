@@ -142,7 +142,7 @@ _HOME_MESSAGES: Final[Mapping[str, str]] = {
     "anything between the jaws and home again.",
     "direction_mismatch": "The gripper's position register runs the other way from the "
     "configuration (after homing open it reads {r}). Open and Close stay locked. Check the jaws "
-    "by eye, then set end_effector.open_at_1000 in config.yaml.",
+    "by eye. Do not press anything else: stop the gripper checks, save diagnostics and report it.",
     "comms": "The gripper stopped answering while it was homing.",
 }
 

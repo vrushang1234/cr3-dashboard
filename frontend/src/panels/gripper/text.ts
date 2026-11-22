@@ -35,7 +35,7 @@ export const HOME_FAILED_WORDS: Record<string, string> = {
   no_end:
     'The gripper stopped away from an end of its travel. Remove anything between the jaws and home again.',
   direction_mismatch:
-    "The gripper's position register runs the other way from the configuration. Open and Close stay locked. Check the jaws by eye, then set end_effector.open_at_1000 in config.yaml.",
+    "The gripper's position register runs the other way from the configuration. Open and Close stay locked. Check the jaws by eye. Do not press anything else: stop the gripper checks, save diagnostics and report it.",
   comms: 'The gripper stopped answering while it was homing.',
 };
 

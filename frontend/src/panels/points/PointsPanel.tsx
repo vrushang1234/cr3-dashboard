@@ -328,15 +328,15 @@ export function PointsPanel({ robot }: PointsPanelProps): ReactElement {
             >
               Save
             </Button>
+            {saveHint === null && name.trim() === '' && (
+              <p className="control-hint" data-testid="point-name-hint">
+                {HINT_POINT_NAME}
+              </p>
+            )}
           </div>
           {saveHint !== null && (
             <p className="control-hint" data-testid="points-hint">
               {saveHint}
-            </p>
-          )}
-          {saveHint === null && name.trim() === '' && (
-            <p className="control-hint" data-testid="point-name-hint">
-              {HINT_POINT_NAME}
             </p>
           )}
           {error !== null && (
