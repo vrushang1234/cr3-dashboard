@@ -1,0 +1,19 @@
+{
+ "id": "B186",
+ "source": "tests/e2e/phase7-page-corrections.spec.ts::E67",
+ "docstring": "Ruling 152(g), M7 12.3: the Stop button's box is inside the window at every size from 800 by 500; the break moves the Stop region 300 px beyond the right edge.",
+ "product_file": "frontend/src/shell/AppShell.css",
+ "patch": "--- a/frontend/src/shell/AppShell.css\n+++ b/frontend/src/shell/AppShell.css\n@@ -116,7 +116,7 @@\n .app-shell__stop {\n   position: fixed;\n   top: 0;\n-  right: 0;\n+  right: -300px;\n   z-index: var(--z-stop);\n   width: var(--stop-width);\n   height: var(--topbar-height);\n",
+ "caught_by": [
+  "tests/e2e/phase7-page-corrections.spec.ts::E67 at 800 by 500",
+  "tests/e2e/phase7-page-corrections.spec.ts::E67 at 1024 by 600",
+  "tests/e2e/phase7-page-corrections.spec.ts::E67 at 1279 by 720",
+  "tests/e2e/phase7-page-corrections.spec.ts::E67 at 1280 by 719"
+ ],
+ "rule": "The Stop button leaves the window.",
+ "status": "prose",
+ "note": "The catalogue tool runs pytest only; this break is on the page and its test is a browser test, so the entry is `prose` with the patch kept (`--check` sees whether it still applies). Proven by hand in the T7.16b worktree: patch applied, `npx playwright test phase7-page-corrections.spec.ts -g <test>` failed, patch reverted.",
+ "rulings": [
+  "152"
+ ]
+}

@@ -1,0 +1,17 @@
+{
+ "id": "B180",
+ "source": "tests/e2e/phase7-page-corrections.spec.ts::E61 and E62",
+ "docstring": "Ruling 152(a): a latched Stop at rest must not disable the Enable dialog; the break adds the latch to the dialog's reasons.",
+ "product_file": "frontend/src/panels/control/ControlPanel.tsx",
+ "patch": "--- a/frontend/src/panels/control/ControlPanel.tsx\n+++ b/frontend/src/panels/control/ControlPanel.tsx\n@@ -100,7 +100,7 @@ export function ControlPanel({ robot }: ControlPanelProps): ReactElement {\n   let dialogReason: string | null = null;\n   if (confirmation !== null) {\n     if (expired) dialogReason = CONFIRM_EXPIRED;\n-    else if (!access.youHold) dialogReason = access.hint ?? CONFIRM_CONTROL_LOST;\n+    else if (!access.youHold || summary?.latched === true) dialogReason = access.hint ?? CONFIRM_CONTROL_LOST;\n   }\n \n   /** Sends one request. Never repeated; the answer is shown and nothing else happens. */\n",
+ "caught_by": [
+  "tests/e2e/phase7-page-corrections.spec.ts::E61 Enable under a latched Stop that is at rest",
+  "tests/e2e/phase7-page-corrections.spec.ts::E62 Enable while the Stop sequence is still running"
+ ],
+ "rule": "The Enable dialog is disabled under a latched Stop, as it was before ruling 152(a): Enable under a latch can never be confirmed.",
+ "status": "prose",
+ "note": "The catalogue tool runs pytest only; this break is on the page and its test is a browser test, so the entry is `prose` with the patch kept (`--check` sees whether it still applies). Proven by hand in the T7.16b worktree: patch applied, `npx playwright test phase7-page-corrections.spec.ts -g <test>` failed, patch reverted.",
+ "rulings": [
+  "152"
+ ]
+}

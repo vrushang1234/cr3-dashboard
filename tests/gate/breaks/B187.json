@@ -1,0 +1,16 @@
+{
+ "id": "B187",
+ "source": "tests/unit/test_pc_tests_scrubber_short_names.py::<module>#0",
+ "docstring": "Ruling 155(f): the report's scrubber removes the 8.3 short form of the account name (LONGNA~1) wherever it stands; the break takes the short forms out of the name set of the word expression.",
+ "product_file": "scripts/pc_tests.py",
+ "patch": "--- a/scripts/pc_tests.py\n+++ b/scripts/pc_tests.py\n@@ -410,7 +410,7 @@\n         hosts |= {h.split(\".\")[0] for h in hosts if \".\" in h and len(h.split(\".\")[0]) >= 3}\n         # Ruling 155(f): the 8.3 short form of the account name (`LONGNA~1`) wherever it stands.\n-        self._user_re = self._word_re(names | {short for n in names for short in self._short(n)})\n+        self._user_re = self._word_re(names)\n         self._host_re = self._word_re(hosts)\n \n     @staticmethod\n",
+ "caught_by": [
+  "tests/unit/test_pc_tests_scrubber_short_names.py::test_the_short_form_inside_a_path_under_another_folder_becomes_the_user_marker"
+ ],
+ "rule": "A report uploaded by hand names the account in a path written with its 8.3 short form.",
+ "status": "runnable",
+ "note": "",
+ "rulings": [
+  "155(f)"
+ ]
+}

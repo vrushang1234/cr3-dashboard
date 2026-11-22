@@ -1,0 +1,16 @@
+{
+ "id": "B184",
+ "source": "tests/e2e/phase7-page-corrections.spec.ts::E64",
+ "docstring": "Ruling 152(c): the Log filter acts on the press that brings the window forward; the break removes its exemption.",
+ "product_file": "frontend/src/panels/log/LogPanel.tsx",
+ "patch": "--- a/frontend/src/panels/log/LogPanel.tsx\n+++ b/frontend/src/panels/log/LogPanel.tsx\n@@ -45,7 +45,7 @@ export function LogPanel(): ReactElement {\n       data-testid=\"panel-log\"\n       actions={\n         <>\n-          <span data-testid=\"log-filter\" data-press-free=\"\">\n+          <span data-testid=\"log-filter\">\n             <SegmentedControl<Filter>\n               label=\"Show\"\n               hideLabel\n",
+ "caught_by": [
+  "tests/e2e/phase7-page-corrections.spec.ts::E64 the robot selector, the theme switch and the Log filter"
+ ],
+ "rule": "The Log filter swallows the press that brings the window forward.",
+ "status": "prose",
+ "note": "The catalogue tool runs pytest only; this break is on the page and its test is a browser test, so the entry is `prose` with the patch kept (`--check` sees whether it still applies). Proven by hand in the T7.16b worktree: patch applied, `npx playwright test phase7-page-corrections.spec.ts -g <test>` failed, patch reverted.",
+ "rulings": [
+  "152"
+ ]
+}

@@ -272,8 +272,8 @@ def test_the_patch_tool_applies_and_refuses_exactly() -> None:
 
 def test_the_catalogue_is_well_formed() -> None:
     """Every entry has the fields of M7 section 5.2; ids are `B` and a number, never repeated;
-    a runnable entry has a patch of one product file under backend/ or frontend/src/ and the tests
-    it must fail; a prose or redundant entry says why."""
+    a runnable entry has a patch of one product file under backend/, frontend/src/ or scripts/ and
+    the tests it must fail; a prose or redundant entry says why."""
     entries = breaks.load_entries()
     assert len(entries) >= 100
     ids = [e.id for e in entries]
@@ -287,7 +287,7 @@ def test_the_catalogue_is_well_formed() -> None:
         if e.status == "runnable":
             assert e.caught_by, e
             assert e.rule, e
-            assert e.product_file.startswith(("backend/", "frontend/src/")), e
+            assert e.product_file.startswith(("backend/", "frontend/src/", "scripts/")), e
             assert e.patch.startswith(f"--- a/{e.product_file}\n+++ b/{e.product_file}\n"), e
             assert all(t.startswith("tests/") for t in e.caught_by), e
         else:

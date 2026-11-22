@@ -71,7 +71,10 @@ const OPENERS: { name: string; confirm: string; testId: string; open: (page: Pag
 /** The panel's own words for a latched Stop (ruling 136(d): the Stop-set hint, in the dialog). */
 const STOP_SET = 'Stop is set. Clear Stop before moving the arm.';
 
-test('E52 Stop is above every Phase 4 dialog; the dialog STAYS with its reason and a disabled confirm, only Cancel closes it (R4C-N5, ruling 136(d))', async ({
+/** The four dialogs of the Points panel: a latched Stop does not disable them (ruling 152(b)). */
+const POINTS_DIALOGS = ['save', 'rename', 're-teach', 'delete'];
+
+test('E52 Stop is above every Phase 4 dialog; the dialog STAYS, only Cancel closes it; the drag and gripper-home confirms are disabled with the Stop-set words, the four Points dialogs are not (R4C-N5, rulings 136(d), 152(b))', async ({
   page,
   server,
 }, testInfo) => {
@@ -105,15 +108,22 @@ test('E52 Stop is above every Phase 4 dialog; the dialog STAYS with its reason a
     await expect(dialog, `the ${name} dialog stays`).toBeVisible();
     await expect(page.getByTestId(testId), `the ${name} dialog keeps its content`).toBeVisible();
     await expect(page.locator('.confirm-dialog__backdrop'), `the ${name} dialog keeps its backdrop`).toHaveCount(1);
-    await expect(dialog.getByTestId('confirm-unavailable'), `the ${name} dialog says why`).toHaveText(STOP_SET);
-    await expect(dialog.getByTestId('confirm-unavailable')).toHaveAttribute('role', 'alert');
-    await expect(dialogButton(page, confirm), `the ${name} confirm is disabled`).toBeDisabled();
+    if (POINTS_DIALOGS.includes(name)) {
+      // Ruling 152(b): a latched Stop does NOT disable the four Points dialogs (they send nothing to
+      // the robot; the server's answer decides). Only lost control does (E52c).
+      await expect(dialog.getByTestId('confirm-unavailable'), `the ${name} dialog has no reason`).toHaveCount(0);
+      await expect(dialogButton(page, confirm), `the ${name} confirm stays enabled under a latch`).toBeEnabled();
+    } else {
+      await expect(dialog.getByTestId('confirm-unavailable'), `the ${name} dialog says why`).toHaveText(STOP_SET);
+      await expect(dialog.getByTestId('confirm-unavailable')).toHaveAttribute('role', 'alert');
+      await expect(dialogButton(page, confirm), `the ${name} confirm is disabled`).toBeDisabled();
+      // A real click on the disabled confirm: Playwright's `force` skips its own enabled check, the
+      // mouse still goes down and up on the button, and the browser delivers nothing to it.
+      await dialogButton(page, confirm).click({ force: true, timeout: slow(5_000) });
+      await expect(dialog, `a click on the disabled ${name} confirm changes nothing`).toBeVisible();
+    }
     await expect(dialogButton(page, 'Cancel')).toBeEnabled();
     expect(await stopButtonOnTop(page), `Stop is still on top of the ${name} dialog`).toBe(true);
-    // A real click on the disabled confirm: Playwright's `force` skips its own enabled check, the
-    // mouse still goes down and up on the button, and the browser delivers nothing to it.
-    await dialogButton(page, confirm).click({ force: true, timeout: slow(5_000) });
-    await expect(dialog, `a click on the disabled ${name} confirm changes nothing`).toBeVisible();
     // The dialog does not close by itself: it is still there after a moment of the page's life.
     await expect(stateOf(page)).toHaveAttribute('data-state', 'stop_latched');
     await expect(dialog).toBeVisible();
