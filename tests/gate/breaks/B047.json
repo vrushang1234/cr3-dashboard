@@ -1,0 +1,17 @@
+{
+ "id": "B047",
+ "source": "tests/faults/test_owed_reset.py::test_an_operator_stops_reset_and_disable_are_still_dropped_once_at_rest#0",
+ "docstring": "Proven by breaking the product: the line of `_drop_stop_job_locked` that ends the outstanding-disable record removed made it fail (Clear Stop refused `stop_in_progress` for ever).",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -5288,8 +5288,7 @@\n         first_ns = record.first_claim_ns\n         last_ns = record.last_claim_ns\n         if first_ns is None or last_ns is None:\n-            if self._disable_job_live_locked(record.latch):\n-                return True  # queued and not yet claimed\n+            return True\n             self._disable_outstanding = None\n             return False\n         view = self._view\n@@ -5519,7 +5518,7 @@\n                 )\n             )\n         ):\n-            self._disable_outstanding = None\n+            pass\n \n     def _note_stop_drag_settled_locked(self, job: Job, *, answered: bool) -> None:\n         \"\"\"Rulings 134, 135(a) and 137(b): a ``StopDrag()`` of the present latch whose exchange\n",
+ "caught_by": [
+  "tests/faults/test_owed_reset.py::test_an_operator_stops_reset_and_disable_are_still_dropped_once_at_rest"
+ ],
+ "rule": "Dropping the sequence's DisableRobot() unwritten no longer ends its outstanding record, and a record with no claim never ends.",
+ "status": "runnable",
+ "note": "The docstring's one change alone is missed: ruling 141(a)'s own end of a record with no claim (`_disable_outstanding_locked`) ends it anyway; with that also removed the test fails.",
+ "rulings": [
+  "137(g)",
+  "145(b)"
+ ]
+}

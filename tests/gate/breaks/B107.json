@@ -1,0 +1,14 @@
+{
+ "id": "B107",
+ "source": "tests/property/test_drag_properties.py::test_the_speed_rule_latches_exactly_after_two_consecutive_evaluations_over#0",
+ "docstring": "Proven by breaking the product: with ``DRAG_SPEED_EVALUATIONS`` read as 1 this fails.",
+ "product_file": "backend/core/drag.py",
+ "patch": "--- a/backend/core/drag.py\n+++ b/backend/core/drag.py\n@@ -200,7 +200,7 @@\n             self._over_count += 1\n         else:\n             self._over_count = 0\n-        if self._over_count >= DRAG_SPEED_EVALUATIONS:\n+        if self._over_count >= 1:\n             return speed_mm_s\n         return None\n \n",
+ "caught_by": [
+  "tests/property/test_drag_properties.py::test_the_speed_rule_latches_exactly_after_two_consecutive_evaluations_over"
+ ],
+ "rule": "One evaluation over the speed limit latches, not two in a row.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

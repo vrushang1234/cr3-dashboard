@@ -1,0 +1,14 @@
+{
+ "id": "B073",
+ "source": "tests/integration/test_drag_mode.py::test_drag_start_needs_the_confirmation#0",
+ "docstring": "Proven by breaking the product: the guards of `drag_start` set to G12 only (G3 dropped) made it fail (accepted).",
+ "product_file": "backend/core/state_machine.py",
+ "patch": "--- a/backend/core/state_machine.py\n+++ b/backend/core/state_machine.py\n@@ -528,7 +528,7 @@\n         _C.MOTION_STOP: (),\n         _C.PLAN_GOTO: (_g7,),\n         _C.SAVE_POINT: (_g9,),\n-        _C.DRAG_START: (_g3, _g12),\n+        _C.DRAG_START: (_g12,),\n         _C.DRAG_STOP: (),\n         _C.GRIPPER_HOME: (_g10, _g3),\n         _C.GRIPPER_MOVE: (_g10, _g11),\n",
+ "caught_by": [
+  "tests/integration/test_drag_mode.py::test_drag_start_needs_the_confirmation"
+ ],
+ "rule": "drag_start no longer needs the confirmation (guard G3 dropped).",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

@@ -1,0 +1,14 @@
+{
+ "id": "B097",
+ "source": "tests/integration/test_gripper.py::test_stop_halt_disable_idle_disable_and_shutdown_send_no_gripper_write#0",
+ "docstring": "Proven by breaking the product: `_latched` made to put the present opening in the move slot (a \"hold where you are\" write, as gripper.md 9 forbids) made it fail after Stop and Clear Stop (the gripper counted one more write).",
+ "product_file": "backend/core/end_effector.py",
+ "patch": "--- a/backend/core/end_effector.py\n+++ b/backend/core/end_effector.py\n@@ -524,7 +524,7 @@\n         (ruling 123(b)). Nothing is published. True when a move or force procedure was in\n         progress.\"\"\"\n         with self._lock:\n-            self._move_slot = None\n+            self._move_slot = (500, None)\n             self._force_request = None\n         if self._active not in (\"move\", \"force\"):\n             return False\n",
+ "caught_by": [
+  "tests/integration/test_gripper.py::test_stop_halt_disable_idle_disable_and_shutdown_send_no_gripper_write"
+ ],
+ "rule": "A latch puts a hold-where-you-are move in the slot, which is written after Clear Stop.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

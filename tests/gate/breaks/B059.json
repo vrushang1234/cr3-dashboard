@@ -1,0 +1,16 @@
+{
+ "id": "B059",
+ "source": "tests/faults/test_stop_carrying.py::test_d_a_reserved_connection_asleep_in_an_order_wait_does_not_make_the_reset_later#0",
+ "docstring": "Proven by breaking the product: the order-wait flag never set (`_stop_channel_order_wait = True` removed in `_claim_stop_locked`) made it fail (the reset about 0.1 s after the latch).",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -5377,7 +5377,7 @@\n                 hold_ns = until_ns if hold_ns is None else max(hold_ns, until_ns)\n         if hold_ns is not None:\n             if channel == \"stop\":\n-                self._stop_channel_order_wait = True  # until its next claim attempt\n+                pass\n             return None, hold_ns\n         jobs.take_stop_head()\n         return self._register_claim_locked(head, channel, now_ns), None\n",
+ "caught_by": [
+  "tests/faults/test_stop_carrying.py::test_d_a_reserved_connection_asleep_in_an_order_wait_does_not_make_the_reset_later"
+ ],
+ "rule": "The order-wait flag of the reserved channel is never set.",
+ "status": "runnable",
+ "note": "",
+ "rulings": [
+  "143"
+ ]
+}

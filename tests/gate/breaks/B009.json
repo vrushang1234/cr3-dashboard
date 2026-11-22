@@ -1,0 +1,12 @@
+{
+ "id": "B009",
+ "source": "tests/faults/test_drag_faults.py::<module>#0",
+ "docstring": "Proven by breaking the product (M6 section 13.1): the docstrings of the tests concerned name the change that made them fail (made in a scratch copy, run and reverted, never committed). Cost: about 30 s of test time, of which about 10 s in the serial pass (4 tests).",
+ "product_file": "",
+ "patch": "",
+ "caught_by": [],
+ "rule": "",
+ "status": "prose",
+ "note": "Module docstring: it names no change of its own, only that the docstrings of the tests concerned do; each of those has its own entry.",
+ "rulings": []
+}

@@ -1,0 +1,14 @@
+{
+ "id": "B056",
+ "source": "tests/faults/test_shutdown_phase4.py::test_a_gripper_that_was_never_connected_receives_no_modbus_command_ever#0",
+ "docstring": "Proven by breaking the product: the manager's release closing index 0 when it holds none (`self._pending_close or 0`) made it fail (`ModbusClose(0)` at exit).",
+ "product_file": "backend/core/end_effector.py",
+ "patch": "--- a/backend/core/end_effector.py\n+++ b/backend/core/end_effector.py\n@@ -1198,7 +1198,7 @@\n         while True:\n             with self._lock:\n                 if not self._exchanging:\n-                    index = self._index if self._index is not None else self._pending_close\n+                    index = self._index if self._index is not None else (self._pending_close or 0)\n                     break\n             remaining_ns = deadline_ns - time.perf_counter_ns()\n             if remaining_ns <= 0:\n",
+ "caught_by": [
+  "tests/faults/test_shutdown_phase4.py::test_a_gripper_that_was_never_connected_receives_no_modbus_command_ever"
+ ],
+ "rule": "The release closes master 0 when it holds none.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

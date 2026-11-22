@@ -1,0 +1,14 @@
+{
+ "id": "B092",
+ "source": "tests/integration/test_goto_refusals.py::test_a_plan_is_void_arm_moved_after_the_arm_moved_two_tenths_of_a_degree#0",
+ "docstring": "Proven by breaking the product: with `10 * START_TOL_DEG` in the `arm_moved` comparison of `RobotCore._run_plan_locked`, this test fails (the plan runs).",
+ "product_file": "backend/control/loop.py",
+ "patch": "--- a/backend/control/loop.py\n+++ b/backend/control/loop.py\n@@ -337,7 +337,7 @@\n     measured position). The result is the refusal's detail.\n     \"\"\"\n     off = [abs(first_deg[j] - measured_deg[j]) for j in range(6)]\n-    if not all(value <= START_TOL_DEG for value in off):\n+    if not all(value <= 10 * START_TOL_DEG for value in off):\n         worst = max(range(6), key=lambda j: off[j] if math.isfinite(off[j]) else math.inf)\n         return {\"joint\": worst + 1, \"offset_deg\": off[worst], \"tolerance_deg\": START_TOL_DEG}\n     for j in range(6):\n",
+ "caught_by": [
+  "tests/integration/test_goto_refusals.py::test_a_plan_is_void_arm_moved_after_the_arm_moved_two_tenths_of_a_degree"
+ ],
+ "rule": "A plan starts when the arm is within ten times the tolerance of its first sample.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

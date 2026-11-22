@@ -1,0 +1,14 @@
+{
+ "id": "B100",
+ "source": "tests/integration/test_gripper.py::test_no_modbus_exchange_during_a_five_second_jog#0",
+ "docstring": "Proven by breaking the product: the stream condition removed from `_register_refusal_locked` (`if control.motion is not None: return \"stream\"`) made it fail (polls arrived during the jog).",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -2358,7 +2358,7 @@\n         control = self._control\n         if self._links[\"dashboard\"].state is not LinkState.UP:\n             return \"link_down\"\n-        if control.motion is not None:\n+        if False:\n             return \"stream\"\n         if self._stop_jobs_wanted_locked():\n             return \"stop_sequence\"\n",
+ "caught_by": [
+  "tests/integration/test_gripper.py::test_no_modbus_exchange_during_a_five_second_jog"
+ ],
+ "rule": "A gripper exchange is no longer refused during a stream.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

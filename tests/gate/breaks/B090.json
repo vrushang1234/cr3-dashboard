@@ -1,0 +1,14 @@
+{
+ "id": "B090",
+ "source": "tests/integration/test_goto_refusals.py::test_a_frame_definition_off_by_twice_the_tolerance_refuses_frames_changed#0",
+ "docstring": "Proven by breaking the product: with the frames check of `Planner.plan_goto_joint` (`backend/control/planner.py`) made `if False:`, this test fails (the joint path is planned at 2 times the tolerance), as do the three others of the frames.",
+ "product_file": "backend/control/planner.py",
+ "patch": "--- a/backend/control/planner.py\n+++ b/backend/control/planner.py\n@@ -636,7 +636,7 @@\n \n     def plan_goto_joint(self, start: PlanStart, point: PointTarget) -> PlannedPath:\n         \"\"\"A joint path to a saved point (motion.md 13.3), evenly sampled in joint space.\"\"\"\n-        if not _frames_equal(start, point):\n+        if False:\n             raise PlanRefused(\n                 \"frames_changed\",\n                 \"The active user or tool frame differs from the one this point was taught in.\",\n",
+ "caught_by": [
+  "tests/integration/test_goto_refusals.py::test_a_frame_definition_off_by_twice_the_tolerance_refuses_frames_changed"
+ ],
+ "rule": "A joint go-to is planned although the frames changed.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

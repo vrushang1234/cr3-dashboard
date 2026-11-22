@@ -1,0 +1,14 @@
+{
+ "id": "B099",
+ "source": "tests/integration/test_gripper.py::test_stop_and_clear_stop_inside_one_manager_cycle_still_discard_the_waiting_move#0",
+ "docstring": "Proven by breaking the product: the latch number left out of `_watch` (only `facts.stop_latched` tested) made it fail (the waiting 200 written after Clear Stop); the ordinary waiting-move test above still passed with that change.",
+ "product_file": "backend/core/end_effector.py",
+ "patch": "--- a/backend/core/end_effector.py\n+++ b/backend/core/end_effector.py\n@@ -479,9 +479,7 @@\n         self._latch_number = facts.stop_latch_number\n         stream_number = self._stream_number\n         self._stream_number = facts.stream_number\n-        if facts.stop_latched or (\n-            latch_number is not None and latch_number != facts.stop_latch_number\n-        ):\n+        if facts.stop_latched:\n             self._latched()\n         elif facts.shutting_down or (\n             stream_number is not None and stream_number != facts.stream_number\n",
+ "caught_by": [
+  "tests/integration/test_gripper.py::test_stop_and_clear_stop_inside_one_manager_cycle_still_discard_the_waiting_move"
+ ],
+ "rule": "A Stop and Clear Stop between two cycles are not seen: the waiting move is kept.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

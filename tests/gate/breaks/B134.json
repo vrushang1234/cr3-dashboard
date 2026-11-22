@@ -1,0 +1,14 @@
+{
+ "id": "B134",
+ "source": "tests/unit/core/test_end_effector.py::test_no_exchange_while_may_exchange_is_false_and_polls_resume#0",
+ "docstring": "Proven by breaking the product: with ``facts.may_exchange`` taken out of the condition ``if not (facts.link_up and facts.may_exchange)`` of ``_work`` this fails (the rig's guard sees a poll during the stream).",
+ "product_file": "backend/core/end_effector.py",
+ "patch": "--- a/backend/core/end_effector.py\n+++ b/backend/core/end_effector.py\n@@ -547,7 +547,7 @@\n             self._start_next(now)\n         if pending_close is None and self._proc is None:\n             return self._idle_due(now)\n-        if not (facts.link_up and facts.may_exchange):\n+        if not facts.link_up:\n             return now + round(EE_WAKE_SLICE_S * _NS)\n         if pending_close is not None:\n             if not self._close_own(pending_close):  # unsent: tried again after a wake slice\n",
+ "caught_by": [
+  "tests/unit/core/test_end_effector.py::test_no_exchange_while_may_exchange_is_false_and_polls_resume"
+ ],
+ "rule": "The manager exchanges while an exchange is not allowed.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

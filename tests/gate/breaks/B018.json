@@ -1,0 +1,14 @@
+{
+ "id": "B018",
+ "source": "tests/faults/test_drag_faults.py::test_drag_mode_appearing_during_a_stream_fails_the_gate_with_drag#0",
+ "docstring": "Proven by breaking the product: `GateInputs.drag_status` fed 0 in the stream's gate made it fail (the fault detail no longer names `drag`). Fed 0 in the admission gate alone it passes: in DRAG the table refuses first.",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -4543,7 +4543,7 @@\n                 age_ms=verdict.age_ms,\n                 lag_ms=verdict.lag_ms,\n                 controller_dt_ms=verdict.controller_dt_ms,\n-                drag_status=packet.drag_status,\n+                drag_status=0,\n             ),\n         )\n \n",
+ "caught_by": [
+  "tests/faults/test_drag_faults.py::test_drag_mode_appearing_during_a_stream_fails_the_gate_with_drag"
+ ],
+ "rule": "The stream's gate never sees the drag flag.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

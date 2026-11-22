@@ -1,0 +1,14 @@
+{
+ "id": "B130",
+ "source": "tests/unit/core/test_end_effector.py::test_three_rejected_polls_in_a_row_fail_with_one_close_and_nothing_more#0",
+ "docstring": "Proven by breaking the product: with ``self._index = None`` removed from ``_fail`` and the guard of ``_start_next`` changed from ``comms != \"ok\"`` to ``comms == \"not_connected\"`` (the poll is started again after a failure) this fails: polls follow the close. With only ``FAILURES_TO_DOWN`` compared with ``>`` instead of ``>=`` it fails at the third poll.",
+ "product_file": "backend/core/end_effector.py",
+ "patch": "--- a/backend/core/end_effector.py\n+++ b/backend/core/end_effector.py\n@@ -592,7 +592,7 @@\n         return due\n \n     def _start_next(self, now: int) -> None:\n-        if self._view.comms != \"ok\":\n+        if self._view.comms == \"not_connected\":\n             return\n         with self._lock:\n             force = self._force_request\n@@ -968,7 +968,6 @@\n         \"\"\"``comms`` failed: nothing is tried again until ``connect`` (gripper.md 4).\"\"\"\n         with self._lock:\n             index = self._index\n-            self._index = None\n             if index is not None:\n                 self._stale.add(index)\n                 if reason != \"timeout\":  # after a timeout the link is gone\n",
+ "caught_by": [
+  "tests/unit/core/test_end_effector.py::test_three_rejected_polls_in_a_row_fail_with_one_close_and_nothing_more"
+ ],
+ "rule": "After a failure the manager keeps its master index and starts polling again.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

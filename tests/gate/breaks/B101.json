@@ -1,0 +1,14 @@
+{
+ "id": "B101",
+ "source": "tests/integration/test_gripper.py::test_no_modbus_exchange_during_a_stop_sequence_held_open#0",
+ "docstring": "Proven by breaking the product: the Stop-sequence condition removed from `_register_refusal_locked` (`if self._stop_jobs_wanted_locked(): return \"stop_sequence\"`) made it fail (22 polls during the sequence), as it did the Connect timeout test above.",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -2360,7 +2360,7 @@\n             return \"link_down\"\n         if control.motion is not None:\n             return \"stream\"\n-        if self._stop_jobs_wanted_locked():\n+        if False:\n             return \"stop_sequence\"\n         if self._stopping.is_set():\n             return \"stopping\"\n",
+ "caught_by": [
+  "tests/integration/test_gripper.py::test_no_modbus_exchange_during_a_stop_sequence_held_open"
+ ],
+ "rule": "A gripper exchange is no longer refused during a Stop sequence.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

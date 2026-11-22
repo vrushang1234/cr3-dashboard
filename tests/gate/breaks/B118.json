@@ -1,0 +1,14 @@
+{
+ "id": "B118",
+ "source": "tests/unit/core/test_drag.py::test_each_rule_alone_and_together_the_first_in_order_wins#0",
+ "docstring": "Proven by breaking the product: with the speed latch made to give way to the limit rule (``if speed_mm_s is not None and facts.limit_joint is None``) the ``speed+limit`` cases fail.",
+ "product_file": "backend/core/drag.py",
+ "patch": "--- a/backend/core/drag.py\n+++ b/backend/core/drag.py\n@@ -161,7 +161,7 @@\n             self._forget_speed()\n             return _decision(ours=True)\n         speed_mm_s = self._speed_rule(facts)\n-        if speed_mm_s is not None:\n+        if speed_mm_s is not None and facts.limit_joint is None:\n             return _decision(ours=True, latch=\"drag_speed\", speed_mm_s=speed_mm_s)\n         if facts.fresh and facts.limit_joint is not None:\n             return _decision(ours=True, end=\"limit\", joint=facts.limit_joint)\n",
+ "caught_by": [
+  "tests/unit/core/test_drag.py::test_each_rule_alone_and_together_the_first_in_order_wins"
+ ],
+ "rule": "The speed latch gives way to the soft-limit rule when both hold.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

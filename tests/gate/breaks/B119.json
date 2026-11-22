@@ -1,0 +1,14 @@
+{
+ "id": "B119",
+ "source": "tests/unit/core/test_drag.py::test_the_unattended_time_at_its_boundary#0",
+ "docstring": "Proven by breaking the product: with ``>=`` made ``>`` in the unattended rule the case exactly at 10 s fails.",
+ "product_file": "backend/core/drag.py",
+ "patch": "--- a/backend/core/drag.py\n+++ b/backend/core/drag.py\n@@ -165,7 +165,7 @@\n             return _decision(ours=True, latch=\"drag_speed\", speed_mm_s=speed_mm_s)\n         if facts.fresh and facts.limit_joint is not None:\n             return _decision(ours=True, end=\"limit\", joint=facts.limit_joint)\n-        if facts.unattended_s >= DRAG_UNATTENDED_S:\n+        if facts.unattended_s > DRAG_UNATTENDED_S:\n             return _decision(ours=True, end=\"unattended\")\n         if facts.links_up and not facts.session_enabled:\n             return _decision(ours=True, end=\"session\")\n",
+ "caught_by": [
+  "tests/unit/core/test_drag.py::test_the_unattended_time_at_its_boundary"
+ ],
+ "rule": "Drag mode ends after more than 10 s unattended, not at 10 s.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

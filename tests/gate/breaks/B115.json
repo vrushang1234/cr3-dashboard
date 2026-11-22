@@ -1,0 +1,14 @@
+{
+ "id": "B115",
+ "source": "tests/unit/core/test_drag.py::test_start_failed_without_drag_mode_shown_is_not_ours#0",
+ "docstring": "Proven by breaking the product: with ``start_failed`` keeping ``ours`` whatever the status, this fails.",
+ "product_file": "backend/core/drag.py",
+ "patch": "--- a/backend/core/drag.py\n+++ b/backend/core/drag.py\n@@ -132,7 +132,7 @@\n         reply was lost (gripper.md 11.1); drag mode then counts as seen on, so the rules of\n         ``update`` can end it.\n         \"\"\"\n-        if self._ours and drag_status == 1:\n+        if self._ours:\n             self._seen_on = True\n             return\n         self._ours = False\n",
+ "caught_by": [
+  "tests/unit/core/test_drag.py::test_start_failed_without_drag_mode_shown_is_not_ours"
+ ],
+ "rule": "A failed drag_start keeps drag mode as ours whatever the drag status shows.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

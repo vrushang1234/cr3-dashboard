@@ -1,0 +1,14 @@
+{
+ "id": "B026",
+ "source": "tests/faults/test_drag_under_stop.py::test_only_an_answered_stop_drag_is_followed_by_another#0",
+ "docstring": "Proven by breaking the product: the condition `ended == \"reply\"` removed in `_end_stop_exchange_locked` made the never-answered cases fail (a second `StopDrag()` after the reply timeout).",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -5461,7 +5461,7 @@\n             # form (ruling 127(b)): a second one would hold the connection for another reply\n             # timeout and delay the rungs behind it; the next rung is the remedy. Ruling 137(b):\n             # its end in any way still counts for the restart from rest and Clear Stop's guard.\n-            self._note_stop_drag_settled_locked(job, answered=ended == \"reply\")\n+            self._note_stop_drag_settled_locked(job, answered=True)\n             if (\n                 ended in (\"reply\", \"timeout\", \"closed\", \"not_allowed\")\n                 and command_name(job.command) == self._reset_name\n",
+ "caught_by": [
+  "tests/faults/test_drag_under_stop.py::test_only_an_answered_stop_drag_is_followed_by_another"
+ ],
+ "rule": "Every StopDrag() counts as answered.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

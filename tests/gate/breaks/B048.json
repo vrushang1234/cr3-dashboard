@@ -1,0 +1,14 @@
+{
+ "id": "B048",
+ "source": "tests/faults/test_shutdown_commands.py::test_every_operator_command_is_refused_shutting_down_and_nothing_is_sent#0",
+ "docstring": "Proven by breaking the product: the core's refusal at admission removed (`_shutting_down` never read in `RobotCore.submit`) made every instant fail (T6.21 tests).",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -1852,7 +1852,7 @@\n         with self._state_lock:\n             state = self.snapshot().state\n             if (\n-                self._shutting_down\n+                False\n                 and kind not in _NEVER_REFUSED_AT_SHUTDOWN\n                 and command.origin not in (\"shutdown\", \"server\")\n             ):\n",
+ "caught_by": [
+  "tests/faults/test_shutdown_commands.py::test_every_operator_command_is_refused_shutting_down_and_nothing_is_sent"
+ ],
+ "rule": "The core no longer refuses operator commands during the shutdown.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

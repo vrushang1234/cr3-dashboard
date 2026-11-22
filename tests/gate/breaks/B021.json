@@ -1,0 +1,14 @@
+{
+ "id": "B021",
+ "source": "tests/faults/test_drag_under_stop.py::<module>#0",
+ "docstring": "Proven by breaking the product (each change made in the working tree, run, seen to fail and reverted, never committed; the report of T6.25-tests lists them): the restart from rest removed from `_supervise_drag_under_stop_locked`; the bound of three restarts removed; the check of an operation's command before it is written made to pass everything; the condition `ended == \"reply\"` removed in `_end_stop_exchange_locked`. Tests that measure the Stop rungs' times are `serial` (ruling 82). Cost (measured, one worker): about 50 s in the serial pass (13 tests) and about 20 s in the parallel pass (12 tests). T6.28 (rulings 137(b), 137(i) and 140) adds: the reviewer's sequence of RR-A-M2 (drag mode on at rest after an unanswered `StopDrag()`, the arm enabled or disabled, one connection and two); nothing more while the latch's `StopDrag()` is queued or its exchange open; Clear Stop every 2 ms in the four variants of the case that failed 8 runs in 40; stale feedback; Clear Stop accepted after the give-up; and an autouse check that every case of this file ends with Clear Stop accepted within `CLEAR_STOP_BOUND_S` (\"never refused for ever\"). About 30 s more.",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -6075,6 +6075,7 @@\n         ``DisableRobot()`` the table allows under a latched Stop (guard G4) and which continues\n         through a latch (ruling 11); a held-back command is simply not written, its operation\n         having ended there.\"\"\"\n+        return True\n         pending = self._pending\n         if pending is None or job.operation_id != pending.operation.operation_id:\n             return False\n",
+ "caught_by": [
+  "tests/faults/test_drag_under_stop.py::test_an_operation_command_from_before_a_stop_latch_is_never_written"
+ ],
+ "rule": "An operation's command from before the latch may be written.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

@@ -1,0 +1,14 @@
+{
+ "id": "B044",
+ "source": "tests/faults/test_gripper_stop_window.py::test_a_waiting_move_is_discarded_when_a_motion_is_admitted#0",
+ "docstring": "Proven by breaking the product: the discard at a stream's admission removed (the `stream_number` branch of `_watch`) made it fail (B written when the motion ended).",
+ "product_file": "backend/core/end_effector.py",
+ "patch": "--- a/backend/core/end_effector.py\n+++ b/backend/core/end_effector.py\n@@ -483,9 +483,7 @@\n             latch_number is not None and latch_number != facts.stop_latch_number\n         ):\n             self._latched()\n-        elif facts.shutting_down or (\n-            stream_number is not None and stream_number != facts.stream_number\n-        ):\n+        elif facts.shutting_down:\n             # Rulings 130(c) and 134: a stream admitted (even one already ended) or the shutdown\n             # begun discards the moves and forces not yet written and ends a home whose first\n             # write has not gone out, exactly as a latch does.\n",
+ "caught_by": [
+  "tests/faults/test_gripper_stop_window.py::test_a_waiting_move_is_discarded_when_a_motion_is_admitted"
+ ],
+ "rule": "A stream's admission no longer discards the waiting move.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

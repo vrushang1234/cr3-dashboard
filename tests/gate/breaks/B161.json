@@ -1,0 +1,12 @@
+{
+ "id": "B161",
+ "source": "tests/unit/test_pc_tests_report.py::test_a_text_full_of_private_things_comes_out_with_none_of_them#0",
+ "docstring": "see the test file: docstring added by T7.5/T7.6/T7.16 after the catalogue was built",
+ "product_file": "",
+ "patch": "",
+ "caught_by": [],
+ "rule": "",
+ "status": "prose",
+ "note": "Docstring added after this catalogue was built; its break is not reproduced as a patch here: the entry keeps the docstring's words (see the test).",
+ "rulings": []
+}

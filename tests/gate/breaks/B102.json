@@ -1,0 +1,14 @@
+{
+ "id": "B102",
+ "source": "tests/integration/test_gripper.py::test_settling_after_our_drag_mode_ended_by_a_link_drop_is_not_external_control#0",
+ "docstring": "Proven by breaking the product: `drag_settle` passed to the derivation as `control.drag_ours` only (the settle window's part removed) made it fail (`external_control`, `moved_elsewhere`).",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -2762,8 +2762,7 @@\n             drag_status=packet.drag_status if packet is not None else 0,\n             # Ruling 121(a): the window opened by the end of drag mode of ours, as D16's clause\n             # above (held open while drag mode is ours, ruling 121(b)), also for D12.\n-            drag_settle=(self._settle_after_drag and self._in_settle_time_locked())\n-            or control.drag_ours,\n+            drag_settle=control.drag_ours,\n         )\n \n     def _lost_feedback_detail(self, now_ns: int) -> dict[str, Any]:\n",
+ "caught_by": [
+  "tests/integration/test_gripper.py::test_settling_after_our_drag_mode_ended_by_a_link_drop_is_not_external_control"
+ ],
+ "rule": "The settle window after drag mode of ours is no longer given to the state derivation.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

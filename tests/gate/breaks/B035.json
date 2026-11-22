@@ -1,0 +1,14 @@
+{
+ "id": "B035",
+ "source": "tests/faults/test_gripper_faults.py::test_a_stop_command_behind_a_gripper_exchange#0",
+ "docstring": "Proven by breaking the product: the reply timeout of the Modbus commands raised from 1.0 s to 2.0 s (`backend/robot/dashboard.py`, the per-command timeouts) made the cases \"never\" without the reserved connection fail (`ResetRobot()` 2.1 s after the latch).",
+ "product_file": "backend/robot/dashboard.py",
+ "patch": "--- a/backend/robot/dashboard.py\n+++ b/backend/robot/dashboard.py\n@@ -94,7 +94,7 @@\n REPLY_TIMEOUT_S: Final[Mapping[str, float]] = {\n     \"poweron\": 15.0,\n     **dict.fromkeys(DRAG_COMMANDS, 2.0),\n-    **dict.fromkeys(MODBUS_COMMANDS, 1.0),\n+    **dict.fromkeys(MODBUS_COMMANDS, 2.0),\n }\n \n Six = tuple[float, float, float, float, float, float]\n",
+ "caught_by": [
+  "tests/faults/test_gripper_faults.py::test_a_stop_command_behind_a_gripper_exchange"
+ ],
+ "rule": "A Modbus command waits 2.0 s for its reply, not 1.0 s.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

@@ -1,0 +1,14 @@
+{
+ "id": "B139",
+ "source": "tests/unit/core/test_end_effector.py::test_a_new_manager_is_homed_without_a_write_when_the_gripper_is_still_initialised#0",
+ "docstring": "Proven by breaking the product: with ``self._confirmed = self._load_confirmation()`` of the open procedure replaced by ``self._confirmed = False`` this fails (homed false).",
+ "product_file": "backend/core/end_effector.py",
+ "patch": "--- a/backend/core/end_effector.py\n+++ b/backend/core/end_effector.py\n@@ -820,7 +820,7 @@\n             read.append(value.values[0])\n         force, position, direction = read\n         self._init_direction = direction\n-        self._confirmed = self._load_confirmation()\n+        self._confirmed = False\n         self._failures = 0\n         initialised = status.values[0] == 1\n         self._update(\n",
+ "caught_by": [
+  "tests/unit/core/test_end_effector.py::test_a_new_manager_is_homed_without_a_write_when_the_gripper_is_still_initialised"
+ ],
+ "rule": "A matching confirmation file is never loaded: homed is false.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

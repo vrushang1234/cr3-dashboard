@@ -1,0 +1,14 @@
+{
+ "id": "B112",
+ "source": "tests/unit/control/test_loop.py::test_the_loop_gives_the_stall_monitor_the_lag_of_its_own_thresholds#0",
+ "docstring": "Proven by breaking the product: the loop building the monitor without ``L`` (the default 7), or ``L`` taken as the floor or as a plain ``ceil`` of the quotient, each fails here.",
+ "product_file": "backend/control/loop.py",
+ "patch": "--- a/backend/control/loop.py\n+++ b/backend/control/loop.py\n@@ -896,7 +896,7 @@\n         stream.window = guard_window_deg(limits.v_lim_deg_s, self._thresholds)\n         stream.track = track_window_deg(limits.v_lim_deg_s, self._thresholds)\n         stream.tracking = TrackingMonitor(stream.track)\n-        stream.stall = StallMonitor(lag_ticks=self._stall_lag_ticks)\n+        stream.stall = StallMonitor()\n         stream.tool = ToolSpeedMonitor(request.tool_cap_mm_s)\n         stream.lead = max(range(6), key=lambda j: metrics.dj_deg[j])\n         stream.lag_window = array(\"d\", bytes(8 * _LAG_WINDOW))\n",
+ "caught_by": [
+  "tests/unit/control/test_loop.py::test_the_loop_gives_the_stall_monitor_the_lag_of_its_own_thresholds"
+ ],
+ "rule": "The stall monitor is built without the lag of the loop's own thresholds.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

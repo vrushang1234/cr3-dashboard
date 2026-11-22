@@ -1,0 +1,14 @@
+{
+ "id": "B154",
+ "source": "BOARD.md ruling 145(b) (both copies)",
+ "docstring": "Ruling 145(b): removing both copies brings the hang of ruling 141(a) back.",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -5288,8 +5288,7 @@\n         first_ns = record.first_claim_ns\n         last_ns = record.last_claim_ns\n         if first_ns is None or last_ns is None:\n-            if self._disable_job_live_locked(record.latch):\n-                return True  # queued and not yet claimed\n+            return True\n             self._disable_outstanding = None\n             return False\n         view = self._view\n@@ -5513,10 +5512,6 @@\n             and command_name(job.command) == self._disable_name\n             and (\n                 job.stop_writes == 0\n-                or (\n-                    record.first_claim_ns is None\n-                    and not self._disable_job_live_locked(record.latch)\n-                )\n             )\n         ):\n             self._disable_outstanding = None\n",
+ "caught_by": [
+  "tests/faults/test_stop_hang.py::test_after_the_merge_and_the_drop_at_rest_disable_and_clear_stop_are_accepted"
+ ],
+ "rule": "Nothing ends a disable record with no claim: Clear Stop and Disable are refused for ever after the merge and the drop at rest.",
+ "status": "runnable",
+ "note": "Ruling 145(b): removing both copies brings the hang of ruling 141(a) back.",
+ "rulings": []
+}

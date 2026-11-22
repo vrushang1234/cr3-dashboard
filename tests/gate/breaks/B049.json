@@ -1,0 +1,14 @@
+{
+ "id": "B049",
+ "source": "tests/faults/test_shutdown_commands.py::test_step_4_looks_again_and_leaves_drag_mode_that_became_ours_after_step_3#0",
+ "docstring": "Proven by breaking the product: the second look removed (`again` always false in `_disable_all`) made it fail (no `StopDrag()` to r1, r1 left in drag mode) (T6.21 tests).",
+ "product_file": "backend/api/runtime.py",
+ "patch": "--- a/backend/api/runtime.py\n+++ b/backend/api/runtime.py\n@@ -733,7 +733,7 @@\n         results_lock = threading.Lock()\n         workers: list[tuple[str, threading.Thread, float]] = []\n         for robot_id in self.registry.robot_ids:\n-            again = robot_id not in left_in_step_3 and self._drag_ours_now(robot_id)\n+            again = False\n             lengthened = robot_id in drag_failed or again\n             until = late_deadline if lengthened else step_deadline\n             retry_state = robot_id in halt_failed or robot_id in drag_failed\n",
+ "caught_by": [
+  "tests/faults/test_shutdown_commands.py::test_step_4_looks_again_and_leaves_drag_mode_that_became_ours_after_step_3"
+ ],
+ "rule": "Step 4 no longer looks again for drag mode that became ours after step 3.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

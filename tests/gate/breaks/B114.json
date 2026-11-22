@@ -1,0 +1,14 @@
+{
+ "id": "B114",
+ "source": "tests/unit/core/test_capabilities.py::test_drag_without_joint_limits_is_unavailable_and_unchanged_otherwise#0",
+ "docstring": "Proven by breaking the product: with ``Capability.DRAG`` removed from ``_NEEDS_LIMITS`` in ``capabilities.py`` this test fails.",
+ "product_file": "backend/core/capabilities.py",
+ "patch": "--- a/backend/core/capabilities.py\n+++ b/backend/core/capabilities.py\n@@ -43,7 +43,7 @@\n _MOTION: Final = frozenset({Capability.JOG, Capability.STEP, Capability.GOTO})\n # M6: drag needs the limits too, for the limit-margin rule of gripper.md 11.3; it streams nothing,\n # so the motion calibration does not decide it.\n-_NEEDS_LIMITS: Final = _MOTION | {Capability.DRAG}\n+_NEEDS_LIMITS: Final = _MOTION\n \n \n @dataclass(frozen=True, slots=True)\n",
+ "caught_by": [
+  "tests/unit/core/test_capabilities.py::test_drag_without_joint_limits_is_unavailable_and_unchanged_otherwise"
+ ],
+ "rule": "Drag is available without configured joint limits.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

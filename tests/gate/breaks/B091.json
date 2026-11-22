@@ -1,0 +1,14 @@
+{
+ "id": "B091",
+ "source": "tests/integration/test_goto_refusals.py::test_a_line_that_leaves_the_soft_limits_part_way_is_refused_and_the_joint_path_planned#0",
+ "docstring": "Proven by breaking the product: with the condition of `Planner._check_limits` (`backend/control/planner.py`) made `if False:`, this test fails (the line is planned).",
+ "product_file": "backend/control/planner.py",
+ "patch": "--- a/backend/control/planner.py\n+++ b/backend/control/planner.py\n@@ -831,7 +831,7 @@\n         \"\"\"K2: every joint obeys the limit rule against the previous sample.\"\"\"\n         limits = self._limits\n         for j in range(_JOINT_COUNT):\n-            if not step_allowed(limits, j, previous[j], current[j]):\n+            if False:\n                 raise PlanRefused(\n                     \"joint_limit\",\n                     f\"Sample {index} of {count - 1} would take joint {j + 1} to \"\n",
+ "caught_by": [
+  "tests/integration/test_goto_refusals.py::test_a_line_that_leaves_the_soft_limits_part_way_is_refused_and_the_joint_path_planned"
+ ],
+ "rule": "The planner no longer refuses a sample beyond a soft limit.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

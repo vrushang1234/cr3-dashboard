@@ -1,0 +1,14 @@
+{
+ "id": "B082",
+ "source": "tests/integration/test_drag_mode.py::test_a_joint_dragged_to_its_soft_limit_ends_drag_mode_with_the_notice_and_no_latch#0",
+ "docstring": "Proven by breaking the product: `limit_joint` fed None to `DragFacts` made it fail: no `StopDrag()`, drag mode stayed on past the limit.",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -2217,7 +2217,7 @@\n                 and pending.operation.kind is OperationKind.DRAG_STOP,\n                 tool_xyz_mm=(tool[0], tool[1], tool[2]),\n                 timestamp_ms=packet.timestamp_ms if packet is not None else 0,\n-                limit_joint=self._limit_joint_locked(view),\n+                limit_joint=None,\n                 unattended_s=(now_ns - self._attendance()) / _NS_PER_S,\n                 tool_speed_cap_mm_s=self._tool_cap_mm_s,\n             )\n",
+ "caught_by": [
+  "tests/integration/test_drag_mode.py::test_a_joint_dragged_to_its_soft_limit_ends_drag_mode_with_the_notice_and_no_latch"
+ ],
+ "rule": "The soft-limit rule of drag mode never sees a joint at its limit.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

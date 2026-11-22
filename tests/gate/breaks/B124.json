@@ -1,0 +1,14 @@
+{
+ "id": "B124",
+ "source": "tests/unit/core/test_drag.py::test_the_speed_rule_table#0",
+ "docstring": "Proven by breaking the product: each of these changes makes at least one row fail: ``>`` made ``>=`` (exactly_at_the_limit); the ``DRAG_SPEED_EVALUATIONS`` count made 1 (one_evaluation_over); the non-finite mapping removed (a_nan_position_counts_as_over); the backward stamp not made the reference (a_backward_time_stamp_cannot_switch_the_rule_off).",
+ "product_file": "backend/core/drag.py",
+ "patch": "--- a/backend/core/drag.py\n+++ b/backend/core/drag.py\n@@ -188,7 +188,6 @@\n         dt_ms = timestamp_ms - reference_ms\n         if dt_ms <= 0:\n             # The controller's clock did not advance: skipped, neither counts nor resets.\n-            self._reference = (xyz, timestamp_ms)\n             return None\n         if dt_ms < DRAG_SPEED_SPAN_MS:\n             return None  # too close to the reference: no evaluation\n",
+ "caught_by": [
+  "tests/unit/core/test_drag.py::test_the_speed_rule_table"
+ ],
+ "rule": "A backward time stamp no longer becomes the reference of the speed rule.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

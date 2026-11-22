@@ -1,0 +1,14 @@
+{
+ "id": "B151",
+ "source": "BOARD.md ruling 137(g) (b)",
+ "docstring": "Ruling 137(g): Clear Stop is accepted after an owed reset whose second write was closed.",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -5463,7 +5463,7 @@\n             # its end in any way still counts for the restart from rest and Clear Stop's guard.\n             self._note_stop_drag_settled_locked(job, answered=ended == \"reply\")\n             if (\n-                ended in (\"reply\", \"timeout\", \"closed\", \"not_allowed\")\n+                ended in (\"reply\", \"timeout\", \"not_allowed\")\n                 and command_name(job.command) == self._reset_name\n                 and job.stop_latch is not None\n                 and job.stop_latch == self._reset_owed_latch\n",
+ "caught_by": [
+  "tests/faults/test_stop_carrying.py::test_c8b_two_a_reset_closed_twice_is_never_written_a_third_time"
+ ],
+ "rule": "A reset whose second write was closed stays owed: Clear Stop is refused for ever.",
+ "status": "runnable",
+ "note": "Ruling 137(g): Clear Stop is accepted after an owed reset whose second write was closed.",
+ "rulings": []
+}

@@ -1,0 +1,14 @@
+{
+ "id": "B126",
+ "source": "tests/unit/core/test_drag_operations.py::test_an_alarm_fails_drag_start_with_alarm#0",
+ "docstring": "Proven by breaking the product: with ``OperationKind.DRAG_START`` removed from ``_FAILS_ON_ALARM`` this fails.",
+ "product_file": "backend/core/operations.py",
+ "patch": "--- a/backend/core/operations.py\n+++ b/backend/core/operations.py\n@@ -93,7 +93,7 @@\n \n # The kinds an alarm fails with ``alarm`` (core.md 7.4; M6 section 6 for drag_start).\n _FAILS_ON_ALARM: Final[frozenset[OperationKind]] = frozenset(\n-    {OperationKind.POWER_ON, OperationKind.ENABLE, OperationKind.DRAG_START}\n+    {OperationKind.POWER_ON, OperationKind.ENABLE}\n )\n \n ReplyResult = Literal[\"ok\", \"rejected\", \"no_reply\", \"unsent\"]\n",
+ "caught_by": [
+  "tests/unit/core/test_drag_operations.py::test_an_alarm_fails_drag_start_with_alarm"
+ ],
+ "rule": "An alarm no longer fails a drag_start.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

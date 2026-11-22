@@ -1,0 +1,14 @@
+{
+ "id": "B042",
+ "source": "tests/faults/test_gripper_stop_window.py::test_a_stall_between_the_facts_and_the_put_across_a_whole_jog_writes_nothing#0",
+ "docstring": "Proven by breaking the product: the facts' numbers replaced by the present ones in `_register_exchange` made it fail.",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -2395,7 +2395,7 @@\n             with self._state_lock:\n                 if self._register_refusal_locked(write=write) is not None:\n                     return _UNSENT\n-                numbers = self._ee_numbers\n+                numbers = None\n                 if numbers is None:  # no facts read yet: the present ones\n                     numbers = (\n                         self._stop_latches,\n",
+ "caught_by": [
+  "tests/faults/test_gripper_stop_window.py::test_a_stall_between_the_facts_and_the_put_across_a_whole_jog_writes_nothing"
+ ],
+ "rule": "A gripper exchange is built on the present numbers, not the facts' numbers.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

@@ -1,0 +1,14 @@
+{
+ "id": "B076",
+ "source": "tests/integration/test_drag_mode.py::test_drag_start_without_drag_granted_is_phase_locked_and_nothing_reaches_the_robot#0",
+ "docstring": "Proven by breaking the product: `self._drag` set from `self._power` alone (the `drag` grant ignored) made it fail: Stop sent `StopDrag()` and ended drag mode.",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -1395,7 +1395,7 @@\n         self._reserve_stop = self._power and robot.reserve_stop_connection\n         # M6 section 8.2: the drag commands are on a client's allow-list, and the Stop sequence\n         # sends StopDrag() for drag mode that is not ours, only with ``drag`` granted.\n-        self._drag = self._power and Capability.DRAG in granted and Capability.DRAG in implemented\n+        self._drag = self._power\n         payload = robot.payload\n         # Ruling 94(a): what every motion record says about the robot, the run and the setup. The\n         # payload in force is the configured one, which is sent with every Enable (gripper.md 10).\n",
+ "caught_by": [
+  "tests/integration/test_drag_mode.py::test_drag_start_without_drag_granted_is_phase_locked_and_nothing_reaches_the_robot"
+ ],
+ "rule": "The drag grant is ignored by the core.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

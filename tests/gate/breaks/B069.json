@@ -1,0 +1,14 @@
+{
+ "id": "B069",
+ "source": "tests/integration/test_api_goto.py::test_a_go_to_whose_point_binding_was_lost_while_planning_gets_no_token#0",
+ "docstring": "Proven by breaking the product: the check added to `issue_plan_token` removed made `binding-alone-dropped` fail (the motion started) (T6.21 tests).",
+ "product_file": "backend/api/routes_motion.py",
+ "patch": "--- a/backend/api/routes_motion.py\n+++ b/backend/api/routes_motion.py\n@@ -210,7 +210,7 @@\n         return\n     robot_id, client_id = owner\n     plan_point = ctx.plan_points.get(plan_id)\n-    if plan_point is None and plan.get(\"kind\") in _GOTO_KINDS:\n+    if False and plan_point is None and plan.get(\"kind\") in _GOTO_KINDS:\n         # Ruling 129(f): the plan's point binding is no longer held; never a token bound to\n         # nothing. Its motion_start is refused `plan_void` (`unknown`).\n         return\n",
+ "caught_by": [
+  "tests/integration/test_api_goto.py::test_a_go_to_whose_point_binding_was_lost_while_planning_gets_no_token"
+ ],
+ "rule": "A go-to plan whose point binding was lost still gets a token.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

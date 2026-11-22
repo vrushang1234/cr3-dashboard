@@ -1,0 +1,14 @@
+{
+ "id": "B141",
+ "source": "tests/unit/core/test_end_effector.py::test_a_read_back_that_differs_fails_write_not_verified_and_is_not_repeated#0",
+ "docstring": "Proven by breaking the product: with ``if read != value:`` of ``_verified_write`` changed to ``if False:`` this fails (comms stays ok and the move goes on).",
+ "product_file": "backend/core/end_effector.py",
+ "patch": "--- a/backend/core/end_effector.py\n+++ b/backend/core/end_effector.py\n@@ -880,7 +880,7 @@\n         if back is None or back.kind != \"ok\":\n             return False\n         read = back.values[0]\n-        if read != value:\n+        if False:\n             self._fail(\"write_not_verified\", addr=address, v=value, r=read)\n             return False\n         if address == dh_ag145.REG_FORCE:\n",
+ "caught_by": [
+  "tests/unit/core/test_end_effector.py::test_a_read_back_that_differs_fails_write_not_verified_and_is_not_repeated"
+ ],
+ "rule": "A read-back that differs from the written value is accepted.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

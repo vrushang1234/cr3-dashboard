@@ -1,0 +1,14 @@
+{
+ "id": "B063",
+ "source": "tests/faults/test_stop_guards.py::test_a_stop_drag_issued_after_another_ended_holds_the_restart_until_it_ends#0",
+ "docstring": "Proven by breaking the product (the order of issue replaced by the issue's clock): a restart is then spent while the second is in flight.",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -3285,7 +3285,7 @@\n                 if queued is not None:\n                     self._stop_drag_latch = self._stop_latches\n                     # Rulings 134 and 141(d): its place in the order of issue, not a time.\n-                    self._stop_drag_issued = (self._stop_latches, queued[1])\n+                    self._stop_drag_issued = (self._stop_latches, now_ns)\n \n     def _advance_stop_locked(self, now_ns: int) -> None:\n         \"\"\"One supervisor cycle of the Stop sequence.\"\"\"\n",
+ "caught_by": [
+  "tests/faults/test_stop_guards.py::test_a_stop_drag_issued_after_another_ended_holds_the_restart_until_it_ends"
+ ],
+ "rule": "The order of a StopDrag()'s issue is replaced by the issue's clock.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}
