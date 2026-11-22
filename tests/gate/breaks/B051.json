@@ -1,7 +1,7 @@
 {
  "id": "B051",
  "source": "tests/faults/test_shutdown_phase4.py::test_drag_mode_of_ours_is_left_with_one_stop_drag_and_then_the_arm_is_disabled#0",
- "docstring": "Proven by breaking the product: step 3 skipped (`_leave_drag_all` submitting nothing for any robot) made it fail: nothing at all was sent.",
+ "docstring": "Proven by breaking the product: step 3 skipped (`_leave_drag_all` submitting nothing for any robot) AND step 4's second look (ruling 129(a): `again` in `_disable_all`) switched off made it fail: nothing at all was sent. (Step 3 skipped alone is covered by the second look, which sends the `StopDrag()` instead.)",
  "product_file": "backend/api/runtime.py",
  "patch": "--- a/backend/api/runtime.py\n+++ b/backend/api/runtime.py\n@@ -589,7 +589,7 @@\n             except Exception:  # noqa: BLE001 - one robot must not keep the others from the step\n                 _log.exception(\"robot %s: snapshot on exit failed\", robot_id)\n                 continue\n-            if not ours:\n+            if True:\n                 continue\n             leaving[robot_id] = time.perf_counter_ns()\n             if self._submit_quietly(\n@@ -733,7 +733,7 @@\n         results_lock = threading.Lock()\n         workers: list[tuple[str, threading.Thread, float]] = []\n         for robot_id in self.registry.robot_ids:\n-            again = robot_id not in left_in_step_3 and self._drag_ours_now(robot_id)\n+            again = False\n             lengthened = robot_id in drag_failed or again\n             until = late_deadline if lengthened else step_deadline\n             retry_state = robot_id in halt_failed or robot_id in drag_failed\n",
  "caught_by": [
@@ -9,6 +9,6 @@
  ],
  "rule": "Step 3 leaves drag mode for no robot, and step 4 does not look again.",
  "status": "runnable",
- "note": "The docstring's one change alone is missed: step 4's second look (ruling 129(a)) sends the StopDrag() instead; with that also removed the test fails.",
+ "note": "T7.16a: the docstring now names the pair the entry holds; step 3 skipped alone is missed (measured at ruling 159(a)).",
  "rulings": []
 }

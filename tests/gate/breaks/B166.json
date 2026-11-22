@@ -1,0 +1,14 @@
+{
+ "id": "B166",
+ "source": "tests/faults/test_two_robots_isolation.py::test_row_12_a_stop_drag_of_cr3_never_answered_at_shutdown#0",
+ "docstring": "Proven by breaking the product: step 4 of the shutdown disabling one robot after the other (`_disable_all` joining each worker before it starts the next) made all four scenes fail: cr3b's `DisableRobot()` arrived at 3.49 s, after cr3's lengthened step 4 (bound 0.6 s).",
+ "product_file": "backend/api/runtime.py",
+ "patch": "--- a/backend/api/runtime.py\n+++ b/backend/api/runtime.py\n@@ -751,8 +751,9 @@\n                 daemon=True,\n             )\n             workers.append((robot_id, thread, until))\n-        for _robot_id, thread, _until in workers:\n+        for _robot_id, thread, until in workers:\n             thread.start()\n+            thread.join(max(until - time.perf_counter(), 0.0))\n         for _robot_id, thread, until in workers:\n             if until <= step_deadline:\n                 thread.join(max(until - time.perf_counter(), 0.0))\n",
+ "caught_by": [
+  "tests/faults/test_two_robots_isolation.py::test_row_12_a_stop_drag_of_cr3_never_answered_at_shutdown"
+ ],
+ "rule": "Step 4 of the shutdown disables one robot after the other.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

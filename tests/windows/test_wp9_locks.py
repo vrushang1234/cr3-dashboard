@@ -5,9 +5,11 @@ Records and checks, on Windows and on Linux (the lock calls differ: `msvcrt.lock
 
 1. a second server on a data directory that a real server holds: exit 5 and the words;
 2. `setup`, `update` and `test.bat` (`scripts/pc_tests.py`) while the checkout's data directory
-   is held: exit 5 and the words. The holder is a child that takes the real lock and writes
-   `server.json` (`tests/childproc.py`), as `test_preflight_lock.py` does; the probe skips when
-   the checkout's lock is held already (a real dashboard is running here);
+   is held: exit 5 and the words. The tools are started in a SCRATCH COPY of the checkout (the
+   copy the break catalogue makes, `tests.gate.breaks.copy_checkout`), held there: a product that
+   stopped refusing would then install, update or run the suite in the copy, never in the
+   developer's own checkout (ruling 161(e)). The holder is a child that takes the real lock and
+   writes `server.json` (`tests/childproc.py`), as `test_preflight_lock.py` does;
 3. `preflight` while the robot lock is held (a temporary lock file) and `reset_check` while the
    data directory is held: exit 5 and the words;
 4. `suspend_server` against a lock that is held by something that does not answer as the server:
@@ -32,6 +34,7 @@ import pytest
 from backend.session.phase_lock import PhaseRecord, write_phase_lock
 from tests.childproc import Child, hold_instance
 from tests.coreutil import config_document, robot_entry, write_config
+from tests.gate.breaks import copy_checkout
 from tests.integration.test_server_process import ServerProcess
 from tests.serverutil import free_port
 from tests.windows.benchutil import REPO_ROOT
@@ -39,7 +42,6 @@ from tests.windows.probeutil import Probe
 
 pytestmark = pytest.mark.serial  # d: starts, holds and kills real processes
 
-CHECKOUT_DATA = REPO_ROOT / "data"
 RUNNING = "Another dashboard server is already running (process {pid}, port {port})."
 TOOL_TIMEOUT_S = 45.0
 
@@ -60,11 +62,16 @@ def servers() -> Iterator[list[ServerProcess]]:
         server.kill()
 
 
-def _run(command: list[str], lock: Path, timeout_s: float = TOOL_TIMEOUT_S) -> tuple[int, str]:
-    env = {**os.environ, "CR3_ROBOT_LOCK_PATH": str(lock)}
+def _run(
+    command: list[str], lock: Path, timeout_s: float = TOOL_TIMEOUT_S, *, root: Path = REPO_ROOT
+) -> tuple[int, str]:
+    """Run `command` in `root` (the checkout, or a scratch copy of it) with `root` first on the
+    import path, so that `backend` is the copy's own."""
+    env = {**os.environ, "CR3_ROBOT_LOCK_PATH": str(lock), "PYTHONDONTWRITEBYTECODE": "1"}
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (str(root), env.get("PYTHONPATH", "")) if p)
     done = subprocess.run(
         command,
-        cwd=REPO_ROOT,
+        cwd=root,
         env=env,
         stdin=subprocess.DEVNULL,
         capture_output=True,
@@ -120,19 +127,20 @@ _SYSTEM_PYTHON = getattr(sys, "_base_executable", None) or sys.executable
 def test_the_tools_refuse_while_the_checkout_is_held(
     tmp_path: Path, holders: list[Child], probe: Probe
 ) -> None:
-    holder = hold_instance(CHECKOUT_DATA, need_robot_lock=False, pid=4242, port=8123)
+    checkout = tmp_path / "checkout"
+    copy_checkout(REPO_ROOT, checkout)
+    holder = hold_instance(checkout / "data", need_robot_lock=False, pid=4242, port=8123)
     holders.append(holder)
-    if holder.status != "held":
-        pytest.skip("the checkout's data directory is held by another program (a dashboard?)")
+    assert holder.status == "held"
     lock = tmp_path / "robot.lock"
     tools = {
         "setup": [_SYSTEM_PYTHON, "-m", "backend.tools.setup", "--skip-ui"],
         "update": [sys.executable, "-m", "backend.tools.update", "--no-fetch"],
-        "test_bat": [sys.executable, str(REPO_ROOT / "scripts" / "pc_tests.py"), "--quick"],
+        "test_bat": [sys.executable, str(checkout / "scripts" / "pc_tests.py"), "--quick"],
     }
     failures = []
     for name, command in tools.items():
-        code, text = _run(command, lock)
+        code, text = _run(command, lock, root=checkout)
         probe.record(f"{name}_exit_code", code)
         probe.record(f"{name}_words", _say(text))
         if code != 5 or RUNNING.format(pid=4242, port=8123) not in text:

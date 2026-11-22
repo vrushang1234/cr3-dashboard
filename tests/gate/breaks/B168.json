@@ -1,0 +1,14 @@
+{
+ "id": "B168",
+ "source": "tests/integration/test_two_robots.py::test_row_9_the_operators_stop_latches_both_and_clear_stop_is_per_robot#0",
+ "docstring": "Proven by breaking the product: `POST /stop` made to latch only the first robot (the loop of the route over `registry.units` cut to its first unit) failed this test at the second robot's latch (T7.7a).",
+ "product_file": "backend/core/registry.py",
+ "patch": "--- a/backend/core/registry.py\n+++ b/backend/core/registry.py\n@@ -166,7 +166,7 @@\n         keep Stop from the others.\n         \"\"\"\n         results: list[StopResult] = []\n-        for robot_id, unit in self._units.items():\n+        for robot_id, unit in list(self._units.items())[:1]:\n             command = Command(\n                 robot_id=robot_id,\n                 kind=CommandKind.STOP,\n",
+ "caught_by": [
+  "tests/integration/test_two_robots.py::test_row_9_the_operators_stop_latches_both_and_clear_stop_is_per_robot"
+ ],
+ "rule": "Stop is submitted to the first robot only.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

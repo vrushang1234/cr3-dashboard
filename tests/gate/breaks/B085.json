@@ -1,7 +1,7 @@
 {
  "id": "B085",
  "source": "tests/integration/test_drag_mode.py::test_drag_mode_started_elsewhere_without_a_session_is_external_control_and_stop_ends_it#0",
- "docstring": "Proven by breaking the product: the term `self._drag and drag_on` removed from the Stop sequencer's `drag_ours` input made it fail: no `StopDrag()`.",
+ "docstring": "Proven by breaking the product: the term `self._drag and drag_on` removed from the Stop sequencer's `drag_ours` input AND the drag supervisor of ruling 134 (`_supervise_drag_under_stop_locked`) made to return at once made it fail: no `StopDrag()`. (Either change alone is covered by the other: the supervisor sends the `StopDrag()` anyway.)",
  "product_file": "backend/core/robot_core.py",
  "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -3185,7 +3185,7 @@\n             now_ns=now_ns,\n             stream_active=control.motion is not None,\n             motionless=motionless,\n-            drag_ours=self._drag_sup.ours or (self._drag and drag_on),\n+            drag_ours=self._drag_sup.ours,\n         )\n \n     def _sync_stop_view_locked(self) -> None:\n@@ -3406,6 +3406,7 @@\n         ends in the disable. At rest, after the last one ended in any way (or was dropped).\"\"\"\n         sequencer = self._stop_sequencer\n         in_progress = sequencer.status.phase != StopPhase.AT_REST.value\n+        return\n         if not self._drag_on_under_stop_locked(now_ns, answered=in_progress):\n             return\n         latch = self._stop_latches\n",
  "caught_by": [
@@ -9,6 +9,6 @@
  ],
  "rule": "Stop does not send StopDrag() for drag mode started elsewhere, and nothing acts on drag mode under the latch.",
  "status": "runnable",
- "note": "The docstring's one change (the term removed from the sequencer's drag_ours input) alone is missed: the drag-under-stop supervisor of ruling 134 sends the StopDrag() anyway. With that supervisor also switched off the test fails.",
+ "note": "T7.16a: the docstring now names the pair the entry holds; the first change alone is missed (measured at ruling 159(a)).",
  "rulings": []
 }
