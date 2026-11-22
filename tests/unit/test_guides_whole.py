@@ -185,7 +185,6 @@ KNOWN: dict[str, frozenset[str]] = {
             "preflight: exit code 130",
             "preflight: exit code 3",
             "preflight: exit code 4",
-            "preflight: exit code 5",
             "preflight: exit code 70",
             "reset_check: exit code 130",
             "reset_check: exit code 5",
