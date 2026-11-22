@@ -155,7 +155,13 @@ def _set_fault(robot: FakeRobot, args: Mapping[str, Any]) -> None:
 
 def _received(robot: FakeRobot) -> list[dict[str, Any]]:
     return [
-        {"port": r.port, "connection_id": r.connection_id, "text": r.text, "name": r.name}
+        {
+            "port": r.port,
+            "connection_id": r.connection_id,
+            "text": r.text,
+            "name": r.name,
+            "time_ns": r.time_ns,  # perf_counter_ns() of the fake robot's own process
+        }
         for r in robot.received()
     ]
 

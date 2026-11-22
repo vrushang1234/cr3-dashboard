@@ -25,10 +25,14 @@ gate's). A failing seed prints its whole timeline; run it again alone with
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
+from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 
 from tests.conftest import CoreFactory
+from tests.soakutil import Criterion, Result
 from tests.stoprandutil import run_and_check
 
 # Fixed seeds for the gate, chosen from a run of 300 (seeds 0 to 299, no violation) for what they
@@ -48,8 +52,54 @@ def test_stop_random_gate(core_factory: CoreFactory, seed: int) -> None:
     run_and_check(core_factory, seed, "full")
 
 
+# S2's result (M7 8.6): one `soak-S2-<time>.json` and `.txt` per run, written when the module's
+# soak tests are done (``SOAK_OUT``, default ``data/soak/``).
+SEEDS: list[dict[str, object]] = []
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _s2_result() -> Iterator[None]:
+    began = datetime.now(UTC)
+    yield
+    if not SEEDS:
+        return
+    result = Result("S2", {"n": N, "base": BASE, "profiles": ["full", "hang"]}, _out_dir())
+    result.start_utc = began
+    failed = [r for r in SEEDS if not r["ok"]]
+    heals = [float(r["heal_s"]) for r in SEEDS if r.get("heal_s") is not None]  # type: ignore[arg-type]
+    result.extra["seeds"] = SEEDS
+    result.criteria = [
+        Criterion(
+            1,
+            "seeds with a violation of an invariant",
+            "0",
+            f"{len(failed)} of {len(SEEDS)}"
+            + ("" if not failed else f"; first {failed[0]['profile']} {failed[0]['seed']}"),
+            "PASS" if not failed else "FAIL",
+        ),
+        Criterion(
+            2,
+            "Clear Stop accepted within 3.0 s of the heal (ruling 144 measured 2.8 s)",
+            "<= 3.0 s",
+            f"longest {max(heals, default=0.0):.2f} s over {len(heals)} runs",
+            "PASS" if not heals or max(heals) <= 3.0 else "FAIL",
+        ),
+    ]
+    result.write()
+
+
+def _out_dir() -> Path:
+    return Path(os.environ.get("SOAK_OUT", "data/soak"))
+
+
 @pytest.mark.soak
+@pytest.mark.timeout(600)
 @pytest.mark.parametrize("profile", ["full", "hang"])
 @pytest.mark.parametrize("seed", range(BASE, BASE + N))
 def test_stop_random_soak(core_factory: CoreFactory, profile: str, seed: int) -> None:
-    run_and_check(core_factory, seed, profile)
+    try:
+        verdict = run_and_check(core_factory, seed, profile)
+    except AssertionError:
+        SEEDS.append({"profile": profile, "seed": seed, "ok": False})
+        raise
+    SEEDS.append({"profile": profile, "seed": seed, "ok": True, "heal_s": verdict.heal_s})

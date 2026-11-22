@@ -139,6 +139,7 @@ class Plan:
     drag0: bool
     steps: list[Step]
     macros: list[str]
+    second: bool = False  # a second robot in the same process, jogging, that Stop must not touch
 
 
 def _fault_arg(rng: random.Random, profile: str) -> tuple[str, str, float]:
@@ -305,7 +306,71 @@ def draw_plan(seed: int, profile: str) -> Plan:
         s for s in primitives if s.kind in kept or not any(a <= s.at_s <= b for a, b in spans)
     ]
     steps.sort(key=lambda s: s.at_s)
-    return Plan(seed, profile, two, drag0, steps, macros)
+    second = False
+    if profile == "full":
+        # T7.8: the events of the reviews of Phases 2 and 3 that the script did not reach. Drawn
+        # from a generator of their own and placed after the last step of the plan, so that every
+        # other draw, and every step of a plan that draws none of them, is as it was.
+        extra, second = _extra_macros(seed, profile, max((s.at_s for s in steps), default=0.0))
+        steps += extra
+        macros += [name for name in ("op_pending", "idle_fire", "shutdown") if _has(extra, name)]
+        if second:
+            macros.append("second_robot")
+    return Plan(seed, profile, two, drag0, steps, macros, second)
+
+
+EXTRA_CHANCE = {"op_pending": 0.30, "idle_fire": 0.20, "shutdown": 0.15, "second": 0.30}
+_OP_COMMAND = {"enable": "enablerobot", "power_on": "poweron", "clear_error": "clearerror"}
+
+
+def _has(steps: list[Step], macro: str) -> bool:
+    return any(s.kind == f"{macro}_mark" for s in steps)
+
+
+def _extra_macros(seed: int, profile: str, t_last: float) -> tuple[list[Step], bool]:
+    """The new scenarios (M7 8.3): an operation pending when the latch comes (``enable``,
+    ``power_on``, ``clear_error``; rulings 1, 2, 11, 13), the idle timer's disable firing during a
+    sequence (ruling 26), the shutdown beginning during a sequence (rulings 101, 129(a)), and a
+    second robot jogging in the same process (`Plan.second`)."""
+    rng = random.Random(f"{profile}:{seed}:extra")
+    steps: list[Step] = []
+    t = t_last + rng.uniform(0.4, 1.0)
+    if rng.random() < EXTRA_CHANCE["op_pending"]:
+        op = rng.choice(tuple(_OP_COMMAND))
+        hold = rng.uniform(0.5, 1.5)  # the operation's command is slow to answer
+        latch_at = t + 0.05 + rng.uniform(0.05, 0.35)
+        steps += [
+            Step(round(t, 3), "op_pending_mark"),
+            Step(round(t, 3), "macro_prep"),
+            Step(round(t + 0.01, 3), "fault_cmd", ("delay", _OP_COMMAND[op], hold)),
+            Step(round(t + 0.02, 3), "op_prep", op),
+            Step(round(t + 0.05, 3), "op_start", op),
+            Step(round(latch_at, 3), "stop" if rng.random() < 0.7 else "fault"),
+            Step(round(t + 0.6 + hold, 3), "fault_cmd_clear"),
+        ]
+        t += 1.0 + hold + rng.uniform(0.2, 0.8)
+    if rng.random() < EXTRA_CHANCE["idle_fire"]:
+        steps += [
+            Step(round(t, 3), "idle_fire_mark"),
+            Step(round(t, 3), "macro_prep"),
+            Step(round(t + 0.02, 3), "drift"),
+            Step(round(t + 0.1, 3), "stop"),
+            Step(round(t + rng.uniform(0.3, 1.2), 3), "idle_fire"),
+        ]
+        t += 2.0 + rng.uniform(0.2, 0.8)
+    if rng.random() < EXTRA_CHANCE["shutdown"]:
+        steps += [
+            Step(round(t, 3), "shutdown_mark"),
+            Step(round(t, 3), "macro_prep"),
+            Step(round(t + 0.02, 3), "drift"),
+            Step(round(t + 0.1, 3), "stop"),
+            Step(round(t + rng.uniform(0.2, 1.5), 3), "shutdown"),
+        ]
+        t += 3.0
+    second = rng.random() < EXTRA_CHANCE["second"]
+    if second:  # the second robot jogs from the start of the plan to its end
+        steps.append(Step(0.05, "second_jog"))
+    return steps, second
 
 
 # -- the record ------------------------------------------------------------------------------------
@@ -452,6 +517,8 @@ class Run:
     t_start_ns: int
     timeline: list[tuple[Any, ...]]
     motions: list[tuple[str, int, str]]  # (kind, admitted at, motion id)
+    second: DragRig | None = None
+    shutdown_ns: int | None = None
     t_heal_ns: int = 0
     t_ready_ns: int | None = None
     t_accepted_ns: int | None = None
@@ -595,6 +662,33 @@ def _carry_out(run: Run, step: Step, pending: dict[str, Any]) -> Any:
         return _goto(run, arg, pending)
     if kind == "recover":
         return _recover(rig)
+    if kind == "op_prep":
+        if arg == "power_on":  # the arm is powered off, so that Power on is admissible
+            rig.fake.set_power(powered=False, enabled=False)
+        elif arg == "clear_error":  # an alarm, so that Clear errors is admissible
+            rig.fake.set_alarms(controller=(1,))
+        return None
+    if kind == "op_start":
+        command = {
+            "enable": CommandKind.ENABLE,
+            "power_on": CommandKind.POWER_ON,
+            "clear_error": CommandKind.CLEAR_ERROR,
+        }[arg]
+        return rig.submit(command, confirmation_ok=True) if arg == "enable" else rig.submit(command)
+    if kind == "idle_fire":
+        rig.attendance.hold(time.perf_counter_ns() - int(10_000 * 1e9))
+        return None
+    if kind == "shutdown":
+        run.shutdown_ns = time.perf_counter_ns()
+        rig.core.refuse_commands_for_shutdown()
+        return None
+    if kind == "second_jog":
+        assert run.second is not None
+        _ready_to_move(run.second)
+        motion_id, result = run.second.jog(1, 1)
+        return (result.accepted, result.code, motion_id)
+    if kind.endswith("_mark"):
+        return None
     raise AssertionError(f"unknown event {kind}")
 
 
@@ -719,10 +813,14 @@ def run_plan(core_factory: CoreFactory, plan: Plan) -> Run:
     fixture."""
     rig = make_rig(core_factory, plan.two)
     prepare(rig, plan.two, drag=plan.drag0)
+    second = None
+    if plan.second:
+        second = make_rig(core_factory, False)
+        prepare(second, False, drag=False)
     pending: dict[str, Any] = {"goto_params": rig.plan_goto_params()}
     record = Record()
     install(rig, record)
-    run = Run(plan, rig, record, time.perf_counter_ns(), [], [])
+    run = Run(plan, rig, record, time.perf_counter_ns(), [], [], second=second)
     shift_ns = 0  # the plan's lateness so far: later steps keep their spacing
     try:
         for step in plan.steps:
@@ -741,6 +839,9 @@ def run_plan(core_factory: CoreFactory, plan: Plan) -> Run:
             run.timeline.append((run.s(time.perf_counter_ns()), step.kind, step.arg, res))
     finally:
         rig.stop_heartbeats()
+    if second is not None:
+        run.heal_detail["second_state"] = second.snap().state.value
+        second.stop_heartbeats()
     _heal(run)
     return run
 
@@ -753,6 +854,8 @@ def _heal(run: Run) -> None:
     rig.fake.set_dragging(False)
     rig.let_go()
     run.t_heal_ns = time.perf_counter_ns()
+    if run.shutdown_ns is not None:  # the shutdown refuses Clear Stop (ruling 129(a)): not healed
+        return
 
     def ready() -> bool:
         snap = rig.snap()
@@ -886,7 +989,11 @@ def check_run(run: Run) -> Verdict:
                 v.append(f"Clear Stop with the fake arm enabled and in drag mode: {e}")
     # 7. Enable and Power on
     latches = [e.t_ns for e in stop_events if e.data.get("what") == "latched"]
-    for name, kind in (("enablerobot", "enable"), ("poweron", "power_on")):
+    for name, kind in (
+        ("enablerobot", "enable"),
+        ("poweron", "power_on"),
+        ("clearerror", "clear_error"),  # T7.8: no earlier plan drew one, so no old verdict moves
+    ):
         admitted = [e for e in record.of("admit") if e["kind"] == kind and e["accepted"]]
         for e in admitted:
             counts[f"{kind} accepted{' under the latch' if e['latched'] else ''}"] += 1
@@ -900,7 +1007,10 @@ def check_run(run: Run) -> Verdict:
             counts[f"{name} arrived"] += 1
             before = [e for e in admitted if e["t"] < r.time_ns]
             if not before:
-                v.append(f"{name} at {run.s(r.time_ns)} with no admission before it")
+                # The core sends ClearError() itself too (the Stop sequence, the alarm refresh);
+                # only the operator's Clear errors needs an admission before it (T7.8).
+                if name != "clearerror":
+                    v.append(f"{name} at {run.s(r.time_ns)} with no admission before it")
                 continue
             t_adm = before[-1]["t"]
             between = [t for t in latches if t_adm < t < r.time_ns - ARRIVAL_TOL_NS]
@@ -909,9 +1019,35 @@ def check_run(run: Run) -> Verdict:
                     f"{name} at {run.s(r.time_ns)} admitted at {run.s(t_adm)}, "
                     f"a latch at {run.s(between[0])} in between"
                 )
+    # 7b. T7.8: the new scenarios
+    if run.shutdown_ns is not None:
+        for e in record.of("admit"):
+            if (
+                e["accepted"]
+                and e["t"] > run.shutdown_ns
+                and e["kind"] not in ("stop", "motion_stop")
+            ):
+                v.append(f"{e['kind']} admitted after the shutdown began: {e}")
+        counts["shutdown began"] += 1
+    if run.second is not None:
+        bad = [
+            r.name
+            for r in run.second.fake.received()
+            if r.port == "dashboard"
+            and r.name in ("resetrobot", "disablerobot", "stopdrag")
+            and r.time_ns >= run.t_start_ns
+        ]
+        if bad:
+            v.append(f"the second robot was sent {bad} by a Stop of the first")
+        state = run.heal_detail.get("second_state")
+        if state in ("stop_latched", "error", "disabled"):
+            v.append(f"the second robot is {state} after the first one's Stop")
+        counts["second robot jogged"] += 1
     # 8. the heal
     heal_s = None
-    if run.t_accepted_ns is None:
+    if run.shutdown_ns is not None and run.t_accepted_ns is None:
+        counts["shutdown: Clear Stop not healed"] += 1
+    elif run.t_accepted_ns is None:
         v.append(
             f"Clear Stop not accepted within {HEAL_BOUND_S} s of everything healed: "
             f"{run.heal_codes} {run.heal_detail}"
