@@ -1,7 +1,7 @@
 {
  "id": "B067",
  "source": "tests/integration/test_api_end_effector.py::test_after_a_reconnect_of_the_dashboard_link_nothing_is_sent_until_connect_again#0",
- "docstring": "Proven by breaking the product: a manager that reconnects by itself fails this test.",
+ "docstring": "Proven by breaking the product: a manager that reconnects by itself (`self._connect_requested_ns = self._clock_ns()` at the end of `_lose`, the loss of the link) fails this test.",
  "product_file": "backend/core/end_effector.py",
  "patch": "--- a/backend/core/end_effector.py\n+++ b/backend/core/end_effector.py\n@@ -1005,6 +1005,7 @@\n         self._home = None\n         self._cancel_proc()\n         self._update(comms=\"not_connected\", reason=reason, connecting=False, homing=False)\n+        self._connect_requested_ns = self._clock_ns()\n         self._event(\"disconnected\", _COMMS_MESSAGES[reason], reason=reason, level=\"warning\")\n         if homing:\n             self._event(\"home_failed\", _HOME_MESSAGES[\"comms\"], reason=\"comms\", level=\"warning\")\n",
  "caught_by": [

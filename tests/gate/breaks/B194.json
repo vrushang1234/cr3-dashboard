@@ -1,0 +1,15 @@
+{
+ "id": "B194",
+ "source": "tests/e2e/phase7-stop-keys.spec.ts::SK5 SK6 SK8",
+ "docstring": "Ruling 163(b): the preventDefault of the hold-to-run controls' pointerdown removed, so the press takes the focus from Stop.",
+ "product_file": "frontend/src/hold/useHoldToRun.ts",
+ "patch": "--- a/frontend/src/hold/useHoldToRun.ts\n+++ b/frontend/src/hold/useHoldToRun.ts\n@@ -89,7 +89,6 @@\n     if (c === null) return;\n     if (c.pointerDown(event.nativeEvent, event.currentTarget)) {\n       // Keep the press from selecting text or starting a drag.\n-      event.preventDefault();\n     }\n   }, []);\n \n",
+ "caught_by": [
+  "tests/e2e/phase7-stop-keys.spec.ts::SK5 a joint jog",
+  "tests/e2e/phase7-stop-keys.spec.ts::SK6 Hold to run",
+  "tests/e2e/phase7-stop-keys.spec.ts::SK8 the focus is NOT on Stop"
+ ],
+ "rule": "A press on a jog button or Hold to run takes the focus from the Stop button, so the runbook's one Space no longer stops the arm.",
+ "status": "runnable",
+ "rulings": []
+}

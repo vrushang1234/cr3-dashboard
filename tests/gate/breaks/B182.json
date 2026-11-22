@@ -8,8 +8,8 @@
   "tests/e2e/phase7-page-corrections.spec.ts::E64 the robot selector, the theme switch and the Log filter"
  ],
  "rule": "The robot selector swallows the press that brings the window forward.",
- "status": "prose",
- "note": "The catalogue tool runs pytest only; this break is on the page and its test is a browser test, so the entry is `prose` with the patch kept (`--check` sees whether it still applies). Proven by hand in the T7.16b worktree: patch applied, `npx playwright test phase7-page-corrections.spec.ts -g <test>` failed, patch reverted.",
+ "status": "runnable",
+ "note": "Runnable since T7.16c: the break tool builds the page in its scratch copy and runs the named browser test there (ruling 166(d)). Earlier proven by hand in the T7.16b worktree.",
  "rulings": [
   "152"
  ]

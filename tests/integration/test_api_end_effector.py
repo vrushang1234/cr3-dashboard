@@ -914,7 +914,9 @@ def test_after_a_reconnect_of_the_dashboard_link_nothing_is_sent_until_connect_a
     reconnect, the other routes are `end_effector_down`, and the next Connect closes the old
     master first: after several rounds exactly one master is allocated.
 
-    Proven by breaking the product: a manager that reconnects by itself fails this test."""
+    Proven by breaking the product: a manager that reconnects by itself
+    (`self._connect_requested_ns = self._clock_ns()` at the end of `_lose`, the loss of the link)
+    fails this test."""
     rig = maker(robots=1)
     holder(rig, tabs)
     gripper_up(rig)

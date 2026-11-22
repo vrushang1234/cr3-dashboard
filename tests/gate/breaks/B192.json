@@ -1,0 +1,14 @@
+{
+ "id": "B192",
+ "source": "tests/e2e/phase7-document-scroll.spec.ts::the document never scrolls",
+ "docstring": "Ruling 164(a) as the task worded it: position: relative removed from .app-shell alone.",
+ "product_file": "frontend/src/shell/AppShell.css",
+ "patch": "--- a/frontend/src/shell/AppShell.css\n+++ b/frontend/src/shell/AppShell.css\n@@ -6,7 +6,6 @@\n   /* The containing block of everything absolutely positioned below that has none of its own\n      (the visually hidden text of controls and tables), and it clips what it contains, so such a\n      part can never make the document taller or wider than the window. */\n-  position: relative;\n   height: 100vh;\n   height: 100dvh;\n   min-width: 1280px;\n",
+ "caught_by": [
+  "tests/e2e/phase7-document-scroll.spec.ts::D1 disabled"
+ ],
+ "rule": "The shell no longer positioned: nothing observable changes, the panel area (also positioned) contains the hidden labels.",
+ "status": "redundant",
+ "rulings": [],
+ "note": "Measured in T7.16c (--only B192 was missed at 8 of 8 states): `.app-shell__main` is positioned too, so the shell's own `position: relative` is redundant for the document's scroll. B190 (main alone) and B191 (both) are caught."
+}

@@ -762,7 +762,8 @@ def test_polls_go_on_while_latched_at_rest_and_write_nothing(model: ModelFactory
 def test_a_waiting_move_is_discarded_at_the_latch_and_not_written_after_clear_stop(
     model: ModelFactory,
 ) -> None:
-    """Criterion 3 (gripper.md 9). The line of ``_latched`` that empties the slot is proven by
+    """Criterion 3 (gripper.md 9). The line of ``_discard_writes`` (called by ``_latched``) that
+    empties the slot is proven by
     ``test_a_latch_seen_in_one_cycle_only_still_discards_the_waiting_request``."""
     rig = homed(model)
     assert rig.manager.move(300, None) is None
@@ -785,7 +786,8 @@ def test_a_latch_seen_in_one_cycle_only_still_discards_the_waiting_request(
     ruling 120(b)), however soon Clear Stop follows.
 
     Proven by breaking the product: with ``self._move_slot = None`` (the ``move`` case) or
-    ``self._force_request = None`` (the ``force`` case) removed from ``_latched`` this fails:
+    ``self._force_request = None`` (the ``force`` case) removed from ``_discard_writes`` (which
+    ``_latched`` calls) this fails:
     the request is written after Clear Stop. (The longer latches of the tests around this one
     do not show it: a later latched cycle cancels the procedure started from the kept request.)
     """
@@ -807,9 +809,10 @@ def test_a_latch_seen_in_one_cycle_only_still_discards_the_waiting_request(
 def test_a_waiting_move_is_discarded_also_when_the_latch_is_at_rest(model: ModelFactory) -> None:
     """No write while the latch is set, even when reads may start (latched at rest).
 
-    Proven by breaking the product: with ``self._move_slot = None`` removed from ``_latched``
-    AND ``if step.write and facts.stop_latched:`` of ``_work`` changed to ``if False:``, the
-    rig's guard reports ``write while the Stop latch is set: SetHoldRegs(0,259,1,{300},U16)``.
+    Proven by breaking the product: with ``self._move_slot = None`` removed from
+    ``_discard_writes`` (which ``_latched`` calls) AND ``if step.write and facts.stop_latched:`` of
+    ``_work`` changed to ``if False:``, the rig's guard reports
+    ``write while the Stop latch is set: SetHoldRegs(0,259,1,{300},U16)``.
     (Either change alone is covered by the other rule.)
     """
     rig = homed(model)
@@ -854,9 +857,9 @@ def test_no_position_write_after_a_latch_between_the_force_and_the_position(
     model: ModelFactory,
 ) -> None:
     """Proven by breaking the product: with the line ``if step.write and facts.stop_latched:``
-    of ``_work`` changed to ``if False:`` and ``_latched`` not cancelling a move (``if
-    self._active in ("move", "force")`` changed to ``if False``) the rig's guard reports a
-    write while the latch is set."""
+    of ``_work`` changed to ``if False:`` and ``_discard_writes`` (called by ``_latched``) not
+    cancelling a move (``if self._active not in ("move", "force"):`` changed to ``if True:``)
+    the rig's guard reports a write while the latch is set."""
     rig = homed(model)
     assert rig.manager.move(300, 80) is None
     before = len(rig.calls)

@@ -17,6 +17,13 @@ file. For each `runnable` entry this tool
    * `stale`: the patch no longer applies;
    * `error`: the tests could not run (nothing collected, a collection error, the time limit).
 
+An entry whose `caught_by` names a browser test (`tests/e2e/<file>.spec.ts::<test title>`) is run
+in the browser suite: once per run the checkout's installed `frontend/node_modules` and
+`tests/e2e/node_modules` are COPIED into the scratch copy (never linked: a build could write
+through a link into the checkout, and `npm ci` is not repeated per entry); for the entry the page
+is built in the copy (`npm run build`) and `npx playwright test <file> -g <titles>` runs there
+against that build. Caught = a named test failed, as for pytest.
+
 The checkout is never written: not a product file, not a test, not a cache. The copy is removed
 when the tool ends, also when it is interrupted (Ctrl+C, SIGTERM, a crash). The tool never
 commits. It is not part of the gate (one to two hours for the whole catalogue).
@@ -206,8 +213,127 @@ def _run_pytest(
     return process.returncode, out.decode("utf-8", "replace")
 
 
+def is_browser_test(test_id: str) -> bool:
+    """A browser test id is `tests/e2e/<file>.spec.ts::<test title>`."""
+    return test_id.split("::", maxsplit=1)[0].endswith(".spec.ts")
+
+
+def prepare_browser(root: Path, scratch: Path) -> float:
+    """Copy the checkout's installed dependency folders of the page and of the browser suite into
+    the scratch copy (a real copy, symlinks kept as links inside the folder), once per run.
+    Returns the seconds the copy took."""
+    started = time.perf_counter()
+    for relative in ("frontend/node_modules", "tests/e2e/node_modules"):
+        source = root / relative
+        if not source.is_dir():
+            raise FileNotFoundError(
+                f"{relative} is not installed in the checkout: run `npm ci` there first"
+            )
+        shutil.copytree(source, scratch / relative, symlinks=True)
+    return time.perf_counter() - started
+
+
+def _build_command() -> list[str]:
+    return [shutil.which("npm") or "npm", "run", "build"]
+
+
+def _playwright_command(files: list[str], titles: list[str]) -> list[str]:
+    pattern = "|".join(re.escape(t) for t in titles)
+    return [
+        shutil.which("npx") or "npx",
+        "playwright",
+        "test",
+        *files,
+        "-g",
+        pattern,
+        "--workers=1",
+        "--reporter=json",
+    ]
+
+
+def _run_group(
+    command: list[str], cwd: Path, env: dict[str, str], timeout_s: float
+) -> tuple[int, str]:
+    process = subprocess.Popen(
+        command,
+        cwd=cwd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        start_new_session=os.name == "posix",
+    )
+    try:
+        out, _ = process.communicate(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        _kill(process)
+        process.communicate()
+        return -1, "time limit"
+    except BaseException:
+        _kill(process)
+        raise
+    return process.returncode, out.decode("utf-8", "replace")
+
+
+def _playwright_failed(report: Path) -> list[str]:
+    """Titles of the tests that failed (status `unexpected`) in a Playwright JSON report."""
+    if not report.exists():
+        return []
+    failed: list[str] = []
+
+    def walk(suite: dict[str, object]) -> None:
+        for spec in suite.get("specs", []):  # type: ignore[attr-defined]
+            if any(t.get("status") == "unexpected" for t in spec.get("tests", [])):
+                failed.append(str(spec.get("title", "")))
+        for child in suite.get("suites", []):  # type: ignore[attr-defined]
+            walk(child)
+
+    for top in json.loads(report.read_text(encoding="utf-8")).get("suites", []):
+        walk(top)
+    return failed
+
+
+def run_browser(entry: Entry, scratch: Path, timeout_s: float) -> tuple[str, list[str], str]:
+    """Build the page in `scratch` and run the entry's browser tests there. Returns
+    (`caught`|`missed`|`error`, the failed ids, detail)."""
+    ids = [t for t in entry.caught_by if is_browser_test(t)]
+    files = sorted({t.split("::")[0].removeprefix("tests/e2e/") for t in ids})
+    titles = [t.split("::", 1)[1] for t in ids if "::" in t]
+    env = dict(os.environ)
+    env["CR3_PYTHON"] = sys.executable
+    env["CR3_E2E_UI_DIR"] = str(scratch / "frontend" / "dist")
+    env.pop("CI", None)
+    code, output = _run_group(_build_command(), scratch / "frontend", env, timeout_s)
+    if code != 0:
+        tail = " | ".join(output.strip().splitlines()[-3:])
+        return "error", [], f"the page did not build (exit {code}): {tail}"
+    report = scratch / f".break-{entry.id}.json"
+    env["PLAYWRIGHT_JSON_OUTPUT_NAME"] = str(report)
+    code, output = _run_group(
+        _playwright_command(files, titles), scratch / "tests" / "e2e", env, timeout_s
+    )
+    failed_titles = _playwright_failed(report)
+    report.unlink(missing_ok=True)
+    named = [
+        t
+        for t in ids
+        if any(
+            f.startswith(t.split("::", 1)[1]) or t.split("::", 1)[1].startswith(f)
+            for f in failed_titles
+        )
+    ]
+    if code == 0:
+        return "missed", [], ""
+    if code == 1 and named:
+        return "caught", named, ""
+    tail = " | ".join(output.strip().splitlines()[-3:])
+    if code == 1:
+        return "error", [], "tests failed, none of those named: " + tail
+    return "error", [], f"playwright exit {code}: {tail}"
+
+
 def run_entry(entry: Entry, root: Path, scratch: Path, timeout_s: float) -> Result:
-    """Apply, run, put back, classify one runnable entry. `scratch` is the copy of `root`."""
+    """Apply, run, put back, classify one runnable entry. `scratch` is the copy of `root`; for a
+    browser entry its dependency folders have been copied in (`prepare_browser`)."""
     started = time.perf_counter()
     target = scratch / entry.product_file
     original_path = root / entry.product_file
@@ -218,15 +344,32 @@ def run_entry(entry: Entry, root: Path, scratch: Path, timeout_s: float) -> Resu
         patched = apply_patch(original.decode("utf-8"), entry.patch)
     except PatchStale as error:
         return Result(entry.id, "stale", time.perf_counter() - started, detail=str(error))
+    python_ids = tuple(t for t in entry.caught_by if not is_browser_test(t))
+    has_browser = any(is_browser_test(t) for t in entry.caught_by)
     junit = scratch / f".break-{entry.id}.xml"
+    code, output = 0, ""
+    browser: tuple[str, list[str], str] | None = None
     try:
         target.write_bytes(patched.encode("utf-8"))
-        code, output = _run_pytest(scratch, entry.caught_by, junit, timeout_s)
+        if python_ids:
+            code, output = _run_pytest(scratch, python_ids, junit, timeout_s)
+        if has_browser:
+            browser = run_browser(entry, scratch, timeout_s)
     finally:
         target.write_bytes(original)
     seconds = time.perf_counter() - started
-    failed = _named(_failed_ids(junit), entry.caught_by)
+    failed = _named(_failed_ids(junit), python_ids)
     junit.unlink(missing_ok=True)
+    if browser is not None:
+        failed = [*failed, *browser[1]]
+        if python_ids:
+            py_outcome = "caught" if code == 1 and failed else ("missed" if code == 0 else "error")
+            if py_outcome == "caught" or browser[0] == "caught":
+                return Result(entry.id, "caught", seconds, failed=failed)
+            if py_outcome == "missed" and browser[0] == "missed":
+                return Result(entry.id, "missed", seconds)
+            return Result(entry.id, "error", seconds, detail=browser[2] or output[-200:])
+        return Result(entry.id, browser[0], seconds, failed=failed, detail=browser[2])
     if code == 0:
         return Result(entry.id, "missed", seconds)
     if code == 1 and failed:
@@ -254,6 +397,12 @@ def run_catalogue(
     try:
         scratch = scratch_dir / "tree"
         copy_checkout(root, scratch)
+        if any(is_browser_test(t) for e in runnable for t in e.caught_by):
+            copy_s = prepare_browser(root, scratch)
+            if echo:
+                print(
+                    f"dependency folders copied into the scratch copy in {copy_s:.1f} s", flush=True
+                )
         for entry in runnable:
             result = run_entry(entry, root, scratch, timeout_s)
             results.append(result)

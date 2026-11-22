@@ -295,3 +295,109 @@ def test_the_catalogue_is_well_formed() -> None:
     runnable = [e for e in entries if e.status == "runnable"]
     assert len(runnable) >= 100
     assert any(e.status == "redundant" for e in entries)  # ruling 139's ninth break
+
+
+FAKE_BUILD = (
+    "import pathlib, shutil; src = pathlib.Path('src/page.txt'); "
+    "pathlib.Path('dist').mkdir(exist_ok=True); "
+    "shutil.copy(src, 'dist/index.html'); "
+    "assert pathlib.Path('node_modules/dep.txt').is_file() and "
+    "not pathlib.Path('node_modules').is_symlink()"
+)
+FAKE_PLAYWRIGHT = (
+    "import json, os, pathlib, sys; "
+    "page = pathlib.Path('../../frontend/dist/index.html').read_text(); "
+    "assert pathlib.Path('node_modules/dep.txt').is_file(); "
+    "bad = 'BROKEN' in page; "
+    "report = {'suites': [{'specs': [{'title': 'T1 the page', "
+    "'tests': [{'status': 'unexpected' if bad else 'expected'}]}], 'suites': []}]}; "
+    "pathlib.Path(os.environ['PLAYWRIGHT_JSON_OUTPUT_NAME']).write_text(json.dumps(report)); "
+    "sys.exit(1 if bad else 0)"
+)
+
+
+def _add_page(project: Path) -> None:
+    (project / "frontend" / "src").mkdir(parents=True)
+    (project / "frontend" / "src" / "page.txt").write_text("fine\n", encoding="utf-8")
+
+
+@pytest.fixture
+def browser_project(project: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The tiny project plus the page's files and installed dependency folders, with the build and
+    the browser run replaced by two one-line Python programs (a real `npm run build` and a real
+    Playwright run are measured by `--only` on the catalogue's page entries, not here)."""
+    _add_page(project)
+    for folder in ("frontend/node_modules", "tests/e2e/node_modules"):
+        (project / folder).mkdir(parents=True)
+        (project / folder / "dep.txt").write_text("dep\n", encoding="utf-8")
+    monkeypatch.setattr(breaks, "_build_command", lambda: [sys.executable, "-c", FAKE_BUILD])
+    monkeypatch.setattr(
+        breaks,
+        "_playwright_command",
+        lambda _files, _titles: [sys.executable, "-c", FAKE_PLAYWRIGHT],
+    )
+    return project
+
+
+def _page_entry(entry_id: str, new_text: str, title: str = "T1 the page") -> breaks.Entry:
+    patch = make_diff("frontend/src/page.txt", "fine\n", new_text)
+    return dataclasses.replace(
+        _entry(entry_id, patch, caught_by=(f"tests/e2e/fake.spec.ts::{title}",)),
+        product_file="frontend/src/page.txt",
+    )
+
+
+def test_a_browser_entry_builds_the_page_in_the_copy_and_is_caught_or_missed(
+    browser_project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Covered: dispatch by the `.spec.ts` id, the dependency folders COPIED once per run (real
+    folders, never links, the checkout's own folders untouched), the build run in the copy after the
+    patch, the verdict from the browser report (caught, missed, a failure of a test that is not the
+    named one is an error), the checkout unchanged. Not covered here: a real `npm run build` and a
+    real browser (the catalogue's page entries run with `--only`)."""
+    copies: list[Path] = []
+    real_copytree = breaks.shutil.copytree
+
+    def counting(source: Path, destination: Path, *args: object, **kwargs: object) -> Path:
+        if Path(source).name == "node_modules":
+            copies.append(Path(destination))
+        return real_copytree(source, destination, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(breaks.shutil, "copytree", counting)
+    before_files = _tree(browser_project)
+    before_status = _git(browser_project, "status", "--porcelain")
+    entries = [
+        _page_entry("B1", "BROKEN\n"),
+        _page_entry("B2", "still fine\n"),
+        _page_entry("B3", "BROKEN again\n"),
+        _page_entry("B4", "BROKEN\n", title="T9 another test"),
+    ]
+    results = _run(entries, browser_project, tmp_path)
+    assert [results[k].outcome for k in ("B1", "B2", "B3", "B4")] == [
+        "caught",
+        "missed",
+        "caught",
+        "error",
+    ], results
+    assert results["B1"].failed == ["tests/e2e/fake.spec.ts::T1 the page"]
+    assert len(copies) == 2, f"the two dependency folders are copied once per run: {copies}"
+    assert _git(browser_project, "status", "--porcelain") == before_status
+    assert _tree(browser_project) == before_files
+    assert not (browser_project / "frontend" / "dist").exists(), "the build wrote into the checkout"
+
+
+def test_a_browser_entry_without_installed_dependencies_says_so(
+    project: Path, tmp_path: Path
+) -> None:
+    _add_page(project)
+    scratch_parent = tmp_path / "scratch"
+    scratch_parent.mkdir()
+    with pytest.raises(FileNotFoundError, match="npm ci"):
+        breaks.run_catalogue(
+            [_page_entry("B1", "BROKEN\n")],
+            root=project,
+            timeout_s=60.0,
+            scratch_parent=scratch_parent,
+            echo=False,
+        )
+    assert list(scratch_parent.iterdir()) == [], "the scratch copy was left behind"

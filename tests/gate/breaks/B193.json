@@ -1,0 +1,15 @@
+{
+ "id": "B193",
+ "source": "tests/e2e/phase7-stop-keys.spec.ts::SK5 SK6 SK7",
+ "docstring": "Ruling 163(b): the Stop button's focus outline made 'outline: none', so a person tabbing to Stop sees nothing.",
+ "product_file": "frontend/src/shell/StopButton.css",
+ "patch": "--- a/frontend/src/shell/StopButton.css\n+++ b/frontend/src/shell/StopButton.css\n@@ -25,7 +25,7 @@\n }\n \n .stop-button:focus-visible {\n-  outline: 3px solid var(--color-focus);\n+  outline: none;\n   outline-offset: 2px;\n }\n \n",
+ "caught_by": [
+  "tests/e2e/phase7-stop-keys.spec.ts::SK5 a joint jog",
+  "tests/e2e/phase7-stop-keys.spec.ts::SK6 Hold to run",
+  "tests/e2e/phase7-stop-keys.spec.ts::SK7 Space pressed early"
+ ],
+ "rule": "The focused Stop button shows no outline: the second person cannot see that Stop has the focus.",
+ "status": "runnable",
+ "rulings": []
+}

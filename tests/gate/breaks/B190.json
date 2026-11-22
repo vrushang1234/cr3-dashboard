@@ -1,0 +1,20 @@
+{
+ "id": "B190",
+ "source": "tests/e2e/phase7-document-scroll.spec.ts::the document never scrolls",
+ "docstring": "Ruling 164(a): position: relative removed from .app-shell__main in AppShell.css; the hidden labels then have the shell as their containing block, which clips them but is scrolled to them by scrollIntoView, so the top bar moves.",
+ "product_file": "frontend/src/shell/AppShell.css",
+ "patch": "--- a/frontend/src/shell/AppShell.css\n+++ b/frontend/src/shell/AppShell.css\n@@ -65,7 +65,6 @@\n .app-shell__main {\n   /* The scroll container is also the containing block of what is absolutely positioned inside\n      it, so those parts scroll with the content here and never reach the document. */\n-  position: relative;\n   min-height: 0;\n   overflow: auto;\n   padding: var(--space-3) var(--space-4) var(--space-5);\n",
+ "caught_by": [
+  "tests/e2e/phase7-document-scroll.spec.ts::D1 disabled",
+  "tests/e2e/phase7-document-scroll.spec.ts::D2 enabled",
+  "tests/e2e/phase7-document-scroll.spec.ts::D3 50 saved points",
+  "tests/e2e/phase7-document-scroll.spec.ts::D4 a dialog open",
+  "tests/e2e/phase7-document-scroll.spec.ts::D5 a latched Stop",
+  "tests/e2e/phase7-document-scroll.spec.ts::D6 the E-stop instruction up",
+  "tests/e2e/phase7-document-scroll.spec.ts::D7 two robots",
+  "tests/e2e/phase7-document-scroll.spec.ts::D8 53 recordings"
+ ],
+ "rule": "The panel area no longer contains the visually hidden labels: bringing a panel's last element into view scrolls the shell and moves the top bar.",
+ "status": "runnable",
+ "rulings": []
+}

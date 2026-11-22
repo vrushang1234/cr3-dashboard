@@ -1,5 +1,6 @@
 import { slow } from './slow.ts';
-import { expect, type Page } from '@playwright/test';
+import { expect, type Page, type TestInfo } from '@playwright/test';
+import type { Watch } from './fixtures.ts';
 
 /** The state name shown in the top bar. */
 export function stateOf(page: Page): ReturnType<Page['getByTestId']> {
@@ -83,4 +84,67 @@ export async function showPlots(page: Page, block: 'nearest' | 'end' = 'nearest'
     Number(await page.getByTestId('plot-angle').getAttribute('data-samples'));
   const first = await samples();
   await expect.poll(samples, { timeout: slow(10_000) }).toBeGreaterThan(first + 1);
+}
+
+/**
+ * What the page looked like when a test failed, attached as `page-state`: the document's and the
+ * main region's scroll positions, the window's size, the box of the panel and of the plot named by
+ * `ids`, whether each is inside the window, the plot's sample and gap counts, and the last frames of
+ * every WebSocket of the page in both directions (the frame capture of `phase2-lock-chase.spec.ts`,
+ * ruling 154(a)). Reads the page only; a page that has gone is reported as such.
+ */
+export async function attachPageState(
+  page: Page,
+  testInfo: TestInfo,
+  seen: Watch,
+  ids: { panel: string; plot: string } = { panel: 'panel-plots', plot: 'plot-angle' },
+): Promise<void> {
+  const lines: string[] = [];
+  try {
+    const state = await page.evaluate(({ panel, plot }) => {
+      const box = (id: string): unknown => {
+        const el = document.querySelector(`[data-testid="${id}"]`);
+        if (el === null) return null;
+        const r = el.getBoundingClientRect();
+        return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, width: r.width, height: r.height };
+      };
+      const main = document.querySelector('.app-shell__main');
+      const scroller = document.scrollingElement;
+      const plotEl = document.querySelector(`[data-testid="${plot}"]`);
+      return {
+        window: { innerWidth: window.innerWidth, innerHeight: window.innerHeight, scrollX: window.scrollX, scrollY: window.scrollY },
+        document: {
+          scrollTop: scroller?.scrollTop ?? null,
+          scrollHeight: document.documentElement.scrollHeight,
+          clientHeight: document.documentElement.clientHeight,
+          scrollWidth: document.documentElement.scrollWidth,
+          clientWidth: document.documentElement.clientWidth,
+        },
+        main:
+          main === null
+            ? null
+            : { scrollTop: main.scrollTop, scrollHeight: main.scrollHeight, clientHeight: main.clientHeight },
+        topbarTop: document.querySelector('.app-shell__topbar')?.getBoundingClientRect().top ?? null,
+        panelBox: box(panel),
+        plotBox: box(plot),
+        plotSamples: plotEl?.getAttribute('data-samples') ?? null,
+        plotGaps: plotEl?.getAttribute('data-gaps') ?? null,
+        hasFocus: document.hasFocus(),
+        visibility: document.visibilityState,
+        topState: document.querySelector('[data-testid="topbar-state"]')?.getAttribute('data-state') ?? null,
+      };
+    }, ids);
+    lines.push(JSON.stringify(state, null, 1));
+  } catch (error) {
+    lines.push(`the page could not be read: ${String(error)}`);
+  }
+  for (const socket of seen.sockets) {
+    const path = new URL(socket.url()).pathname;
+    const received = seen.frames(path);
+    const sent = seen.sent(path);
+    lines.push(`--- ${path}: ${String(received.length)} frames received, ${String(sent.length)} sent; the last 25 of each ---`);
+    for (const f of received.slice(-25)) lines.push(`in  ${f.t.toFixed(0)} ${JSON.stringify(f.data).slice(0, 220)}`);
+    for (const f of sent.slice(-25)) lines.push(`out ${f.t.toFixed(0)} ${JSON.stringify(f.data).slice(0, 220)}`);
+  }
+  await testInfo.attach('page-state', { body: lines.join('\n'), contentType: 'text/plain' });
 }

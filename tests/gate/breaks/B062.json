@@ -1,7 +1,7 @@
 {
  "id": "B062",
  "source": "tests/faults/test_stop_guards.py::test_an_operators_disable_in_external_control_sends_no_second_disable#0",
- "docstring": "Proven by breaking the product (the outstanding disable checked only under the latch).",
+ "docstring": "Proven by breaking the product (guard G4 of the state machine, `_g4` in `backend/core/state_machine.py`, refusing `stop_in_progress` only when the state is `STOP_LATCHED`).",
  "product_file": "backend/core/state_machine.py",
  "patch": "--- a/backend/core/state_machine.py\n+++ b/backend/core/state_machine.py\n@@ -448,7 +448,7 @@\n         # The table marks G4 only in ERR, EXT and LATCH; anywhere else it is not defined.\n         return \"state_refused\"\n     # Ruling 141(d): in every state, no DisableRobot() of the Stop sequence outstanding.\n-    return \"stop_in_progress\" if f.disable_outstanding else None\n+    return \"stop_in_progress\" if (f.disable_outstanding and state is _S.STOP_LATCHED) else None\n \n \n def _g5(_state: RobotState, f: GuardFacts) -> str | None:\n",
  "caught_by": [
