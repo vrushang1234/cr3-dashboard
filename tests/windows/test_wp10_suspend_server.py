@@ -77,9 +77,14 @@ def _interrupt(tool: subprocess.Popen[bytes]) -> None:
         tool.send_signal(signal.SIGINT)
 
 
-def _longest_servoj_gap_s(bench: ServerBench) -> float:
+def _longest_servoj_gap_s(bench: ServerBench, until_ns: int) -> float:
+    """The longest silence between `ServoJ` arrivals, the one that runs to `until_ns` included
+    (after the release the server may send none: the stalled motion latches Stop instead)."""
     times = [r.time_ns for r in bench.fake.received() if r.name == "servoj"]
-    return max(((b - a) / 1e9 for a, b in itertools.pairwise(times)), default=0.0)
+    if not times:
+        return 0.0
+    gaps = [(b - a) / 1e9 for a, b in itertools.pairwise(times)]
+    return max([*gaps, (until_ns - times[-1]) / 1e9])
 
 
 def _answers(bench: ServerBench) -> bool:
@@ -117,6 +122,7 @@ def test_the_server_always_runs_again(
                 time.sleep(0.05)
                 _interrupt(tool)
         code = tool.wait(timeout=30.0)
+        ended_ns = time.perf_counter_ns()
     finally:
         if tool.poll() is None:
             tool.kill()
@@ -129,7 +135,7 @@ def test_the_server_always_runs_again(
         f"{case}_lines",
         " | ".join(line.strip() for line in text.splitlines() if line.strip())[:300],
     )
-    probe.record(f"{case}_longest_servoj_gap_s", round(_longest_servoj_gap_s(bench), 3))
+    probe.record(f"{case}_longest_servoj_gap_s", round(_longest_servoj_gap_s(bench, ended_ns), 3))
     probe.record(f"{case}_server_runs_again", again)
     assert again, "the server does not answer after the tool ended"
     assert "FROZEN" in text, text
@@ -137,4 +143,4 @@ def test_the_server_always_runs_again(
     assert "Traceback" not in text
     assert code == (0 if case == "alone" else 130), (code, text)
     if case == "alone":
-        assert _longest_servoj_gap_s(bench) >= FREEZE_S * 0.8
+        assert _longest_servoj_gap_s(bench, ended_ns) >= FREEZE_S * 0.8

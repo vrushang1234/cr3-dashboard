@@ -5,14 +5,16 @@ the server makes, and, on Windows, every `SetThreadExecutionState` flag word the
 really passed to the system (the real call is still made). Expected on Windows: `0x80000001`
 (continuous and system required) after Enable, `0x80000000` (continuous alone) after Disable, and
 `0x80000000` when the server closes. Off Windows the keep-awake is a no-op: only the `set` calls
-are checked. Windows-only lines: the patch of `_set_execution_state` and the flag asserts.
+are checked. Windows-only lines: the stand-in for `ctypes.WinDLL` (`_spy_on_dll`) and the flag asserts.
 """
 
 from __future__ import annotations
 
+import ctypes
+from typing import Any
+
 import pytest
 
-from backend.core import platform_support
 from backend.core.platform_support import KeepAwake
 from tests.conftest import ServerFactory
 from tests.integration.test_review_exit import enable_through_the_api
@@ -24,6 +26,36 @@ pytestmark = pytest.mark.serial  # b: measures what is requested and reports it
 
 ES_CONTINUOUS = 0x80000000
 ES_SYSTEM_REQUIRED = 0x00000001
+
+
+def _spy_on_dll(flags: list[int]) -> Any:  # Windows only
+    """A stand-in for `ctypes.WinDLL` whose `SetThreadExecutionState` notes the flag word it was
+    given and then makes the real call (the product's private calls are not touched)."""
+    real_dll = ctypes.WinDLL  # type: ignore[attr-defined]
+
+    class Function:
+        def __init__(self, function: Any) -> None:
+            object.__setattr__(self, "_function", function)
+
+        def __call__(self, word: int) -> Any:
+            flags.append(int(word))
+            return self._function(word)  # type: ignore[attr-defined]
+
+        def __setattr__(self, name: str, value: Any) -> None:
+            setattr(self._function, name, value)  # type: ignore[attr-defined]
+
+    class Spy:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            object.__setattr__(self, "_dll", real_dll(*args, **kwargs))
+
+        def __getattr__(self, name: str) -> Any:
+            attribute = getattr(self._dll, name)  # type: ignore[attr-defined]
+            return Function(attribute) if name == "SetThreadExecutionState" else attribute
+
+        def __setattr__(self, name: str, value: Any) -> None:
+            setattr(self._dll, name, value)  # type: ignore[attr-defined]
+
+    return Spy
 
 
 class Recorder(KeepAwake):
@@ -41,13 +73,7 @@ def test_flags_are_requested_on_enable_and_released_on_disable(
 ) -> None:
     flags: list[int] = []
     if WINDOWS:  # Windows only
-        real = platform_support._set_execution_state
-
-        def recording(kernel32: object, word: int) -> None:
-            flags.append(word)
-            real(kernel32, word)
-
-        monkeypatch.setattr(platform_support, "_set_execution_state", recording)
+        monkeypatch.setattr(ctypes, "WinDLL", _spy_on_dll(flags))
     rig = server_factory(robots=1)
     recorder = Recorder()
     rig.runtime.keep_awake = recorder
