@@ -59,6 +59,20 @@ _JOIN_TIMEOUT_S: Final[float] = 10.0
 _MIB: Final[int] = 1024 * 1024
 _NS_PER_S: Final[int] = 1_000_000_000
 
+
+def _sleep_unless_stopped(stop: threading.Event, delay_s: float) -> None:
+    """Sleep ``delay_s`` with ``time.sleep`` to an absolute ``perf_counter`` deadline, in
+    slices of at most ``_WRITER_POLL_S`` that see ``stop`` (ruling 150(d); never
+    ``Event.wait(timeout)``, which rounds to about 15 ms on Windows). Returns early once
+    ``stop`` is set, at most one slice (20 ms) late."""
+    deadline_s = time.perf_counter() + delay_s
+    while not stop.is_set():
+        remaining_s = deadline_s - time.perf_counter()
+        if remaining_s <= 0:
+            return
+        time.sleep(min(remaining_s, _WRITER_POLL_S))
+
+
 _log = logging.getLogger("cr3.core.recording")
 
 
@@ -372,7 +386,7 @@ class Recorder:
         try:
             while not session.stop_requested.is_set():
                 if not self._write_batch(session, handle):
-                    session.stop_requested.wait(_WRITER_POLL_S)
+                    _sleep_unless_stopped(session.stop_requested, _WRITER_POLL_S)
                 now = time.perf_counter()
                 if now >= next_flush:
                     handle.flush()

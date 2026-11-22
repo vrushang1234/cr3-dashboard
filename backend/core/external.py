@@ -61,6 +61,7 @@ __all__ = [
     "SPEED_RATIO_CHANGED",
     "ExternalDetector",
     "ExternalFacts",
+    "PreviousFacts",
 ]
 
 EXTERNAL_CONFIRM_MS: Final[int] = 100
@@ -125,7 +126,7 @@ class ExternalFacts:
 
 
 @dataclass(frozen=True, slots=True)
-class _Previous:
+class PreviousFacts:
     robot_mode: int
     enable_status: int
     drag_status: int
@@ -135,7 +136,7 @@ class ExternalDetector:
     """Reports a latched external-control reason once. Not thread-safe: one owner."""
 
     def __init__(self) -> None:
-        self._previous: _Previous | None = None
+        self._previous: PreviousFacts | None = None
         self._first_seen_ns: dict[str, int] = {}
         self._reported: bool = False
 
@@ -147,11 +148,11 @@ class ExternalDetector:
         previous = self._previous
         if facts.drag_ours and previous is not None:
             # Ruling 118(a): the first row's comparison values stay as they were.
-            self._previous = _Previous(
+            self._previous = PreviousFacts(
                 previous.robot_mode, previous.enable_status, facts.drag_status
             )
         else:
-            self._previous = _Previous(facts.robot_mode, facts.enable_status, facts.drag_status)
+            self._previous = PreviousFacts(facts.robot_mode, facts.enable_status, facts.drag_status)
         if self._reported:
             return None
         alarm = facts.error_status == 1 or facts.robot_mode == _MODE_ERROR
@@ -185,7 +186,7 @@ class ExternalDetector:
 
 
 def _observe(
-    reason: str, facts: ExternalFacts, previous: _Previous | None
+    reason: str, facts: ExternalFacts, previous: PreviousFacts | None
 ) -> tuple[bool, bool, bool]:
     """``(seen now, still holds, explained)`` for one row of core.md 6.2.
 

@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from backend.core.state_machine import RobotState
 
 __all__ = [
+    "LINK_MESSAGES",
     "AlarmView",
     "ControlView",
     "EndEffectorView",
@@ -79,7 +80,7 @@ _TCP_MODE_TEXT: Final[str] = (
 )
 
 # core.md 4.2, the message column; {host} and {port} are filled in by link_message.
-_LINK_MESSAGES: Final[Mapping[str, str]] = MappingProxyType(
+LINK_MESSAGES: Final[Mapping[str, str]] = MappingProxyType(
     {
         "phase_locked": (
             "Phase 0 has not been passed on this robot, so the dashboard will not connect to it. "
@@ -129,7 +130,7 @@ def link_message(reason: str | None, *, host: str, port: int) -> str:
     if reason is None:
         return ""
     try:
-        template = _LINK_MESSAGES[reason]
+        template = LINK_MESSAGES[reason]
     except KeyError:
         raise ValueError(f"Unknown link reason {reason!r}.") from None
     return template.format(host=host, port=port)
