@@ -195,14 +195,22 @@ test('E27 an enable confirmation left open for 31 s expires', async ({ page, ser
   await expect
     .poll(() => performance.now() - opened, { timeout: slow(40_000), intervals: [500] })
     .toBeGreaterThan(31_000);
-  await page.getByTestId('confirm-dialog').getByRole('button', { name: 'Enable' }).click();
-
-  await expect(page.getByTestId('control-error')).toContainText(/expired|no longer valid/i, { timeout: slow(10_000) });
+  // Rulings 152(a), 136(d), 138(c): a dialog whose action is no longer possible STAYS, its confirm
+  // disabled, with the reason; only Cancel closes it. Nothing can be sent from it.
+  const dialog = page.getByTestId('confirm-dialog');
+  await expect(dialog.getByTestId('confirm-unavailable')).toHaveText(
+    'The confirmation has expired. Cancel and ask again.',
+    { timeout: slow(10_000) },
+  );
+  await expect(dialog.getByRole('button', { name: 'Enable' })).toBeDisabled();
+  await expect(page.getByTestId('confirm-enable')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByTestId('confirm-enable')).toHaveCount(0);
   await expect(stateOf(page)).toHaveAttribute('data-state', 'disabled');
-  // Nothing was re-sent: one request for the confirmation, one for the enable, no EnableRobot.
+  // Nothing was re-sent: one request for the confirmation, none for the enable, no EnableRobot.
   const posts = seen.writes().filter((w) => /confirmations|\/enable/.test(w));
   expect(posts.filter((w) => w.includes('/confirmations'))).toHaveLength(1);
-  expect(posts.filter((w) => w.includes('/enable'))).toHaveLength(1);
+  expect(posts.filter((w) => w.includes('/enable'))).toHaveLength(0);
   expect((await receivedNames(server)).filter((n) => n === 'enablerobot')).toHaveLength(0);
   expect((await server.snapshot()).enabled).toBe(false);
 });

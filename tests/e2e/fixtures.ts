@@ -25,7 +25,10 @@ const PYTHON = process.env['CR3_PYTHON'] ?? 'python';
 const FIRST_PORT = 8200;
 const PORT_COUNT = 100;
 
-let portCounter = 0;
+// Each worker (and each other checkout running this suite on the same machine) starts at its own
+// place in the range: two that both began at 8200 raced for the same port, and a page that reached
+// the OTHER run's server was told another tab held control (T7.16b, E29).
+let portCounter = Math.floor(Math.random() * PORT_COUNT);
 
 async function portIsFree(port: number): Promise<boolean> {
   return new Promise((resolvePort) => {
@@ -169,7 +172,9 @@ export class SimServer {
       }
       try {
         const reply = await fetch(`${this.url}/api/v1/health`);
-        if (reply.ok) break;
+        // The answer must be OUR server's: if the port was taken by another process between the
+        // free check and the bind, ours exits and that process answers the health route.
+        if (reply.ok && this.log.includes('Application startup complete')) break;
       } catch {
         // not listening yet
       }

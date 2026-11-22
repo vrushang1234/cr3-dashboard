@@ -1,0 +1,16 @@
+{
+ "id": "B182",
+ "source": "tests/e2e/phase7-page-corrections.spec.ts::E64",
+ "docstring": "Ruling 152(c): the robot selector acts on the press that brings the window forward; the break removes its exemption.",
+ "product_file": "frontend/src/app/App.tsx",
+ "patch": "--- a/frontend/src/app/App.tsx\n+++ b/frontend/src/app/App.tsx\n@@ -240,7 +240,7 @@ function Dashboard({ bootstrap }: { bootstrap: Bootstrap }): ReactElement | null\n               <OtherRobotState key={`other-${r.id}`} robot={r} />\n             ))}\n           {bootstrap.robots.length > 1 && (\n-            <span data-testid=\"robot-select\" data-press-free=\"\">\n+            <span data-testid=\"robot-select\">\n               <Select\n                 label=\"Robot\"\n                 value={robot.id}\n",
+ "caught_by": [
+  "tests/e2e/phase7-page-corrections.spec.ts::E64 the robot selector, the theme switch and the Log filter"
+ ],
+ "rule": "The robot selector swallows the press that brings the window forward.",
+ "status": "prose",
+ "note": "The catalogue tool runs pytest only; this break is on the page and its test is a browser test, so the entry is `prose` with the patch kept (`--check` sees whether it still applies). Proven by hand in the T7.16b worktree: patch applied, `npx playwright test phase7-page-corrections.spec.ts -g <test>` failed, patch reverted.",
+ "rulings": [
+  "152"
+ ]
+}

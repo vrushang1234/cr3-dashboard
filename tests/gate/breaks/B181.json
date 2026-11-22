@@ -1,0 +1,16 @@
+{
+ "id": "B181",
+ "source": "tests/e2e/phase7-page-corrections.spec.ts::E63",
+ "docstring": "Rulings 136(d), 138(c), 152(a): with control lost the Enable dialog stays and its confirm is disabled with the reason; the break removes the lost-control reason.",
+ "product_file": "frontend/src/panels/control/ControlPanel.tsx",
+ "patch": "--- a/frontend/src/panels/control/ControlPanel.tsx\n+++ b/frontend/src/panels/control/ControlPanel.tsx\n@@ -100,7 +100,7 @@ export function ControlPanel({ robot }: ControlPanelProps): ReactElement {\n   let dialogReason: string | null = null;\n   if (confirmation !== null) {\n     if (expired) dialogReason = CONFIRM_EXPIRED;\n-    else if (!access.youHold) dialogReason = access.hint ?? CONFIRM_CONTROL_LOST;\n+    else if (false) dialogReason = access.hint ?? CONFIRM_CONTROL_LOST;\n   }\n \n   /** Sends one request. Never repeated; the answer is shown and nothing else happens. */\n",
+ "caught_by": [
+  "tests/e2e/phase7-page-corrections.spec.ts::E63 control lost while the Enable dialog is open"
+ ],
+ "rule": "A tab that lost control keeps an enabled confirm in its Enable dialog.",
+ "status": "prose",
+ "note": "The catalogue tool runs pytest only; this break is on the page and its test is a browser test, so the entry is `prose` with the patch kept (`--check` sees whether it still applies). Proven by hand in the T7.16b worktree: patch applied, `npx playwright test phase7-page-corrections.spec.ts -g <test>` failed, patch reverted.",
+ "rulings": [
+  "152"
+ ]
+}

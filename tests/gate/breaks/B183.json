@@ -1,0 +1,16 @@
+{
+ "id": "B183",
+ "source": "tests/e2e/phase7-page-corrections.spec.ts::E64",
+ "docstring": "Ruling 152(c): the theme switch acts on the press that brings the window forward; the break removes its exemption.",
+ "product_file": "frontend/src/app/App.tsx",
+ "patch": "--- a/frontend/src/app/App.tsx\n+++ b/frontend/src/app/App.tsx\n@@ -249,7 +249,7 @@ function Dashboard({ bootstrap }: { bootstrap: Bootstrap }): ReactElement | null\n               />\n             </span>\n           )}\n-          <span data-testid=\"theme-toggle\" data-press-free=\"\">\n+          <span data-testid=\"theme-toggle\">\n             <ThemeToggle />\n           </span>\n         </>\n",
+ "caught_by": [
+  "tests/e2e/phase7-page-corrections.spec.ts::E64 the robot selector, the theme switch and the Log filter"
+ ],
+ "rule": "The theme switch swallows the press that brings the window forward.",
+ "status": "prose",
+ "note": "The catalogue tool runs pytest only; this break is on the page and its test is a browser test, so the entry is `prose` with the patch kept (`--check` sees whether it still applies). Proven by hand in the T7.16b worktree: patch applied, `npx playwright test phase7-page-corrections.spec.ts -g <test>` failed, patch reverted.",
+ "rulings": [
+  "152"
+ ]
+}

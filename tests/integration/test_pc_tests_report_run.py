@@ -1,15 +1,17 @@
 """The bench run's report, run as a subprocess over stand-in suites (M7 section 11.2, T7.6).
 
 Every test here starts `scripts/pc_tests.py` for real, in a small driver of this file, over a
-stand-in suite written into a temporary folder (`--tests PATH`). Nothing is installed: the tool
-builds `.venv-test` from the lock file, so the driver points the tool's `VENV_DIR` at a folder of
-the test's own that holds a one-line `python` launcher for this process's interpreter and the
-stamp of the lock file's hash; the tool then finds its environment "up to date" and installs
-nothing. The tool's results folder is moved into the temporary folder the same way
-(`default_data_dir`), so nothing is written into the checkout's `data/`.
+stand-in suite written into a temporary folder (`--tests PATH`). Nothing is installed: since ruling
+154(b) the tool has one way to skip its set-up, for its own tests only, the variable
+`CR3_PC_TESTS_ONLY_FOR_ITS_OWN_TESTS_SKIP_SETUP_USE_ENV`, which names the environment to use. The
+tests name the environment this process runs in (`sys.prefix`), so no shell launcher is needed and
+they run on Windows too. The one test of a failing set-up replaces the tool's set-up function and
+so needs the tool to build its environment: it still uses a one-line launcher of its own, a shell
+script, and is skipped where there is none. The tool's results folder is moved into the temporary
+folder (`default_data_dir`), so nothing is written into the checkout's `data/`.
 
-(This is the tool's only way to skip the set-up; it has no option for it. That the driver has to
-set two module attributes is a finding, reported with this package.)
+(The variable's own behaviour, in the first line, the options and the notes, and the tool's refusal
+of a folder with no Python, is tested in `tests/integration/test_pc_tests_skip_setup.py`.)
 
 The unit tests of the report's functions and of the scrubber are in
 `tests/unit/test_pc_tests_report.py`.
@@ -43,9 +45,7 @@ TOOL = REPO_ROOT / "scripts" / "pc_tests.py"
 LOCK = REPO_ROOT / "requirements-dev.lock"
 IS_POSIX = os.name == "posix"
 
-pytestmark = pytest.mark.skipif(
-    not IS_POSIX, reason="the launcher stand-in for .venv-test is a shell script"
-)
+SKIP_SETUP_VARIABLE = "CR3_PC_TESTS_ONLY_FOR_ITS_OWN_TESTS_SKIP_SETUP_USE_ENV"
 
 DRIVER = """\
 import os, sys
@@ -53,7 +53,8 @@ from pathlib import Path
 sys.path.insert(0, {scripts!r})
 import pc_tests as tool
 
-tool.VENV_DIR = Path({venv!r})
+if {launcher!r}:
+    tool.VENV_DIR = Path({venv!r})
 tool.default_data_dir = lambda: Path({data!r})
 for item in filter(None, os.environ.get("CR3_DRV_SET", "").split(";")):
     name, _, value = item.partition("=")
@@ -186,20 +187,33 @@ def run_tool(
 ) -> Run:
     """Run the tool over `suite`; nothing is installed and nothing is written outside `tmp`."""
     venv = tmp / "venv"
-    (venv / "bin").mkdir(parents=True, exist_ok=True)
-    launcher = venv / "bin" / "python"
-    launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
-    launcher.chmod(launcher.stat().st_mode | stat.S_IEXEC)
-    (venv / "cr3-lock.sha256").write_text(
-        hashlib.sha256(LOCK.read_bytes()).hexdigest() + "\n", encoding="utf-8"
-    )
+    launcher = mode == "setup-fails"
+    extra_env: dict[str, str] = {}
+    if launcher:
+        # the one test that needs the tool's own set-up step: a stand-in environment folder
+        (venv / "bin").mkdir(parents=True, exist_ok=True)
+        python = venv / "bin" / "python"
+        python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
+        python.chmod(python.stat().st_mode | stat.S_IEXEC)
+        (venv / "cr3-lock.sha256").write_text(
+            hashlib.sha256(LOCK.read_bytes()).hexdigest() + "\n", encoding="utf-8"
+        )
+    else:
+        extra_env[SKIP_SETUP_VARIABLE] = sys.prefix
     data = tmp / "data"
-    data.mkdir(exist_ok=True)
+    data.mkdir(parents=True, exist_ok=True)
     driver = tmp / "driver.py"
     driver.write_text(
-        DRIVER.format(scripts=str(TOOL.parent), venv=str(venv), data=str(data)), encoding="utf-8"
+        DRIVER.format(scripts=str(TOOL.parent), venv=str(venv), data=str(data), launcher=launcher),
+        encoding="utf-8",
     )
-    full_env = {**os.environ, **(env or {}), "CR3_DRV_SET": sets, "CR3_DRV_MODE": mode}
+    full_env = {
+        **os.environ,
+        **extra_env,
+        **(env or {}),
+        "CR3_DRV_SET": sets,
+        "CR3_DRV_MODE": mode,
+    }
     done = subprocess.run(
         [sys.executable, str(driver), *args, "--tests", str(suite)],
         cwd=tmp,
@@ -499,6 +513,9 @@ def test_an_empty_run_is_not_passed(tmp_path: Path) -> None:
     assert "RESULT: FAILED" in run.stdout
 
 
+@pytest.mark.skipif(
+    not IS_POSIX, reason="the stand-in for the tool's environment folder is a shell script"
+)
 def test_a_failing_set_up_still_gives_a_report(tmp_path: Path) -> None:
     suite = write_suite(tmp_path / "suite", {"test_x.py": "def test_x():\n    pass\n"})
     run = run_tool(tmp_path, suite, mode="setup-fails")

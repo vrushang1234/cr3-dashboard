@@ -83,20 +83,18 @@ test('E56 the E-stop instruction names the robot that needs it, selected or not'
   await expect(page.getByTestId('estop-overlay')).toContainText('CR3 left');
 });
 
-// Ruling 152(e): not built yet. The marker is a strict expected failure: the day the line is built
-// this test passes, Playwright reports "expected to fail", and the package that builds it removes
-// the marker.
 test('E56 the top bar names a robot that is not selected and needs attention (ruling 152(e))', async ({
   page,
   server,
 }) => {
-  test.fail(true, 'ruling 152(e): the line robot-other-state is not built yet; remove this marker when it is');
   await openLive(page, server);
   await choose(page, 'cr3b');
   await server.sim('set_alarms', { controller: [17], servo: {} }, 'cr3');
   const line = page.getByTestId('robot-other-state');
   await expect(line).toBeVisible({ timeout: slow(5_000) });
-  await expect(line).toHaveText(/^CR3 left: /);
+  // "{name}: {state words}"; the icon leaves a leading space in the text, which a string match ignores.
+  await expect(line).toHaveText('CR3 left: error');
+  await expect(line).toHaveAttribute('data-robot', 'cr3');
 });
 
 test('E57 a jog held on cr3, then the selector is changed: no jog continues for a robot the page no longer shows', async ({

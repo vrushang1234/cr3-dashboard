@@ -1,0 +1,17 @@
+{
+ "id": "B185",
+ "source": "tests/e2e/phase7-page-corrections.spec.ts::E64",
+ "docstring": "Rulings 138(a), 152(c): a control that commands the robot does nothing on the press that brings the window forward; the break makes the guard swallow nothing.",
+ "product_file": "frontend/src/lib/focusGuard.ts",
+ "patch": "--- a/frontend/src/lib/focusGuard.ts\n+++ b/frontend/src/lib/focusGuard.ts\n@@ -29,7 +29,7 @@ export function installFocusGuard(doc: Document = document): () => void {\n     event.preventDefault();\n   };\n   const down = (event: Event): void => {\n-    swallowing = !doc.hasFocus() && isGuardedTarget(event.target);\n+    swallowing = false && !doc.hasFocus() && isGuardedTarget(event.target);\n     if (swallowing) swallow(event);\n   };\n   const follow = (event: Event): void => {\n",
+ "caught_by": [
+  "tests/e2e/phase7-page-corrections.spec.ts::E64 the robot selector, the theme switch and the Log filter"
+ ],
+ "rule": "Enable (and every guarded control) takes the press that brings the window forward.",
+ "status": "prose",
+ "note": "The catalogue tool runs pytest only; this break is on the page and its test is a browser test, so the entry is `prose` with the patch kept (`--check` sees whether it still applies). Proven by hand in the T7.16b worktree: patch applied, `npx playwright test phase7-page-corrections.spec.ts -g <test>` failed, patch reverted.",
+ "rulings": [
+  "138",
+  "152"
+ ]
+}
