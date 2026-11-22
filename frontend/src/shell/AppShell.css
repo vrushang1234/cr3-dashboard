@@ -3,6 +3,10 @@
   --z-stop: 1000;
   display: grid;
   grid-template-rows: var(--topbar-height) minmax(0, 1fr);
+  /* The containing block of everything absolutely positioned below that has none of its own
+     (the visually hidden text of controls and tables), and it clips what it contains, so such a
+     part can never make the document taller or wider than the window. */
+  position: relative;
   height: 100vh;
   height: 100dvh;
   min-width: 1280px;
@@ -59,6 +63,9 @@
 }
 
 .app-shell__main {
+  /* The scroll container is also the containing block of what is absolutely positioned inside
+     it, so those parts scroll with the content here and never reach the document. */
+  position: relative;
   min-height: 0;
   overflow: auto;
   padding: var(--space-3) var(--space-4) var(--space-5);
