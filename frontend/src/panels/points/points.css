@@ -7,6 +7,7 @@
 }
 
 .points-list {
+  position: relative; /* contains the visually hidden text of its rows inside its own scroll */
   /* R4C-M8: the list scrolls inside its own height. It is the last section of the panel (ruling
      133(a)): the drag, save and go-to controls above it fit a 720 px window whatever its length. */
   max-height: 24em;
