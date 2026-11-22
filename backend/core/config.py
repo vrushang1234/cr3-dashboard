@@ -25,6 +25,11 @@ from backend.core.models import ROBOT_MODELS
 CONFIG_VERSION = 1
 
 _ID_PATTERN = r"^[a-z][a-z0-9_-]{0,31}$"
+_WINDOWS_DEVICE_NAMES = frozenset(
+    {"con", "prn", "aux", "nul"}
+    | {f"com{n}" for n in range(1, 10)}
+    | {f"lpt{n}" for n in range(1, 10)}
+)
 _PRINTABLE_PATTERN = r"^[\x20-\x7e]{1,40}$"
 
 # Strict scalars: no "5" for an int, no true for a number. An int is accepted for a float.
@@ -125,6 +130,20 @@ class RobotConfig(BaseModel):
         if isinstance(data, dict) and "name" not in data and isinstance(data.get("id"), str):
             data = {**data, "name": data["id"]}
         return data
+
+    @field_validator("id")
+    @classmethod
+    def _not_a_reserved_device_name(cls, value: str) -> str:
+        # Ruling 150(c): the id becomes file and folder names, and Windows reserves these names
+        # (with or without an extension, in any letter case).
+        if value.split(".", 1)[0].casefold() in _WINDOWS_DEVICE_NAMES:
+            raise PydanticCustomError(
+                "cr3_problem",
+                '"{id}" is a reserved Windows device name, and a robot id becomes file and '
+                "folder names, which Windows would refuse; choose another id",
+                {"id": value},
+            )
+        return value
 
     @field_validator("model")
     @classmethod

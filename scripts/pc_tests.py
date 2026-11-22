@@ -70,6 +70,9 @@ WINDOWS = sys.platform == "win32"
 VENV_DIR = ROOT / ".venv-test"
 LOCK_FILE = ROOT / "requirements-dev.lock"
 STAMP_NAME = "cr3-lock.sha256"
+# Ruling 154(b): for the tool's own tests only. Names an existing environment (a `venv` folder);
+# the tool then neither creates `.venv-test` nor installs into anything, and says so in the report.
+EXISTING_ENV_VARIABLE = "CR3_PC_TESTS_ONLY_FOR_ITS_OWN_TESTS_SKIP_SETUP_USE_ENV"
 MAX_WORKERS = 8
 SITE_DIR = ROOT / "tests" / "netguard_site"
 GRACE_AFTER_INTERRUPT_S = 5.0
@@ -385,6 +388,8 @@ class Scrubber:
                 home_values.append(os.environ[key])
         if os.environ.get("HOMEDRIVE") and os.environ.get("HOMEPATH"):
             home_values.append(os.environ["HOMEDRIVE"] + os.environ["HOMEPATH"])
+        if WINDOWS:
+            home_values += self._short_forms_of(home_values)
         self._home_forms = self._forms(home_values)
         names = self._names(
             [
@@ -403,12 +408,37 @@ class Scrubber:
             ]
         )
         hosts |= {h.split(".")[0] for h in hosts if "." in h and len(h.split(".")[0]) >= 3}
-        self._user_re = self._word_re(names)
+        # Ruling 155(f): the 8.3 short form of the account name (`LONGNA~1`) wherever it stands.
+        self._user_re = self._word_re(names | {short for n in names for short in self._short(n)})
         self._host_re = self._word_re(hosts)
 
     @staticmethod
     def _names(values: list[str | None]) -> set[str]:
         return {v.strip() for v in values if v and len(v.strip()) >= 3}
+
+    @staticmethod
+    def _short(name: str) -> set[str]:
+        """The 8.3 short forms `NAME~1` to `NAME~9` that Windows may give a long account name:
+        its first six characters without blanks and dots, upper-cased (the match ignores case)."""
+        base = re.sub(r"[\s.]", "", name)[:6]
+        return {f"{base}~{n}" for n in range(1, 10)} if len(base) >= 3 else set()
+
+    @staticmethod
+    def _short_forms_of(paths: list[str]) -> list[str]:  # pragma: windows-only
+        """Each path as `GetShortPathNameW` writes it (Windows only; a path it cannot answer for
+        is left out)."""
+        import ctypes  # noqa: PLC0415
+
+        found: list[str] = []
+        for path in paths:
+            try:
+                buffer = ctypes.create_unicode_buffer(32768)
+                size = ctypes.windll.kernel32.GetShortPathNameW(path, buffer, 32768)  # type: ignore[attr-defined,unused-ignore]
+            except AttributeError, OSError:
+                continue
+            if 0 < size < 32768 and buffer.value:
+                found.append(buffer.value)
+        return found
 
     @staticmethod
     def _word_re(names: set[str]) -> re.Pattern[str] | None:
@@ -538,8 +568,8 @@ def windows_facts() -> list[tuple[str, str]]:
                 for name in ("ProductName", "DisplayVersion", "UBR"):
                     with contextlib.suppress(OSError):
                         text += f", {name} {winreg.QueryValueEx(key, name)[0]}"
-        except OSError:
-            pass
+        except OSError as error:
+            text += f" (registry names unknown: {error!r})"
         return text
 
     def timer() -> str:
@@ -554,9 +584,13 @@ def windows_facts() -> list[tuple[str, str]]:
             f"coarsest {lowest.value / 10000:.3f} ms)"
         )
 
-    def power() -> str:
-        plan = capture(["powercfg", "/getactivescheme"]) or "powercfg gave nothing"
+    def power_plan() -> str:
+        plan = capture(["powercfg", "/getactivescheme"])
+        if not plan:
+            raise OSError("powercfg /getactivescheme gave nothing")
+        return plan
 
+    def battery() -> str:
         class PowerStatus(ctypes.Structure):
             _fields_ = (
                 ("ACLineStatus", ctypes.c_ubyte),
@@ -570,13 +604,12 @@ def windows_facts() -> list[tuple[str, str]]:
         status = PowerStatus()
         if not dll("kernel32").GetSystemPowerStatus(ctypes.byref(status)):
             raise OSError("GetSystemPowerStatus failed")
-        line = {0: "on battery", 1: "on mains power"}.get(
-            status.ACLineStatus, "power source unknown"
-        )
-        battery = (
-            "no battery" if status.BatteryFlag == 128 else f"battery {status.BatteryLifePercent} %"
-        )
-        return f"{plan}; {line}; {battery}"
+        if status.ACLineStatus not in (0, 1):
+            raise OSError(f"GetSystemPowerStatus gave ACLineStatus {status.ACLineStatus}")
+        line = "on battery" if status.ACLineStatus == 0 else "on mains power"
+        if status.BatteryFlag == 128:
+            return f"{line}; no battery"
+        return f"{line}; battery {status.BatteryLifePercent} %"
 
     def memory() -> str:
         class MemoryStatus(ctypes.Structure):
@@ -603,11 +636,12 @@ def windows_facts() -> list[tuple[str, str]]:
 
     def console() -> str:
         kernel32 = dll("kernel32")
-        host = (
-            "Windows Terminal"
-            if os.environ.get("WT_SESSION")
-            else os.environ.get("TERM_PROGRAM") or "conhost.exe or unknown"
-        )
+        if os.environ.get("WT_SESSION"):
+            host = "Windows Terminal"
+        elif os.environ.get("TERM_PROGRAM"):
+            host = os.environ["TERM_PROGRAM"]
+        else:
+            host = "host unknown (neither WT_SESSION nor TERM_PROGRAM is set; maybe conhost.exe)"
         return (
             f"{host}; input code page {kernel32.GetConsoleCP()}, "
             f"output code page {kernel32.GetConsoleOutputCP()}; "
@@ -627,27 +661,40 @@ def windows_facts() -> list[tuple[str, str]]:
     def system_locale() -> str:
         buffer = ctypes.create_unicode_buffer(85)
         dll("kernel32").GetUserDefaultLocaleName(buffer, 85)
-        return buffer.value or "unknown"
+        if not buffer.value:
+            raise OSError("GetUserDefaultLocaleName gave an empty name")
+        return buffer.value
 
-    record("Windows", version)
-    record("Timer resolution", timer)
-    record("Power", power)
+    record("Windows version and build", version)
+    record("Timer resolution in force", timer)
+    record("Power plan", power_plan)
+    record("Battery", battery)
     record("Memory", memory)
-    record("Console", console)
+    record("Console host", console)
     record("Display", display)
     record("Windows locale name", system_locale)
     return facts
 
 
 def other_os_facts() -> list[tuple[str, str]]:
-    """The same questions where they can be answered without Windows (best effort)."""
-    facts: list[tuple[str, str]] = []
+    """The same questions where they can be answered without Windows (best effort).
+
+    Ruling 154(b), M7 11.2 row 6: every fact that cannot be read here still has its line, and
+    says `unknown (why)`; a value that is only a fallback says why it is one.
+    """
+    why = f"not Windows ({sys.platform}); only Windows reports it"
+    facts: list[tuple[str, str]] = [
+        ("Windows version and build", f"unknown ({why})"),
+        ("Timer resolution in force", f"unknown ({why}: NtQueryTimerResolution)"),
+        ("Power plan", f"unknown ({why}: powercfg)"),
+        ("Battery", f"unknown ({why}: GetSystemPowerStatus)"),
+    ]
     try:
         facts.append(
-            ("Timer resolution", f"clock_getres {time.clock_getres(time.CLOCK_MONOTONIC):g} s")
+            ("Clock resolution", f"clock_getres {time.clock_getres(time.CLOCK_MONOTONIC):g} s")
         )
-    except AttributeError, OSError:
-        facts.append(("Timer resolution", "unknown"))
+    except (AttributeError, OSError) as error:
+        facts.append(("Clock resolution", f"unknown (clock_getres is not available: {error!r})"))
     try:
         values: dict[str, int] = {}
         for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
@@ -655,13 +702,24 @@ def other_os_facts() -> list[tuple[str, str]]:
             values[key] = int(rest.split()[0])
         total, available = values["MemTotal"] / 2**20, values["MemAvailable"] / 2**20
         facts.append(("Memory", f"total {total:.1f} GiB, available {available:.1f} GiB"))
-    except OSError, KeyError, ValueError, IndexError:
-        facts.append(("Memory", "unknown"))
-    encoding = sys.stdout.encoding
-    facts.append(("Console", f"TERM {os.environ.get('TERM', 'unset')}; stdout encoding {encoding}"))
-    screen = capture(["xrandr", "--current"]) if has_display() else None
-    match = re.search(r"current (\d+) x (\d+)", screen or "")
-    facts.append(("Display", f"{match.group(1)} x {match.group(2)} pixels" if match else "unknown"))
+    except (OSError, KeyError, ValueError, IndexError) as error:
+        facts.append(("Memory", f"unknown (/proc/meminfo could not be read: {error!r})"))
+    facts.append(("Console host", f"unknown ({why}: the console host and code pages)"))
+    facts.append(
+        (
+            "Console streams",
+            f"TERM {os.environ.get('TERM', 'unset')}; stdout encoding {sys.stdout.encoding}",
+        )
+    )
+    if not has_display():
+        facts.append(("Display", "unknown (no DISPLAY or WAYLAND_DISPLAY: no display to ask)"))
+    else:
+        screen = capture(["xrandr", "--current"])
+        match = re.search(r"current (\d+) x (\d+)", screen or "")
+        if match:
+            facts.append(("Display", f"{match.group(1)} x {match.group(2)} pixels"))
+        else:
+            facts.append(("Display", "unknown (xrandr is missing or gave no screen size)"))
     return facts
 
 
@@ -1575,6 +1633,14 @@ def _parser() -> argparse.ArgumentParser:
         metavar="MINUTES",
         help=f"also soak S1 for MINUTES and S3 for {SOAK_CYCLES} cycles (tables in the report)",
     )
+    parser.epilog = (
+        "For the tool's own tests only: the environment variable "
+        f"{EXISTING_ENV_VARIABLE}=FOLDER makes the tool skip its set-up (it neither creates "
+        ".venv-test nor installs anything) and run the tests with the Python of the existing "
+        "environment in FOLDER. The environment is not checked against requirements-dev.lock, so "
+        "a run made this way proves nothing about the lock file: the report says so in its "
+        "options, its notes and its first line. Never set it for a real run."
+    )
     parser.add_argument(
         "--tests",
         nargs="+",
@@ -1630,6 +1696,13 @@ def _body(args: argparse.Namespace) -> int:
         say("--soak needs a number of minutes, at least 1.")
         return EXIT_BAD_OPTIONS
     options = " ".join(a for a in sys.argv[1:]) or "(default)"
+    existing_env = os.environ.get(EXISTING_ENV_VARIABLE)
+    if existing_env:
+        global VENV_DIR  # noqa: PLW0603 - the one environment of the run
+        VENV_DIR = Path(existing_env)
+        options += f" [SET-UP SKIPPED: {EXISTING_ENV_VARIABLE} is set; not a real run]"
+        say(f"WARNING: {EXISTING_ENV_VARIABLE} is set. The test environment is NOT built or")
+        say("installed by this tool; the environment in that folder is used as it is.")
     say("Dashboard tests. They use localhost only and never contact the robot.")
     say(f"Python workers: {workers} (half of {cores} logical cores, 1 to {MAX_WORKERS}).")
     results: list[StepResult] = []
@@ -1648,7 +1721,17 @@ def _body(args: argparse.Namespace) -> int:
             if args.browser:
                 check_node()
             env = clean_env()
-            ensure_test_venv(env, setup_lines)
+            if existing_env:
+                notes.append(
+                    f"SET-UP SKIPPED: {EXISTING_ENV_VARIABLE} named an existing environment; "
+                    "the tool did not create .venv-test, did not install from "
+                    "requirements-dev.lock and did not check the environment against it. "
+                    "This run is for the tool's own tests only."
+                )
+                if not venv_python().exists():
+                    raise StepFailed(f"{EXISTING_ENV_VARIABLE} names no environment with a Python.")
+            else:
+                ensure_test_venv(env, setup_lines)
             if args.browser:
                 ensure_npm_packages(ROOT / "frontend", env, setup_lines)
                 ensure_npm_packages(ROOT / "tests" / "e2e", env, setup_lines)

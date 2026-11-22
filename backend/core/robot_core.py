@@ -6768,7 +6768,12 @@ class RobotCore:
     # ------------------------------------------------------------------ recording figures
 
     def _recording_main(self) -> None:
-        while not self._stopping.wait(RECORDING_REFRESH_S):
+        # Ruling 150(d): sleeps to an absolute deadline, in slices that see the stopping flag
+        # (at most ``_STOPPING_SLICE_S``, 20 ms, after ``stop()`` sets it); never Event.wait.
+        while True:
+            self._sleep_unless_stopping(RECORDING_REFRESH_S)
+            if self._stopping.is_set():
+                return
             self._refresh_recording(publish=False)
 
     def _refresh_recording(self, publish: bool = True) -> None:
