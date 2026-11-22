@@ -45,7 +45,7 @@ export function LogPanel(): ReactElement {
       data-testid="panel-log"
       actions={
         <>
-          <span data-testid="log-filter">
+          <span data-testid="log-filter" data-press-free="">
             <SegmentedControl<Filter>
               label="Show"
               hideLabel

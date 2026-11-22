@@ -804,13 +804,6 @@ describe('a dialog whose action is no longer possible stays (ruling 136(d), 138(
   };
   const PLAIN_REASONS: [string, (s: FakeLiveStore) => void, string][] = [
     [
-      'Stop is latched',
-      (s) => {
-        s.pushState(stateOf('stop_latched', { stop: LATCHED }));
-      },
-      HINT_STOP_LATCHED,
-    ],
-    [
       'control is lost',
       (s) => {
         s.setControl('cr3', OTHER);
@@ -847,18 +840,16 @@ describe('a dialog whose action is no longer possible stays (ruling 136(d), 138(
       },
     );
 
-    it(`the ${dialog} dialog: Stop cleared again enables the confirm, and it sends`, async () => {
+    // Ruling 152(b): a latched Stop does not disable these dialogs (they send nothing to the robot and
+    // the core allows them under a latch); the confirm stays enabled and sends.
+    it(`the ${dialog} dialog is not disabled by a latched Stop: it stays, enabled, and sends`, async () => {
       const { store, api } = await mount({ handlers: dragHandlers(30) });
       open();
       act(() => {
         store.pushState(stateOf('stop_latched', { stop: LATCHED }));
       });
       await flush(300);
-      expect(dialogButton(label).disabled).toBe(true);
-      act(() => {
-        restore(store);
-      });
-      await flush(300);
+      expect(q('confirm-dialog')).not.toBeNull();
       expectEnabled(label);
       mouseClick(dialogButton(label));
       await flush();

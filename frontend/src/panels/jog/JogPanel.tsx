@@ -14,13 +14,8 @@ import { abortAllHolds } from '../../hold/holdToRun.ts';
 import { useApi, useBootstrap, useConnection, useLiveStore, useRobot } from '../../live/hooks.ts';
 import { useMotionAccess, type MotionAccess } from './access.ts';
 import { LimitsSection } from './LimitsSection.tsx';
-import {
-  END_REASON_WORDS,
-  HINT_HEARTBEAT_TIMING,
-  HINT_PLANNING,
-  PLAN_NOT_READY,
-  PLAN_VOID,
-} from './text.ts';
+import { voidWords } from '../points/text.ts';
+import { END_REASON_WORDS, HINT_HEARTBEAT_TIMING, HINT_PLANNING, PLAN_NOT_READY } from './text.ts';
 import '../control/control.css';
 import './jog.css';
 
@@ -394,7 +389,7 @@ function StepSection({
         }
       }
       // Not ready in time, void, or no longer allowed: drop the plan and say to click again.
-      const note = result.status === 'void' ? PLAN_VOID : PLAN_NOT_READY;
+      const note = result.status === 'void' ? voidWords(result.void_reason) : PLAN_NOT_READY;
       void api.send('DELETE', `${base}/${encodeURIComponent(result.plan_id)}`).catch(() => {
         /* the plan expires by itself */
       });

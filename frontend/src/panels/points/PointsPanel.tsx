@@ -6,7 +6,6 @@ import { Button } from '../../components/controls.tsx';
 import { Badge, Panel } from '../../components/display.tsx';
 import { useApi } from '../../live/hooks.ts';
 import { isImplemented, useMotionAccess } from '../jog/access.ts';
-import { useControlSummary } from '../control/access.ts';
 import {
   CLEARING_STATES,
   forPointsPanel,
@@ -21,9 +20,9 @@ import { DragSection } from './DragSection.tsx';
 import { useNewEvents } from './events.ts';
 import { GotoSection } from './GotoSection.tsx';
 import { useClearWhenChanged } from './panelState.ts';
-import { HINT_STOP_LATCHED } from '../jog/text.ts';
 import {
   CONFIRM_CONTROL_LOST,
+  HINT_POINT_NAME,
   NAME_TOO_LONG,
   PLAN_FRAMES_DIFFER,
   PLAN_OUTSIDE_LIMITS,
@@ -93,7 +92,6 @@ export function PointsPanel({ robot }: PointsPanelProps): ReactElement {
   const access = usePointsAccess(robot, view);
   const gotoAccess = forPointsPanel(useMotionAccess(robot, 'goto'));
   const dragAccess = forPointsPanel(useMotionAccess(robot, 'drag'));
-  const summary = useControlSummary(robot.id);
   const goto = useGotoPlan(robot);
   const hasGoto = isImplemented(robot, 'goto');
   const hasDrag = isImplemented(robot, 'drag');
@@ -189,13 +187,12 @@ export function PointsPanel({ robot }: PointsPanelProps): ReactElement {
 
   // Ruling 136(d): a dialog stays on the screen while its action is not possible: its confirm button
   // is disabled and the reason is shown. Only Cancel (or Escape) closes it. It no longer judges "at
-  // rest" itself: the server's answer at confirm decides. These dialogs hold no server token.
-  const dialogReason: string | null =
-    summary?.latched === true
-      ? HINT_STOP_LATCHED
-      : !access.youHold
-        ? (access.blocked ?? CONFIRM_CONTROL_LOST)
-        : null;
+  // rest" itself: the server's answer at confirm decides. These dialogs hold no server token. A
+  // latched Stop does not disable them (ruling 152(b)): they send nothing to the robot and the core
+  // allows them under a latch; only lost control does.
+  const dialogReason: string | null = !access.youHold
+    ? (access.blocked ?? CONFIRM_CONTROL_LOST)
+    : null;
 
   /** Sends one request. Never repeated; the answer is shown and nothing else happens. */
   const act = async (
@@ -335,6 +332,11 @@ export function PointsPanel({ robot }: PointsPanelProps): ReactElement {
           {saveHint !== null && (
             <p className="control-hint" data-testid="points-hint">
               {saveHint}
+            </p>
+          )}
+          {saveHint === null && name.trim() === '' && (
+            <p className="control-hint" data-testid="point-name-hint">
+              {HINT_POINT_NAME}
             </p>
           )}
           {error !== null && (

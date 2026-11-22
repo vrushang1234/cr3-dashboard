@@ -24,6 +24,7 @@ import {
   GRIPPER_CONNECTING,
   GRIPPER_HOMING,
   GRIPPER_PAUSED,
+  FORCE_INVALID,
   GRIPPER_STOP_NOTE,
   graspWords,
   homeFailedWords,
@@ -168,8 +169,10 @@ export function GripperPanel({ robot }: GripperPanelProps): ReactElement {
     !reading || value === null ? '-' : String(value);
   const stale = ee?.stale === true;
 
-  const forceReason =
-    access.command ?? (forceToSend === null ? 'Enter a whole number from 20 to 100.' : null);
+  // What the box holds is the reason of its own, shown beside it (ruling 152(f)); the panel's hint
+  // below carries the others.
+  const forceValueReason = access.command === null && forceToSend === null ? FORCE_INVALID : null;
+  const forceReason = access.command ?? forceValueReason;
   const reason = access.command ?? access.home ?? access.move;
 
   return (
@@ -320,6 +323,11 @@ export function GripperPanel({ robot }: GripperPanelProps): ReactElement {
               Apply
             </PressButton>
           </div>
+          {forceValueReason !== null && (
+            <p className="control-hint" data-testid="gripper-force-hint">
+              {forceValueReason}
+            </p>
+          )}
         </div>
 
         {reason !== null && (

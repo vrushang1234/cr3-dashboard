@@ -2,7 +2,7 @@ import { useState, type ReactElement } from 'react';
 import type { Bootstrap, RobotDescriptor, RobotStateName } from '../api/types.ts';
 import { Select } from '../components/controls.tsx';
 import { Badge, Banner, StatusPill } from '../components/display.tsx';
-import type { StatusLevel } from '../components/icons.tsx';
+import { StatusIcon, type StatusLevel } from '../components/icons.tsx';
 import { useBootstrap, useConnection, useRobot, useStale } from '../live/hooks.ts';
 import type { Refusal } from '../live/store.ts';
 import { DiagnosticsPanel } from '../panels/log/DiagnosticsPanel.tsx';
@@ -19,7 +19,7 @@ import { JogPanel } from '../panels/jog/JogPanel.tsx';
 import { ControlPanel } from '../panels/control/ControlPanel.tsx';
 import { EstopOverlay, StopRegion } from '../panels/control/StopControl.tsx';
 import { SimulatorPanel } from '../panels/simulator/SimulatorPanel.tsx';
-import { HINT_SETTING_UP } from '../panels/control/text.ts';
+import { HINT_SETTING_UP, STOP_PHASE_WORDS } from '../panels/control/text.ts';
 import { StatusPanel } from '../panels/status/StatusPanel.tsx';
 import { ViewerPanel } from '../panels/viewer/ViewerPanel.tsx';
 import { AppShell } from '../shell/AppShell.tsx';
@@ -50,6 +50,45 @@ const BANNER_STATES: readonly RobotStateName[] = [
   'wrong_robot',
   'external_control',
 ];
+
+/** The states of a robot that is not selected that the top bar names (ruling 152(e)). */
+const OTHER_ROBOT_STATES: readonly RobotStateName[] = [
+  'error',
+  'stop_latched',
+  'external_control',
+  'disconnected',
+];
+
+/**
+ * One line next to the selector for a robot that is not selected and needs attention: its state is
+ * one of `OTHER_ROBOT_STATES`, or its E-stop instruction is up (`estop_required`). The words are the
+ * top bar's own state words and the Stop sequence's. Nothing is shown for any other robot.
+ */
+function OtherRobotState({ robot }: { robot: RobotDescriptor }): ReactElement | null {
+  const words = useRobot(
+    robot.id,
+    (s) => {
+      if (s === null) return null;
+      const parts: string[] = [];
+      if (OTHER_ROBOT_STATES.includes(s.state)) parts.push(s.state.replace(/_/g, ' '));
+      if (s.control.stop.phase === 'estop_required') {
+        parts.push(STOP_PHASE_WORDS.estop_required ?? '');
+      }
+      return parts.length === 0 ? null : parts.join('; ');
+    },
+    5,
+  );
+  if (words === null) return null;
+  return (
+    <span
+      className="topbar-text topbar-other"
+      data-testid="robot-other-state"
+      data-robot={robot.id}
+    >
+      <StatusIcon status="warning" size={14} /> {robot.name}: {words}
+    </span>
+  );
+}
 
 const REFUSAL_TEXT: Record<Refusal['kind'], string> = {
   server_unreachable:
@@ -195,8 +234,13 @@ function Dashboard({ bootstrap }: { bootstrap: Bootstrap }): ReactElement | null
       status={<TopBarStatus key={robot.id} robot={robot} />}
       controls={
         <>
+          {bootstrap.robots
+            .filter((r) => r.id !== robot.id)
+            .map((r) => (
+              <OtherRobotState key={`other-${r.id}`} robot={r} />
+            ))}
           {bootstrap.robots.length > 1 && (
-            <span data-testid="robot-select">
+            <span data-testid="robot-select" data-press-free="">
               <Select
                 label="Robot"
                 value={robot.id}
@@ -205,7 +249,7 @@ function Dashboard({ bootstrap }: { bootstrap: Bootstrap }): ReactElement | null
               />
             </span>
           )}
-          <span data-testid="theme-toggle">
+          <span data-testid="theme-toggle" data-press-free="">
             <ThemeToggle />
           </span>
         </>

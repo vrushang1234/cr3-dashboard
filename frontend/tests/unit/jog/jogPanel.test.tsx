@@ -700,6 +700,28 @@ describe('steps', () => {
     expect(btn('step-x-plus').disabled).toBe(false);
   });
 
+  it("a void step plan reads the server's sentence of every void plan (ruling 152(d))", async () => {
+    const { store } = mount({
+      handlers: {
+        'POST /robots/cr3/plans': () => ({
+          ...READY,
+          status: 'void',
+          summary: null,
+          void_reason: 'arm_moved',
+        }),
+        'DELETE /robots/cr3/plans/p1': () => null,
+      },
+    });
+    await act(async () => {
+      clickStep('step-x-plus');
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(store.motionStarts).toEqual([]);
+    expect(screen.getByTestId('plan-status').textContent).toBe(
+      'The plan is no longer valid: the arm moved after this path was checked. Ask for a new one.',
+    );
+  });
+
   it('shows a refused plan with its code and message, and starts nothing', async () => {
     const { store } = mount({
       handlers: {

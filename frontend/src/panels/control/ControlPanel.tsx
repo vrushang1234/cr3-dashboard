@@ -17,6 +17,9 @@ import {
   type ControlAccess,
   type ControlSummary,
 } from './access.ts';
+import { HINT_OPERATION, HINT_STALE, stateWords } from '../jog/text.ts';
+import { CONFIRM_CONTROL_LOST, CONFIRM_EXPIRED } from '../points/text.ts';
+import { useConfirmationExpired } from '../points/panelState.ts';
 import { PayloadSection } from './PayloadSection.tsx';
 import { codeWords, OPERATION_NAMES, OPERATION_WORDS } from './text.ts';
 import './control.css';
@@ -35,6 +38,8 @@ const ENABLE_STATES: readonly string[] = [
   'paused',
   'stop_latched',
 ];
+const POWER_ON_STATES: readonly string[] = ['powered_off'];
+const CLEAR_ERRORS_STATES: readonly string[] = ['error'];
 const DISABLE_STATES: readonly string[] = [
   'error',
   'external_control',
@@ -43,6 +48,27 @@ const DISABLE_STATES: readonly string[] = [
   'paused',
   'stop_latched',
 ];
+
+/**
+ * Why a button of the row is disabled, in words (ruling 152(f); ui.md 4.9): an operation in
+ * progress, or the state it does not allow. A request of the panel on its way has no words.
+ */
+function stateReason(
+  label: string,
+  allowed: readonly string[],
+  state: string | null,
+  operation: boolean,
+): string | null {
+  if (state === null) return HINT_STALE;
+  if (operation) return HINT_OPERATION;
+  if (allowed.includes(state)) return null;
+  const words = allowed.map(stateWords);
+  const list =
+    words.length > 1
+      ? `${words.slice(0, -1).join(', ')} or ${words.at(-1) ?? ''}`
+      : (words[0] ?? '');
+  return `The robot is ${stateWords(state)}. ${label} needs the robot to be ${list}.`;
+}
 
 /**
  * Phase 2 controls (`api.md` 4, `M4` 7.4): control lock, Power On, Enable (confirmed with the
@@ -63,9 +89,19 @@ export function ControlPanel({ robot }: ControlPanelProps): ReactElement {
   const busy = pending || (summary?.operation ?? null) !== null;
   const canCommand = access.youHold && !busy && summary !== null;
 
-  // A pending confirmation is dropped when control or the Stop latch changes under it.
-  const dropDialog = !access.youHold || summary?.latched === true;
-  if (dropDialog && confirmation !== null) setConfirmation(null);
+  // Rulings 136(d), 138(c), 152(a): the Enable dialog never closes by itself. When the token has run
+  // out or this tab has lost control it stays with its confirm button disabled and the reason shown;
+  // only Cancel or Escape closes it. A latched Stop does not disable it: Enable under a latch that is
+  // at rest is allowed (rulings 9, 14, 142(a)) and the server's answer decides.
+  const expired = useConfirmationExpired(
+    confirmation?.token ?? null,
+    confirmation?.expires_in_s ?? null,
+  );
+  let dialogReason: string | null = null;
+  if (confirmation !== null) {
+    if (expired) dialogReason = CONFIRM_EXPIRED;
+    else if (!access.youHold) dialogReason = access.hint ?? CONFIRM_CONTROL_LOST;
+  }
 
   /** Sends one request. Never repeated; the answer is shown and nothing else happens. */
   const send = async <T,>(
@@ -96,11 +132,32 @@ export function ControlPanel({ robot }: ControlPanelProps): ReactElement {
   };
 
   const confirmEnable = (): void => {
+    if (dialogReason !== null) return;
     const token = confirmation?.token;
     setConfirmation(null);
     if (token === undefined) return;
     void send<OperationAccepted>('POST', `${base}/enable`, { confirm_token: token });
   };
+
+  const operationPending = (summary?.operation ?? null) !== null;
+  const stateHints =
+    access.hint !== null
+      ? []
+      : [
+          {
+            id: 'power-on',
+            reason: stateReason('Power On', POWER_ON_STATES, state, operationPending),
+          },
+          { id: 'enable', reason: stateReason('Enable', ENABLE_STATES, state, operationPending) },
+          {
+            id: 'disable',
+            reason: stateReason('Disable', DISABLE_STATES, state, operationPending),
+          },
+          {
+            id: 'clear-errors',
+            reason: stateReason('Clear Errors', CLEAR_ERRORS_STATES, state, operationPending),
+          },
+        ].filter((h): h is { id: string; reason: string } => h.reason !== null);
 
   const stateIn = (list: readonly string[]): boolean => state !== null && list.includes(state);
 
@@ -112,7 +169,7 @@ export function ControlPanel({ robot }: ControlPanelProps): ReactElement {
           <Button
             variant="primary"
             data-testid="power-on"
-            disabled={!canCommand || state !== 'powered_off'}
+            disabled={!canCommand || !stateIn(POWER_ON_STATES)}
             onClick={operation('power-on')}
           >
             Power On
@@ -135,7 +192,7 @@ export function ControlPanel({ robot }: ControlPanelProps): ReactElement {
           </Button>
           <Button
             data-testid="clear-errors"
-            disabled={!canCommand || state !== 'error'}
+            disabled={!canCommand || !stateIn(CLEAR_ERRORS_STATES)}
             onClick={operation('clear-errors')}
           >
             Clear Errors
@@ -146,6 +203,11 @@ export function ControlPanel({ robot }: ControlPanelProps): ReactElement {
             {access.hint}
           </p>
         )}
+        {stateHints.map((h) => (
+          <p className="control-hint" key={h.id} data-testid={`control-hint-${h.id}`}>
+            {h.reason}
+          </p>
+        ))}
         {error !== null && (
           <div data-testid="control-error">
             <Banner kind="warning" title={error} />
@@ -165,6 +227,8 @@ export function ControlPanel({ robot }: ControlPanelProps): ReactElement {
         title="Enable the arm?"
         tone="warning"
         confirmLabel="Enable"
+        confirmDisabled={dialogReason !== null}
+        unavailableReason={dialogReason}
         onConfirm={confirmEnable}
         onCancel={() => {
           setConfirmation(null);

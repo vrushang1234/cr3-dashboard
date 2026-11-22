@@ -10,6 +10,20 @@
   background: var(--color-bg);
 }
 
+.app-shell[data-notice='true'] {
+  grid-template-rows: auto var(--topbar-height) minmax(0, 1fr);
+}
+
+/* One line at the top of a window under 1280 by 720 (ruling 152(g)). The right end is left free
+   for the fixed Stop region, which covers it at the right edge of the window. */
+.app-shell__notice {
+  margin: 0;
+  padding: var(--space-1) calc(var(--stop-width) + var(--space-4)) var(--space-1) var(--space-4);
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-border);
+  font-size: var(--text-sm);
+}
+
 .app-shell__topbar {
   display: flex;
   align-items: center;

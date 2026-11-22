@@ -566,6 +566,14 @@ describe('saving', () => {
     expect(q('confirm-point-save')).not.toBeNull();
   });
 
+  it('says why Save is disabled while the name is empty (ruling 152(f))', async () => {
+    await mount();
+    expect(btn('point-save')).toHaveProperty('disabled', true);
+    expect(screen.getByTestId('point-name-hint').textContent).toBe('Type a name for the point.');
+    fireEvent.change(btn('point-name'), { target: { value: 'New' } });
+    expect(screen.queryByTestId('point-name-hint')).toBeNull();
+  });
+
   it('shows the name, the six angles, the pose and the active frames before it saves', async () => {
     await mount();
     fireEvent.change(btn('point-name'), { target: { value: 'New' } });
@@ -807,9 +815,12 @@ describe('checking a path', () => {
 });
 
 describe('goto-run', () => {
-  it('is disabled until a plan is ready', async () => {
+  it('is disabled until a plan is ready, and says why (ruling 152(f))', async () => {
     await mount();
     expect(btn('goto-run')).toHaveProperty('disabled', true);
+    expect(screen.getByTestId('goto-hint').textContent).toBe(
+      'No path is ready. Check a path to a saved point first.',
+    );
   });
 
   it('sends one motion_start for the plan at the press, heartbeats, and one motion_stop at release', async () => {
