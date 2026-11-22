@@ -362,8 +362,9 @@ def test_malformed_plan_goto_parameters_are_invalid_request_and_no_plan_is_made(
 def test_a_plan_is_void_arm_moved_after_the_arm_moved_two_tenths_of_a_degree(
     core_factory: CoreFactory,
 ) -> None:
-    """Proven by breaking the product: with `10 * START_TOL_DEG` in the `arm_moved` comparison of
-    `RobotCore._run_plan_locked`, this test fails (the plan runs)."""
+    """Proven by breaking the product: with `10 * START_TOL_DEG` in the comparison of
+    `plan_start_refusal` (`backend/control/loop.py`, which `RobotCore._run_plan_locked` calls for
+    `arm_moved`), this test fails (the plan runs)."""
     rig, (near,) = taught(core_factory, NEAR, limits=limits_for(5, 1, 0.2))
     plan = ready_goto(rig, near, "joint")
     moved = run_jog(rig, 5, 1, hold_s=None)  # J5 runs 0.2 deg to its soft limit

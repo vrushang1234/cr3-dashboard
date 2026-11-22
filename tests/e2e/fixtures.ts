@@ -3,6 +3,14 @@ import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
+import {
+  currentParallelIndex,
+  MAX_START_TRIES,
+  nextInSlice,
+  pickPort,
+  portIsFree,
+  sliceFor,
+} from './ports.ts';
 import { removeFolder, spawnTree, stopTree } from './processes.ts';
 import { slow } from './slow.ts';
 import {
@@ -15,43 +23,13 @@ import {
 } from '@playwright/test';
 
 /**
- * Shared harness: a real `python -m backend.api --sim` server per test on a port in 8200-8299,
+ * Shared harness: a real `python -m backend.api --sim` server per test on a port of its worker's own slice of 8200-8299 (`ports.ts`),
  * its data directory in a temporary folder, the fake robot steered through the simulator route.
  * Every process started here is stopped when the test ends, whatever its result.
  */
 
 const ROOT = resolve(import.meta.dirname, '..', '..');
 const PYTHON = process.env['CR3_PYTHON'] ?? 'python';
-const FIRST_PORT = 8200;
-const PORT_COUNT = 100;
-
-// Each worker (and each other checkout running this suite on the same machine) starts at its own
-// place in the range: two that both began at 8200 raced for the same port, and a page that reached
-// the OTHER run's server was told another tab held control (T7.16b, E29).
-let portCounter = Math.floor(Math.random() * PORT_COUNT);
-
-async function portIsFree(port: number): Promise<boolean> {
-  return new Promise((resolvePort) => {
-    const probe = createServer();
-    probe.once('error', () => {
-      resolvePort(false);
-    });
-    probe.listen(port, '127.0.0.1', () => {
-      probe.close(() => {
-        resolvePort(true);
-      });
-    });
-  });
-}
-
-export async function pickPort(): Promise<number> {
-  for (let i = 0; i < PORT_COUNT; i += 1) {
-    const port = FIRST_PORT + (portCounter % PORT_COUNT);
-    portCounter += 1;
-    if (await portIsFree(port)) return port;
-  }
-  throw new Error('no free port in 8200-8299');
-}
 
 const LINK_LINE = /link|down|\bup\b|reconnect|stream_|reply_timeout|closed_by_robot/i;
 
@@ -107,8 +85,13 @@ export interface ReceivedCommand {
   name: string;
 }
 
+/** The server's own child exited because its port was taken. */
+class PortTakenError extends Error {}
+
 export class SimServer {
-  readonly port: number;
+  port: number;
+  /** Every port this server was started on, in order (the last one is the one it has). */
+  readonly portsTried: number[] = [];
   readonly dataDir: string;
   private child: ChildProcess | null = null;
   private log = '';
@@ -137,7 +120,35 @@ export class SimServer {
     return this.child?.pid;
   }
 
+  /**
+   * Start the server. When the port is taken (the server's own child says "is in use" and exits)
+   * the next port of this worker's slice is tried, at most `MAX_START_TRIES` times in all.
+   */
   async start(): Promise<void> {
+    const slice = sliceFor(currentParallelIndex());
+    for (let attempt = 1; ; attempt += 1) {
+      this.portsTried.push(this.port);
+      try {
+        await this.startOnce();
+        return;
+      } catch (error) {
+        const taken = error instanceof PortTakenError;
+        await this.end(false, false);
+        if (!taken || attempt >= MAX_START_TRIES) {
+          if (taken) {
+            throw new Error(
+              `no server could start: ${String(attempt)} port(s) tried (${this.portsTried.join(', ')}), all taken. Last: ${error.message}`,
+            );
+          }
+          throw error;
+        }
+        this.port = nextInSlice(slice, this.port);
+        this.log = '';
+      }
+    }
+  }
+
+  private async startOnce(): Promise<void> {
     const uiDir = process.env['CR3_E2E_UI_DIR'];
     if (uiDir === undefined || uiDir === '') throw new Error('CR3_E2E_UI_DIR is not set');
     this.tokenValue = null;
@@ -168,10 +179,13 @@ export class SimServer {
     const deadline = Date.now() + slow(30_000);
     for (;;) {
       if (child.exitCode !== null) {
+        if (/is in use by another program|address already in use|10048/i.test(this.log)) {
+          throw new PortTakenError(this.log);
+        }
         throw new Error(`server exited with ${String(child.exitCode)}:\n${this.log}`);
       }
       try {
-        const reply = await fetch(`${this.url}/api/v1/health`);
+        const reply = await fetch(`${this.url}/api/v1/health`, { signal: AbortSignal.timeout(2_000) });
         // The answer must be OUR server's: if the port was taken by another process between the
         // free check and the bind, ours exits and that process answers the health route.
         if (reply.ok && this.log.includes('Application startup complete')) break;
@@ -197,11 +211,12 @@ export class SimServer {
     await this.end(false);
   }
 
-  private async end(graceful: boolean): Promise<void> {
+  private async end(graceful: boolean, waitForPort = true): Promise<void> {
     const child = this.child;
     if (child === null) return;
     this.child = null;
     await stopTree(child, graceful);
+    if (!waitForPort) return;
     // The port must be free again: a surviving real server would still hold it.
     const deadline = Date.now() + slow(10_000);
     while (!(await portIsFree(this.port))) {
@@ -219,6 +234,10 @@ export class SimServer {
    */
   async attachDiagnostics(testInfo: TestInfo, force = false): Promise<void> {
     if (!force && testInfo.status === testInfo.expectedStatus) return;
+    await testInfo.attach('server-port', {
+      body: `port ${String(this.port)}; ${String(this.portsTried.length)} start(s) tried (limit ${String(MAX_START_TRIES)}): ${this.portsTried.join(', ')}; worker slice ${JSON.stringify(sliceFor(currentParallelIndex()))}`,
+      contentType: 'text/plain',
+    });
     const files: [string, string][] = [['server-console', this.log]];
     for (const name of ['server.jsonl.1', 'server.jsonl']) {
       const path = join(this.dataDir, 'logs', name);
@@ -382,7 +401,7 @@ export const test = base.extend<Fixtures & Options>({
   },
 });
 
-export { expect };
+export { expect, pickPort };
 
 /** Open the dashboard and wait for it to be live. */
 export async function openLive(page: Page, server: SimServer): Promise<void> {

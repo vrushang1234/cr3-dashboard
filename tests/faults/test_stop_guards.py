@@ -370,7 +370,9 @@ def test_an_operators_disable_in_external_control_sends_no_second_disable(
     the state after the disable rung is `EXTERNAL_CONTROL` with the arm enabled (it ignores the
     `DisableRobot()`) and at rest: G4's other clauses hold. Disable every 5 ms from the
     sequence's `DisableRobot()` for 1.3 s: refused `stop_in_progress`, no second one arrives.
-    Proven by breaking the product (the outstanding disable checked only under the latch)."""
+    Proven by breaking the product (guard G4 of the state machine, `_g4` in
+    `backend/core/state_machine.py`, refusing `stop_in_progress` only when the state is
+    `STOP_LATCHED`)."""
     rig = make_rig(core_factory, False)
     prepare(rig, False)
     f = rig.fake.faults

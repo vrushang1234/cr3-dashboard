@@ -1,7 +1,7 @@
 {
  "id": "B137",
  "source": "tests/unit/core/test_end_effector.py::test_a_waiting_move_is_discarded_also_when_the_latch_is_at_rest#0",
- "docstring": "Proven by breaking the product: with ``self._move_slot = None`` removed from ``_latched`` AND ``if step.write and facts.stop_latched:`` of ``_work`` changed to ``if False:``, the rig's guard reports ``write while the Stop latch is set: SetHoldRegs(0,259,1,{300},U16)``. (Either change alone is covered by the other rule.)",
+ "docstring": "Proven by breaking the product: with ``self._move_slot = None`` removed from ``_discard_writes`` (which ``_latched`` calls) AND ``if step.write and facts.stop_latched:`` of ``_work`` changed to ``if False:``, the rig's guard reports ``write while the Stop latch is set: SetHoldRegs(0,259,1,{300},U16)``. (Either change alone is covered by the other rule.)",
  "product_file": "backend/core/end_effector.py",
  "patch": "--- a/backend/core/end_effector.py\n+++ b/backend/core/end_effector.py\n@@ -524,7 +524,6 @@\n         (ruling 123(b)). Nothing is published. True when a move or force procedure was in\n         progress.\"\"\"\n         with self._lock:\n-            self._move_slot = None\n             self._force_request = None\n         if self._active not in (\"move\", \"force\"):\n             return False\n@@ -561,7 +560,7 @@\n             step = self._step\n         if not isinstance(step, _Request):\n             return self._clock_ns()\n-        if step.write and facts.stop_latched:\n+        if False:\n             self._latched()\n             return self._clock_ns()\n         proc = self._proc\n",
  "caught_by": [

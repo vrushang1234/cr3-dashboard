@@ -784,8 +784,9 @@ def test_stop_halt_disable_idle_disable_and_shutdown_send_no_gripper_write(
     origin `shutdown`, `release_end_effector`, stopping the core) each leave the object held, and
     the fake gripper counts no write across any of them (no `SetHoldRegs` at all).
 
-    Proven by breaking the product: `_latched` made to put the present opening in the move slot
-    (a "hold where you are" write, as gripper.md 9 forbids) made it fail after Stop and Clear
+    Proven by breaking the product: `_discard_writes` (called by `_latched`) made to put the present
+    opening in the move slot, `self._move_slot = (500, None)` in place of `None` (a "hold where you
+    are" write, as gripper.md 9 forbids) made it fail after Stop and Clear
     Stop (the gripper counted one more write)."""
     rig = ready(rigs, idle_disable_s=2.0)
     rig.fake.set_gripper_object(500)
@@ -840,8 +841,9 @@ def test_a_move_waiting_when_stop_is_pressed_is_never_written(rigs: GripperRigs)
     position write) when Stop is pressed is never written, neither during the sequence nor after
     Clear Stop. The next move after Clear Stop is written.
 
-    Proven by breaking the product: `self._move_slot = None` removed from `_latched`
-    (`backend/core/end_effector.py`) made it fail (the waiting 100 written after Clear Stop)."""
+    Proven by breaking the product: `self._move_slot = None` removed from `_discard_writes`,
+    which `_latched` calls (`backend/core/end_effector.py`), made it fail (the waiting 100 written
+    after Clear Stop)."""
     rig = ready(rigs)
     rig.enable()
     t0 = time.perf_counter_ns()

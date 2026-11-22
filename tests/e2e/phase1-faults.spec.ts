@@ -1,8 +1,21 @@
-import { expect, openLive, test } from './fixtures.ts';
-import { showPlots } from './helpers2.ts';
+import { expect, openLive, test, watch, type SimServer } from './fixtures.ts';
+import { attachPageState, showPlots } from './helpers2.ts';
 import { bound, slow } from './slow.ts';
+import type { Page } from '@playwright/test';
 
-test('E05 feedback connection dropped and the port closed', async ({ page, server }) => {
+test('E05 feedback connection dropped and the port closed', async ({ page, server }, testInfo) => {
+  const seen = watch(page);
+  try {
+    await e05(page, server);
+  } catch (error) {
+    // A failure of this test was seen three times in the wave of T7.12 to T7.16 (in `showPlots`) and
+    // never alone: the state of the page is what a later look needs (ruling 164(b)).
+    await attachPageState(page, testInfo, seen);
+    throw error;
+  }
+});
+
+async function e05(page: Page, server: SimServer): Promise<void> {
   await openLive(page, server);
   await expect(page.getByTestId('joint-1-angle')).toHaveAttribute('data-stale', 'false');
   // Plots are fed only while their panel is on screen: scroll to it, as a person would.
@@ -49,7 +62,7 @@ test('E05 feedback connection dropped and the port closed', async ({ page, serve
   await expect.poll(gaps, { timeout: bound(5_000) }).toBeGreaterThanOrEqual(gapsBefore + 1);
   // On a machine that is not starved (not a shared CI runner) one outage draws exactly one gap.
   if (process.env['CI'] === undefined) expect(await gaps()).toBe(gapsBefore + 1);
-});
+}
 
 test('E06 the robot leaves TCP mode, in both forms', async ({ page, server }) => {
   await openLive(page, server);
