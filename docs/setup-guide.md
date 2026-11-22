@@ -34,10 +34,16 @@ found, install that program again.
 1. Go to the folder where the code should live.
 2. The first time only: `git clone https://github.com/vrushang1234/cr3-dashboard.git`
 3. `cd cr3-dashboard`
-4. Fetch the tested version and select it: `git fetch --tags` and then `git checkout phase-3`
-   (use the tag you were told to use: `phase-1` is the monitoring-only dashboard, `phase-2` adds
-   power, enable, disable, clear errors, Stop and the control lock, `phase-3` adds jog and
-   Cartesian steps, which **move the arm**).
+4. Fetch the tested version and select it: `git fetch --tags` and then `git checkout COMMIT`,
+   where COMMIT is the commit id you were given (the runbook's summary sheet,
+   `docs/robot-day.md`, has it once). **Every phase on the robot runs one version: the commit that
+   the bench run accepted, called the tested version.** Do not update the PC to `phase-0`,
+   `phase-1` or `phase-2` for a robot test: those tags are older commits, from before the Stop
+   path was corrected, and a phase is not tested on the robot with code known to be wrong. What
+   the dashboard may do on a robot is decided by the phase lock (section 7), not by an older
+   version: the tested version has jog, steps, points, go-to, drag mode and the gripper, and they
+   stay locked on a robot until each earlier phase has passed on it. Never weaken or go around the
+   lock.
 
 ## 3. Run setup
 
@@ -53,7 +59,8 @@ The last line is one of:
 
 - `Setup finished.` Go to section 4.
 - `Setup did not finish: N step(s) failed.` Read the lines marked `[FAIL]`, do what they say and
-  run `scripts\setup.bat` again. Section "If setup stops" below lists the usual causes.
+  run `scripts\setup.bat` again. Section "If setup stops" below lists the usual causes. The
+  script then ends with exit code 1.
 
 Setup also creates a file `config.yaml` from `config.example.yaml` if there is none. This is your
 local configuration; it is not part of the code and updates never overwrite it.
@@ -61,7 +68,14 @@ local configuration; it is not part of the code and updates never overwrite it.
 ## 4. Check the configuration
 
 1. Open `config.yaml` in Notepad.
-2. Check that `address: host:` is the robot's address, `192.168.5.11`.
+2. Check that `address: host:` is the robot's address, `192.168.5.11`. Leave the identity keys
+   as they are: `config_version` (the file's format number; a file with a newer number than the
+   installed software understands is refused), `server:` `host` (always `127.0.0.1`: the dashboard
+   answers only on this PC) and `port` (default 8000, allowed 1024 to 65535; it is the number in
+   the dashboard's address, and `start.bat` refuses with code 6 when another program uses it),
+   and for the robot `id` (default `cr3`: lower-case, starting with a letter, at most 32
+   characters; the phase marks, the saved points and the calibration are kept under it, so changing
+   it makes the robot a new one), `name`, `driver` and `model`.
 3. **Joint limits (Phase 3).** Leave `joint_limits_deg: null` until the controller's six joint
    limits have been read in DobotStudio Pro and written down (see `docs/robot-day.md`, Phase 3,
    Prepare step 4). Then write them as six pairs, J1 first: `joint_limits_deg: [[-178.0, 178.0],
@@ -85,16 +99,16 @@ local configuration; it is not part of the code and updates never overwrite it.
      calibration is bound to (below).
    - `open_at_1000` (`true` or `false`, default `true`): whether the gripper's position register
      reads 1000 at its fully open end. The dashboard's own Open is 1000 and Close is 0 whichever way
-     the register runs; only this key converts. The robot test (`docs/robot-day.md`, Phase 4, check
-     17) shows whether it is right. Change it in one case only: Home ends with "The gripper's
-     position register runs the other way from the configuration." **and the jaws are seen open**.
-     Then set it to the other value, restart, press Connect gripper and Home again, with nothing
-     between the jaws. If the page says Homed "yes" but the jaws are visibly closed (or the message
-     above appears with the jaws closed), the gripper homed by closing although it reported
-     opening: do not press Home, Open, Close or the slider again, stop using the gripper, save
-     diagnostics and report it (the dashboard's protection against homing by closing does not hold
-     for this gripper). Changing `open_at_1000` cannot change the direction in which the gripper
-     homes. Changing it also needs a new Home.
+     the register runs; only this key converts. Leave it as it is. The robot test
+     (`docs/robot-day.md`, Phase 4, check 17) shows whether it is right, and says in which one case
+     it is changed and by whom. If Home ends with "The gripper's position register runs the other
+     way from the configuration. Open and Close stay locked.", look at the jaws and stop there:
+     the key is not a way to make that message go away. If the page says Homed "yes" but the jaws
+     are visibly closed (or the message above appears with the jaws closed), the gripper homed by
+     closing although it reported opening: do not press Home, Open, Close or the slider again,
+     stop using the gripper, save diagnostics and report it (the dashboard's protection against
+     homing by closing does not hold for this gripper). Changing `open_at_1000` cannot change the
+     direction in which the gripper homes. Any change of it needs a new Home.
    The gripper is on the flange's RS485 connector, not on digital outputs. The dashboard never
    writes the gripper's own configuration registers (address, baud rate, direction, saving to flash,
    I/O mode): set those once with the maker's software. The dashboard sends no Modbus command until
@@ -115,9 +129,11 @@ local configuration; it is not part of the code and updates never overwrite it.
 4a. **The gripper's mass is an open question for the owner.** `PLAN.md` and the default in
    `config.yaml` say 1.3 kg; the maker's manual for the AG-145 says 1.2 kg. Which is right for this
    gripper is not decided, and neither this guide nor the dashboard picks one. Settle it with the
-   owner **before Phase 4** (`docs/robot-day.md`, Phase 4, Prepare step 4); the drift check of
-   Phase 4 (check 11) shows whether the configured value is right. The mass of an object the gripper
-   holds is not added.
+   owner **before Phase 2** (`docs/robot-day.md`, "Before the first day", and Phase 2, Prepare
+   step 4): the payload goes out with every Enable from Phase 2 on, and the motion calibration of
+   Phase 3 is bound to it, so a mass changed later costs a new characterisation run. The drift
+   check of Phase 4 (check 11) shows whether the configured value is right. The mass of an object
+   the gripper holds is not added.
 4b. **The calibration is bound to the payload and the tool reach.** The motion calibration of
    Phase 3 (`scripts\characterise.bat`) records the payload (mass and centre) and the tool reach
    (`reach_mm`, or 0 for a robot without an end effector) of the records it was made from.
@@ -139,8 +155,11 @@ local configuration; it is not part of the code and updates never overwrite it.
    same PC cannot starve it. Leave it at the default; it is ignored on other systems.
 6. Leave `reserve_stop_connection: false` unless the Phase 0 preflight reported
    `multi.dashboard.both_work`. When it is `true` the dashboard keeps a second connection to the
-   robot that is used only for Stop commands (and `StopDrag()`; never for Modbus). **Where drag
-   mode or a gripper is used, set it to `true` when the preflight allows it:** without it, a Stop
+   robot that is used only for Stop commands (and `StopDrag()`; never for Modbus). **It is set in
+   Phase 2** (`docs/robot-day.md`, Phase 2, Prepare step 5), as soon as Phase 0 has shown that
+   the controller accepts a second connection, so that every Stop check of Phases 2 and 3 tests
+   the setting the robot will keep. **Where drag mode or a gripper is used, set it to `true`
+   when the preflight allows it:** without it, a Stop
    command waits behind any command the robot has not answered (up to 1.3 seconds behind a gripper
    exchange, and 2 seconds or more behind an unanswered `StopDrag()`), and a dashboard closed while
    the robot does not answer `StopDrag()` leaves the arm enabled and in drag mode. With it, a Stop
@@ -174,8 +193,12 @@ connected to the robot.
 ## 7. Allow the dashboard to connect (Phase 0 gate)
 
 The dashboard refuses to connect to a robot until the preflight has passed on it. Run the
-preflight as `docs/robot-day.md` describes (`scripts\preflight.bat`). When it passes, mark Phase 0
-as passed:
+preflight as `docs/robot-day.md` describes (`scripts\preflight.bat`). Close the dashboard first:
+the preflight refuses to run while a dashboard server on this PC holds the robot. It says
+"Another dashboard server is already running (process {pid}, port {port})." and "Stop the
+dashboard first. The preflight did not connect to the robot.", sends nothing, writes no file and
+ends with exit code 5. It cannot see a program on the laptop: make sure yourself that nothing
+there is connected. When it passes, mark Phase 0 as passed:
 
 ```
 scripts\phase.bat pass 0 --robot cr3
@@ -196,8 +219,11 @@ next phase's functions in the dashboard on that robot, and only for the robot an
 | nothing | nothing: it does not connect to the robot (only the preflight runs) |
 | Phase 0 | watch, record, save diagnostics, run the self-test |
 | Phase 1 | also power on, enable, disable, clear errors, set the speed, Stop and Clear Stop, use the control lock |
-| Phase 2 | also joint jog and Cartesian steps (**these move the arm**; the `phase-3` version has them) |
-| Phase 3 | also saved points, go-to, drag mode and the gripper (once a version that has them is installed) |
+| Phase 2 | also joint jog and Cartesian steps (**these move the arm**) |
+| Phase 3 | also saved points, go-to, drag mode and the gripper (**these move the arm and the gripper**) |
+
+The tested version (section 2) has all of these functions on every day; the marks alone decide
+which of them a robot may use.
 
 Phase 2's test is in `docs/robot-day.md`; mark it only after every check has passed:
 `scripts\phase.bat pass 2 --robot cr3`. Phase 3's test is in the same file; mark it the same way
@@ -212,21 +238,33 @@ as ready, even if the arm is found enabled.
 ## 8. Start the dashboard
 
 Double-click `scripts\start.bat`, or run it from a Command Prompt. See `docs/operator-guide.md`.
-The page needs a browser window at least 1280 pixels wide: maximise the browser window.
+The page needs a browser window at least 1280 pixels wide and 720 high, and the display must be
+at least that large: maximise the browser window. A smaller window is not supported: Stop stays
+reachable, the page shows one line that says the window is too small, and parts of the dashboard
+can be off the screen.
 
 ## Updating
 
 1. Press Disable in the dashboard if the arm is enabled and wait for "disabled". Then close the
    dashboard (close its window, or press Ctrl+C in it).
-2. In the `cr3-dashboard` folder: `scripts\update.bat --to phase-3` (the tag you were told to
-   use). The update refuses to run while the dashboard is open, and refuses if tracked files in
-   the folder have been changed.
+2. In the `cr3-dashboard` folder: `scripts\update.bat --to COMMIT`, where COMMIT is the commit id
+   of the tested version (section 2; `--to` takes any tag or commit). Do not update to `phase-0`,
+   `phase-1` or `phase-2` for a robot test. The update refuses to run while the dashboard is open
+   ("Stop the dashboard before updating (close its window or press Ctrl+C in it).") and refuses if
+   tracked files in the folder have been changed. Without `--to` on a checkout that is not on a
+   branch it says "This checkout runs a fixed version. Say which one to move to: update --to
+   phase-N." and lists the tags; give it the commit id of the tested version, not one of those
+   tags. Each of these refusals, and a failed fetch or checkout, ends with exit code 1 and
+   changes nothing.
 3. It prints where you were (`To come back: update --to ...`). Write it down: that is how you go
    back.
 4. It runs setup for you. When it ends with `Setup finished.`, start the dashboard again.
 
-To go back to an earlier version: `scripts\update.bat --to phase-2` (or the commit it printed).
-Marks of passed phases are kept in `data\state` and are not changed by an update or a rollback.
+To go back to an earlier version: `scripts\update.bat --to COMMIT` with the commit it printed in
+step 3. Marks of passed phases are kept in `data\state` and are not changed by an update or a
+rollback. If a correction is made between two robot days, the tested version becomes the commit
+of the bench run that accepted the correction; you are given its commit id, and the old tags are
+not moved.
 
 **Calibration files.** The motion calibration made by the Phase 3 characterisation run
 (`scripts\characterise.bat`, see `docs/robot-day.md`) is kept in `data\state\motion-calibration\`,
@@ -239,6 +277,12 @@ of the tracked code and are not overwritten by an update.
 a simulated robot's in `data\sim\points.json`), and the gripper's direction confirmation, written
 by a passed Home (`data\state\end-effector\cr3.json`; the simulator's under `sim\`). A calibration
 applied in Phase 3 may have to be made again for Phase 4 (4b above).
+
+**A points file written by a newer version.** If you go back to an older version after saved
+points were written by a newer one, the dashboard starts all the same, but the Points panel says
+that `points.json` was written by a newer version, and saved points and go-to are unavailable.
+Everything else works. The file is left as it is: update again to the version that wrote it.
+Never edit or delete the file.
 
 ## Checking a new version on this PC
 
@@ -266,6 +310,7 @@ thing they write there is the folder `data\test-results`.
 | Message | What to do |
 |---|---|
 | `This tool needs Python 3.14. Found ...` | The wrong Python ran. Use `scripts\setup.bat`, not `python` directly. |
+| `The old .venv could not be deleted. Close programs using it.` | A step of `setup --recreate-venv`: a program holds a file of the old environment. Close it (a Command Prompt that works inside `.venv`, an editor) and run setup again. |
 | `Python 3.14 was not found. Install it from python.org for your own account.` | Install Python 3.14 with the `py` launcher, open a new Command Prompt. |
 | `Install Node.js N from nodejs.org for your own account, then run this again.` | Install the Node.js major version named in the message. |
 | `Stop the dashboard before ...` or exit code 5 | The dashboard is running. Close its window, then try again. |

@@ -30,7 +30,7 @@ recovers by itself when the cause is removed.
 
 | Message | What it means | What to do |
 |---|---|---|
-| The robot has {n} alarm(s). See the alarm list. | The robot reports alarms. | Read the alarm list in the Status panel: it gives the cause and remedy. With the monitoring-only version nothing can be cleared from the dashboard; clear alarms in DobotStudio Pro, and save diagnostics first if the cause is unclear. From Phase 2 press **Clear Errors** (section 8); alarms that come back or that it cannot clear are cleared in DobotStudio Pro. |
+| The robot has {n} alarm(s). See the alarm list. | The robot reports alarms. If the list shows numbers only, a notice (`alarm_tables_missing`) says "The alarm tables could not be read; alarms are shown as numbers only.": the dashboard's own alarm tables are damaged or missing, so look the numbers up in DobotStudio Pro, run `scripts\doctor.bat --no-robot` and report it. | Read the alarm list in the Status panel: it gives the cause and remedy. With the monitoring-only version nothing can be cleared from the dashboard; clear alarms in DobotStudio Pro, and save diagnostics first if the cause is unclear. From Phase 2 press **Clear Errors** (section 8); alarms that come back or that it cannot clear are cleared in DobotStudio Pro. |
 | Something other than this dashboard is controlling the robot (robot mode: ...). The dashboard is read-only. | The robot is in a mode the dashboard did not cause (for example, DobotStudio Pro is moving it). | Finish what the other program is doing. The message goes away when the mode returns to normal. |
 | Something other than this dashboard changed the robot ({what}). The dashboard is read-only until you acknowledge this and enable again. | While the arm was enabled by this dashboard, it was disabled elsewhere, its speed setting was changed, drag mode was switched on, the arm moved, or the robot went into a mode that is not normal operation (modes 2, 8 or 11). | Find out what did it (DobotStudio Pro open? someone at the controller?). Press **Acknowledge**, then Enable. The robot's own E-stop is not "something else": it shows as an alarm. |
 | The arm is powered off. / The arm is disabled; its brakes are on. | Plain descriptions of the arm's state. | From Phase 2: Power On, then Enable, when you want to use it. |
@@ -60,18 +60,21 @@ recovers by itself when the cause is removed.
 |---|---|
 | Run scripts\setup.bat first. | The environment does not exist yet. Run `scripts\setup.bat`. |
 | Python 3.14 was not found. Install it from python.org for your own account. (code 3) | Install Python 3.14 with the `py` launcher. |
-| Code 4: the configuration is missing or invalid | The lines above it name the field in `config.yaml`. Fix the file. |
+| Code 4: the configuration is missing or invalid, ending with "Fix config.yaml, then start again." | The lines above it name the field in `config.yaml`. Fix the file. |
 | Code 5: a server is already running | The message names its process. Use that window, or close it first. Only one dashboard can run, and only one program may talk to the robot. |
+| Code 5: "Another dashboard on this PC is already connected to the robot. Close it before starting this one." | Another program of this project on this PC holds the robot: a dashboard of another folder, the preflight or `reset_check`. Close it, then start again. The laptop is not seen by this check: make sure nothing there is connected. |
 | Port {port} is in use by another program. Close it, or set server.port in config.yaml. (code 6) | Close the other program, or change `server.port`. |
 | The user interface is missing or out of date. Run scripts\update.bat (or scripts\setup.bat). (code 7) | Run `scripts\setup.bat`. |
 | The dashboard server stopped unexpectedly (exit code {n}). Restarting (k of 5). | The server crashed, or was killed, and is restarting. A crashed or killed server does not disable the arm: if it was enabled it stays enabled, and the restarted dashboard says it was not enabled by this session; press Enable or Disable. If it happens again, save diagnostics, and upload `data\logs` files too. After five restarts in ten minutes it gives up with code 70. |
 | Exit code 130 | You ended the dashboard with Ctrl+C. Normal. |
+| The server did not stop in time; ending it. (code 130) | After Ctrl+C or a closed window the server did not finish stopping within its time, and `start.bat` ended it by force. The arm may still be enabled: see "The arm after an exit, a crash or the idle timer" in section 8, and press Disable when the dashboard is started again. Save diagnostics. |
 
 ## 5. Checks of `scripts\doctor.bat`
 
 Run `scripts\doctor.bat --no-robot` to check the installation without touching the robot. Run
 `scripts\doctor.bat` (only on the bench, with the dashboard closed and nothing else connected) to
-include the robot checks. It changes nothing.
+include the robot checks. It changes nothing. It ends with exit code 0 when no line is `[FAIL]`,
+and with exit code 1 when one is.
 
 | Check | If it fails |
 |---|---|
@@ -84,7 +87,7 @@ include the robot checks. It changes nothing.
 | D07 Data directory | The `data` folder cannot be written, or less than 2 GB is free. Free disk space; check the folder's permissions. |
 | D08 Server | A server holds the lock but does not answer. Close it (Task Manager if needed), then try again. |
 | D09 Port | The port is used by another program. Close it, or change `server.port`. |
-| D10 Phase lock | The phase-lock file cannot be read, so every robot stays locked. Run `scripts\phase.bat status`; it says what to move away. Then mark the phases again. |
+| D10 Phase lock | The phase-lock file cannot be read, so every robot stays locked. Run `scripts\phase.bat status`; it says what to move away. Then mark the phases again. A dashboard that starts with such a file shows the error notice `phase_lock_unreadable`: "The phase-lock file could not be read, so every robot is locked. Run the phase command to see why." |
 | D11 Timer | A warning: this PC's timer is coarse or slow. Close other programs, run the self-test, upload the result. |
 | D15 Process priority | A warning: the running server has a different priority than `server.process_priority` says. Restart the dashboard. If the dashboard log says the priority could not be set, the dashboard still works; run the self-test and upload the result. |
 | D12 Robot connection | As the "refused", "no answer" and "could not connect" rows of section 1. |
@@ -96,17 +99,31 @@ time.
 
 ## 6. `phase.bat` refusals
 
+Exit code 0 means done; every refusal below ends with exit code 1, except the one that says to
+stop the dashboard first, which ends with exit code 5.
+
 | Message | What to do |
 |---|---|
 | There is no robot "{id}" in config.yaml. | Use the id from `config.yaml` (`cr3`). |
 | Phase {n} cannot be marked as passed on {id}: the last phase passed there is {level}. | Phases go in order. Mark the earlier one first. |
-| Stop the dashboard first. The change takes effect when it is started again. | Close the dashboard window. |
+| Stop the dashboard first. The change takes effect when it is started again. (code 5) | Close the dashboard window. |
 | This command must be typed at the PC. | Run it by hand in a Command Prompt, not from a script. |
 | Not confirmed. Nothing was changed. | Type the confirmation exactly as shown. |
 
 ## 7. Preflight problems
 
-The preflight's codes and what to do about each are in `docs/robot-day.md`, Phase 0.
+The preflight's check codes and what to do about each are in `docs/robot-day.md`, Phase 0. What
+`scripts\preflight.bat` ends with, in its exit code:
+
+| Exit code | What it means | What to do |
+|---|---|---|
+| Exit code 0 | The result is `PASS` or `PASS_WITH_WARNINGS`. | Read the warnings; upload the zip. |
+| Exit code 1 | The result is `FAIL`: a check failed. The zip is written. | Read the `[FAIL]` lines and `docs/robot-day.md`, Phase 0; upload the zip. |
+| Exit code 3 | The wrong Python ran ("This tool needs Python 3.14. Found ..."). It connected to nothing. | Run it as `docs/robot-day.md` says, with `py -3.14`. |
+| Exit code 4 | The diagnostics file could not be written; the report is still printed. | Check that the folder (`data\diagnostics`, or the one given with `--out`) can be written and has room. |
+| Exit code 5 | A dashboard server on this PC holds the robot. It printed "Another dashboard server is already running (process {pid}, port {port})." and "Stop the dashboard first. The preflight did not connect to the robot." It sent nothing and wrote no file. When it does not know the holder the words say process 0, port 0. | Close the dashboard (and the `start.bat` window), or whichever program of this project holds the robot, and run it again. The laptop is not seen by this check: make sure nothing there is connected. |
+| Exit code 70 | An internal error ("The preflight stopped because of an internal error."). The zip holds the details if it could be written. | Upload the zip, or the text on the screen, and report it. Do not run it again and again. |
+| Exit code 130 | You pressed Ctrl+C ("Interrupted. No diagnostics file was written." if it was before the checks). | Run it again when you are ready. |
 
 ## 8. Control, Stop and the control lock (from Phase 2)
 
@@ -126,6 +143,27 @@ dashboard.
 | the connection to the robot was lost | The link dropped during the action. | Wait for the dashboard to reconnect. The arm may be in a different state from what you asked: read the top bar before doing anything. |
 | Stop was pressed (code `stopped`) | The Stop was pressed while this action was pending. The action was ended and nothing further was sent for it. | Press Clear Stop when the arm is at rest. The arm may or may not have been enabled already; the top bar says. |
 
+While an operation is running the Control panel names it in the page's words: `power_on` "Powering
+on", `enable` "Enabling", `disable` "Disabling", `clear_error` "Clearing errors", `clear_stop`
+"Clearing Stop", `drag_start` "Starting drag mode" and `drag_stop` "Stopping drag mode", with a bar
+that runs towards its time limit. Nothing was sent when the result says it was refused.
+
+The sentence "Something other than this dashboard changed the robot ({what})" (section 2)
+completes {what} with one of these, in the page's words:
+
+| Code | {what} |
+|---|---|
+| `disabled_elsewhere` | it was disabled from somewhere else |
+| `speed_ratio_changed` | its robot speed ratio was changed from somewhere else |
+| `drag_started_during_session`, `drag_started_elsewhere` | drag mode was started from somewhere else |
+| `moved_during_session`, `moved_elsewhere` | the arm was moved from somewhere else |
+| `mode_brake_open_during_session` | a brake was opened from somewhere else |
+| `mode_recording_during_session` | trajectory recording was started from somewhere else |
+| `mode_jog_during_session` | the arm was jogged from somewhere else |
+
+Find out what did it (DobotStudio Pro open? someone at the controller?), press **Acknowledge**,
+then Enable.
+
 ### Refusals
 
 A refusal is shown next to the control, and nothing was sent to the robot.
@@ -141,13 +179,41 @@ A refusal is shown next to the control, and nothing was sent to the robot.
 | the robot is not reporting fresh data | No data, or old data, from the robot. Stale data never counts as at rest. | Check the cable; wait. |
 | drag mode is on: end it in the tab that has control, or press Stop | Take Over was pressed while the arm is in drag mode (Phase 4). Nothing was sent and control did not move. | Section 10. |
 | the arm is not at rest | Enable, Clear Stop, Take Over and others need every reported joint speed below 0.5 deg/s and no joint angle changed by more than 0.05 deg in 200 ms. | Wait a moment. If the arm is really still and this stays, save diagnostics. |
-| the arm is still stopping | The Stop sequence has not finished. After a fault, the dashboard also keeps Clear Stop refused until it has sent its reset (`ResetRobot()`) to the robot. | Wait a moment and press again. If the red "Press the emergency stop button" message appears, press the physical E-stop. If Clear Stop stays refused with this message, the dashboard link to the robot is probably down, so the reset cannot be sent: see "the dashboard link to the robot is down" above, wait for the dashboard to reconnect, and press again. If it still stays refused, save diagnostics and report it. |
+| the arm is still stopping (`stop_in_progress`) | The Stop sequence has not finished. **Clear Stop** is refused while a Stop command is still queued or on its way to the robot, while drag mode is still on (the dashboard turns it off first), and, after a command that the Stop interrupted, until fresh data from the robot has come in after it (after a `StartDrag()` that was interrupted and never answered: up to 3.0 s). **Disable** is refused for up to 1.5 s while the Stop sequence's own disable is still outstanding. **Enable** and **Power On** are refused while a Stop sequence is in progress (with the arm at rest under the latch, Enable is allowed). After a fault, the dashboard also keeps Clear Stop refused until it has sent its reset (`ResetRobot()`) to the robot. | Wait a moment and press again. If the red "Press the emergency stop button" message appears, press the physical E-stop. If Clear Stop stays refused with this message, the dashboard link to the robot is probably down, so the reset cannot be sent: see "the dashboard link to the robot is down" above, wait for the dashboard to reconnect, and press again. If it still stays refused, save diagnostics and report it. |
 | Stop is not set | Clear Stop with nothing to clear. | Nothing. |
 | nothing needs acknowledging | Acknowledge with no banner. | Nothing. |
-| the confirmation is no longer valid | The Enable dialog was open more than 30 seconds, was already used, was opened in another tab, or the arm moved, or the robot's session was reset (link lost, alarm, disable) after it was opened. | Press Enable again and confirm within 30 seconds. |
+| the dashboard server is stopping (`shutting_down`: "The dashboard server is stopping.") | A command reached the server while it was closing. Nothing was sent to the robot. | Nothing: the server is closing. Start it again with `scripts\start.bat` when you want it. |
+| the confirmation is no longer valid | The Enable dialog was open more than 30 seconds, was already used, was opened in another tab, or the arm moved, or the robot's session was reset (link lost, alarm, disable) after it was opened. | Press Enable again and confirm within 30 seconds. The dialog does not close by itself: its confirm button is greyed out, the reason is written in it ("The confirmation has expired. Cancel and ask again." or "This tab no longer holds control.") and only Cancel closes it. |
 | this tab has not synchronised its clock with the server yet | The tab has only just connected. | Wait a few seconds and press again. |
 
+### Requests the server refuses
+
+Each of these is shown as a message on the page and nothing was sent to the robot.
+
+| Code | The page says | What to do |
+|---|---|---|
+| `token_missing` | The session token is missing. Reload the page. | Press F5. |
+| `token_invalid` | The dashboard server was restarted. Reload this page. | Press F5. |
+| `build_mismatch` | This page is from an older version of the dashboard. Reload it. | Press F5; if it stays, section 3. |
+| `bad_host`, `bad_origin` | The Host header is not the address of this server. / Requests from other web pages are not allowed. | Open the address `start.bat` printed (section 3). |
+| `shutting_down` | The dashboard server is stopping. | The server is closing. |
+| `unknown_robot` | There is no robot called {id}. | Pick a robot of the selector; the ids are those of `config.yaml`. |
+| `already_recording` | A recording is already running. | Press Stop in the Record panel first. |
+| `not_recording` | No recording is running. | Nothing: it had ended already. |
+| `disk_low` | Less than {n} MB of disk space is free, so recording was not started. | Free disk space (the `data` folder). |
+| `selftest_running` | A self-test is already running. | Wait for it; it takes 60 seconds. |
+
 ### Stop
+
+The Stop status in the top bar names the phase of the Stop sequence in the page's words:
+
+| Phase (code) | The page says | What it means |
+|---|---|---|
+| `planned_stop` | Stopping the arm | The dashboard ended the motion with a planned stop and waits for the arm to come to rest. |
+| `reset_robot` | Sent a reset to the robot | The arm was still moving after about 1.5 s: `ResetRobot()` was sent. |
+| `disable_robot` | Sent a disable to the robot | The arm was still moving after another second: `DisableRobot()` was sent. |
+| `estop_required` | The arm has not stopped: press the emergency stop button | The whole sequence took 4 s and the arm still moves. The full-page message of the next table follows. **Press the physical E-stop.** |
+| `at_rest` | The arm is at rest | The sequence has ended. Clear Stop is possible when nothing else is refusing it (see "the arm is still stopping"). |
 
 | What you see | What it means | What to do |
 |---|---|---|
@@ -169,9 +235,9 @@ A refusal is shown next to the control, and nothing was sent to the robot.
 
 | What you see | What it means | What to do |
 |---|---|---|
-| Notice: "No browser has been connected for {n} minutes. The arm has been disabled." | The idle timer disabled the arm. | Enable it again when you need it. |
+| Notice (`idle_disable`): "No browser has been connected for {n} minutes. The arm has been disabled." | The idle timer disabled the arm. | Enable it again when you need it. |
 | The dashboard starts and says the arm is enabled but not by this session | The server was killed or crashed, or the PC lost power, so it could not disable the arm; or someone enabled it. | Press Enable (confirm) or Disable. |
-| The arm is still enabled after you closed the window or pressed Ctrl+C | The shutdown did not finish within 4 seconds, or Windows ended the dashboard early. | Start the dashboard and press Disable. Save diagnostics. Always press Disable before logging off or shutting Windows down. |
+| The arm is still enabled after you closed the window or pressed Ctrl+C | The shutdown did not finish within 4 seconds, or Windows ended the dashboard early. The server's log in `data\logs` of an orderly stop ends with the line `disconnected (shutdown)`; a log that ends earlier means the stop did not run to its end. | Start the dashboard and press Disable. Save diagnostics. Always press Disable before logging off or shutting Windows down. |
 | The arm is not disabled when the arm was in error, paused, or in drag mode that this session did not start at exit | The dashboard never disables from those states, and it sends no `StopDrag()` at exit for drag mode it did not start (from Phase 4): that drag mode is left on. | Disable it when the state allows. For drag mode: put a hand on the arm or press the physical E-stop, start the dashboard and press Stop (section 10). |
 | The arm is still enabled and in drag mode after the dashboard was closed (from Phase 4) | The robot did not answer `StopDrag()` at the exit, and without the reserved Stop connection the disable could not be sent behind it (`docs/operator-guide.md`, section 13). | Keep a hand on the arm, or press the physical E-stop. Start the dashboard and press Stop (section 10). Use the reserved Stop connection where the preflight allows it (`docs/setup-guide.md`, section 4, step 6). |
 
@@ -191,7 +257,7 @@ Save diagnostics.
 
 | What you see | What to do |
 |---|---|
-| A warning in the Log that the payload the robot reports differs from what was sent | Record it and save diagnostics. Nothing else changes. Whether the robot reports the payload at all after Enable is one of the things the Phase 2 test records. |
+| A warning in the Log (`payload_mismatch`) that the payload the robot reports differs from what was sent | Record it and save diagnostics. Nothing else changes. Whether the robot reports the payload at all after Enable is one of the things the Phase 2 test records. |
 | Payload saved, but the robot uses the old values | Payload changes take effect when the dashboard is restarted. Close it (disable the arm first) and start it again. |
 
 ## 9. Jog, steps and motion faults (from Phase 3)
@@ -208,7 +274,7 @@ The reason is written under the buttons.
 | What it says | What to do |
 |---|---|
 | Locked until phase 2 has passed on this robot (passed so far: ...). | Phase 2 is not marked on this robot. `scripts\phase.bat status`; see `docs/robot-day.md`. |
-| This build does not implement this function. | The installed version is older than Phase 3. Run `scripts\update.bat --to phase-3`. |
+| This build does not implement this function. | The installed version is not the tested version (it is older than the one that has jog and steps). Update to the tested version: `docs/setup-guide.md`, "Updating". Do not update to `phase-0`, `phase-1` or `phase-2`. |
 | The joint limits are not configured; set joint_limits_deg in config.yaml. / Joint limits are not configured. Enter them below and restart the dashboard. | Enter the six limits (Joint limits section, or `config.yaml`) and restart the dashboard (`docs/setup-guide.md`, section 4). |
 | The motion calibration does not fit the configured joint speed cap; motion is unavailable until the calibration or the cap is changed and the dashboard is started again. | The applied calibration is inconsistent with `limits: joint_speed_cap_deg_s` in `config.yaml`. Put the cap back, or apply a calibration made for this cap, and restart. Save diagnostics. |
 | Not connected to the dashboard server | Wait for the page to reconnect. |
@@ -275,7 +341,7 @@ planned." with a reason (the request failed), and "Planning the step." (wait).
 | Stopped: this tab lost control. | Another tab took over. |
 | Stopped: Stop was pressed or set. | Section 8. |
 | Stopped: the arm was halted. | A take-over or the shutdown halted it. |
-| Stopped: the dashboard detected a fault. | Stop is set with a cause (also when the cause was an alarm, the E-stop or a lost link); read the next table. `ResetRobot()` was sent as the first command of the Stop sequence; the Log shows it. |
+| Stopped: the dashboard detected a fault. | A motion that ended with a fault never reads "Finished: the move reached its end." or "Stopped: the button was released.", and a go-to never reads "Arrived", even when you let go at the same moment. Stop is set with a cause (also when the cause was an alarm, the E-stop or a lost link); read the next table. `ResetRobot()` was sent as the first command of the Stop sequence; the Log shows it. |
 
 ### Causes of a Stop that a motion can set
 
@@ -339,11 +405,12 @@ the mouse, and if the arm does not stop at once press the physical E-stop.
 |---|---|
 | Internal error: the server showed a motion that the motion loop was not running. The motion was ended and Stop was set. | The notice is `motion_state_mismatch`; the cause of the Stop is `internal`. Save diagnostics and report it. |
 | The robot refused a motion command of a motion that had already ended; its reply arrived after that motion was over: ... | The notice is `motion_late_reply`. The robot answered a motion command with an error after the motion it belonged to had already ended (for example one ended by `servoj_rejected`, where several refusals can arrive together). Nothing was stopped for this notice. Write it down, with the time and the Log lines around it, save diagnostics and report it. |
-| The robot's angle convention is verified: xyz_fixed. (or zyx_fixed) | Nothing; turning and gripper-frame steps now plan. |
+| The robot's angle convention is verified: xyz_fixed. (or zyx_fixed) | (`orientation_convention`) Nothing; turning and gripper-frame steps now plan. |
 | The robot's angle convention is unverified. ... / is unavailable. ... | See `orientation_unverified` above. |
 | The robot's orientation quaternion contradicts the angle convention; steps that turn the tool or follow its axes are refused for this run. | Restart the dashboard; if it returns, save diagnostics. If a step was running it ends with `orientation_check`. |
-| The robot raised an alarm when it was asked for a pose it cannot reach. Straight-line motion (Cartesian steps) is switched off for this robot until the dashboard is restarted; set straight_line_motion: false for it in config.yaml. Joint jog still works. | Save diagnostics before pressing Clear Errors. Then as after an alarm (section 8). |
-| The robot's kinematics queries took ... ms each (median) while planning; above ... ms planning is slow. | Save diagnostics; steps may be refused as too slow. |
+| (`ik_failure_raises_alarm`) The robot raised an alarm when it was asked for a pose it cannot reach. Straight-line motion (Cartesian steps) is switched off for this robot until the dashboard is restarted; set straight_line_motion: false for it in config.yaml. Joint jog still works. | Save diagnostics before pressing Clear Errors. Then as after an alarm (section 8). |
+| The robot's kinematics queries took ... ms each (median) while planning; above ... ms planning is slow. | (`kinematics_slow`) Save diagnostics; steps may be refused as too slow. |
+| An event the server could not describe: a notice with the code `event_invalid` and no sentence. | The server could not put an event into its own format and sent the code only. Nothing was changed. Save diagnostics and report it, with the time. |
 | The motion calibration cannot be used (...); the provisional values are in use. | (`calibration_unusable`) The calibration file of this robot is damaged or out of range, or (from Phase 4) was measured with another payload or tool reach than the configuration has, or does not record them. The assumed values are used. Read the cause in the brackets; section 10 lists the two Phase 4 causes and what to do. Otherwise save diagnostics, then apply a correct calibration again (`characterise apply`). |
 | The motion calibration of robot {id} does not fit the configured joint speed cap of {n} deg/s (...). Motion is unavailable for this robot until the calibration or the cap in config.yaml is changed and the dashboard is started again. | As the greyed-out message above. |
 
@@ -365,16 +432,26 @@ write anything yet: it shows the twelve numbers back.
 ### `characterise` messages
 
 `scripts\characterise.bat report ZIP --robot cr3` never touches the robot and needs no server;
-`... apply FILE --robot cr3` needs the dashboard closed and must be typed at the PC. Exit codes:
-0 done; 1 refused or failed (nothing changed); 2 wrong options; 3 wrong Python; 4 `config.yaml`
-unusable; 5 a dashboard is running; 70 unexpected error.
+`... apply FILE --robot cr3` needs the dashboard closed and must be typed at the PC. Its exit codes:
+
+| Exit code | What it means |
+|---|---|
+| Exit code 0 | Done. |
+| Exit code 1 | Refused or failed; nothing was changed (and for `report`, no usable document was written). |
+| Exit code 2 | Wrong options. |
+| Exit code 3 | Wrong Python: use `scripts\characterise.bat`. |
+| Exit code 4 | `config.yaml` is unusable. `report` says "Give --config PATH or fix config.yaml, then run report again." and `apply` says "Fix config.yaml (or run scripts\setup.bat), then try again." |
+| Exit code 5 | A dashboard is running ("Stop the dashboard first. The change takes effect when it is started again."). Close it. |
+| Exit code 70 | An unexpected error. Save the text on the screen and report it. |
 
 | Message | What to do |
 |---|---|
 | {zip} has no robots/{id}/motion_records.jsonl. | The zip is not from a Phase 3 dashboard, or holds no records for that robot id. Check `--robot` and that diagnostics were saved after the jogs. |
 | {zip} cannot be read as a diagnostics zip: ... | Use a zip written by Save diagnostics. |
 | Coverage: INCOMPLETE, n cell(s) have no usable record: / J{n} + at {f}: needs a released joint jog with at least 1 s at cruise. | That jog is missing or was not usable (it ended at a limit, by a fault, by Stop, or before one second at full speed). A jog that was let go of too early can be repeated only during the run, before the diagnostics are saved (`docs/robot-day.md`, check 22). Otherwise write it down and report it; do not redo single jogs afterwards and mix them in. `report` uses the records of the newest run of the dashboard (the run of the last record in the file) by default, and with `--since` and a UTC time every record made at or after that time, which can span a restart. Nothing is applied. |
-| config.yaml could not be used, so no calibration document was written. | Fix `config.yaml` or give `--config PATH`. |
+| config.yaml could not be used, so no calibration document was written. / Give --config PATH or fix config.yaml, then run report again. | Fix `config.yaml` or give `--config PATH` (exit code 4). |
+| It cannot be applied: repeat the missing jogs, save diagnostics and run report again. | The coverage is incomplete (see the row "Coverage: INCOMPLETE" above): a document was written, but `apply` refuses it (exit code 1). |
+| The dashboard reads them the next time it is started. This tool does not touch the robot. | Printed by `apply` before it asks you to type `cr3 calibration`: the new values take effect at the next start of the dashboard, and nothing is sent to the robot. |
 | There is no robot "{id}" in the configuration; no document written. / There is no robot "{id}" in config.yaml. | Use the id from `config.yaml` (`cr3`). |
 | No usable record at all; no calibration document was written. | None of the records was usable: they were made on the simulator, at another host, ended in a fault, or have no run or setup fields (an older record format). Read the "Left out:" lines above it. Repeat the run, or use `--since`. |
 | error: argument --since: '{text}' is not a UTC time such as 2026-01-31T14:05:00Z | Give the time as year-month-day, `T`, hour:minute:second, `Z`, in UTC. |
@@ -395,10 +472,20 @@ unusable; 5 a dashboard is running; 70 unexpected error.
 ### `reset_check` messages
 
 `scripts\reset_check.bat --robot cr3` sends `ResetRobot()` once to an arm at rest, with the
-dashboard closed, after you type `cr3 reset` (`docs/robot-day.md`, "Before the first motion"). It
-refuses before it sends anything, or it checks five things after. Exit codes: 0 done; 1 refused or
-failed; 2 wrong options; 3 wrong Python; 4 `config.yaml` unusable; 5 a dashboard is running; 70
-unexpected error; 130 interrupted.
+dashboard closed, after you type `cr3 reset` (`docs/robot-day.md`, "Before the first motion"). Before you type it, it
+prints "This sends ResetRobot() to the robot once. Keep a hand at the emergency stop. Nobody is
+near the arm." It refuses before it sends anything, or it checks five things after. Its exit codes:
+
+| Exit code | What it means |
+|---|---|
+| Exit code 0 | Done: `Result: PASS`. |
+| Exit code 1 | Refused or failed (`Result: FAIL`, or a refusal below). |
+| Exit code 2 | Wrong options. |
+| Exit code 3 | Wrong Python: use `scripts\reset_check.bat`. |
+| Exit code 4 | `config.yaml` is unusable. |
+| Exit code 5 | A dashboard is running, or another program of this project holds the robot ("Another dashboard server is already running (process {pid}, port {port}).", "Stop the dashboard first."). Nothing was sent. |
+| Exit code 70 | An unexpected error. |
+| Exit code 130 | Interrupted with Ctrl+C. |
 
 Refusals (nothing was sent):
 
@@ -425,7 +512,7 @@ After the command is sent the tool prints five lines, then `Result file:` with t
 | `R01` | "no reply within {n} s", "Unexpected reply: ..." or "The command may have been sent; no reply." (`[PASS]` is "The reply names ResetRobot with ErrorID 0") | `[FAIL]`: do not start Phase 3 (or stop it). Report the result file. "The command may have been sent; no reply." means the tool cannot know whether `ResetRobot()` left the PC: the result file then says `sent` `unknown`. Treat it as sent, never as "nothing was sent": check the arm and the top bar, and report the file. Do not run the tool a second time to find out. |
 | `R02` | "J{n} moved {x} deg from its angle before the command." or "no feedback arrived after the command" (`[PASS]`: the arm held its position) | `[FAIL]`: the arm moved when the controller was told to forget its target. Press the physical E-stop if it is still moving. Stop; report the file. |
 | `R03` | "The mode was {a} before the command and ends as {b}. Modes seen: ..." (`[FAIL]`), or "The mode changed and returned to {a}: ..." (`[WARN]`) (`[PASS]`: the mode stayed) | The robot's mode changed (for example the command disabled the arm). Stop; report the file, also for a `[WARN]`. |
-| `R04` | "Alarms after the command: ..." or "GetErrorID() failed: ..." / "GetErrorID() was not read." | Read the alarm; stop; report the file. |
+| `R04` | "Alarms after the command: ..." or "GetErrorID() failed: ..." / "GetErrorID() was not read." (`[PASS]` is "GetErrorID() lists no error after the command.") | Read the alarm; stop; report the file. |
 | `R05` | "Feedback stopped: {n} ms between packets received and/or {n} ms between the controller's timestamps (limit 100 ms)." or "Feedback could not be watched: ..." | The robot's reports were delayed or stopped after the command. Stop; report the file. |
 
 `Result: PASS  (0 failed, {n} warning(s))` ends a good run. `Result: FAIL  ({n} failed, {n}
@@ -563,6 +650,7 @@ Shown next to the control (or as the motion status); nothing was sent to the rob
 | the gripper has not been homed (`not_homed`) | | Home the gripper. |
 | the confirmation is no longer valid (`confirmation_void`) | The Home or drag-mode dialog was open more than 30 seconds, was used, was opened in another tab, the arm moved, or the robot's session was reset. | Press the button again and confirm within 30 seconds. |
 | the arm is not at rest (`not_at_rest`) / the robot is not reporting fresh data (`feedback_not_fresh`) | Saving, re-teaching, drag mode and Home need a still arm and live data. | Wait; check the cable. |
+| the arm is still stopping (`stop_in_progress`, from Clear Stop after a `StartDrag()`) | A Stop interrupted a `StartDrag()` that was written and never answered. Clear Stop is refused for up to 3.0 s after that command was written, and then until drag mode is off and fresh data has come in. Nothing was sent. | Wait up to 3 seconds and press again. Until the page says "Drag mode is off.", keep a hand on the arm, or have the second person at the physical E-stop. |
 | the robot is in a state that does not allow it (`state_refused`) | The command does not apply in this state: for **Connect gripper**, any state but disabled and enabled-not-claimed, and also while Stop is set; for **Take Over**, drag mode. | Read the top bar's sentence. |
 | drag mode is on: end it in the tab that has control, or press Stop (`state_refused`, from Take Over) | A second tab asked to take control while the arm is in drag mode, started here or not. Control did not move, nothing was sent, no Stop was set. | End drag mode in the tab that holds control, or press Stop in any tab, or close the holding tab (drag mode ends by itself after its five seconds). Then Take control or Take Over. |
 | another operation is still running (`busy`) | Also: a Connect or a Home is in progress. | Wait for the result. |
@@ -571,7 +659,9 @@ Shown next to the control (or as the motion status); nothing was sent to the rob
 | There is no such point. (`not_found`) | The point was deleted (maybe in another tab). | The list updates by itself; reload if not. |
 | The request is malformed or a value is out of range. (`invalid_request`) with a name problem | A name must be 1 to 40 characters after the blanks around it are removed, without control characters, and not used by another point of the robot (capitals do not count): "A point needs a name.", "A point name is at most 40 characters.", "A point name must not contain control characters.", "Another point is already called '...'.". Also "A robot has room for 500 points." | Choose another name or delete a point. |
 | `storage_error`: could not write points.json ... | The points file could not be written. Nothing was saved or changed. | Check that the `data` folder can be written and has room; try again. Save diagnostics if it repeats. |
-| The points file {file} cannot be used: {reason} Saved points and go-to are unavailable; the file is left as it is. (`points_file_unavailable`: an error notice in the Log, and the same text under **Save**, which is greyed out like Rename, Re-teach, Delete and the path buttons; the list of points shows "{reason} Saved points and go-to are unavailable.") | The reason is either "points.json was written by a newer version of this software." (the installed version is older than the one that wrote the file) or that the file could not be read safely (for example "could not set aside the corrupt file points.json: ..."). The dashboard starts all the same: monitoring, power, jog and Stop work. The file is never renamed, rewritten or read further. | Newer version: close the dashboard and update to the version that wrote the file (`scripts\update.bat --to` the tag you were told to use). Otherwise: close the dashboard, check that the `data` folder can be read and written, save diagnostics and report it. Do not edit or delete the file. |
+| The points file {file} cannot be used: {reason} Saved points and go-to are unavailable; the file is left as it is. (`points_file_unavailable`: an error notice in the Log, and the same text under **Save**, which is greyed out like Rename, Re-teach, Delete and the path buttons; the list of points shows "{reason} Saved points and go-to are unavailable.") | The reason is either "points.json was written by a newer version of this software." (the installed version is older than the one that wrote the file) or that the file could not be read safely (for example "could not set aside the corrupt file points.json: ..."). The dashboard starts all the same: monitoring, power, jog and Stop work. The file is never renamed, rewritten or read further. | Newer version: close the dashboard and update to the tested version (`docs/setup-guide.md`, "Updating"); if the tested version is itself the older one, leave the file alone and report it. Otherwise: close the dashboard, check that the `data` folder can be read and written, save diagnostics and report it. Do not edit or delete the file. |
+| `{file}` was corrupt and was set aside; the backup {name} was loaded. (`points_restored_from_backup`, a warning in the Log) | The points file could not be read; it was renamed and the dashboard's own backup was loaded. The points are those of the backup, which can be older. | Compare the list with your own notes before you go to a point. Save diagnostics. |
+| `{file}` was corrupt and was set aside; no valid backup exists, so there are no saved points. (`points_file_corrupt`, a warning in the Log) | The points file and its backup could not be read. The list is empty. | Teach the points again; save diagnostics and report it. |
 | The gripper is connecting. Try again when it has finished. (`busy`, from **Enable** or **Power On**) | The gripper is connecting (Connect gripper was pressed and Connection reads neither "ok" nor "failed" yet). An exchange of the connection that times out drops the dashboard's link to the robot, which would cost an enabled session, so Enable and Power On are refused meanwhile. Nothing was sent. | Wait until Connection reads "ok" or "failed" (at most 10 seconds), then press Enable again. |
 
 ### Refusals of a path to a point
@@ -658,7 +748,7 @@ Close stay greyed out.
 | The gripper did not start homing. (`not_started`) | Register 256 did not read 1 within 1.5 seconds. Also when Stop was set, or a jog, a step or a go-to started, before the home's first write: nothing was written. Press Home again. |
 | Homing did not finish in time. (`timeout`; the Log: in {n} seconds) | The gripper did not finish within 15 seconds. Look at the jaws; check the cable. |
 | The gripper stopped away from an end of its travel. Remove anything between the jaws and home again. (`no_end`; the Log gives the register value) | The jaws did not reach an end: something is between them. Close the dashboard (then nothing can be sent to the gripper) with the arm disabled (press Disable first if it is enabled). Free the object with a tool, never with your fingers, standing clear of the path along which the jaws open: freeing them may let them spring open. Then start the dashboard, press Connect gripper and Home again, with nothing between the jaws. |
-| The gripper's position register runs the other way from the configuration. Open and Close stay locked. Check the jaws by eye, then set end_effector.open_at_1000 in config.yaml. (`direction_mismatch`) | After homing, the register read the end the configuration calls closed. Look at the jaws. **Open:** the register runs the other way; set `open_at_1000` to the other value in `config.yaml`, restart, press Connect gripper and Home again. **Closed:** the gripper homed by closing; do not change `open_at_1000` (see below). The dashboard never flips it by itself. |
+| The gripper's position register runs the other way from the configuration. Open and Close stay locked. (`direction_mismatch`; the page's sentence goes on to name the setting `open_at_1000`) | After homing, the register read the end the configuration calls closed. Look at the jaws, and do not press anything else. Stop the gripper checks, save diagnostics and report it, with what you saw. The setting is not a way to make the message go away: the one case in which it is changed, and who changes it, is in `docs/robot-day.md`, Phase 4, check 17. **Jaws closed:** the gripper homed by closing; nothing in the configuration changes that (see below). The dashboard never changes the setting by itself. |
 | The gripper stopped answering while it was homing. (`comms`) | The gripper failed during the home: see the table above. |
 
 **Homed "yes" but the jaws are visibly closed** (after a Home, or a direction mismatch with the
@@ -685,8 +775,8 @@ robot does not answer (`docs/setup-guide.md`, section 4, step 6).
 | The motion calibration cannot be used ({file} was measured with payload {m} kg at ({x}, {y}, {z}) mm and tool reach {r} mm, but the configuration has payload {m'} kg at ({x'}, {y'}, {z'}) mm and tool reach {r'} mm: the arm was measured as another setup. Run the characterisation again.); the provisional values are in use. | The payload (mass or centre) or `reach_mm` in `config.yaml` is not the one the calibration was measured with, or a gripper was added or removed. Put the configuration back, or repeat the characterisation run (`docs/robot-day.md`, Phase 3, checks 22 and 23). Jog and go-to then run on assumed values. |
 | The gripper caught an object. / The gripper dropped an object. | Information (`object_caught`, `object_dropped`). |
 | The gripper is connected. | Information: Connect gripper succeeded. |
-| The gripper is homed, but its direction confirmation could not be stored (...). Home will be needed again after a restart of the server. | The file `data\state\end-effector\cr3.json` could not be written. The gripper is homed for this run. Check that the folder can be written. |
-| The gripper's direction confirmation {file} was written by a newer version of this software / could not be read; it was kept as {name} and a new confirmation was written to {file}. | Information: the old file was renamed, not deleted. |
+| The gripper is homed, but its direction confirmation could not be stored (...). Home will be needed again after a restart of the server. | (`end_effector_confirmation_not_stored`) The file `data\state\end-effector\cr3.json` could not be written. The gripper is homed for this run. Check that the folder can be written. |
+| The gripper's direction confirmation {file} was written by a newer version of this software / could not be read; it was kept as {name} and a new confirmation was written to {file}. | (`end_effector_confirmation_set_aside`) Information: the old file was renamed, not deleted. |
 
 ### `characterise` messages added for Phase 4
 
