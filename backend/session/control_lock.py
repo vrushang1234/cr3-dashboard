@@ -13,6 +13,7 @@ from typing import Final, Literal
 
 __all__ = [
     "CONTROL_SILENCE_S",
+    "DRAG_TAKE_OVER_AT_ROBOT_MESSAGE",
     "DRAG_TAKE_OVER_MESSAGE",
     "LOCK_GRACE_S",
     "TAKE_OVER_TIMEOUT_S",
@@ -25,8 +26,11 @@ __all__ = [
 LOCK_GRACE_S: Final = 5.0
 TAKE_OVER_TIMEOUT_S: Final = 3.0
 CONTROL_SILENCE_S: Final = 5.0
-# M6 section 9.2, BOARD.md ruling 117(b): the words of a take-over refused in drag mode.
+# M6 section 9.2, BOARD.md ruling 117(b): the words of a take-over refused in drag mode. They
+# offer Stop only where Stop sends StopDrag() (``power`` and ``drag`` granted); elsewhere drag
+# mode is turned off at the robot (the rule of BOARD.md ruling 167(c), core.md 7.6).
 DRAG_TAKE_OVER_MESSAGE: Final = "drag mode is on: end it in the tab that has control, or press Stop"
+DRAG_TAKE_OVER_AT_ROBOT_MESSAGE: Final = "drag mode is on: turn it off at the robot"
 
 _LOCK_GRACE_NS: Final = round(LOCK_GRACE_S * 1e9)
 _TAKE_OVER_TIMEOUT_NS: Final = round(TAKE_OVER_TIMEOUT_S * 1e9)

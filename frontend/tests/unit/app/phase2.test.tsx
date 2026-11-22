@@ -742,6 +742,90 @@ describe('Stop latch, Clear Stop and the E-stop instruction', () => {
   });
 });
 
+describe('Stop only where the dashboard has command (ruling 167)', () => {
+  const LOCKED = {
+    available: false,
+    unlocked: false,
+    reason: 'phase_locked' as const,
+    message: 'Phase 1 has not passed on this robot.',
+  };
+  const estop = (robotId: string): RobotState => ({
+    ...withControl('stop_latched', {
+      stop: { latched: true, phase: 'estop_required', cause: 'operator' },
+    }),
+    robot_id: robotId,
+  });
+
+  function mountMany(robots: RobotDescriptor[], states: RobotState[]): void {
+    const store = new FakeLiveStore(bootstrap(robots));
+    for (const s of states) store.pushState(s);
+    render(
+      <ApiProvider
+        api={recordingApi({
+          'GET /robots/cr3/recordings': () => ({ active: null, items: [] }),
+          'GET /selftest': () => ({ running: false }),
+          'POST /stop': () => ({ robots: [] }),
+        })}
+      >
+        <LiveStoreProvider store={store}>
+          <App />
+        </LiveStoreProvider>
+      </ApiProvider>,
+    );
+  }
+
+  it('shows the monitoring text, not the button, when power is implemented but not available', () => {
+    mount(estop('cr3'), HOLD, {}, phase2Robot({}, LOCKED));
+    expect(screen.queryByTestId('stop-button')).toBeNull();
+    expect(byId('stop-region').textContent).toBe(
+      'Monitoring only. This dashboard is not controlling the robot. To stop the robot use the physical E-stop.',
+    );
+    // Neither the Stop status, Clear Stop nor the E-stop instruction is drawn for such a robot.
+    expect(screen.queryByTestId('stop-status')).toBeNull();
+    expect(screen.queryByTestId('clear-stop')).toBeNull();
+    expect(screen.queryByTestId('estop-overlay')).toBeNull();
+  });
+
+  it('says "all robots" when every robot has power available', () => {
+    mountMany(
+      [phase2Robot(), { ...phase2Robot(), id: 'cr3b', name: 'Robot cr3b' }],
+      [withControl('disabled'), { ...withControl('disabled'), robot_id: 'cr3b' }],
+    );
+    expect(byId('stop-button').textContent).toContain('all robots');
+    expect(byId('stop-button').getAttribute('aria-label')).toBe('Stop all robots');
+    const describedBy = byId('stop-button').getAttribute('aria-describedby') ?? '';
+    expect(document.getElementById(describedBy)?.textContent).toBe(
+      'Software stop. The physical E-stop is the safety device.',
+    );
+  });
+
+  it('says how many of how many and names them when robots are mixed', () => {
+    mountMany(
+      [phase2Robot({}, LOCKED), { ...phase2Robot(), id: 'cr3b', name: 'Robot cr3b' }],
+      [estop('cr3'), estop('cr3b')],
+    );
+    const button = byId('stop-button');
+    expect(button.textContent).toContain('1 of 2 robots');
+    expect(button.textContent).not.toContain('all robots');
+    expect(button.getAttribute('aria-label')).toBe('Stop 1 of 2 robots');
+    const describedBy = button.getAttribute('aria-describedby') ?? '';
+    const description = document.getElementById(describedBy)?.textContent ?? '';
+    expect(description).toBe(
+      'Software stop for Robot cr3b only; Robot cr3 can be stopped only with the physical E-stop. The physical E-stop is the safety device.',
+    );
+    expect(button.getAttribute('title')).toBe(
+      'Software stop. The physical E-stop is the safety device.',
+    );
+    // The E-stop instruction is drawn for the robot with power only.
+    const overlays = screen.getAllByTestId('estop-overlay');
+    expect(overlays).toHaveLength(1);
+    expect(overlays[0]?.textContent).toContain('Robot cr3b');
+    // The selected robot (cr3) has no power: no Stop status, no Clear Stop.
+    expect(screen.queryByTestId('stop-status')).toBeNull();
+    expect(screen.queryByTestId('clear-stop')).toBeNull();
+  });
+});
+
 describe('external control', () => {
   const external = withControl('external_control', {
     external_latched: true,

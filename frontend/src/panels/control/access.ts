@@ -12,6 +12,15 @@ export function hasPower(robot: RobotDescriptor): boolean {
   return powerCapability(robot)?.implemented === true;
 }
 
+/**
+ * Whether the dashboard has command of the robot: `power` is available (implemented and granted).
+ * Only such a robot has a Stop latch (BOARD.md ruling 167), so only for it does the page draw the
+ * Stop status, Clear Stop and the E-stop instruction, and only it is stopped by the Stop button.
+ */
+export function powerAvailable(robot: RobotDescriptor): boolean {
+  return powerCapability(robot)?.available === true;
+}
+
 /** The part of one robot's state the control panel and its banners depend on. */
 export interface ControlSummary {
   state: RobotState['state'];

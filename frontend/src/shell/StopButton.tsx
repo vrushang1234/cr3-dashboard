@@ -7,8 +7,15 @@ export interface StopButtonProps {
   onStop: () => void;
   /** Small text under the word STOP, for example "all robots". */
   caption?: string;
+  /**
+   * The hidden description; by default the title's words. With robots mixed it names the robots
+   * the button stops and those only the physical E-stop stops (`ui.md` 6.2, BOARD.md ruling 167).
+   */
+  description?: string;
   'data-testid'?: string;
 }
+
+export const STOP_NOTE = 'Software stop. The physical E-stop is the safety device.';
 
 /**
  * The software Stop. A convenience, not a safety function: the physical E-stop is the safety
@@ -17,6 +24,7 @@ export interface StopButtonProps {
 export function StopButton({
   onStop,
   caption = 'all robots',
+  description = STOP_NOTE,
   ...rest
 }: StopButtonProps): ReactElement {
   const firedByPointer = useRef(false);
@@ -29,7 +37,7 @@ export function StopButton({
       data-testid={rest['data-testid']}
       aria-label={`Stop ${caption}`}
       aria-describedby={noteId}
-      title="Software stop. The physical E-stop is the safety device."
+      title={STOP_NOTE}
       onPointerDown={(e) => {
         if (e.button !== 0) return;
         firedByPointer.current = true;
@@ -50,7 +58,7 @@ export function StopButton({
         <span className="stop-button__caption">{caption}</span>
       </span>
       <span id={noteId} className="visually-hidden">
-        Software stop. The physical E-stop is the safety device.
+        {description}
       </span>
     </button>
   );

@@ -2018,7 +2018,14 @@ class RobotCore:
         shutdown's ``drag_stop`` that did not end drag mode, core.md 7.4) the latch has that
         cause at the planned-stop rung. Otherwise it is the operator's Stop, cause ``operator``,
         planned stop first.
+
+        Without ``power`` (not implemented or not granted) the robot has no Stop latch (BOARD.md
+        ruling 167): the command is accepted and does nothing: no latch, no sequence, no ``stop``
+        event, nothing sent, the state and message unchanged; ``latched`` and ``sent_to_robot``
+        are false. A latched Stop therefore implies ``power``.
         """
+        if not self._power:
+            return _Admission(True, data={"latched": False, "sent_to_robot": False})
         reason = command.params.get("reason")
         cause = command.params.get("cause") if command.origin == "server" else None
         if isinstance(cause, str) and cause in _STOP_FAULT_WORDS:
@@ -2040,16 +2047,17 @@ class RobotCore:
             # A planned stop of any stream (core.md 7.4), whose end reason is ``stop``.
             if self._loop is not None and self._control.motion is not None:
                 self._loop.end(None, "stop")
-        # api.md 5.4: false without ``power`` or when the robot is not connected. Connected is
-        # both links up (core.md 7.2, D1); the dashboard link alone can still read up for a
-        # while after the robot has gone, because a closed idle connection is noticed only on
-        # the next exchange (M4 section 7.1: ``power`` and the dashboard link up).
+        # api.md 5.4: false when the robot is not connected. Connected is both links up
+        # (core.md 7.2, D1); the dashboard link alone can still read up for a while after the
+        # robot has gone, because a closed idle connection is noticed only on the next exchange
+        # (M4 section 7.1: ``power`` and the dashboard link up).
         sent = (
-            self._power
-            and self._links["dashboard"].state is LinkState.UP
+            self._links["dashboard"].state is LinkState.UP
             and self._links["feedback"].state is LinkState.UP
         )
-        return _Admission(True, data={"sent_to_robot": sent})
+        return _Admission(
+            True, data={"latched": self._stop_sequencer.status.latched, "sent_to_robot": sent}
+        )
 
     def _latch_locked(
         self,
@@ -2991,7 +2999,10 @@ class RobotCore:
                 detail = robot_mode_name(packet.robot_mode) if packet is not None else "unknown"
                 if self._control.external_latched:
                     detail = (reason or "unknown").replace("_", " ")
-        return state_message(state, reason, link_text=link_text, detail=detail)
+        # Ruling 167(c): Stop sends StopDrag() for drag mode not ours only with ``drag``.
+        return state_message(
+            state, reason, link_text=link_text, detail=detail, stop_ends_drag=self._drag
+        )
 
     def _health_locked(self, view: FeedbackView | None, now_ns: int) -> HealthCounters:
         counters = self._tracker_counters
@@ -3319,24 +3330,6 @@ class RobotCore:
                 },
             )
         self._supervise_drag_under_stop_locked(now_ns)
-        if not self._power and after.phase == StopPhase.AT_REST.value:
-            # Without ``power`` nothing can clear the latch, so the server clears it itself once
-            # the arm is at rest (BOARD.md, rulings on M4-M6).
-            sequencer.clear()
-            self._sync_stop_view_locked()
-            self._event(
-                "stop",
-                "info",
-                "Stop cleared: the arm is at rest.",
-                {
-                    "what": "cleared",
-                    "phase": None,
-                    "cause": after.cause,
-                    "client_id": None,
-                    "fault": None,
-                    "stale_feedback": None,
-                },
-            )
 
     def _drag_on_under_stop_locked(self, now_ns: int, *, answered: bool) -> bool:
         """BOARD.md rulings 134 and 137(b): under a latched Stop, on a robot with ``drag``

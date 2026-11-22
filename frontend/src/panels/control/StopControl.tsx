@@ -3,7 +3,8 @@ import { createPortal } from 'react-dom';
 import type { RobotDescriptor } from '../../api/types.ts';
 import { StatusIcon } from '../../components/icons.tsx';
 import { useApi, useRobot } from '../../live/hooks.ts';
-import { StopButton } from '../../shell/StopButton.tsx';
+import { STOP_NOTE, StopButton } from '../../shell/StopButton.tsx';
+import { powerAvailable } from './access.ts';
 import { ESTOP_TEXT, STOP_UNCONFIRMED_TEXT } from './text.ts';
 import './control.css';
 
@@ -14,8 +15,13 @@ export const STOP_ANSWER_WAIT_MS = 1000;
  * The content of the fixed Stop region: the software Stop and, when the server did not answer,
  * the instruction to use the emergency stop button. One press sends one `POST /stop`; nothing
  * is repeated. The software Stop is a convenience; the physical E-stop is the safety device.
+ *
+ * `robots` are the server's robots in configuration order. Only a stoppable robot (`power`
+ * available) has a Stop latch (BOARD.md ruling 167; `ui.md` 6.2): the caption says "all robots"
+ * only when every robot is stoppable; with robots mixed it says "{n} of {m} robots" and the
+ * hidden description names the stoppable robots and those only the physical E-stop stops.
  */
-export function StopRegion(): ReactElement {
+export function StopRegion({ robots }: { robots: readonly RobotDescriptor[] }): ReactElement {
   const api = useApi();
   const [unconfirmed, setUnconfirmed] = useState(false);
   const latest = useRef(0);
@@ -51,9 +57,23 @@ export function StopRegion(): ReactElement {
     );
   };
 
+  const stoppable = robots.filter(powerAvailable).map((r) => r.name);
+  const others = robots.filter((r) => !powerAvailable(r)).map((r) => r.name);
+  const all = others.length === 0;
   return (
     <div className="stop-region" data-testid="stop-region">
-      <StopButton onStop={onStop} data-testid="stop-button" />
+      <StopButton
+        onStop={onStop}
+        caption={
+          all ? 'all robots' : `${String(stoppable.length)} of ${String(robots.length)} robots`
+        }
+        description={
+          all
+            ? STOP_NOTE
+            : `Software stop for ${stoppable.join(', ')} only; ${others.join(', ')} can be stopped only with the physical E-stop. The physical E-stop is the safety device.`
+        }
+        data-testid="stop-button"
+      />
       {unconfirmed && (
         <p className="stop-unconfirmed" role="alert" data-testid="stop-unconfirmed">
           <StatusIcon status="critical" size={16} /> {STOP_UNCONFIRMED_TEXT}
