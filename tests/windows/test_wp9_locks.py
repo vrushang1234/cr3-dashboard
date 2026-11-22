@@ -111,6 +111,12 @@ def test_a_second_server_on_the_same_data_directory_is_refused(
     assert first.proc.poll() is None
 
 
+# `setup` is started by `scripts/setup.bat` with the system's Python, never with the checkout's own
+# environment (its step S1 refuses that before it looks at any lock), so the probe starts it the
+# same way: with the interpreter this environment was made from.
+_SYSTEM_PYTHON = getattr(sys, "_base_executable", None) or sys.executable
+
+
 def test_the_tools_refuse_while_the_checkout_is_held(
     tmp_path: Path, holders: list[Child], probe: Probe
 ) -> None:
@@ -120,7 +126,7 @@ def test_the_tools_refuse_while_the_checkout_is_held(
         pytest.skip("the checkout's data directory is held by another program (a dashboard?)")
     lock = tmp_path / "robot.lock"
     tools = {
-        "setup": [sys.executable, "-m", "backend.tools.setup", "--skip-ui"],
+        "setup": [_SYSTEM_PYTHON, "-m", "backend.tools.setup", "--skip-ui"],
         "update": [sys.executable, "-m", "backend.tools.update", "--no-fetch"],
         "test_bat": [sys.executable, str(REPO_ROOT / "scripts" / "pc_tests.py"), "--quick"],
     }

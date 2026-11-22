@@ -420,6 +420,11 @@ def test_the_machine_is_described_before_the_first_test(main_run: Run) -> None:
     assert "outside ascii" in low
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="BOARD.md ruling 154(b): the bench report omits what it cannot read instead of saying "
+    "`unknown (why)`; T7.12 corrects the tool and removes this marker in the same change",
+)
 def test_what_cannot_be_read_here_is_unknown_with_its_reason(main_run: Run) -> None:
     """On Linux the Windows-only facts of row 6 cannot be read. Each must still have its line and
     say `unknown (why)`, so that the file shows it was asked."""
