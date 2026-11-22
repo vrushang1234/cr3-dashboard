@@ -1,5 +1,5 @@
 import { expect, openLive, test, watch, type SimServer } from './fixtures.ts';
-import { enableArm, settleControl, stateOf } from './helpers2.ts';
+import { enableArm, layoutSettled, settleControl, stateOf } from './helpers2.ts';
 import { POSE_A, names, placeArm } from './phase4-helpers.ts';
 import { slow } from './slow.ts';
 import type { BrowserContext, Locator, Page } from '@playwright/test';
@@ -111,68 +111,68 @@ test.describe('152(a) the Enable dialog', () => {
   }) => {
     /*
      * Ruling 152(a): "the server's answer decides (`stop_in_progress` while the sequence runs), and
-     * is shown". The sequence is kept running by an arm that creeps at 0.6 deg/s (just above the
-     * at-rest limit of 0.5) while the Stop is pressed; the race of the creep against the latch is
-     * repeated until the Enable meets the running sequence. The code the server gives is the first
-     * guard of `core.md` 7.3 G3 that fails: with the arm still creeping that is `not_at_rest`
-     * (checked before `stop_in_progress`, which needs an arm at rest and the sequence's disable
-     * outstanding); either is a refusal the page must show, in the server's own words.
+     * is shown". The code the server gives is the first guard of `core.md` 7.3 G3 that fails: with
+     * the arm still moving that is `not_at_rest` (checked before `stop_in_progress`); either is a
+     * refusal the page must show, in the server's own words.
+     *
+     * The scene is made, not raced (T7.16d). Before, the arm was enabled by this page and set
+     * creeping at 0.6 deg/s just before the Stop, and the race of the creep against the latch was
+     * repeated: when the first view after the latch did not yet show the creep, the sequence came
+     * to rest at once, the arm then crept under a latch at rest, which is motion of nobody's
+     * (`core.md` 6.2: the Stop's attribution window (c) is "latched and not at rest"), so the
+     * session's external latch was set (`moved_during_session`); after Clear Stop the test's own
+     * Disable left the state `external_control`, as it must (rule D4: the external latch outlives
+     * a disable until it is acknowledged), and its wait for `disabled` ran out (measured by
+     * T7.16d on the fake robot: that sequence ends `external_control`, `moved_during_session`,
+     * with the arm disabled). An arm that moves cannot be used instead: the Enable confirmation is
+     * bound to the joint angles (`session.md` 7, `arm_moved` above 0.5 deg).
+     *
+     * Now the arm is still and the sequence cannot come to rest: the arm is enabled from outside
+     * (no session of ours, so nothing latches the external state) and put in drag mode from
+     * outside, and the fake robot ignores `StopDrag()`, `ResetRobot()` and `DisableRobot()`.
+     * Stop sends `StopDrag()` (a simulated robot has the `drag` grant, `gripper.md` 11.4), and an
+     * enabled arm whose drag flag stays on after it is never motionless for the sequence
+     * (`motion.md` 12): it runs through its rungs to the instruction at 4.0 s and stays there. The
+     * Enable is confirmed while it runs, before the disable rung's session reset at 2.5 s, which
+     * would void the token: the reply is checked for that too.
      *
      * Proven by breaking the product: the same break as E61 (B180): the dialog is disabled under a
      * latch, so the confirm of this test cannot be pressed.
      */
-    test.setTimeout(slow(180_000));
+    test.setTimeout(slow(60_000));
     await openLive(page, server);
-    await enableArm(page);
-    const zero = { speeds_deg_s: [0, 0, 0, 0, 0, 0] };
-    let refusal: { status: number; code: string; message: string } | null = null;
-    const tried: string[] = [];
-    for (let attempt = 1; attempt <= 10 && refusal === null; attempt += 1) {
-      await server.sim('set_joint_speeds', zero);
-      await expect(stateOf(page)).toHaveAttribute('data-state', 'enabled_idle', { timeout: slow(15_000) });
-      await server.clearReceived();
-      await server.sim('set_joint_speeds', { speeds_deg_s: [0.6, 0, 0, 0, 0, 0] });
-      expect((await server.api('POST', '/stop', {})).status).toBe(200);
-      await page.waitForTimeout(120);
-      const phase = await page.getByTestId('stop-status').getAttribute('data-phase');
-      if (phase === 'planned_stop' && (await page.getByTestId('enable').isEnabled())) {
-        await page.getByTestId('enable').click();
-        await expect(enableDialog(page)).toBeVisible();
-        const answered = page.waitForResponse((r) => r.url().endsWith('/enable') && r.request().method() === 'POST');
-        await confirmButton(page).click();
-        const reply = await answered;
-        const body = ((await reply.json()) as { error: { code: string; message: string } }).error;
-        tried.push(`${String(attempt)}: ${String(reply.status())} ${body.code}`);
-        if (body.code === 'stop_in_progress' || body.code === 'not_at_rest') {
-          refusal = { status: reply.status(), code: body.code, message: body.message };
-          // shown where the panel shows refusals, in the server's own words; the dialog is gone
-          await expect(page.getByTestId('control-error')).toContainText(body.message);
-          await expect(enableDialog(page)).toHaveCount(0);
-          expect(await names(server), 'EnableRobot() was written for a refused Enable').not.toContain('enablerobot');
-        }
-      } else {
-        tried.push(`${String(attempt)}: phase ${String(phase)}`);
-      }
-      // back to rest and to an enabled arm for the next round
-      await server.sim('set_joint_speeds', zero);
-      if (await enableDialog(page).count()) await page.getByTestId('confirm-dialog').getByRole('button', { name: 'Cancel' }).click();
-      await expect(page.getByTestId('stop-status')).toHaveAttribute('data-phase', 'at_rest', { timeout: slow(30_000) });
-      await page.getByTestId('clear-stop').click();
-      await page.waitForTimeout(600);
-      const now = await stateOf(page).getAttribute('data-state');
-      if (now !== 'enabled_idle') {
-        // the creeping arm moved from where the arm was enabled: disable it and enable it again
-        if (now !== 'disabled') {
-          await expect(page.getByTestId('disable')).toBeEnabled({ timeout: slow(15_000) });
-          await page.getByTestId('disable').click();
-        }
-        await expect(stateOf(page)).toHaveAttribute('data-state', 'disabled', { timeout: slow(15_000) });
-        await enableArm(page);
-      }
-    }
-    expect(refusal, `no attempt met a Stop sequence in progress: ${tried.join('; ')}`).not.toBeNull();
-    expect(refusal?.status).toBe(409);
-    expect(refusal?.message.length ?? 0).toBeGreaterThan(0);
+    await settleControl(page);
+    for (const fault of ['stop_drag_ignored', 'reset_ignored', 'disable_ignored']) await server.fault(fault, true);
+    await server.sim('set_power', { powered: true, enabled: true });
+    await server.sim('set_dragging', { dragging: true });
+    await expect(stateOf(page)).toHaveAttribute('data-state', 'external_control', { timeout: slow(10_000) });
+    await server.clearReceived();
+    const pressed = Date.now();
+    expect((await server.api('POST', '/stop', {})).status).toBe(200);
+    await expect(stateOf(page)).toHaveAttribute('data-state', 'stop_latched', { timeout: slow(5_000) });
+    await expect(page.getByTestId('enable')).toBeEnabled();
+    await page.getByTestId('enable').click();
+    await expect(enableDialog(page)).toBeVisible();
+    const answered = page.waitForResponse((r) => r.url().endsWith('/enable') && r.request().method() === 'POST');
+    await confirmButton(page).click();
+    const reply = await answered;
+    const confirmedAfterMs = Date.now() - pressed;
+    const body = ((await reply.json()) as { error: { code: string; message: string } }).error;
+    const where = `${body.code}, confirmed ${String(confirmedAfterMs)} ms after Stop`;
+    console.log(`[E62] refused ${where}`);
+    expect(await page.getByTestId('stop-status').getAttribute('data-phase'), where).not.toBe('at_rest');
+    expect(reply.status(), where).toBe(409);
+    expect(['stop_in_progress', 'not_at_rest'], where).toContain(body.code);
+    expect(body.message.length).toBeGreaterThan(0);
+    // shown where the panel shows refusals, in the server's own words; the dialog is gone
+    await expect(page.getByTestId('control-error')).toContainText(body.message);
+    await expect(enableDialog(page)).toHaveCount(0);
+    expect(await names(server), 'EnableRobot() was written for a refused Enable').not.toContain('enablerobot');
+    expect(await names(server), 'Stop sent StopDrag()').toContain('stopdrag');
+    // the scene ends: drag mode off, the sequence comes to rest
+    for (const fault of ['stop_drag_ignored', 'reset_ignored', 'disable_ignored']) await server.fault(fault, false);
+    await server.sim('set_dragging', { dragging: false });
+    await expect(page.getByTestId('stop-status')).toHaveAttribute('data-phase', 'at_rest', { timeout: slow(15_000) });
   });
 
   test('E63 control lost while the Enable dialog is open: the dialog stays, its confirm is disabled, with the words, and nothing can be sent from it', async ({
@@ -447,6 +447,7 @@ test.describe('152(g) a window smaller than 1280 by 720', () => {
       await page.setViewportSize({ width: 1280, height: 720 });
       await openLive(page, server);
       await enableArm(page);
+      await layoutSettled(page, 'enabled_idle'); // ruling 170(a)
       await expect(page.getByTestId('window-too-small')).toHaveCount(0);
       await page.setViewportSize({ width, height });
       const line = page.getByTestId('window-too-small');
@@ -467,6 +468,7 @@ test.describe('152(g) a window smaller than 1280 by 720', () => {
     test.setTimeout(slow(60_000));
     await page.setViewportSize({ width: 1280, height: 720 });
     await openLive(page, server);
+    await layoutSettled(page); // ruling 170(a): measured once the state's words are shown
     await expect(page.getByTestId('window-too-small')).toHaveCount(0);
     await stopBoxInside(page, 1280, 720);
     await page.setViewportSize({ width: 1920, height: 1080 });

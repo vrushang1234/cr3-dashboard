@@ -1,0 +1,16 @@
+{
+ "id": "B202",
+ "source": "tests/faults/test_stop_without_power.py::test_two_robots_stop_latches_only_the_one_with_power_and_leaves_the_other_alone#0",
+ "docstring": "Proven by breaking the product: B200 (the latch put back for a robot without `power`) fails it at `cr3`'s latch; B202 (`latched` hard-coded true) at the answer.",
+ "product_file": "backend/api/routes_control.py",
+ "patch": "--- a/backend/api/routes_control.py\n+++ b/backend/api/routes_control.py\n@@ -286,7 +286,7 @@ async def stop(request: Request) -> Response:\n             robots=[\n                 models.StopRobotResult(\n                     robot_id=item.robot_id,\n-                    latched=item.latched,\n+                    latched=True,\n                     state=item.state.value,\n                     sent_to_robot=item.sent_to_robot,\n                 )\n",
+ "caught_by": [
+  "tests/faults/test_stop_without_power.py::test_without_power_stop_is_answered_and_changes_nothing",
+  "tests/faults/test_stop_without_power.py::test_two_robots_stop_latches_only_the_one_with_power_and_leaves_the_other_alone"
+ ],
+ "rule": "POST /stop reports latched: true for a robot that has no Stop latch.",
+ "status": "runnable",
+ "rulings": [
+  "167"
+ ]
+}

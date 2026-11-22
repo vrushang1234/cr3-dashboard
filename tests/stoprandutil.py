@@ -34,7 +34,9 @@ that moment. These names are the product's private methods; the wrappers only ob
    the arrival (ruling 134(c): an operation's command is not written after a latch);
 8. once the fake answers everything, both links are up, the arm is still and no operation is
    pending, Clear Stop is accepted within `HEAL_BOUND_S` (or the latch is already clear): no
-   record outlives its job (ruling 141(a)).
+   record outlives its job (ruling 141(a));
+9. whenever a robot's snapshot shows its Stop latch set (read after every step and at the end,
+   on the second robot too), that robot's `power` capability is available (ruling 167(a)).
 
 A failing run prints its whole timeline (the plan, what each event returned, the Stop events,
 every claim and end, the queue and drops, the admissions, the arrivals).
@@ -524,6 +526,21 @@ class Run:
     t_accepted_ns: int | None = None
     heal_codes: dict[str, int] = field(default_factory=dict)
     heal_detail: dict[str, Any] = field(default_factory=dict)
+    # Check 9 (BOARD.md ruling 167(a)): (which robot, time, latched, `power` available), read from
+    # each robot's snapshot after every step and at the end of the run.
+    latch_views: list[tuple[str, float, bool, bool]] = field(default_factory=list)
+
+    def look(self) -> None:
+        """Note what each robot's snapshot shows of its Stop latch now, and its `power`."""
+        for which, rig in (("first", self.rig), ("second", self.second)):
+            if rig is None:
+                continue
+            power = any(
+                s.capability.value == "power" and s.available
+                for s in rig.core.capability_statuses()
+            )
+            latched = bool(rig.snap().control.stop.latched)
+            self.latch_views.append((which, self.s(time.perf_counter_ns()), latched, power))
 
     def s(self, t_ns: int) -> float:
         return round((t_ns - self.t_start_ns) / 1e9, 3)
@@ -837,8 +854,10 @@ def run_plan(core_factory: CoreFactory, plan: Plan) -> Run:
             if hasattr(res, "accepted"):
                 res = (res.accepted, res.code)
             run.timeline.append((run.s(time.perf_counter_ns()), step.kind, step.arg, res))
+            run.look()
     finally:
         rig.stop_heartbeats()
+    run.look()
     if second is not None:
         run.heal_detail["second_state"] = second.snap().state.value
         second.stop_heartbeats()
@@ -1043,6 +1062,11 @@ def check_run(run: Run) -> Verdict:
         if state in ("stop_latched", "error", "disabled"):
             v.append(f"the second robot is {state} after the first one's Stop")
         counts["second robot jogged"] += 1
+    # 9. a latched Stop implies `power` available (ruling 167(a)), on both robots
+    for which, at_s, latched, power in run.latch_views:
+        if latched and not power:
+            v.append(f"the {which} robot latched at {at_s} s without `power` available")
+    counts["latch views"] += len(run.latch_views)
     # 8. the heal
     heal_s = None
     if run.shutdown_ns is not None and run.t_accepted_ns is None:

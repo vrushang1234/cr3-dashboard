@@ -454,26 +454,6 @@ def test_commands_without_capability_and_refresh_alarms_are_accepted(
     )
 
 
-def test_stop_without_power_phase_clears_the_latch_itself_once_the_arm_is_at_rest(
-    core_factory: CoreFactory,
-) -> None:
-    """The Phase 1 rule applies only to a robot whose `power` capability is not available."""
-    rig = core_factory(
-        robot_id="r0",
-        granted=frozenset({Capability.MONITOR, Capability.RECORD}),
-        simulated=False,
-    )
-    wait_for_state(rig, RobotState.DISABLED)
-    result = rig.core.submit(command(CommandKind.STOP))
-    assert result.accepted is True
-    assert result.code is None
-    assert result.state is not None
-    # Nothing can clear the latch without Phase 2, so the server does it once the arm rests.
-    wait_until(lambda: not rig.core.snapshot().control.stop.latched, 3.0, "latch cleared at rest")
-    assert rig.core.snapshot().state is RobotState.DISABLED
-    assert {r.name for r in rig.fake.received()} <= READ_ONLY  # a stop sends nothing in Phase 1
-
-
 def test_stop_with_power_phase_keeps_the_latch_until_clear_stop(
     core_factory: CoreFactory,
 ) -> None:

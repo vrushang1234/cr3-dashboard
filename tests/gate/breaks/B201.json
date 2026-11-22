@@ -1,0 +1,18 @@
+{
+ "id": "B201",
+ "source": "tests/faults/test_stop_without_power.py::test_drag_mode_from_outside_is_worded_by_the_grant_and_stop_ends_it_only_with_the_grant#0",
+ "docstring": "Proven by breaking the product: the condition of the drag message made always true (`core.md` 7.6's \"Press Stop\" wording on every robot) fails the three locked levels (B201).",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -3001,7 +3001,7 @@ class RobotCore:\n                     detail = (reason or \"unknown\").replace(\"_\", \" \")\n         # Ruling 167(c): Stop sends StopDrag() for drag mode not ours only with ``drag``.\n         return state_message(\n-            state, reason, link_text=link_text, detail=detail, stop_ends_drag=self._drag\n+            state, reason, link_text=link_text, detail=detail, stop_ends_drag=True\n         )\n \n     def _health_locked(self, view: FeedbackView | None, now_ns: int) -> HealthCounters:\n",
+ "caught_by": [
+  "tests/faults/test_stop_without_power.py::test_drag_mode_from_outside_is_worded_by_the_grant_and_stop_ends_it_only_with_the_grant[phase_0]",
+  "tests/faults/test_stop_without_power.py::test_drag_mode_from_outside_is_worded_by_the_grant_and_stop_ends_it_only_with_the_grant[phase_1]",
+  "tests/faults/test_stop_without_power.py::test_drag_mode_from_outside_is_worded_by_the_grant_and_stop_ends_it_only_with_the_grant[phase_2]"
+ ],
+ "rule": "The drag message tells the operator to press Stop on a robot where Stop sends no StopDrag().",
+ "status": "runnable",
+ "rulings": [
+  "167",
+  "168"
+ ]
+}
