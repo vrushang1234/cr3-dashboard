@@ -1,5 +1,5 @@
 import { expect, openLive, test, type SimServer } from './fixtures.ts';
-import { enableArm, settleControl, simSwitch, stateOf } from './helpers2.ts';
+import { enableArm, layoutSettled, settleControl, simSwitch, stateOf } from './helpers2.ts';
 import { POSE_A, POSE_B, createPointsByApi, placeArm } from './phase4-helpers.ts';
 import { slow } from './slow.ts';
 import type { Page } from '@playwright/test';
@@ -56,8 +56,10 @@ async function measure(page: Page): Promise<Measure> {
   }));
 }
 
-/** The document check in the current state at every size; `label` names the state. */
+/** The document check in the current state at every size; `label` names the state. Measured only
+ * once the robot's state has arrived and the Control panel shows its words (ruling 170(a)). */
 async function checkAtEverySize(page: Page, label: string): Promise<void> {
+  await layoutSettled(page);
   const sizes = [
     ...SUPPORTED.map(([w, h]) => ({ w, h, supported: true })),
     ...UNSUPPORTED.map(([w, h]) => ({ w, h, supported: false })),

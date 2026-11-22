@@ -13,6 +13,55 @@ export async function settleControl(page: Page): Promise<void> {
   await expect(page.getByText('Control is being set up for this tab.')).toHaveCount(0);
 }
 
+const CONTROL_ROW = ['power-on', 'enable', 'disable', 'clear-errors'] as const;
+
+/**
+ * What the Control panel's words show now against its buttons (`ui.md` 6.3): '' when they agree
+ * with an arrived state, else what does not. With `control-hint` showing L words the four state
+ * hints are absent; otherwise each button of the row is disabled exactly when its hint is shown,
+ * and no hint says that no state has arrived yet.
+ */
+async function hintsDisagree(page: Page): Promise<string> {
+  return page.evaluate((row) => {
+    const text = (id: string): string | null => {
+      const el = document.querySelector(`[data-testid="${id}"]`);
+      return el === null ? null : (el.textContent ?? '').trim();
+    };
+    const general = text('control-hint');
+    const out: string[] = [];
+    for (const id of row) {
+      const hint = text(`control-hint-${id}`);
+      if (hint !== null && /not reporting fresh data/.test(hint)) out.push(`${id}: no state yet`);
+      if (general !== null && general !== '') {
+        if (hint !== null && hint !== '') out.push(`${id}: a hint beside the L words`);
+        continue;
+      }
+      const button = document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`);
+      const shown = hint !== null && hint !== '';
+      if (button !== null && button.disabled !== shown) {
+        out.push(`${id}: disabled ${String(button.disabled)}, hint ${shown ? 'shown' : 'absent'}`);
+      }
+    }
+    return out.join('; ');
+  }, CONTROL_ROW);
+}
+
+/**
+ * BOARD.md ruling 170(a): a layout test measures only after the state its layout depends on has
+ * arrived. The top bar shows `state` (any arrived state when not given) and the Control panel's
+ * words are those of that state: the L words, or the hints of the buttons that the state
+ * disables. Without this a test measured a page whose hints had not appeared yet.
+ */
+export async function layoutSettled(page: Page, state?: string): Promise<void> {
+  await expect(stateOf(page)).toHaveAttribute('data-state', state ?? /^[a-z_]+$/, { timeout: slow(10_000) });
+  await expect
+    .poll(async () => hintsDisagree(page), {
+      message: 'the Control panel shows the words of the arrived state',
+      timeout: slow(10_000),
+    })
+    .toBe('');
+}
+
 /** Press Enable and confirm in the dialog; waits for the arm to be enabled. */
 export async function enableArm(page: Page): Promise<void> {
   await settleControl(page);

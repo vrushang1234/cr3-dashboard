@@ -1,5 +1,5 @@
 import { expect, openLive, test, watch } from './fixtures.ts';
-import { enableArm, settleControl, stateOf } from './helpers2.ts';
+import { enableArm, layoutSettled, settleControl, stateOf } from './helpers2.ts';
 import { POSE_A, POSE_B, createPointsByApi, placeArm, shot } from './phase4-helpers.ts';
 import { slow } from './slow.ts';
 import type { Page } from '@playwright/test';
@@ -47,6 +47,7 @@ for (const [width, height] of [
     await placeArm(server, POSE_A);
     await expect(page.getByTestId('point-item')).toHaveCount(50, { timeout: slow(15_000) });
     await enableArm(page);
+    await layoutSettled(page, 'enabled_idle'); // ruling 170(a): the state's words are shown
 
     // The Points panel in view: its top at the top of the window.
     await page.getByTestId('panel-points').evaluate((el) => {
