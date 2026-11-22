@@ -250,7 +250,7 @@ The server listens on `127.0.0.1:8000` only. Nothing else on the network can rea
 
 ### API
 
-- **REST** for discrete actions: power on, enable, disable, clear errors, speed, stop, points, plans, gripper, recording, config. Every route and message carries a robot id; Stop needs none and stops every robot.
+- **REST** for discrete actions: power on, enable, disable, clear errors, speed, stop, points, plans, gripper, recording, config. Every route and message carries a robot id; Stop needs none and stops every robot the dashboard has command of (a robot whose `power` capability is still locked by the phase lock is sent nothing and is not latched: `docs/tasks/BOARD.md` ruling 167).
 - **WebSocket `/ws/telemetry`:** state at about 30 Hz and log events, server to client.
 - **WebSocket `/ws/control`:** control lock, heartbeats and jog. Losing this connection counts as releasing every held control.
 
@@ -302,7 +302,7 @@ cr3-dashboard/
 
 ## 5. UI
 
-- **Top bar:** robot selector (hidden while there is one robot), connection status, robot mode, who holds control, Power On, Enable/Disable, Clear Errors, speed slider, big Stop (stops every robot) and Clear Stop.
+- **Top bar:** robot selector (hidden while there is one robot), connection status, robot mode, who holds control, Power On, Enable/Disable, Clear Errors, speed slider, big Stop (stops every robot the dashboard has command of; shown only when there is one) and Clear Stop.
 - **Status:** joints (with travel against limits), TCP pose, DI/DO (view only), state flags, decoded alarm list with cause and remedy.
 - **Plots / 3D view / Record:** as in "Monitoring" above.
 - **Jog:** hold-to-move per joint; Cartesian X/Y/Z/Rx/Ry/Rz in steps, base or gripper axes; step selector.
@@ -364,7 +364,7 @@ All from the user, 2026-11-16.
 | 32 | Straight-line motion | Through our own 30 ms stream, planned with the robot's kinematics commands. The robot's queue commands are used only if the Phase 0 probe fails |
 | 33 | Go to point | Hold-to-run for joint and linear paths; no confirmation dialogs for moves |
 | 34 | Tool speed | Capped at 250 mm/s on top of the joint caps |
-| 35 | Second arm | Later. Everything is built per robot id from the start, and Stop always stops every robot |
+| 35 | Second arm | Later. Everything is built per robot id from the start, and Stop always stops every robot the dashboard has command of (ruling 167) |
 | 36 | Build order | Phases 0–4 built and tested against the simulator first; robot tests follow in phase order |
 | 37 | Pushing during this build | Each phase is pushed to `main` when its tests pass and tagged when its gate is green; the user's word is given in advance |
 | 38 | Reference folder | Ignored through git's local exclude file, so the repo holds no trace of it |
@@ -490,7 +490,7 @@ The review ended with four questions. The user's answers are decisions 32–35 i
 - **Straight-line motion through our own stream: yes.** Linear moves and Cartesian steps are planned with the robot's own kinematics commands and sent through the same 30 ms stream as everything else. The robot's queue commands would have been unstoppable by a frozen server, run at a speed that depends on a DobotStudio Pro setting we cannot read, and added a second motion mode with its own stop path. This stands only if the Phase 0 probe passes; the fallback is in section 4.
 - **Hold-to-run for go-to-point: yes.** The arm moves only while a button is held, for joint and linear paths alike. Decisions 14 and 15 are replaced.
 - **A cap on tool speed: yes.** 250 mm/s, the usual limit for manually operated industrial robots, on top of the joint caps. Joint caps alone do not bound tool speed: 36°/s on one joint is about 390 mm/s at full reach, and several joints moving together add up.
-- **A second arm: yes, later.** Everything is built per robot id now; Stop always stops every robot.
+- **A second arm: yes, later.** Everything is built per robot id now; Stop always stops every robot the dashboard has command of.
 
 Two consequences the user did not rule on and may want to change:
 
