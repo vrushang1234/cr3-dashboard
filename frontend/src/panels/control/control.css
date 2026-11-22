@@ -86,6 +86,13 @@
   font-size: var(--text-md);
 }
 
+/* The state hints are one block under the row of buttons, so the gap between panel parts is not paid for each line. */
+.control-hints {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
 .control-hint,
 .control-note {
   margin: 0;
