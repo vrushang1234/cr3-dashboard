@@ -7,9 +7,11 @@ on `api.md` (routes, models, sockets, events, capability descriptors, the versio
 (states and the command table), `motion.md` 12 (the Stop sequence) and `gripper.md`.
 
 This document was written after Phases 0 to 4 were built (T7.1, follow-up F17 of
-`docs/tasks/BOARD.md`). It gathers the page sections of the task files and the rulings up to 149.
-It changes no behaviour. It agrees with the product at commit e032135 except where section 12
-says otherwise.
+`docs/tasks/BOARD.md`). It gathers the page sections of the task files and the rulings up to 149,
+and since T7.2c the rulings of wave B of M7 (150 to 167) as the page was built under them. It
+agrees with the product at commit ca2c0ae except where section 12 says otherwise; ruling 167
+(the Stop button only where the dashboard has command) is specified here before it is built
+(section 12, F13).
 
 Nothing on the page is a safety function. The software Stop, hold-to-run, the focus rule, the
 limits, the speed caps and the drag rules are conveniences and checks. The physical E-stop is the
@@ -65,6 +67,11 @@ with the dashboard and is not specified here.
 | ruling 136(c), 136(d), 136(e) | the press that gives the window its focus starts nothing; a dialog whose action is no longer possible stays; drag mode on in another state | 4.4, 4.7, 6.6 |
 | ruling 138 | the focus rule for every control, with its exempt list; the dialog's disabled confirm button and its words; the states that drop the automatic re-plan | 4.4, 4.7, 6.6 |
 | ruling 149(a) | a window under 1280 px is not supported: Stop stays reachable and the page shows one notice line | 2.3 |
+| ruling 152, ruling 162(a), ruling 162(c), ruling 166(b) | as built in T7.12a and T7.12d: the Enable dialog and the four Points dialogs under a latched Stop; an expired confirmation disables every dialog's confirm; three view-only controls exempt from the focus rule; one sentence for every void plan; the line `robot-other-state`; words under every disabled control; the notice line `window-too-small`; the two Points hints beside their buttons | 2.3, 4.4, 4.7, 5, 6.1, 6.3, 6.4, 6.6, 6.7, 7.6, 8 |
+| ruling 160(d), ruling 162(a) | the list of recordings shows the newest 50 and a line counts the rest | 6.10 |
+| ruling 157(b), ruling 163 | Stop pressed from the keyboard while the mouse holds a button: Stop is last in the tab order, the press that starts a hold does not take the focus | 4.3 |
+| ruling 164 | the document itself never scrolls | 2.2 |
+| ruling 167 | Stop, its status, Clear Stop and the E-stop instruction only for a robot whose `power` is available; the caption and the hidden description with robots mixed; the drag sentence without the `drag` grant | 4.1, 4.2, 5, 6.1, 6.2, 6.6, 8 |
 
 ### 1.3 How to read it
 
@@ -124,7 +131,16 @@ and 128(d) are closed by it). The page must still do two things there:
    can be pressed without scrolling.
 2. In a window narrower than 1280 px or lower than 720 px the page shows one line at the top:
    "This window is smaller than 1280 by 720. Parts of the dashboard are off the screen. Make the
-   window larger." It hides nothing and disables nothing.
+   window larger." It hides nothing and disables nothing (ruling 152(g), ruling 162(a)).
+
+| The notice line | As built |
+|---|---|
+| test id | `window-too-small`, a paragraph with the role `status` |
+| where | the first row of the shell, above the top bar and across the window; the top bar and the panel area move down by its height. Its right end is left free for the Stop region, which stays fixed at the top right corner over it (2.2) |
+| when | while `window.innerWidth` is below `WINDOW_MIN_WIDTH_PX` (1280) or `window.innerHeight` is below `WINDOW_MIN_HEIGHT_PX` (720); judged at load and at every `resize` of the window, so it comes and goes with the window's size |
+| words | `WINDOW_TOO_SMALL_NOTICE`, the sentence above |
+| constants | `WINDOW_MIN_WIDTH_PX`, `WINDOW_MIN_HEIGHT_PX` and `WINDOW_TOO_SMALL_NOTICE`, exported by `frontend/src/shell/AppShell.tsx` |
+| what it changes | nothing else: no control is hidden or disabled by it, and the Stop button stays wholly inside the window, on top and working (item 1; browser tests E67, E68) |
 
 Below 1280 px the page scrolls sideways and the fixed Stop region covers part of the top bar.
 That is accepted.
@@ -244,7 +260,9 @@ While the phase is `reconnecting` the dashboard stays, under the banner `banner-
 Joint count, joint names, limits, capabilities, the 3D model, the end effector and the presence
 of every panel come from `Bootstrap` (`api.md` 8). The page shows nothing for a capability that
 is not `implemented`. A capability that is implemented and not `available` shows its controls
-disabled with the capability's `message` (or "Not available" when it has none). API types come
+disabled with the capability's `message` (or "Not available" when it has none); Stop and Clear
+Stop are the exception: they are not drawn at all for a robot whose `power` is not available
+(4.1, 6.2; `api.md` 8; ruling 167). API types come
 only from the generated files (`api.md` 10).
 
 ## 4. Rules every control follows
@@ -252,7 +270,12 @@ only from the generated files (`api.md` 10).
 ### 4.1 Stop is above everything
 
 1. The Stop button is in the Stop region of every tab, whether or not the tab holds control,
-   whenever any robot has the `power` capability implemented.
+   whenever at least one robot has the `power` capability available (implemented and unlocked;
+   a simulated robot always). Otherwise the Stop region holds the monitoring text of 6.2 and no
+   button (BOARD.md ruling 167(b): a robot without `power` has no Stop latch, `core.md` 3.1, and a
+   button that does nothing would look as if it did). Nothing on the page offers Stop or Clear
+   Stop for a robot whose `power` is not available, and the physical E-stop is named for it
+   (6.2).
 2. It is never disabled, never hidden and never covered: not by a dialog, not by the E-stop
    instruction, not by a banner. It is the element at its own centre at every supported window
    size.
@@ -262,17 +285,23 @@ only from the generated files (`api.md` 10).
    nothing is repeated.
 5. It is exempt from the focus rule (4.4): it works at the very first press, also the press that
    gives the window its focus.
-6. It stops every robot (8).
+6. It stops every robot whose `power` is available; one `POST /stop` reaches every robot, and the
+   server leaves the others alone (8; `api.md` 5.4).
 7. If no answer arrives within 1 s, or the request fails, the region shows "The server did not
    confirm Stop. Use the emergency stop button." (`stop-unconfirmed`). A later answered press
    removes it.
+8. It is the last element of the page's tab order (ruling 163(a), measured by SK3): the Stop
+   region is the last part of the shell in the document, after the panel area and the dialog
+   layer, and nothing after it takes the focus by Tab. Section 4.3 says how it is pressed from
+   the keyboard while the mouse holds a button.
 
 ### 4.2 No control may call Stop a safety function
 
 No word on the page, no label, title, hint or hidden description, may call the software Stop,
 hold-to-run, the focus rule, a limit or a cap a safety function, or call hold-to-run a dead-man
-function (ruling 100). The Stop button's title and its hidden description read "Software stop.
-The physical E-stop is the safety device." Wherever the page tells the operator what to do when
+function (ruling 100). The Stop button's title reads "Software stop. The physical E-stop is the
+safety device.", and so does its hidden description, except with robots mixed, where the hidden
+description names the robots and ends with the same sentence (6.2). Wherever the page tells the operator what to do when
 Stop is not enough, it names the emergency stop button or the physical E-stop.
 
 ### 4.3 Keys
@@ -281,7 +310,9 @@ Stop is not enough, it names the emergency stop button or the physical E-stop.
    the page body sends no request and changes nothing.
 2. **No key ever starts, keeps or stops a motion, turns drag mode on or off, or moves the
    gripper** (ruling 48). The controls for these are pointer-only (4.5, 4.6): Enter, Space and
-   every other key do nothing on them, and so does a click with no pointer press behind it.
+   every other key do nothing on them, and so does a click with no pointer press behind it. The
+   one exception is the Stop button, which is not one of these controls and takes the keyboard
+   (item 7): a key on the focused Stop button stops every motion as a press of it does.
 3. Controls that move nothing keep the browser's ordinary keyboard behaviour (ruling 48): Tab
    moves the focus; Enter or Space activates the focused button; the arrow keys change a focused
    slider, radio group or select. The column *Keyboard* of section 5 says which is which.
@@ -289,6 +320,25 @@ Stop is not enough, it names the emergency stop button or the physical E-stop.
 5. Escape closes an open dialog as its Cancel does (4.7). No key confirms a dialog except
    activating its focused confirm button, where that button is not pointer-only.
 6. Keys reach only a document that has focus, so the focus rule needs no rule for keys.
+7. **Stop from the keyboard while the mouse holds a button** (rulings 157(b) and 163). Stop is a
+   button that takes the keyboard like any other (item 3), and it is the last element of the tab
+   order (4.1). The press that starts a hold does not take the focus: it stays where it was. Keys
+   that move the focus do not end a hold and send nothing (no key ends a hold; an element's blur
+   does not, only the window's does, 4.5). Space or Enter on the focused Stop button then stops
+   the arm by the planned stop: one `POST /stop`, the motion ends `stop` ("Stopped: Stop was
+   pressed or set."), no `ResetRobot()`, no `DisableRobot()`; the robot is latched and at rest and
+   Clear Stop works. Measured on the built page by SK1 and SK2 (`phase7-stop-keys.spec.ts`) for a
+   joint jog and for Hold to run. The number of key presses from a held button to Stop is not
+   dependable (SK3, SK4: 11 to 27 with Shift+Tab by button; 1 to 91 with Tab by what had the
+   focus before and by how many rows the Log shows), so the focus is put on Stop BEFORE the
+   motion (ruling 163(b)): the second person presses Tab or Shift+Tab until the Stop button
+   shows the focus outline and takes their hands off the keys; the operator then presses and
+   holds the button with the mouse, and the focus stays on Stop; on the operator's word the
+   second person presses Space once. A second pointer (a touchscreen) stays the other way.
+   Nothing is added to the page for this (`PLAN.md` decision 24: no shortcut key). That exact
+   order (Stop focused first, the pointer down on the button with the focus still on Stop, one
+   Space) is still to be proven in the browser suite (T7.16c, ruling 163(b)); if it does not hold
+   it is a finding against the page.
 
 ### 4.4 The focus rule
 
@@ -315,7 +365,7 @@ Stop is not enough, it names the emergency stop button or the physical E-stop.
 | the Cancel button of every dialog; `limits-confirm-back` | cancel and close |
 | `refusal-reload` | reloads the page; sends nothing to a robot |
 | `limits-toggle`; `log-exchanges`; the log's "Jump to newest"; the 3D view's "Reset view"; each plot's legend buttons, "Table view" or "Chart view", and "Refresh" | change only the view |
-| `robot-select`; `theme-toggle`; `log-filter` | change only the view (see 12, F3) |
+| `robot-select`; `theme-toggle`; `log-filter` | change only the view (ruling 152(c), built by ruling 162(a): each carries `data-press-free` on the element around it; browser test E64) |
 
 `step-frame`, `step-size-linear` and `step-size-angular` are guarded: they choose what the next
 step sends.
@@ -419,23 +469,31 @@ All confirmations use one shared dialog (`confirm-dialog`).
 | `confirm-point-delete` | `point-delete` | "Delete the point?" | "Delete point" | warning | none | `DELETE /robots/{id}/points/{point}` | yes |
 | (no test id) | `record-delete` | "Delete this recording?" | "Delete" | warning | none | `DELETE /robots/{id}/recordings/{name}` | yes |
 
-When the confirm button is disabled, and the words shown. The first row that applies gives the
-words.
+When the confirm button is disabled, and the words shown (rulings 136(d), 138, 152(a), 152(b);
+built by ruling 162(a)). The first row that applies gives the words.
 
 | Dialog | Disabled when | Words in `confirm-unavailable` |
 |---|---|---|
-| every dialog with a token | the token's lifetime has run out | "The confirmation has expired. Cancel and ask again." |
-| `confirm-enable` | this tab no longer holds control | the L words of 4.9 |
+| every dialog with a token (`confirm-enable`, `confirm-drag`, `confirm-gripper-home`) | the token's lifetime has run out | "The confirmation has expired. Cancel and ask again." One rule for every dialog, Enable's included (ruling 162(a); browser test E27) |
+| `confirm-enable` | this tab no longer holds control | the L words of 4.9, or "This tab no longer holds control." where there are none (browser test E63) |
 | `confirm-drag` | this tab no longer holds control | the L words of 4.9, or "This tab no longer holds control." where there are none |
 | `confirm-drag` | the state is `drag`, or the drag flag is on in another state | "Drag mode is already on." |
 | `confirm-drag` | the toggle itself would be disabled (Stop set, the state, a motion, not at rest) | the toggle's own words (6.6) |
 | `confirm-gripper-home` | this tab no longer holds control | the G words of 4.9, or "This tab no longer holds control." |
 | `confirm-gripper-home` | Home itself would be disabled (Stop set, the state, not connected, not at rest) | Home's own words (6.7) |
-| the four point dialogs | Stop is latched | "Stop is set. Clear Stop before moving the arm." |
 | the four point dialogs | this tab no longer holds control | the P words of 4.9, or "This tab no longer holds control." |
 
-No ruling says whether a latched Stop disables the confirm button of `confirm-enable`: the
-command table allows Enable under a latched Stop (ruling 14). See 12, F1, F2 and F11.
+**A latched Stop does not disable the confirm button of `confirm-enable` or of the four point
+dialogs** (`confirm-point-save`, `confirm-point-rename`, `confirm-point-reteach`,
+`confirm-point-delete`; ruling 152(a) and (b)). Enable under a latched Stop that is at rest is
+allowed (rulings 9, 14, 142(a)) and the page offers the Enable button there; while the Stop
+sequence still runs the server refuses it (`stop_in_progress`, or `not_at_rest` while the arm still
+creeps: ruling 166(e)) and the refusal is shown in `control-error` (browser tests E61, E62). The
+four point dialogs send nothing to the robot and the core allows them under a latch; ruling
+132(b)'s sentence that they close at a latch is withdrawn for these four. The drag and
+gripper-home dialogs are still disabled by a latched Stop, through the toggle's and Home's own
+words (the rows above). Under a latched Stop of a robot, the robot's `power` is always available
+(`core.md` 3.1).
 
 A confirm pressed after the server's token has expired, where the page did not disable it in
 time, is refused by the server; the page shows the server's message as any refusal (ruling 15)
@@ -578,19 +636,19 @@ row.
 
 | Test id | Panel | Kind | Sends | Confirmation | Activation | Focus rule | Keyboard | Disabled when | Refusal shown in | Browser tests |
 |---|---|---|---|---|---|---|---|---|---|---|
-| `stop-button` | Stop region | button "STOP", caption "all robots" | `POST /stop`, for every robot | none | press; acts when the pointer goes down | exempt | focused | never | `stop-unconfirmed` (4.1) | E21, E22, E23, E29, E36, E37, E52, D2, D8, F1, G2, K3, E53 |
-| `robot-select` | top bar | select "Robot"; present only with more than one robot | nothing; chooses the robot whose panels are shown (8) | none | choose | exempt | focused | never | none | E17 |
-| `theme-toggle` | top bar | three radio buttons "Auto", "Light", "Dark" | nothing; the choice is kept in the browser | none | choose | exempt | focused | never | none | none |
+| `stop-button` | Stop region | button "STOP" with its caption (6.2); shown when at least one robot has `power` available | `POST /stop`, once; the server latches every robot whose `power` is available (`api.md` 5.4) | none | press; acts when the pointer goes down | exempt | focused | never | `stop-unconfirmed` (4.1) | E21, E22, E23, E29, E36, E37, E52, D2, D8, F1, G2, K3, E53, E58, E67, SK1, SK2 |
+| `robot-select` | top bar | select "Robot"; present only with more than one robot | nothing; chooses the robot whose panels are shown (8) | none | choose | exempt | focused | never | none | E17, E57, E59, E64 |
+| `theme-toggle` | top bar | three radio buttons "Auto", "Light", "Dark" | nothing; the choice is kept in the browser | none | choose | exempt | focused | never | none | E64 |
 | `refusal-reload` | refusal page | button "Reload" | nothing; reloads the page | none | press | exempt | focused | never | none | E11 |
-| `clear-stop` | Stop status banner | button "Clear Stop" | `POST /robots/{id}/clear-stop` | none | press | guarded | focused | the Stop phase is not `at_rest` ("Clear Stop is available when the arm is at rest."); L; an operation pending; its own request pending | `clear-stop-error` | E21, E23, E36, E52, D2, F1, K3, E53 |
+| `clear-stop` | Stop status banner | button "Clear Stop"; drawn only for a robot whose `power` is available (6.2) | `POST /robots/{id}/clear-stop` | none | press | guarded | focused | the Stop phase is not `at_rest` ("Clear Stop is available when the arm is at rest."); L; an operation pending; its own request pending | `clear-stop-error` | E21, E23, E36, E52, D2, F1, K3, E53 |
 | `external-acknowledge` | external-control banner | button "Acknowledge" | `POST /robots/{id}/external-control/acknowledge` | none | press | guarded | focused | L; its own request pending | `external-error` | E26 |
 | `lock-request` | Control | button "Take control"; shown when nobody holds the lock | control socket: `lock_request` | none | press | guarded | focused | L1, L2, L3 | `lock-message` | E24, D3, D4 |
 | `lock-take-over` | Control | button "Take Over"; shown when another tab holds the lock | control socket: `take_over` | none | press | guarded | focused | L1, L2, L3 | `lock-message` | E23, D2, F1 |
 | `lock-release` | Control | button "Release control"; shown when this tab holds the lock | control socket: `lock_release` | none | press | guarded | focused | L1, L2, L3 | `lock-message` | D4, E53 |
-| `power-on` | Control | button "Power On" | `POST /robots/{id}/power-on` | none | press | guarded | focused | L; a request of the panel or an operation pending; the state is not `powered_off` (no words) | `control-error` | E21, E23, E25 |
-| `enable` | Control | button "Enable" | `POST /robots/{id}/confirmations` with action `enable`; on confirm `POST /robots/{id}/enable` with the token | `confirm-enable` | press | guarded | focused | L; a request of the panel or an operation pending; the state is not one of `disabled`, `enabled_unclaimed`, `paused`, `stop_latched` (no words) | `control-error` | E20, E21, E23, E25 to E29, F1 |
-| `disable` | Control | button "Disable" | `POST /robots/{id}/disable` | none | press | exempt | focused | L; a request of the panel or an operation pending; the state is not one of `error`, `external_control`, `enabled_unclaimed`, `enabled_idle`, `paused`, `stop_latched` (no words) | `control-error` | E20, E21, E23, E29, F1, E53 |
-| `clear-errors` | Control | button "Clear Errors" | `POST /robots/{id}/clear-errors` | none | press | guarded | focused | L; a request of the panel or an operation pending; the state is not `error` (no words) | `control-error` | E21, E23, E25 |
+| `power-on` | Control | button "Power On" | `POST /robots/{id}/power-on` | none | press | guarded | focused | L; a request of the panel or an operation pending; the state is not `powered_off` (`control-hint-power-on`, 6.3) | `control-error` | E21, E23, E25 |
+| `enable` | Control | button "Enable" | `POST /robots/{id}/confirmations` with action `enable`; on confirm `POST /robots/{id}/enable` with the token | `confirm-enable` | press | guarded | focused | L; a request of the panel or an operation pending; the state is not one of `disabled`, `enabled_unclaimed`, `paused`, `stop_latched` (`control-hint-enable`, 6.3) | `control-error` | E20, E21, E23, E25 to E29, F1 |
+| `disable` | Control | button "Disable" | `POST /robots/{id}/disable` | none | press | exempt | focused | L; a request of the panel or an operation pending; the state is not one of `error`, `external_control`, `enabled_unclaimed`, `enabled_idle`, `paused`, `stop_latched` (`control-hint-disable`, 6.3) | `control-error` | E20, E21, E23, E29, F1, E53 |
+| `clear-errors` | Control | button "Clear Errors" | `POST /robots/{id}/clear-errors` | none | press | guarded | focused | L; a request of the panel or an operation pending; the state is not `error` (`control-hint-clear-errors`, 6.3) | `control-error` | E21, E23, E25 |
 | `speed-slider` | Control | slider "Dashboard move speed", 5 to 100 % in steps of 1 | `PUT /robots/{id}/speed` with the fraction, once, when the pointer or the key is released and the value is not the one last sent | none | drag | guarded | focused: the arrow keys change it; sent when the key is released | L; a request of the panel pending | `control-error`; the slider returns to the server's value | E21, F1, G5 |
 | `payload-mass`, `payload-cx`, `payload-cy`, `payload-cz` | Control | four number fields "Mass (kg)", "Centre x (mm)", "Centre y (mm)", "Centre z (mm)" | nothing | none | type | free | typing | L; a request of the panel pending | none | none |
 | `payload-save` | Control | button "Save" | `PUT /robots/{id}/config/payload`; nothing goes to the robot | none | press | guarded | focused | L; a request of the panel pending | `control-error`; a field that is not a number: `payload-problem`, nothing sent | E21 |
@@ -608,20 +666,20 @@ row.
 | none | 3D view | the drawing in `panel-viewer`: drag to orbit, right-drag to pan, wheel to zoom | nothing | none | drag | free | none | never | none | none |
 | `drag-toggle` | Points | button "Turn drag mode on", "Turn drag mode off" or "Drag mode is on"; shown when `drag` is implemented | on: `POST /robots/{id}/confirmations` with action `drag_start`; on confirm `POST /robots/{id}/drag/start` with the token. Off: `POST /robots/{id}/drag/stop` | `confirm-drag`, for turning on only | pointer press only | guarded | none | 6.6 | `drag-error` | D1 to D8, F1, L50, E53 |
 | `point-name` | Points | text field "Point name" | nothing | none | type | free | typing | never | none | P1, P2, D1 |
-| `point-save` | Points | button "Save" | nothing; opens the dialog, whose confirm sends `POST /robots/{id}/points` with the name | `confirm-point-save` | press | guarded | focused | P1 to P5; the name is empty (no words); a request of the panel pending | `point-error` | P1, P2, P3, D1, L50 |
+| `point-save` | Points | button "Save" | nothing; opens the dialog, whose confirm sends `POST /robots/{id}/points` with the name | `confirm-point-save` | press | guarded | focused | P1 to P5; the name is empty (`point-name-hint`: "Type a name for the point.", beside the button, 6.6); a request of the panel pending | `point-error` | P1, P2, P3, D1, L50 |
 | `point-plan-joint`, `point-plan-linear` | Points | buttons "Check joint path", "Check linear path" on each row; shown when `goto` is implemented | `POST /robots/{id}/plans` (`goto_point`: the point, the path); a plan shown before and not started is removed with `DELETE /robots/{id}/plans/{plan}`; while it is planned, `GET /robots/{id}/plans/{plan}` every 250 ms | none | press | guarded | focused | P1 to P4; M for `goto`; B; `goto-run` is held; a request of the panel pending; the row's frames differ or the point is outside the limits (`point-plan-hint`) | `goto-refusal` | D1, F1, F2, G1 to G7, L50, P3, P5, E53 |
 | `point-rename` | Points | button "Rename" on each row | nothing; opens the dialog, whose confirm sends `PATCH /robots/{id}/points/{point}` with the name | `confirm-point-rename` | press | guarded | focused | P1 to P4; a request of the panel pending | `point-error` | G3, P3 |
 | `point-rename-input` | Points | text field "New name", in the rename dialog | nothing | none | type | free | typing | never | a name the page refuses in `point-rename-problem` | G3, P3 |
 | `point-reteach` | Points | button "Re-teach" on each row | nothing; opens the dialog, whose confirm sends `PATCH /robots/{id}/points/{point}` with `reteach` | `confirm-point-reteach` | press | guarded | focused | P1 to P5; a request of the panel pending | `point-error` | P3 |
 | `point-delete` | Points | button "Delete" on each row | nothing; opens the dialog, whose confirm sends `DELETE /robots/{id}/points/{point}` | `confirm-point-delete` | press | guarded | focused | P1 to P4; a request of the panel pending | `point-error` | P3 |
-| `goto-run` | Points | hold-to-run button "Hold to run" or "Hold to continue"; shown when `goto` is implemented | control socket: `motion_start` (`plan`, the plan of the card), `motion_heartbeat`, `motion_stop` with the reason | none | hold | guarded | none | there is no ready plan (no words); M for `goto`; the timing rule of 4.5; B. While held: M, the timing rule, or a state other than `enabled_idle` and `streaming` | `goto-status` | G1 to G5, G7, D1, F1, F2, L50, E53 |
+| `goto-run` | Points | hold-to-run button "Hold to run" or "Hold to continue"; shown when `goto` is implemented | control socket: `motion_start` (`plan`, the plan of the card), `motion_heartbeat`, `motion_stop` with the reason | none | hold | guarded | none | there is no ready plan (with no plan card shown, `goto-hint` beside the button: "No path is ready. Check a path to a saved point first."; otherwise the card says why, 6.6); M for `goto`; the timing rule of 4.5; B. While held: M, the timing rule, or a state other than `enabled_idle` and `streaming` | `goto-status` | G1 to G5, G7, D1, F1, F2, L50, E53 |
 | `gripper-connect` | Gripper | button "Connect gripper"; shown while the gripper's connection is not `ok` | `POST /robots/{id}/end-effector/connect` | none | pointer press only | guarded | none | G1 to G9; the state is not `disabled` or `enabled_unclaimed` (6.7); a request of the panel pending | `gripper-error` | K1, K4, K7, E52, F1, E53 |
 | `gripper-home` | Gripper | button "Home" | `POST /robots/{id}/confirmations` with action `gripper_home`; on confirm `POST /robots/{id}/end-effector/home` with the token | `confirm-gripper-home` | pointer press only | guarded | none | G1 to G9; the command conditions of 6.7; "The arm is not at rest."; a request of the panel pending | `gripper-error`; a failed home in `gripper-home-result` | K1, K2, K5, K6, K8, F1, E53 |
 | `gripper-open` | Gripper | button "Open" | `POST /robots/{id}/end-effector/move` with opening 1000 | none | pointer press only | guarded | none | G1 to G9; the command conditions of 6.7; "The gripper has not been homed. Home it first."; a request of the panel pending | `gripper-error` | K1, K2, K3, K5, K7, K8, E53 |
 | `gripper-close` | Gripper | button "Close" | `POST /robots/{id}/end-effector/move` with opening 0 | none | pointer press only | guarded | none | as `gripper-open` | `gripper-error` | K1, K2, K3, K8, F1, E53 |
 | `gripper-slider` | Gripper | slider "Position (0 closed, 1000 open)" | `POST /robots/{id}/end-effector/move` with the value: one every 250 ms at most while it is dragged (the newest value), and the last value once at the release unless it was the one last sent | none | pointer drag only | guarded | none | as `gripper-open`, the pending request apart | `gripper-error` | K1, K2, K3, K6, K7, K8 |
 | `gripper-force` | Gripper | text field "Force (20 to 100 %)" | nothing | none | type | free | typing | G1 to G9; the command conditions of 6.7 | none | K1, K2 |
-| `gripper-force-apply` | Gripper | button "Apply" | `PUT /robots/{id}/end-effector/force` with the percent | none | pointer press only | guarded | none | G1 to G9; the command conditions of 6.7; the box does not hold a whole number from 20 to 100 (no words); a request of the panel pending | `gripper-error` | K2, K8 |
+| `gripper-force-apply` | Gripper | button "Apply" | `PUT /robots/{id}/end-effector/force` with the percent | none | pointer press only | guarded | none | G1 to G9; the command conditions of 6.7; the box does not hold a whole number from 20 to 100, an empty box included (`gripper-force-hint`: "Enter a whole number from 20 to 100.", 6.7); a request of the panel pending | `gripper-error` | K2, K8 |
 | `alarm-refresh` | Status | button "Refresh alarms" | `POST /robots/{id}/alarms/refresh` | none | press | guarded | focused | never | an alert beside the button | E07 |
 | none | Plots | on each of the four plots: one legend button per joint, which shows or hides that series | nothing | none | press | exempt | focused | never | none | none |
 | none | Plots | on each of the four plots: button "Table view" or "Chart view" | nothing | none | press | exempt | focused | never | none | none |
@@ -630,7 +688,7 @@ row.
 | `record-start` | Recording | button "Start recording" | `POST /robots/{id}/recordings` with the label, or null | none | press | guarded | focused | a recording is running; its own request pending; the label is not valid; `record` is not available (the capability's message) | the banner "Recording request failed" | E08, E17, E18, E31 |
 | `record-stop` | Recording | button "Stop recording" | `POST /robots/{id}/recordings/stop` | none | press | guarded | focused | no recording is running; its own request pending | the banner "Recording request failed" | E08, E17, E18, E31 |
 | `record-delete` | Recording | button "Delete" on the row of each finished recording | nothing; opens the dialog, whose confirm sends `DELETE /robots/{id}/recordings/{name}` | the dialog "Delete this recording?" | press | guarded | focused | never | the banner "Recording request failed" | E08, X1 |
-| `log-filter` | Log | two radio buttons "All", "Warnings and errors" | nothing | none | choose | exempt | focused | never | none | none |
+| `log-filter` | Log | two radio buttons "All", "Warnings and errors" | nothing | none | choose | exempt | focused | never | none | E64 |
 | `log-exchanges` | Log | switch "Hide exchanges", reading "hidden" or "shown" | nothing | none | press | exempt | focused | never | none | F1 |
 | none | Log | button "Jump to newest" in `panel-log`; shown when the list is not at its newest entry | nothing; scrolls to the newest entry | none | press | exempt | focused | never | none | none |
 | `diagnostics-note` | Diagnostics | text field "Note (optional)", 500 characters at most | nothing | none | type | free | typing | never | none | E09 |
@@ -681,6 +739,7 @@ dropped when the selector changes (8).
 | control holder | `topbar-control` | "Monitoring only" when `power` is not implemented or not available; else "You have control", "Control is being set up for this tab.", "Controlled by {label}" (with "another tab" when the server gives no label) or "Nobody has control"; `data-you-hold` |
 | simulated badge | `topbar-sim` | "Simulated robot", only for a simulated robot |
 | robot selector | `robot-select` | section 5 |
+| a robot that is not selected and needs attention | `robot-other-state`, `data-robot` the robot's id | one line per robot other than the selected one, next to the selector and before it, shown while that robot's state is `error`, `stop_latched`, `external_control` or `disconnected`, or its Stop phase is `estop_required` (ruling 152(e), built by ruling 162(a)): a warning icon, then "{name}: {words}", where `{words}` is the state's name with spaces for underscores when the state is one of those four, and the words of `STOP_PHASE_WORDS` for `estop_required` ("The arm has not stopped: press the emergency stop button") when that phase is up; when both hold, the two are joined by "; " (the state first). Nothing is shown for a robot for which neither holds, and nothing for the selected robot (its own top bar says it). Browser test E56 |
 | theme | `theme-toggle` | section 5. "Auto" follows the operating system |
 
 A status is never shown by colour alone: it always carries an icon and a word.
@@ -689,22 +748,42 @@ A status is never shown by colour alone: it always carries an icon and a word.
 |---|---|---|---|
 | connection | `banner-connection` | the phase is `reconnecting` | "Connection to the dashboard server lost. Reconnecting." |
 | robot state | `banner-robot` | the state is `disconnected`, `not_in_tcp_mode`, `wrong_robot` or `external_control` | the server's `message` for the state |
-| external control | `banner-external`, `data-reason` | the external latch is set (`power` implemented) | "Something other than this dashboard changed the robot ({detail}). The dashboard is read-only until you acknowledge this and enable again."; `{detail}` from `EXTERNAL_REASON_WORDS` (7), or "something changed". Below it the L words when this tab does not hold control, and `external-error` |
-| Stop status | `stop-status` | the Stop latch is set (`power` implemented) | 6.2 |
+| external control | `banner-external`, `data-reason` | the external latch is set (`power` implemented; the latch needs an Enable of this session, so `power` is then available) | "Something other than this dashboard changed the robot ({detail}). The dashboard is read-only until you acknowledge this and enable again."; `{detail}` from `EXTERNAL_REASON_WORDS` (7), or "something changed". Below it the L words when this tab does not hold control, and `external-error` |
+| Stop status | `stop-status` | the Stop latch is set; drawn only for a robot whose `power` is available (6.2; ruling 167(b)) | 6.2 |
 
 Neither of the two speed settings is ever labelled with the bare word speed (ruling 23): the
 controller's value is "Robot speed ratio", the dashboard's setting is "Dashboard move speed".
 
 ### 6.2 Stop region, Stop status, the E-stop instruction
 
-**Stop region** (`stop-region`).
+**Stop region** (`stop-region`). A robot is *stoppable* when its `power` capability is available
+(implemented and unlocked; a simulated robot always is), and only a stoppable robot has a Stop
+latch (`core.md` 3.1; BOARD.md ruling 167). `{n}` is the number of stoppable robots and `{m}`
+the number of robots of the server; `{stoppable names}` and `{other names}` are the robots'
+names, the stoppable ones and the others, each list in configuration order joined by ", ".
 
 | When | Content |
 |---|---|
-| no robot has `power` implemented | no button; the text "Monitoring only. This dashboard is not controlling the robot. To stop the robot use the physical E-stop." |
-| otherwise | `stop-button`: the word "STOP" with the caption "all robots"; and `stop-unconfirmed` when the server did not answer (4.1) |
+| no robot is stoppable (`{n}` is 0) | no button; the text "Monitoring only. This dashboard is not controlling the robot. To stop the robot use the physical E-stop." |
+| every robot is stoppable (`{n}` equals `{m}`, one robot included) | `stop-button`: the word "STOP" with the caption "all robots"; its accessible name "Stop all robots"; its hidden description "Software stop. The physical E-stop is the safety device." |
+| some robots are stoppable and some are not (robots mixed) | `stop-button`: the word "STOP" with the caption "{n} of {m} robots" (for example "1 of 2 robots"); its accessible name "Stop {n} of {m} robots"; its hidden description "Software stop for {stoppable names} only; {other names} can be stopped only with the physical E-stop. The physical E-stop is the safety device." |
+| whenever the button is shown | `stop-unconfirmed` when the server did not answer (4.1) |
 
-**Stop status** (`stop-status`, with `data-phase` and `data-cause`), a warning banner.
+The button's title is "Software stop. The physical E-stop is the safety device." in every case
+(4.2). The caption never says "all robots" unless every robot is stoppable (ruling 167(b)).
+Stoppable is read from the bootstrap's capability descriptors (`available` of `power`), which are
+fixed for the life of the server (`api.md` 8); the caption and the description therefore do not
+change while the page is open.
+
+**For a robot that is not stoppable the page draws no Stop part at all**: no Stop status banner,
+no Clear Stop, no E-stop instruction, and no Stop words in the Control panel (ruling 167(b)). Its
+top bar reads "Monitoring only" (6.1), and the physical E-stop is named for it: by the Stop
+region's text when no robot is stoppable, by the button's hidden description with robots mixed.
+Since such a robot is never latched (`core.md` 3.1), none of these parts could be shown for it
+anyway; the rule says the page does not draw them from a state it does not expect.
+
+**Stop status** (`stop-status`, with `data-phase` and `data-cause`), a warning banner, drawn only
+for a stoppable robot.
 
 | Part | Words |
 |---|---|
@@ -719,18 +798,22 @@ page is covered, except the Stop region, by: the title "Press the emergency stop
 robot's name when the server has more than one robot; and "The arm has not stopped. Press the
 emergency stop button now. The dashboard's Stop did not stop it." Everything under it is out of
 reach of the pointer and the keyboard: the focus is moved off whatever is under it. It goes
-when the phase moves on. It is shown for every robot with `power`, not only the selected one.
+when the phase moves on. It is drawn for every stoppable robot, not only the selected one, and
+for no other robot (ruling 167(b)): a robot that is not stoppable has no Stop sequence and never
+reaches `estop_required`, and the instruction never covers the page for it.
 
 ### 6.3 Control (`panel-control`, title "Control")
 
 From the top: the lock button and `lock-message` (together `lock-row`); Power On, Enable,
 Disable, Clear Errors;
-`control-hint` (the L words); `control-error` (the last refusal of a request of this panel, a
+`control-hint` (the L words); the four state hints `control-hint-power-on` to
+`control-hint-clear-errors` (below); `control-error` (the last refusal of a request of this panel, a
 warning banner); the operation status; the speed; the payload.
 
 | Element | Test id | Content |
 |---|---|---|
 | lock refusal | `lock-message` | the server's message for this tab's last refused lock request |
+| why a button of the row is disabled | `control-hint-power-on`, `control-hint-enable`, `control-hint-disable`, `control-hint-clear-errors` | shown only while `control-hint` shows nothing (none of L1 to L4 applies), one line for each of the four buttons that its state rule disables (ruling 152(f), built by ruling 162(a)), in the order Power On, Enable, Disable, Clear Errors, below the row: "The robot is not reporting fresh data." while no state has arrived; else "An operation is in progress." while an operation is pending (on all four lines); else, for a button whose states do not include the present one, "The robot is {state}. {Button} needs the robot to be {states}.", with `{state}` the state's words (`stateWords`, 7.1), `{Button}` the button's label ("Power On", "Enable", "Disable", "Clear Errors") and `{states}` the words of the states the button allows (the lists of section 5), joined by ", " with " or " before the last. For example: "The robot is enabled idle. Enable needs the robot to be disabled, enabled unclaimed, paused or stop latched." A button disabled only because a request of the panel is on its way has no line |
 | operation, pending | `operation-status` with `data-pending` `true` and `data-kind` | the words of `OPERATION_WORDS` (7), a bar of the time used against the operation's timeout (`operation-progress`), and "up to {n} s" |
 | operation, last result | `operation-status` with `data-pending` `false`, `data-result`, `data-code` | "No operation yet."; or "{name} succeeded."; or "{name} failed: {code words}." with the name from `OPERATION_NAMES` and the code through `codeWords` (7) |
 | speed read-back | `speed-readout`, `data-fraction` | "{p} %: joints up to {a} deg/s, tool up to {b} mm/s": the server's answer, or the caps of the bootstrap times the fraction while none has arrived |
@@ -740,7 +823,11 @@ Rules:
 
 - Under a latched Stop the page offers exactly what the command table of `core.md` 7.3 allows:
   Clear Stop, Enable, Disable, the speed, and saving the payload, which sends nothing to the
-  robot. Power On and Clear Errors are disabled (ruling 9, ruling 14).
+  robot. Power On and Clear Errors are disabled (ruling 9, ruling 14), each with its state hint.
+  The Enable dialog under a latch follows 4.7: its confirm button stays enabled.
+- The Control panel is shown when `power` is implemented; when `power` is not available its
+  controls are disabled with L1 and it shows no Stop part: Stop and Clear Stop exist only for a
+  stoppable robot (6.2; ruling 167(b)).
 - The speed slider follows the server's value except while this tab is moving it. A refused or
   unanswered change puts the server's value back and is not sent again.
 - Enable asks the server for a confirmation and shows the server's text, which names the payload
@@ -785,7 +872,7 @@ held pointer once started; it is short by its size.
 | `ready` | "Plan {status}" and, when the plan has a summary, ": {d} s at {v} mm/s tool speed" |
 | `refused` | "The step was refused." |
 | `error` | "The step could not be planned." |
-| `not_ready` | "The step was not ready in time. Click the step button again."; for a void plan the one sentence of a void plan (6.6, 12 F5) |
+| `not_ready` | "The step was not ready in time. Click the step button again."; for a void plan the one sentence of every void plan, "The plan is no longer valid: {reason}. Ask for a new one." (7.6; ruling 152(d), built by ruling 162(a)) |
 
 **Motion status** (`motion-status`, with `data-status`, `data-end-reason`, `data-code`).
 
@@ -842,7 +929,7 @@ to a point, the saved points. The list is the only part that grows and comes las
 | Condition | Toggle | Other |
 |---|---|---|
 | the state is `drag` | "Turn drag mode off", `data-on` `true`; disabled only by L or "An operation is in progress." | `drag-note`: "Drag mode is on: the arm moves freely under your hand. Stop turns it off." |
-| drag mode this session did not start: the state is `external_control` with the reason `drag_started_elsewhere`, or with the latched reason `drag_started_during_session` while the drag flag is still on (ruling 128) | "Turn drag mode on", disabled, with its reason in `drag-hint` | `drag-foreign`, an alert: "The arm is in drag mode that this dashboard session did not start. Press Stop to turn drag mode off." Once drag mode has ended only the external-control banner remains |
+| drag mode this session did not start: the state is `external_control` with the reason `drag_started_elsewhere`, or with the latched reason `drag_started_during_session` while the drag flag is still on (ruling 128) | "Turn drag mode on", disabled, with its reason in `drag-hint` | `drag-foreign`, an alert with the two sentences of `core.md` 7.6 by the rule there (ruling 167(c)): "The arm is in drag mode that this dashboard session did not start. Press Stop to turn drag mode off." where the robot's `power` and `drag` capabilities are both implemented and unlocked (Stop then sends `StopDrag()`); otherwise "The arm is in drag mode that this dashboard session did not start. Turn drag mode off at the robot." The page decides it from the bootstrap's capability descriptors, as the server decides its message; the two must be changed together. Once drag mode has ended only the external-control banner remains |
 | the drag flag is on in any other state (ruling 136(e), ruling 138) | "Drag mode is on", disabled, shown as pressed; decided by the flag whether or not the feedback is fresh | `drag-other-state`, an alert in place of the hint: "Drag mode is on while the robot is {state}: keep a hand on the arm. If it does not turn off, use the physical E-stop." |
 | otherwise | "Turn drag mode on"; disabled with the first of: M for `drag`; B1; B2; "The robot is {state}. " and "Drag mode needs the arm enabled and idle."; "The arm is not at rest." | the reason in `drag-hint` |
 
@@ -879,8 +966,13 @@ Turning drag mode on shows the server's text in `confirm-drag` (4.7). A refusal 
   problem `too_long` reads the same (ruling 128).
 - `points-hint` under Save names only what prevents saving (the P words). `point-error` shows a
   refusal.
-- Under a latched Stop the four buttons Save, Rename, Re-teach and Delete stay enabled and
-  their dialogs open with the confirm button disabled (4.7; 12, F10).
+- `point-name-hint`, beside the Save button in its row, reads "Type a name for the point." while
+  the name box is empty (after trimming) and `points-hint` names nothing (ruling 152(f); built
+  by rulings 162(a) and 162(c): it sits beside its button, so the list of points keeps its place,
+  ruling 133(a)).
+- Under a latched Stop the four buttons Save, Rename, Re-teach and Delete stay enabled, and
+  their dialogs open with the confirm button enabled: a latched Stop does not disable them; the
+  server's answer at confirm decides (4.7; ruling 152(b)).
 
 **Go to a point** (`goto-section`, title "Go to a point"; shown when `goto` is implemented). The
 note reads "Check the path first, then hold the button to move. The arm moves only while you
@@ -894,13 +986,18 @@ used it up). The page sets no deadline of its own for planning.
 |---|---|
 | `planning` | `goto-progress`: "Checking the path: {p} %." from the `plan` events and one read every 250 ms |
 | `ready` | `goto-summary`: "Path ready: {d} s, tool travel {t} mm, tool speed {v} mm/s, largest joint travel {j} deg" and ", valid for {n} s." The seconds count down on the page |
-| `void` | `goto-refusal`, `data-code` the void reason: "The plan is no longer valid: {reason}. Ask for a new one." with `{reason}` from `VOID_REASON_WORDS` (7). One wording for a void plan, the server's, wherever it shows (ruling 120(d), ruling 131(d), ruling 132(b)) |
+| `void` | `goto-refusal`, `data-code` the void reason: "The plan is no longer valid: {reason}. Ask for a new one." with `{reason}` from `VOID_REASON_WORDS` (7). One wording for a void plan wherever the page words one, the step plan's included (7.6; ruling 120(d), ruling 131(d), ruling 132(b), ruling 152(d)) |
 | `refused`, `error` | `goto-refusal`, `data-code` the code: the server's message, or "The path was refused." |
 | `running` | "The path is running." |
 | `done` | "The path was run. Check it again to move again." |
 
 - The card is cleared when the state becomes `drag`, `stop_latched`, `error` or `disconnected`.
-- `goto-hint` gives the reason the button is disabled, while a card is shown.
+- `goto-hint`, beside the button in its row (ruling 162(c)), gives the reason the button is
+  disabled: the access words (M for `goto`), then the timing rule of 4.5, then, while the card's
+  plan is ready, B; and while no card is shown and no hold runs, "No path is ready. Check a path
+  to a saved point first." (ruling 152(f), built by ruling 162(a)). While a card is shown that
+  is not ready (being checked, void, refused, running or run) and neither the access words nor
+  the timing rule apply, the card says why and `goto-hint` shows nothing.
 - The button reads "Hold to run". It reads "Hold to continue" only for the plan the page asked
   for after a short release, while that plan is ready or running; after an arrival it reads
   "Hold to run" again (ruling 128).
@@ -1002,6 +1099,7 @@ conditions, Home's and Open's.
 | home result | `gripper-home-result`, `data-reason` | after a `home_failed` event: the words of `HOME_FAILED_WORDS` (7), or "Homing failed."; removed when a home starts or succeeds |
 | slider value | `gripper-slider-value` | the target, or the opening when there is no target; while dragged, the dragged value; "-" when nothing was read |
 | force box | `gripper-force` | shows the value read from the gripper and is empty when none was read (ruling 98); what is typed stays until Apply is accepted |
+| force reason | `gripper-force-hint` | below the force box and Apply, "Enter a whole number from 20 to 100." while the box does not hold a whole number from 20 to 100, an empty box included, and none of G1 to G9 and the command conditions applies (those are `gripper-hint`'s) (ruling 152(f), built by ruling 162(a)) |
 | note | `gripper-stop-note` | "Stop does not open or stop the gripper. Jaws that are moving finish their stroke." |
 | note | none | "The mouse or touch operates these controls. Keys do not." |
 | refusal | `gripper-error` | the server's message |
@@ -1053,11 +1151,13 @@ Shown when `record` is implemented. Recording needs no control of the robot.
 | Element | Test id | Content |
 |---|---|---|
 | status | `record-status`, `data-status` `idle` or `recording` | "Not recording"; or "Recording" with `record-rows`, `record-duration`, `record-dropped` (`data-count`; the words "Dropped rows" and the count, in the critical style above 0) and the file's path in `record-path` |
-| list | `record-list` with `data-count`; rows `record-item` with `data-name` | name, started, duration, rows, dropped, size, status; "No recordings yet." when empty; a Delete button on every finished row |
+| list | `record-list` with `data-count` (the rows listed) and `data-total` (the recordings the server has); rows `record-item` with `data-name` | the newest `RECORDINGS_SHOWN_MAX` (50) recordings, newest first as the server lists them (ruling 160(d), built by ruling 162(a)): name, started, duration, rows, dropped, size, status; "No recordings yet." when empty; a Delete button on every finished row |
+| the rest | `recordings-more` with `data-count` (the recordings not listed) | shown only while the server has more than 50: "1 older recording is not listed here. It is a CSV file on the PC that runs the server." for one, "{n} older recordings are not listed here. They are CSV files on the PC that runs the server." for more. Nothing is deleted: the page only leaves them out of the list |
 | note | none | "Recordings are CSV files on the PC that runs the server. The file path is shown so you can upload it by hand." |
 
 Exactly one of Start and Stop is enabled. The list is read at start and whenever a recording
-starts or stops.
+starts or stops. `RECORDINGS_SHOWN_MAX` is exported by `frontend/src/panels/record/RecordPanel.tsx`.
+When `record` is not available the panel says why: the capability's message, or "Not available".
 
 ### 6.11 Log (`panel-log`, title "Log")
 
@@ -1235,6 +1335,15 @@ this table; as the cause of a Stop, which a shutdown's halt can set too, it read
 
 ### 7.6 Void plans
 
+Every void plan that the page words itself reads one sentence: on the go-to card
+(`goto-refusal`) and in the step section's `plan-status` for a void step plan, "The plan is no
+longer valid: {reason}. Ask for a new one.", with `{reason}` from the table
+below, read through `voidWords` (`frontend/src/panels/points/text.ts`), and "it is no longer
+valid" for a reason the table does not have (ruling 120(d), ruling 131(d), ruling 132(b); ruling
+152(d) for the step plan, built by ruling 162(a), which removed the step panel's own sentence).
+A refused `motion_start` or plan request shows the server's own `message` instead, as every
+refusal does (4.8).
+
 | Reason | `VOID_REASON_WORDS` |
 |---|---|
 | `unknown` | "the server no longer knows this plan" |
@@ -1282,9 +1391,12 @@ this table; as the cause of a Stop, which a shutdown's halt can set too, it read
 
 1. The robot selector is present only when the server has more than one robot. It chooses the
    robot whose top bar, banners and panels are shown. Its options are the robots' names.
-2. **Stop is for all robots.** `POST /stop` latches every robot (`PLAN.md` decision 35), and the
-   button's caption says so with one robot too. Everything else is per robot: Clear Stop, the
-   lock, Enable, a fault latch, points, plans, the gripper, recordings.
+2. **Stop is for every robot the dashboard has command of.** `POST /stop` latches every robot
+   whose `power` is available (`PLAN.md` decision 35; BOARD.md ruling 167: a robot without
+   `power` has no latch and is left alone). The caption says "all robots" only when every robot
+   is stoppable, one robot included; with robots mixed it says "{n} of {m} robots" and the
+   hidden description names them (6.2). Everything else is per robot: Clear Stop, the lock,
+   Enable, a fault latch, points, plans, the gripper, recordings.
 3. Every panel belongs to the selected robot and is drawn anew when the selector changes. What
    the page held for the robot it leaves is dropped: a plan card, a typed name, an error
    message, an open review of the limits. A plan made for one robot can therefore not be run
@@ -1295,16 +1407,19 @@ this table; as the cause of a Stop, which a shutdown's halt can set too, it read
 5. While a dialog is open the top bar is inert, so the selector cannot be changed under it.
 6. Log, Diagnostics and Self-test are for the whole server. A Log entry of a robot starts with
    that robot's id.
-7. The E-stop instruction is shown for every robot with `power`, selected or not, with the
-   robot's name (6.2).
+7. The E-stop instruction is shown for every stoppable robot, selected or not, with the
+   robot's name, and for no other robot (6.2; ruling 167(b)). With one robot stoppable and one
+   not, a robot that is not stoppable and is moved from outside never puts the instruction over
+   the page, so the page of the robot the dashboard does command stays reachable.
 
 What the page shows of the robot that is not selected, and nothing else:
 
 | Event on the other robot | Shown |
 |---|---|
 | any event the server publishes for it (an alarm, a fault, a Stop latch, a lost link) | a Log entry that starts with its id |
-| its Stop sequence reaches `estop_required` | the E-stop instruction with its name |
-| anything else | nothing until the selector is changed; the selector's options carry no mark (12, F8) |
+| its Stop sequence reaches `estop_required` | the E-stop instruction with its name; and the line `robot-other-state` (6.1) |
+| its state is `error`, `stop_latched`, `external_control` or `disconnected` | the line `robot-other-state` next to the selector: "{name}: {words}" (6.1; ruling 152(e), built by ruling 162(a)) |
+| anything else | nothing until the selector is changed; the selector's options carry no mark |
 
 A fault latch belongs to its robot: one robot's fault does not disable any control of the other
 (ruling 149).
@@ -1336,7 +1451,8 @@ How the page keeps them:
 
 The tests are in `tests/e2e/`, run against the real server with the fake robot, in Chromium at
 1280 by 720 unless a test sets another size. They find elements by test id only. E56 to E60 (two
-robots, `phase7-two-robots.spec.ts`) are added by T7.7 and prove section 8.
+robots, `phase7-two-robots.spec.ts`) are added by T7.7 and prove section 8; E61 to E69 and SK1 to
+SK4 are added by T7.16a and T7.16b (rulings 162, 163 and 166).
 
 | Id | File | Proves | Section |
 |---|---|---|---|
@@ -1366,7 +1482,7 @@ robots, `phase7-two-robots.spec.ts`) are added by T7.7 and prove section 8.
 | E24 | `phase2-control.spec.ts` | the holding tab closes: the lock is freed | 6.1 |
 | E25 | `phase2-control.spec.ts` | E-stop recovery from the page alone | 6.3, 6.14 |
 | E26 | `phase2-control.spec.ts` | external disable: banner, Acknowledge | 6.1 |
-| E27 | `phase2-control.spec.ts` | an Enable confirmation left open for 31 s (ruling 15; 12, F2) | 4.7 |
+| E27 | `phase2-control.spec.ts` | an Enable confirmation left open for 31 s: its confirm button is disabled with the expiry words (ruling 15, ruling 162(a), ruling 166(b)) | 4.7 |
 | E28 | `phase2-restart.spec.ts` | the server killed and restarted while enabled | 3.2 |
 | E29 | `phase2-keys.spec.ts` | keys and overlays with the Phase 2 controls | 4.1, 4.3, 4.7 |
 | (no id) | `phase2-lock-race.spec.ts` | the first lock-requiring action, the moment it is offered, is accepted | 4.9 (L3) |
@@ -1391,9 +1507,18 @@ robots, `phase7-two-robots.spec.ts`) are added by T7.7 and prove section 8.
 | E52, E52b | `phase4-dialogs.spec.ts` | Stop above every Phase 4 dialog; a dialog stays with its reason | 4.1, 4.7 |
 | E53 | `phase4-session.spec.ts` | a whole session through the page: only allowed commands reached the robot | 4.11 |
 | F1, F2 | `phase4-focus.spec.ts` | the focus rule on every kind of control; the click that brings the window back never continues a go-to | 4.4 |
+| E56 (three tests) | `phase7-two-robots.spec.ts` | the other robot's alarm leaves the shown robot unchanged and is in the Log; the E-stop instruction names its robot, selected or not; the line `robot-other-state` | 6.1, 8 |
+| E57 to E60 | `phase7-two-robots.spec.ts` | a hold ends when the selector changes; Stop latches both robots; every Phase 4 panel follows the selector; two tabs, one robot each | 8 |
+| E61, E62, E63 | `phase7-page-corrections.spec.ts` | Enable under a latched Stop at rest; Enable while the sequence runs is refused and shown; control lost with the Enable dialog open | 4.7 |
+| E64 | `phase7-page-corrections.spec.ts` | the three view-only controls act on the activating press; Enable does not | 4.4 |
+| E65, E66 | `phase7-page-corrections.spec.ts` | every disabled control of the Control, Jog, Points and Gripper panels has its reason in words | 4.9, 6.3, 6.6, 6.7 |
+| E67, E68 | `phase7-page-corrections.spec.ts` | the notice line below 1280 by 720 at four sizes, with Stop inside the window, on top and working; absent at supported sizes | 2.3 |
+| E69 | `phase7-page-corrections.spec.ts` | the bounded list of recordings at 50, 51, 52 and 53 | 6.10 |
+| SK1, SK2 | `phase7-stop-keys.spec.ts` | a joint jog, and Hold to run, held by the mouse: keys that move the focus end nothing; Space or Enter on Stop stops by the planned stop | 4.3 |
+| SK3, SK4 | `phase7-stop-keys.spec.ts` | measured: the key presses from each held button to Stop; Stop is the last element of the tab order | 4.1, 4.3 |
 
-No browser test operates these controls through the page: `theme-toggle`, the payload fields,
-`step-size-angular`, `limits-confirm-back`, `log-filter`, `selftest-run`, the plots' buttons,
+No browser test operates these controls through the page: the payload fields,
+`step-size-angular`, `limits-confirm-back`, `selftest-run`, the plots' buttons,
 "Reset view", "Jump to newest", and the Simulator controls whose last cell in section 5 says so
 (the tests steer the fake robot through the API). The unit tests of `frontend/tests/unit/` cover
 them against a fake store.
@@ -1403,7 +1528,8 @@ them against a fake store.
 | Limit | Source |
 |---|---|
 | A window narrower than 1280 px or lower than 720 px is not supported (2.3) | ruling 131(c), ruling 149(a) |
-| The boot page and the refusal pages carry no Stop button: there is no server to send it to. The physical E-stop is the way to stop the arm | 3.4 |
+| The boot page and the refusal pages carry no Stop button: there is no server to send it to. The physical E-stop is the way to stop the arm | 3.4; ruling 152(i): the final review of the page weighs it |
+| A robot whose `power` is not available (no phase passed, or only Phase 0, on that robot) cannot be stopped from the page at all: the page offers no Stop for it and names the physical E-stop | 6.2; ruling 167 |
 | The page cannot know that a press reached the robot: it shows the server's answer. With no answer in 1 s it says so and names the emergency stop button | 4.1 |
 | The page shows one robot at a time (8) | `PLAN.md` section 5 |
 | No keyboard operation of motion, drag mode or the gripper; no keyboard shortcut at all | ruling 48 |
@@ -1420,17 +1546,28 @@ Where the page as built differs from this document at the commit named at its he
 the rulings leave a point of the page undecided. Each is for the orchestrator to rule. The
 architect removes a row when its finding is closed.
 
+**Closed in wave B of M7** (T7.2c; the rows are removed from the table below):
+
+| # | The finding | Closed by |
+|---|---|---|
+| F1 | the Enable dialog closed by itself when Stop was latched or control was lost | ruling 152(a), built by ruling 162(a); tests E61, E63 (4.7) |
+| F2 | the Enable dialog's confirm stayed enabled after the token's 30 s | ruling 152(a), built by ruling 162(a): one expiry rule for every dialog; test E27 follows it (ruling 166(b)) (4.7) |
+| F3 | `robot-select`, `theme-toggle` and `log-filter` were guarded by the focus rule | ruling 152(c), built by ruling 162(a); test E64 (4.4) |
+| F4 | the notice line of 2.3 was not built | ruling 152(g), built by ruling 162(a); tests E67, E68 (2.3) |
+| F5 | a void step plan read a sentence of its own | ruling 152(d), built by ruling 162(a) (6.4, 7.6) |
+| F6 | a comment in the hold-to-run controller described the stall limit wrongly | ruling 152(d): the comment is corrected (`frontend/src/hold/holdToRun.ts`) |
+| F8 | nothing but the Log and the E-stop instruction told of the robot that is not selected | ruling 152(e), built by ruling 162(a): the line `robot-other-state`; tests E56 (6.1, 8) |
+| F9 | the force box's words were never shown | ruling 152(f), built by ruling 162(a): `gripper-force-hint`; test E66 (6.7) |
+| F10 | the four Points dialogs were disabled by a latched Stop | ruling 152(b), built by ruling 162(a) (4.7, 6.6) |
+| F11 | Enable could not be confirmed under a latched Stop | ruling 152(a), built by ruling 162(a); test E61 (4.7) |
+| F12 | whether the controls that move nothing (Power On, Enable and its confirm, Clear Stop) should be pointer-only | ruling 152(i): stated as built and kept, they keep the browser's ordinary keys (4.3) |
+
+**Open:**
+
 | # | Where | As built | What stands |
 |---|---|---|---|
-| F1 | `frontend/src/panels/control/ControlPanel.tsx` lines 66 to 68 | the Enable dialog closes by itself when Stop is latched or control is lost | ruling 136(d): a dialog never closes by itself; it stays with its confirm button disabled and the reason (4.7) |
-| F2 | `frontend/src/panels/control/ControlPanel.tsx`, the Enable dialog | the confirm button stays enabled after the token's 30 s; the server's refusal is shown (E27, ruling 15) | ruling 138: the confirm button is disabled with "The confirmation has expired. Cancel and ask again." |
-| F3 | `frontend/src/app/App.tsx` lines 199 to 210; `frontend/src/panels/log/LogPanel.tsx` lines 48 to 60 | `robot-select`, `theme-toggle` and `log-filter` are not marked `data-press-free`: a first press without focus does nothing on them | ruling 138: what only changes the view is exempt |
-| F4 | `frontend/src/app/` | the notice line of 2.3 is not built | ruling 149(a) (T7.12 of `docs/tasks/M7-hardening.md`, section 12.3) |
-| F5 | `frontend/src/panels/jog/text.ts` line 19 | a void step plan reads "The step plan is no longer valid. Click the step button again." | ruling 132(b): a void plan reads "The plan is no longer valid: {reason}. Ask for a new one." everywhere |
-| F6 | `frontend/src/hold/holdToRun.ts` lines 67 to 68 | a comment says the jog panel sets the stall limit to the timeout minus one interval; the code uses the midpoint | ruling 103(b). The comment is wrong, the behaviour is right |
-| F7 | `tests/unit/` | `test_page_words.py` of M6 section 13.2 does not exist; the keys of the word tables are compared with copies kept in the frontend's test files | M6 section 13.2: the keys equal the server's own lists (7.1) |
-| F8 | `frontend/src/app/App.tsx` | nothing but the Log and the E-stop instruction tells of the robot that is not selected | undecided: test E56 of M7 section 9.4 expects a mark on the selector or a word in the top bar. Section 8 states the page as built |
-| F9 | `frontend/src/panels/gripper/GripperPanel.tsx` line 172 | the words "Enter a whole number from 20 to 100." are never shown; Apply is disabled without words | undecided: 4.9 asks for the reason in words |
-| F10 | `frontend/src/panels/points/PointsPanel.tsx` lines 193 to 198 and 293 to 296 | under a latched Stop the buttons Save, Rename, Re-teach and Delete are enabled, and their dialogs open with the confirm button disabled | undecided: `core.md` 7.3 allows `save_point` under a latched Stop; rulings 132(b) and 136(d) disable the dialogs |
-| F11 | `frontend/src/panels/control/ControlPanel.tsx` lines 66 to 68 | under a latched Stop the Enable button is enabled (ruling 14), and its dialog is dropped the moment the confirmation arrives, so Enable cannot be confirmed there. Found by reading; not run | undecided: whether a latched Stop disables the Enable dialog's confirm button, or Enable can be confirmed under it |
-| F12 | `docs/tasks/M4-phase2-control.md` section 7.4 | the task file says that no control reacts to a key; the page lets Enter or Space activate a focused button that moves nothing, Enable's confirm button included | ruling 48 as written in 4.3. Whether Enable, Power On and Clear Stop should be pointer-only is not ruled |
+| F7 | `tests/unit/` | `test_page_words.py` of M6 section 13.2 does not exist; the keys of the word tables are compared with copies kept in the frontend's test files | M6 section 13.2 and ruling 152(h): the keys equal the server's own lists (7.1). Owed by T7.16 |
+| F13 | `frontend/src/app/App.tsx`, `frontend/src/shell/StopButton.tsx`, `frontend/src/panels/points/text.ts` (`DRAG_FOREIGN`), the server's Stop and its drag message | the Stop region shows the button when any robot has `power` IMPLEMENTED, the caption is always "all robots", the Stop status and the E-stop instruction are drawn for every robot with `power` implemented, and `drag-foreign` always says "Press Stop to turn drag mode off." | ruling 167: 4.1, 6.2, 6.6 and 8 as written here. Being built by T7.12g and tested by T7.16d; the row is removed when they are merged |
+| F14 | `tests/e2e/` | the exact order of ruling 163(b) (Stop focused first, the pointer down on a jog button or on Hold to run with the focus still on Stop, one Space) is not yet a browser test; SK1 and SK2 move the focus to Stop after the press | ruling 163(b): T7.16c proves it, or it is a finding against the page (4.3) |
+| F15 | `frontend/src/panels/points/` | at 1280 by 720 with a latched Stop the banner's row moves the list of points down so that its centre is below the window (764 px); without the banner it has 8 px to spare | undecided (ruling 164(c)): for the final review of the page (T7.18), whether the list's height follows the room that is left so that the panel fits in both states (2.4) |
+| F16 | `tests/e2e/` | the browser test that the document never scrolls (document height equals the window's in every panel state the suite reaches; the top bar's box never leaves the window) is not yet written, and two robots, 53 recordings and the E-stop instruction were not reached by the measurement | ruling 162(c) and 164(a): T7.16c (2.2) |

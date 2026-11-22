@@ -66,7 +66,7 @@ is exactly the text of section 2.3. The file is UTF-8 YAML, read with a safe loa
 | `recording.max_duration_s` | float | `3600` | 10–14400 | a recording stops by itself after this long |
 | `recording.min_free_mb` | int | `500` | 100–100000 | a recording stops, or will not start, below this free disk space |
 | `robots` | list | required | 1–4 entries | the robots |
-| `robots[].id` | str | required | `^[a-z][a-z0-9_-]{0,31}$`, unique | robot id used in every route and message |
+| `robots[].id` | str | required | `^[a-z][a-z0-9_-]{0,31}$`, unique, and not a reserved Windows device name (`con`, `prn`, `aux`, `nul`, `com1` to `com9`, `lpt1` to `lpt9`), which is refused when the configuration is loaded with the message `config.yaml: robots[n].id: "{id}" is a reserved Windows device name, and a robot id becomes file and folder names, which Windows would refuse; choose another id` (BOARD.md rulings 150(c), 162(b)) | robot id used in every route and message; it names files and folders (the end effector's confirmation, the calibration, the motion records) |
 | `robots[].name` | str | the id | 1–40 printable ASCII characters | display name |
 | `robots[].driver` | str | required | `dobot_cr_v3` | robot driver (section 3) |
 | `robots[].model` | str | required | a model of that driver: `CR3` | section 2.2 |
@@ -175,7 +175,7 @@ the drivers say which ones this build implements, and the UI builds its panels f
 |---|---:|---|
 | `monitor` | 1 | connect, status, alarms, plots, 3D view, diagnostics |
 | `record` | 1 | telemetry recording |
-| `power` | 2 | power on, enable, disable, clear errors, speed, Stop and latch, control lock, automatic disable |
+| `power` | 2 | power on, enable, disable, clear errors, speed, Stop and latch, control lock, automatic disable. A robot has a Stop latch only while its `power` is available (below; BOARD.md ruling 167) |
 | `jog` | 3 | joint hold-to-move jog (opens the motion port) |
 | `step` | 3 | Cartesian step jog |
 | `points` | 4 | saved points |
@@ -197,13 +197,28 @@ For each robot and capability the registry publishes a `CapabilityStatus`:
 | Not granted | The core |
 |---|---|
 | `monitor` | never starts the robot's threads and never opens a socket to it |
-| `power` | builds its dashboard client with the read-only allow-list (`ReadOnlyDashboard`), so nothing else can reach the socket |
+| `power` | builds its dashboard client with the read-only allow-list (`ReadOnlyDashboard`), so nothing else can reach the socket; and keeps no Stop latch (below) |
 | `jog` and `step` and `goto` | never opens the motion port |
 | `drag` | leaves `StartDrag` and `StopDrag` off the allow-list of every dashboard client, the reserved Stop connection's included; Stop then sends no `StopDrag()` |
 | `gripper` | leaves the Modbus commands off the dashboard allow-list, never starts the end-effector thread, and writes no confirmation file. With it granted, no Modbus command is sent either until the operator has pressed Connect gripper in this server run (`gripper.md` 3; BOARD.md ruling 117(a)) |
 
 In M2 the dashboard client is always `ReadOnlyDashboard` and the motion port is never opened,
 whatever the grant.
+
+**The Stop latch exists only where the dashboard has command** (BOARD.md ruling 167, which
+supersedes the self-clear of the ruling on T2.7 and amends ruling 20). A robot has a Stop latch
+only if its `power` capability is available: implemented and unlocked, which a simulated robot
+always is (`power` has no other condition of availability). A robot without it has no latch: a
+`stop` is accepted for it and does nothing (section 7.3), so nothing ever latches it, no Stop
+sequence runs for it, no `stop` event is published for it, and its state and message are never
+`STOP_LATCHED` or "Stopped. Press Clear Stop ...". **Invariant: a latched Stop implies `power`
+available.** Nothing is lost by this: without `power` every command that a latch blocks is refused
+`phase_locked` anyway, and a Stop sequence could send the robot nothing (hard rule 5); the physical
+E-stop is the way to stop such a robot (`CLAUDE.md` hard rule 3). Before ruling 167 a `stop`
+latched every robot: on a robot without `power` the latch could not be cleared (Clear Stop is
+`phase_locked`), a moving arm ran the sequence through every rung with nothing sent and ended in
+the E-stop instruction for a robot the dashboard never commanded, and the external-control state
+was hidden under "Stopped. Press Clear Stop".
 
 ### 3.2 Robot driver
 
@@ -744,9 +759,11 @@ then those commands are refused with `not_implemented`.
 `WRONG_ROBOT`, `POWERING_ON` and `ENABLED_UNCLAIMED` are additions to the list in `PLAN.md`
 section 10, item 5 (decision): each has a different set of allowed commands from every listed state.
 
-The Stop latch is a flag of its own (`control.stop.latched`). It can be set in any state.
-`STOP_LATCHED` is the state only when the robot would otherwise be usable; in `ERROR`, `DISABLED`
-and the others the flag is set underneath and takes effect when the robot is next enabled.
+The Stop latch is a flag of its own (`control.stop.latched`). On a robot with `power` available
+it can be set in any state. A robot without `power` has no latch: the flag is never set and D9
+never applies to it (section 3.1; BOARD.md ruling 167). `STOP_LATCHED` is the state only when the
+robot would otherwise be usable; in `ERROR`, `DISABLED` and the others the flag is set underneath
+and takes effect when the robot is next enabled.
 
 ### 7.2 Derivation
 
@@ -808,7 +825,7 @@ other origin (BOARD.md ruling 114(b)).
 | Command | Ph | Capability | DISC | NTCP | WRONG | ERR | EXT | POFF | PON | DIS | EUNC | IDLE | STRM | QMOV | DRAG | PAUS | LATCH | Guard |
 |---|---:|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | `refresh_alarms` † | 1 | monitor | g | - | g | g | g | g | g | g | g | g | g | g | g | g | g | G1 |
-| `stop` † | 2 | none | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | — |
+| `stop` † | 2 | none; has an effect only with `power` (below) | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | — |
 | `clear_stop` | 2 | power | - | - | g | g | g | g | g | g | - | - | - | - | - | - | g | G2 |
 | `power_on` | 2 | power | - | - | - | - | - | Y | - | - | - | - | - | - | - | - | - | — |
 | `enable` | 2 | power | - | - | - | - | - | - | - | g | g | - | - | - | - | g | g | G3 |
@@ -847,6 +864,16 @@ other origin (BOARD.md ruling 114(b)).
 | G11 | the gripper is homed | `not_homed` |
 | G12 | joint limits configured (M6) | `limits_not_configured` |
 | G13 | an end effector is configured (M6) | `no_end_effector` |
+
+**`stop` is accepted, never refused, on every robot** (BOARD.md ruling 167(a); its capability
+column reads "none" because its admission names no capability, so steps 1 and 2 never refuse
+it; it is marked †, and the shutdown flag never refuses it, below). What an accepted `stop` does depends on the robot's
+`power` capability (section 3.1):
+
+| The robot's `power` | An accepted `stop` |
+|---|---|
+| available | does what section 7.4 says: the latch is set and the Stop sequence runs (`motion.md` 12) |
+| not available (not implemented, or not unlocked) | **has no effect**: no latch, no Stop sequence, no `STOP` job, no `stop` event, nothing sent to the robot; the state and its message are unchanged. A `cause` it carries is ignored (none can arise: the take-over's and the shutdown's halt and the drag rules exist only with `power`) |
 
 `power_on` has no guard in the table, and one refusal after it: under a latched Stop it is
 refused `stop_in_progress` on the same three conditions as `enable` in G3 (BOARD.md rulings
@@ -960,7 +987,7 @@ at its timeout, when the link is lost, or when a reply is a rejection. Timeouts 
 | Command | At acceptance | Confirmed when | State afterwards | Timeout |
 |---|---|---|---|---:|
 | `refresh_alarms` | queue `GetErrorID()` (`QUERY`) | — (no operation) | unchanged | — |
-| `stop` | set the latch, cause `operator`; planned stop of any stream; `StopDrag()` if drag mode of ours is on, or (M6) the newest view shows `drag_status == 1` and `drag` is granted; start the escalation of `PLAN.md` item 12. A `cause` in its parameters is read only when the command's origin is `server` (BOARD.md ruling 114(b)): `halt_failed` (a take-over's halt or the shutdown's halt that did not stop the arm; rulings 105 and 108) makes the latch a fault latch with that cause, so the stream is aborted and `ResetRobot()` is sent at once (`motion.md` 12); `drag_stop_failed` (M6, the shutdown's `drag_stop` that did not end drag mode) latches at the planned-stop rung. The REST Stop never carries a cause | arm at rest | `STOP_LATCHED` if enabled; any other state keeps its name with the latch set | per rung |
+| `stop` | on a robot without `power` available: nothing (section 7.3; BOARD.md ruling 167). Otherwise: set the latch, cause `operator`; planned stop of any stream; `StopDrag()` if drag mode of ours is on, or (M6) the newest view shows `drag_status == 1` and `drag` is granted; start the escalation of `PLAN.md` item 12. A `cause` in its parameters is read only when the command's origin is `server` (BOARD.md ruling 114(b)): `halt_failed` (a take-over's halt or the shutdown's halt that did not stop the arm; rulings 105 and 108) makes the latch a fault latch with that cause, so the stream is aborted and `ResetRobot()` is sent at once (`motion.md` 12); `drag_stop_failed` (M6, the shutdown's `drag_stop` that did not end drag mode) latches at the planned-stop rung. The REST Stop never carries a cause | arm at rest | `STOP_LATCHED` if enabled; any other state keeps its name with the latch set | per rung |
 | `clear_stop` | clear the latch; `Continue()` if the queue is not running | — | by derivation (`ENABLED_IDLE`, `ENABLED_UNCLAIMED`, `PAUSED`, ...) | 2 s |
 | `power_on` | `PowerOn()` | mode 4 | `POWERED_OFF` to `POWERING_ON` to `DISABLED` | 30 s |
 | `enable` | `EnableRobot(mass, cx, cy, cz)`; then `Continue()` if the queue is not running | `enable_status == 1`, mode 5 and `run_queued_cmd == 1` for 0.2 s; then `session_enabled` becomes true and `speed_scaling` is recorded | `ENABLED_IDLE`, or `STOP_LATCHED` while the latch is set | 10 s |
@@ -976,6 +1003,15 @@ at its timeout, when the link is lost, or when a reply is a rejection. Timeouts 
 | `drag_stop` | `StopDrag()`; with origin `server` or `shutdown` its `reason` names the drag rule, whose notice is published | answered, and `drag_status == 0`; `drag_ours` becomes false; the settle window opens (section 6.2) | `ENABLED_IDLE`, or `ENABLED_UNCLAIMED` after a session reset | 3 s; on failure Stop is latched with cause `drag_stop_failed` |
 | `gripper_connect` | the end-effector manager starts the open procedure: `ModbusCreate` and the first reads (no operation of this section; `gripper.md` 3). With `comms` already `ok` nothing is sent | `EndEffectorView.comms` `ok` or `failed`; `end_effector` events | unchanged | `CONNECT_TIMEOUT_S` (10 s), then `failed` with reason `connect_timeout` |
 | `gripper_home`, `gripper_move`, `gripper_set_force` | the request is handed to the end-effector manager (no operation; `gripper.md` 7 and 8) | `end_effector` events | unchanged | per `gripper.md` 2 |
+
+**Who clears a latch.** Only an accepted `clear_stop` clears a Stop latch: the operator's press of
+Clear Stop, which needs `power` and the control lock (section 7.3, `session.md` 5); a server start
+begins with no latch. **The server never clears a latch by itself.** The ruling on T2.7 had a
+server whose robot had no `power` clear the latch on its own once the arm was at rest, because
+nothing else could clear it before Phase 2; that rule is removed with the latch it cleared
+(BOARD.md ruling 167(a)): a robot without `power` is never latched, and a robot with `power` has
+Clear Stop. The self-clear published a `stop` event `cleared` with no client; no `stop` event
+`cleared` is published but for an accepted `clear_stop`.
 
 The server never retries an operation by itself. In particular a failed `enable` after
 `clear_error` is reported and left to the operator, because a joint-limit alarm returns on every
@@ -1026,7 +1062,7 @@ operator presses Connect gripper again (`gripper.md` 3).
 |---|---|
 | `ERROR` | "The robot has {n} alarm(s). See the alarm list." |
 | `EXTERNAL_CONTROL` (derived) | "Something other than this dashboard is controlling the robot (robot mode: {mode name}). The dashboard is read-only." |
-| `EXTERNAL_CONTROL` (derived, reason `drag_started_elsewhere`; M6) | "The arm is in drag mode that this dashboard session did not start. Press Stop to turn drag mode off." |
+| `EXTERNAL_CONTROL` (derived, reason `drag_started_elsewhere`; M6) | on a robot where Stop sends `StopDrag()` (below): "The arm is in drag mode that this dashboard session did not start. Press Stop to turn drag mode off." On every other robot: "The arm is in drag mode that this dashboard session did not start. Turn drag mode off at the robot." |
 | `POWERED_OFF` | "The arm is powered off." |
 | `POWERING_ON` | "The arm is starting up. This takes about 10 seconds." |
 | `DISABLED` | "The arm is disabled; its brakes are on." |
@@ -1037,6 +1073,19 @@ operator presses Connect gripper again (`gripper.md` 3).
 | `DRAG` | "Drag mode: the arm can be moved by hand." |
 | `PAUSED` | "The robot's command queue is paused. Press Enable to resume it." |
 | `STOP_LATCHED` | "Stopped. Press Clear Stop to allow motion again." |
+
+**Drag mode started elsewhere** (BOARD.md ruling 167(c)). The message tells the operator to press
+Stop only where Stop would end drag mode: where the Stop sequence sends `StopDrag()` for drag mode
+that is not ours, that is, where the robot's `power` and `drag` capabilities are both implemented
+and unlocked (section 3.1, the `drag` row of the table of the grant; `motion.md` 12; `gripper.md`
+11.4). Everywhere else (no phase passed, "Phase 0 passed", "Phase 1 passed", "Phase 2 passed", or
+a build that does not implement `drag`) the second sentence is "Turn drag mode off at the robot."
+That is one sentence, and this table is its one place: the page's alert `drag-foreign` shows the
+same two sentences by the same rule (`ui.md` 6.6), and no other document gives either wording.
+The ruling's own gloss names the condition "the `drag` capability available"; availability also
+needs the joint limits configured (section 3.1), and without them Stop still sends `StopDrag()`
+(the grant decides it, not the limits), so the condition here is the grant, the one under which
+the instruction is true.
 
 No message calls the software Stop a safety function.
 

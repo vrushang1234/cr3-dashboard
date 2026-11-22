@@ -38,7 +38,8 @@ environment built from `requirements-dev.lock`:
 | Lint and format | `ruff check .` and `ruff format --check .` | the whole checkout but `third_party/` |
 | Python suite | `python scripts/run_tests.py` | two pytest processes: the **parallel pass** (`-m "not soak and not serial"`, 8 workers, `--dist loadfile`), then the **serial pass** (`-n 0 -m "serial and not soak"`) |
 | Frontend checks | in `frontend/`: `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm run test`, `npm run build` | type check, lint, format, the Vitest suite, the build |
-| Browser tests | in `tests/e2e`: `npx playwright test` (and the frontend's own gallery suite, `npm run e2e` in `frontend/`) | the page in Chromium against a real server and fake robots |
+| Browser tests | in `tests/e2e`: `npx playwright test` (and the frontend's own gallery suite, `npm run e2e` in `frontend/`) | the page in Chromium against a real server and fake robots; each test's server on a port of its own (below) |
+| Break catalogue, patches | `python -m tests.gate.breaks --check` | that every patch of the catalogue still applies (no entry `stale`); part of the gate after every merge (BOARD.md ruling 159). Its `--coverage` lists the "Proven by breaking the product" sentences that have no entry, and each is entered (section 4.3) |
 
 **Where each runs** (`docs/tasks/M7-hardening.md`, head; ruling 70):
 
@@ -62,7 +63,20 @@ and with two fake robots (section 7). The rules that hold for every run:
   run (`docs/development.md`). This machine is not on the robot network, and no test ever names
   `192.168.5.x` as a place to connect to;
 - a test is never weakened, and a tolerance, a time limit or the phase lock never loosened, to
-  make the gate shorter or a failure go away (`docs/tasks/M7-hardening.md`, head).
+  make the gate shorter or a failure go away (`docs/tasks/M7-hardening.md`, head);
+- **every browser test's server has a port no other server has** (BOARD.md ruling 166(a)). The
+  fixture (`tests/e2e/fixtures.ts`, `pickPort`) takes a port in 8200 to 8299 that is free at that
+  moment, counting from a random place in the range in each worker, and a server counts as
+  started only when its OWN child process has logged that it is up ("Application startup
+  complete") and the health route answers. Before, every worker counted from 8200 and a server
+  counted as started when any server answered on its port: two workers of one run, or two
+  checkouts' runs, could pick the same port, the second server failed to bind, and its test's
+  page was served by the first server, where another tab held control (the "tab that never held
+  control" of rulings 128(d) and 154(a), and the "port in use" of ruling 164(b)). Still owed
+  (T7.16c): the choice is made collision-free by construction (each worker its own slice of the
+  range; a start that fails because the port is taken moves to the next port a bounded number of
+  times and says so in the test's attachments; a test that two workers never get the same
+  port).
 
 A phase's tag is set by the orchestrator when the gate is green and the bench PC's run of the
 same commit is accepted (rulings 37 and 70): the tags `phase-3` and `phase-4` wait for run W2 of
@@ -264,20 +278,33 @@ either alone changes nothing observable, removing both brings the hang back).
 
 ### 4.3 The tool
 
-(`docs/tasks/M7-hardening.md` 5.3.) `python -m tests.gate.breaks [--only ID ...]`. For each
-runnable entry it copies `backend/` and
-`frontend/src` to a scratch directory outside the checkout, applies the patch there, runs the
-`caught_by` tests against the copy with `-n 0`, and reports:
+(`docs/tasks/M7-hardening.md` 5.3; BOARD.md ruling 159.)
+`python -m tests.gate.breaks [--only ID ...]`. For each runnable entry it copies the checkout (everything but `.git`, the dependency
+folders, caches and the data and log folders: `copy_checkout`, which the Windows probe WP9 shares,
+ruling 163(f)) to a scratch directory outside the checkout once per run, applies the patch there
+with its own applier (no `patch` program is needed, also on Windows), runs the `caught_by` tests
+against the copy with `-n 0`, and reports:
 
 | Verdict | Means |
 |---|---|
 | `caught` | at least one named test failed with the patch applied |
 | `missed` | all named tests passed: a finding. Either the docstring's claim is false or the test has since been weakened |
 | `stale` | the patch no longer applies |
+| `error` | the tests could not run (nothing collected, a collection error, the time limit) |
 
-It never changes a file of the checkout and never commits. **It is not part of the gate**: the
-whole catalogue is expected to take one to two hours. It is run when tests have been moved,
-merged or removed, and before a milestone's final gate. Its own tests
+It never changes a file of the checkout and never commits. **Running the catalogue is not part of
+the gate**: the whole catalogue takes about 15 minutes alone on the development machine (ruling
+159: two streams of 468 s and 435 s). It is run when tests have been moved, merged or removed, and
+before a milestone's final gate. **Its `--check` is part of the gate** after every merge (section
+1): every patch must still apply, so that no entry goes `stale` unnoticed; and `--coverage` lists
+the "Proven by breaking the product" sentences that no entry names, each of which is entered.
+
+**The tool runs only Python tests** (BOARD.md ruling 166(d)). An entry whose `caught_by` names a
+browser test (the seven breaks of the page, B180 to B186) is kept as a patch that `--check`
+applies, but the tool cannot run it, so every statement of the catalogue's size counts those
+entries as not run: at ruling 166(d), 163 patches apply and 147 are run, all caught. Still owed
+(T7.16c): the tool runs a browser test for such an entry (it builds the page in the scratch copy
+and runs that one test), so that every entry with a patch is run. Its own tests
 (`tests/gate/test_breaks_tool.py`): a patch that changes nothing is reported `missed`; a patch
 that does not apply is `stale`; the checkout's `git status` is unchanged after a run.
 
@@ -363,16 +390,23 @@ the selector. That proves two robots can be served. The matrix below
 once, and that one robot can fault without touching the other.
 
 **A fault latch belongs to its robot** (BOARD.md ruling 149(b), decision D4): one robot's fault
-does not stop the other. Only the operator's Stop stops every robot (`PLAN.md` decision 35;
-`api.md` 1). To be looked at again when a second arm shares a workspace with the first.
+does not stop the other. Only the operator's Stop stops every robot, every robot whose `power`
+is available (`PLAN.md` decision 35; `api.md` 1 and 5.4; BOARD.md ruling 167: a robot without
+`power` has no latch and is left alone). To be looked at again when a second arm shares a
+workspace with the first.
 
 ### 7.1 The two robots
 
-`cr3`: `reserve_stop_connection: true`, payload 1.3 kg, joint speed cap
-18 deg/s, a gripper. `cr3b`: `reserve_stop_connection: false`, payload 0.5 kg, joint speed cap
-9 deg/s, a gripper. The values differ on purpose: a command that carries the other robot's value
-is then visible in the fake robot's record. Two clients: client 1 holds `cr3`, client 2 holds
-`cr3b`, except where a row says one client holds both.
+`cr3`: `reserve_stop_connection: true`, payload 1.3 kg, a gripper, jogged at 18 deg/s. `cr3b`:
+`reserve_stop_connection: false`, payload 0.5 kg, a gripper, jogged at 9 deg/s. The values differ
+on purpose: a command that carries the other robot's value is then visible in the fake robot's
+record. **The two speeds are made with the operator's speed fraction, not with two caps**
+(BOARD.md rulings 156(a) and 158(d)): the speed caps are the server's, one for all robots
+(`limits` in the configuration, `core.md` 2.1), so both robots have the cap 18 deg/s and the
+fraction is 1.0 on `cr3` and 0.5 on `cr3b` (`PUT .../speed`, `api.md` 5.4). Limits per robot
+belong to the day a second arm of another kind is configured (`PLAN.md` decision D, appendix A
+of the M7 task file); nothing is built for it now. Two clients: client 1 holds `cr3`, client 2
+holds `cr3b`, except where a row says one client holds both.
 
 ### 7.2 Every phase's capability on both at once
 
@@ -411,7 +445,7 @@ its Stop latch number and its session epoch do not change; no event is published
 | 6 | the gripper silent, which costs `cr3` its dashboard link (`gripper.md` 4) | untouched |
 | 7 | the idle timer disables `cr3` (nobody holds it); `cr3b` is attended | untouched |
 | 8 | Take Over of `cr3` by a third client | untouched |
-| 9 | `cr3` is a robot that is not simulated, with only Phase 1 passed (the fake robot passed to the runtime as a real one, as the phase-lock tests do); `cr3b` has every phase | every Phase 2 to 4 route of `cr3` answers `phase_locked` and sends nothing; every route of `cr3b` works |
+| 9 | `cr3` is a robot that is not simulated, with Phase 0 passed, and again with Phase 1 passed (the fake robot passed to the runtime as a real one, as the phase-lock tests do); `cr3b` has every phase | every command of a capability that `cr3`'s level does not unlock (`session.md` 8.2: at "Phase 1 passed" the capability `power`, introduced by Phase 2, is unlocked) answers `phase_locked` and sends nothing; every route of `cr3b` works (BOARD.md ruling 158(c)) |
 | 10 | `cr3` has no joint limits configured; `cr3`'s calibration is refused | `cr3`'s motion is unavailable with its reason; `cr3b` untouched |
 | 11 | the fake robot process of `cr3` is killed | untouched; `cr3` reads `disconnected` and reconnects when the process returns |
 | 12 | a `StopDrag()` to `cr3` that is never answered, at shutdown | `cr3b` is disabled on time (ruling 126(b) measured 0.50 s) |
@@ -452,9 +486,14 @@ that is marked `slow`, not `soak`, and is in the gate.
 | Id | What | Length | Machine |
 |---|---|---|---|
 | S1 | one server and one page through a whole working day of use | 8 h | development machine, nothing else running; and 30 min on the bench PC in run W2 |
-| S2 | the randomised Stop sequences (`tests/soak/test_stop_random.py`) | 2,000 seeds `full` and 400 seeds `hang` | development machine |
-| S3 | the server started and ended 200 times | about 1 h | development machine; 20 cycles on the bench PC in run W2 |
-| S4 | every property test at 20 times its number of examples, not derandomised, with the seed printed | as long as it takes | development machine |
+| S2 | the randomised Stop sequences (`tests/soak/test_stop_random.py`) | 2,000 seeds `full` and 400 seeds `hang`: about 4.5 h | development machine |
+| S3 | the server started and ended 200 times | about 12 min | development machine; 20 cycles on the bench PC in run W2 |
+| S4 | every property test at 20 times its number of examples, not derandomised, with the seed printed | hours; not measured whole | development machine |
+
+The lengths are those measured when the harness was proven (BOARD.md ruling 160): S1 runs for its
+8 h by its own clock; S2 took about 4.5 h for its 2,000 seeds plus the 400 of the hang profile;
+S3 took about 12 minutes for 200 cycles, not the hour this table gave before; S4 takes hours and
+has not been run whole. No soak has yet been run at full length (T7.17).
 
 ### 8.2 S1, the session
 
@@ -486,7 +525,8 @@ robots are rarely in the same step:
 | 8 | one disturbance, taken in turn from the list below |
 | 9 | Disable; 20 s idle. The sampler's "idle point" is the end of this step |
 
-The disturbances of step 8, in a fixed order that repeats, each followed by the operator actions
+The twelve disturbances of step 8 (twelve kinds, the task file's number; BOARD.md ruling 160(b):
+the brief's "15" was a slip), in a fixed order that repeats, each followed by the operator actions
 that recover from it: the dashboard connection dropped; the feedback connection dropped; the
 motion connection dropped during a jog; the feedback silent for 0.5 s during a jog; an alarm; the
 E-stop (then Clear errors, Power on, Enable); not in TCP mode for 5 s; the gripper silent; the arm
@@ -523,9 +563,27 @@ client and back; the control socket closed during a jog; the page reloaded.
 | 24 | `data/recordings/`, `data/diagnostics/`, `data/selftest/` | reported per hour, not judged: they are the operator's files, and no document gives the last two a retention rule (decision D6 of the M7 task file, BOARD.md ruling 149(b)) |
 | 25 | The run | reaches 8 h; the harness itself raised nothing |
 
-A criterion that cannot be measured makes the verdict `INCOMPLETE`, never `PASS`.
+A criterion that cannot be measured makes the verdict `INCOMPLETE`, never `PASS`. **A criterion
+that needs a length the run does not have is `TOO SHORT`**, and the run's verdict is then
+`INCOMPLETE`: never `PASS` and never `FAIL` for that reason (BOARD.md ruling 160(b)); the value
+it measured stays in its line, so the number is still reported. The minimum lengths are the
+harness's (`tests/soakutil.py`): for a slope (criteria 1 and 6), an hour after the 30-minute
+warm-up with at least 30 samples in it; for criterion 2's two half-hour windows, an hour after
+the warm-up; for the hourly figures (criteria 4 and 11), two hours of run with hours of 3,600 s;
+for the share of late intervals (criterion 10), 1,000 intervals. A run's verdict is `FAIL` if any
+criterion failed, else `INCOMPLETE` if any is incomplete or too short, else `PASS`.
 
-Criterion 10 holds the tick limits of `core.md` 13.3 (0.001 and 45.0 ms) over hours; criteria 21
+**Criterion 7 and the page's own lists** (ruling 160(d)). The list of recordings on the page grew
+by a row per recording (55 to 110 nodes in 22 minutes), so until the list was bounded the harness
+left the Recording panel (`panel-record`) and the self-test's result panel (`panel-selftest`) out
+of criterion 7's count of DOM nodes, and said so in the criterion's line. The list is bounded now
+(`ui.md` 6.10: the newest 50 and one line for the rest; ruling 162(a)), so criterion 7 counts
+the whole document again once the tester has changed the harness to do so; until that change
+is made the harness still leaves those two panels out, and its line still says so.
+
+Criteria 9 to 12 read the arrival time that the fake robot's `received` reply gives each
+command (`time_ns`, `fake-robot.md` 1; BOARD.md ruling 160(a)), so nothing is polled through the
+server under test. Criterion 10 holds the tick limits of `core.md` 13.3 (0.001 and 45.0 ms) over hours; criteria 21
 to 23 are the retention rules of `core.md` 11 (logs), `motion.md` 18 (motion records) and
 `core.md` 9 (backups). The server's own
 process figures (`core.md` 12, `server/process.json`) are compared with the sampler's from
@@ -586,7 +644,7 @@ the directory of the result (default `data/soak/`). The harness writes `data/soa
 - the machine (as `scripts/pc_tests.py` reports it), the commit, whether the checkout was clean,
   the configuration, the start and end times;
 - every sample;
-- one line per criterion: number, figure, limit, measured value, `PASS` or `FAIL`;
+- one line per criterion: number, figure, limit, measured value, and `PASS`, `FAIL`, `INCOMPLETE` (not measurable) or `TOO SHORT` (section 8.2; ruling 160(b));
 - every disturbance with its time, the state reached and the time to recover;
 - everything unexpected, with the 200 log lines before it;
 - the verdict: `PASS`, `FAIL` or `INCOMPLETE`.
@@ -660,7 +718,7 @@ diagnosed from the file alone, the report also holds:
 | 3 | For each failed test that started a server or a fake robot: the last 200 lines of that process's log and the last 100 entries of the fake robot's record (a fixture of `tests/conftest.py` attaches them; the tool prints them) | the failure's own output shows the assertion, not what the product did |
 | 4 | **Each failed test is run once more alone** (`-n 0`) at the end, and the report says "failed again alone" or "passed alone" beside it. The exit code stays non-zero | separates what Windows breaks from what a busy machine breaks, without calling anything load |
 | 5 | A section "Measurements": every property a test recorded (`record_property`), as `name = value unit`, grouped by test | the Windows probes of 9.3 report numbers, not only pass or fail |
-| 6 | The machine, measured before the first test: Windows version and build; the timer resolution in force; `time.sleep(0.001)` and `Event.wait(0.001)` as really slept (median, 99th percentile, largest of 1,000); the resolution of `perf_counter`; the power plan and whether on battery; memory total and free; free disk space; the console host and code page; the locale; the display's size and scale; whether the checkout path has a blank or a character outside ASCII, and its length; the Chromium version Playwright uses and the GPU's renderer name | every Windows-only behaviour of 9.3 depends on one of these |
+| 6 | The machine, measured before the first test: Windows version and build; the timer resolution in force; `time.sleep(0.001)` and `Event.wait(0.001)` as really slept (median, 99th percentile, largest of 1,000); the resolution of `perf_counter`; the power plan and whether on battery; memory total and free; free disk space; the console host and code page; the locale; the display's size and scale; whether the checkout path has a blank or a character outside ASCII, and its length; the Chromium version Playwright uses and the GPU's renderer name. **Every fact has its line on every system: one that cannot be read says `unknown (why)`**, with the reason, never nothing (BOARD.md rulings 154(b) and 162(b); on Linux, for example, "Windows version and build: unknown (not Windows (linux); only Windows reports it)", and so the timer resolution in force, the power plan and the battery) | every Windows-only behaviour of 9.3 depends on one of these |
 | 7 | With `--soak MINUTES`: S1 for that long and S3 for 20 cycles (section 8), their criteria tables in the report | memory and handles on Windows |
 | 8 | A zip beside the report when anything failed: the junit files, the Playwright traces and screenshots of failed browser tests, the attached logs; at most 50 MB; the report names it | the page's failures cannot be read from text |
 | 9 | Paths are written relative to the checkout, and the home directory as `~`: the user's name does not appear in the file | the file is uploaded by hand to cloud storage |
@@ -669,6 +727,14 @@ diagnosed from the file alone, the report also holds:
 Unchanged by these additions: the exit codes; the network guard; `.venv` is never touched;
 nothing in `data/` but `test-results/` and, with `--soak`, a data directory of the run's own
 under it. The report of a run with 200 failures stays under 15 MB.
+
+**The tool's own tests skip its set-up through one variable, for those tests only** (BOARD.md
+rulings 154(b) and 162(b)). With `CR3_PC_TESTS_ONLY_FOR_ITS_OWN_TESTS_SKIP_SETUP_USE_ENV` set to
+the folder of an existing environment, the tool neither creates `.venv-test` nor installs anything,
+and runs the tests with that environment's Python; the environment is not checked against
+`requirements-dev.lock`, so such a run proves nothing about the lock file, and the report says so
+in three places: its first line, its options (`[SET-UP SKIPPED: ... is set; not a real run]`)
+and its notes (`SET-UP SKIPPED: ...`). It is never set for a real run.
 
 ### 9.3 The Windows-only behaviours, and what the bench run must record for each
 

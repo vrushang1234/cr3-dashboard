@@ -189,7 +189,7 @@ with `id`, `title`, `status`, `message`) instead of the lines.
 |---|---|---|---|
 | D01 | Python | exactly 3.14, and it is the repository's `.venv` | FAIL: run the setup script |
 | D02 | Packages | every `name==version` in `requirements.lock` that applies to this platform is installed at that version | FAIL: run the setup script; names the first three that differ |
-| D03 | Version | INFO: server version, commit, tag if `HEAD` is exactly a tag, and whether tracked files are modified (WARN if they are) | WARN if git is missing |
+| D03 | Version | INFO: server version, commit, tag if `HEAD` is exactly a tag (one tag only: when the commit carries two, as the tested version carries `phase-3` and `phase-4`, `git describe` names one of them, so a check of the version compares the commit, never the tag; BOARD.md rulings 157(a) and 165(d)), and whether tracked files are modified (WARN if they are) | WARN if git is missing |
 | D04 | Node.js | `node` has the major version of `frontend/.nvmrc` and `npm` runs | FAIL, or WARN if D05 passes (Node is only needed to build) |
 | D05 | User interface build | the checks of T5 | FAIL: run the update script |
 | D06 | Configuration | `config.yaml` exists and is valid; INFO line per robot | FAIL with the field messages; later robot checks are skipped |
@@ -312,6 +312,15 @@ arguments through; exits with the tool's exit code.
   `CR3_NO_PAUSE` is `1`.
 - `start.bat` is what the operator double-clicks. Closing its window is a normal way to stop the
   dashboard (`session.md` 10.2).
+
+**`scripts\test.bat` and `scripts/test.sh`** run the bench run's test tool, `scripts/pc_tests.py`
+(a developer tool on the system's Python, standard library only, not part of `backend/tools/`);
+what it runs and the report it writes are `testing.md` 9.2 and `docs/development.md`. Two rules of
+its report, from BOARD.md rulings 154(b) and 162(b): every fact of the machine has its line on
+every system, and one that cannot be read says `unknown (why)` with the reason, never nothing;
+and the variable `CR3_PC_TESTS_ONLY_FOR_ITS_OWN_TESTS_SKIP_SETUP_USE_ENV`, for the tool's own
+tests only, makes it skip its set-up and use an existing environment, which the report then
+states in its first line, its options and its notes as not a real run.
 
 ## 9. `reset_check`
 
