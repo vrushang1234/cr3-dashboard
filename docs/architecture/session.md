@@ -162,7 +162,7 @@ lock: `available` is false and every request for it is refused with the capabili
 | `lock_request`, lock free | granted |
 | `lock_request`, held by another client | refused, `lock_held` |
 | `take_over` | **halt first**: the core's `halt` command ends any motion with a planned stop. When the arm is at rest and no stream is active, the lock passes to the requester. If that has not happened within 3.0 s the server issues `stop` for that robot with cause `halt_failed` (BOARD.md rulings 100 and 105), which latches Stop as a fault (the stream is aborted and `ResetRobot()` is sent at once, `motion.md` 12), and the take-over fails with `halt_failed`; the lock stays where it was. |
-| `take_over` while the robot is in drag mode, ours or not (M6; BOARD.md ruling 117(b)) | **refused at once** with `state_refused` and the message "drag mode is on: end it in the tab that has control, or press Stop". No halt is submitted and nothing is sent to the robot. A second tab must not take the arm out of the hands of the person guiding it. "In drag mode" means: the robot's snapshot shows `drag_ours`, or its newest feedback view (fresh or not) shows `drag_status == 1` or `robot_mode == 6`; the rule holds on every robot, whatever its grant (without `drag` granted such drag mode was started outside the dashboard, and Stop sends no `StopDrag()`, `gripper.md` 11.4). A take-over that is already pending when drag mode begins fails in the same way at its next poll, without a Stop, and never as `halt_failed`; a take-over can still be refused for about one supervisor cycle after drag mode has ended (BOARD.md ruling 124(d)). Stop stays available to every tab at all times and ends drag mode (`gripper.md` 11.4); a holder that has gone away is covered by the next row but one, after which Take Over is possible |
+| `take_over` while the robot is in drag mode, ours or not (M6; BOARD.md ruling 117(b)) | **refused at once** with `state_refused` and the message "drag mode is on: end it in the tab that has control, or press Stop". No halt is submitted and nothing is sent to the robot. A second tab must not take the arm out of the hands of the person guiding it. "In drag mode" means: the robot's snapshot shows `drag_ours`, or its newest feedback view (fresh or not) shows `drag_status == 1` or `robot_mode == 6`; the rule holds on every robot, whatever its grant (without `drag` granted such drag mode was started outside the dashboard, and Stop sends no `StopDrag()`, `gripper.md` 11.4). A take-over that is already pending when drag mode begins fails in the same way at its next poll, without a Stop, and never as `halt_failed`; a take-over can still be refused for about one supervisor cycle after drag mode has ended (BOARD.md ruling 124(d)). Stop stays available to every tab at all times, and ends drag mode where `drag` is granted (`gripper.md` 11.4); a holder that has gone away is covered by the next row but one, after which Take Over is possible |
 | `lock_release` by the holder | free |
 | the lock becomes free (released, or its grace period expired) while the robot's snapshot shows `drag_ours` (M6) | the web layer submits `drag_stop` with origin `server` and reason `unattended` for that robot: drag mode is never left on with nobody in control (`gripper.md` 11.3, rule 3). The rule is checked every 50 ms and at a release. **A `drag_stop` owed by this rule stays owed** until it has been accepted or drag mode has ended, also when another tab takes the lock first (BOARD.md rulings 124(d), 129(i) and 133(b)) |
 | the holder's control connection closes | every motion it started ends at once with a planned stop; the lock is kept for 5.0 s (*provisional*) in case the same `client_id` reconnects, then freed |
@@ -172,7 +172,8 @@ lock: `available` is false and every request for it is refused with the capabili
 - A route or message marked "lock" is refused with `403 not_lock_holder` unless the caller's
   `client_id` holds that robot's lock **and** has an open, time-synced control connection.
 - Stop needs no lock. Clear Stop needs the lock. Monitoring, recording, diagnostics, the self-test
-  and alarm refresh need none.
+  and alarm refresh need none. Stop latches only the robots whose `power` is available; a robot
+  without it, which has no lock, has no latch either (section 8.2; BOARD.md ruling 167).
 - Every change publishes a `control_lock` event and is sent as `control_state` to every control
   connection.
 
@@ -294,14 +295,25 @@ reason `unknown`, never answered with a token bound to nothing.
 A capability introduced by phase *P* (`core.md` 3.1) is unlocked on a real robot when
 `passed >= P - 1`.
 
-| `passed` | Unlocked capabilities | What the operator can do |
-|---|---|---|
-| none | — | nothing; the server does not connect to the robot. Only the preflight tool runs |
-| 0 | `monitor`, `record` | watch, record, export diagnostics, run the self-test |
-| 1 | + `power` | power on, enable, disable, clear errors, speed, Stop and Clear Stop, control lock |
-| 2 | + `jog`, `step` | joint jog and Cartesian steps |
-| 3 | + `points`, `goto`, `drag`, `gripper` | saved points, go-to, drag mode, gripper |
-| 4 | the same as 3 | Phase 4 is recorded as passed; nothing further to unlock |
+| `passed` | Unlocked capabilities | What the operator can do | Stop for this robot |
+|---|---|---|---|
+| none | — | nothing; the server does not connect to the robot. Only the preflight tool runs | none: not offered (below) |
+| 0 | `monitor`, `record` | watch, record, export diagnostics, run the self-test | none: not offered (below) |
+| 1 | + `power` | power on, enable, disable, clear errors, speed, Stop and Clear Stop, control lock | the software Stop and its latch, Clear Stop, the Stop sequence (`core.md` 7.4, `motion.md` 12) |
+| 2 | + `jog`, `step` | joint jog and Cartesian steps | as at 1 |
+| 3 | + `points`, `goto`, `drag`, `gripper` | saved points, go-to, drag mode, gripper | as at 1; and Stop ends drag mode not ours with `StopDrag()` (`gripper.md` 11.4) |
+| 4 | the same as 3 | Phase 4 is recorded as passed; nothing further to unlock | as at 3 |
+
+**Stop belongs to `power`** (BOARD.md ruling 167; `core.md` 3.1). Below level 1 the dashboard has
+no command of the robot, and Stop is not offered for it: `POST /stop` is still accepted and lists
+the robot with `latched: false` and `sent_to_robot: false` (`api.md` 5.4), nothing is latched and
+nothing is sent (hard rule 5: that level promises to send the robot nothing; a Stop sequence would
+send `ResetRobot()` and `DisableRobot()`), and the page offers neither Stop nor Clear Stop for it
+(`ui.md` 4.1, 6.2). Where no robot
+of the server is at level 1 or above (a simulated robot always is), the Stop region shows instead
+"Monitoring only. This dashboard is not controlling the robot. To stop the robot use the physical
+E-stop." (`ui.md` 6.2). The physical E-stop is the safety device at every level (`CLAUDE.md` hard
+rule 3).
 
 The grant is enforced inside the core at the socket (`core.md` 3.1) as well as at admission
 (`phase_locked`). A capability can be unlocked and still not implemented by the running build; the

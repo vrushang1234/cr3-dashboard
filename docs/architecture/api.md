@@ -21,7 +21,8 @@ Contents: 1 conventions · 2 errors · 3 not available yet · 4 routes · 5 mode
 - Bodies are JSON, UTF-8. WebSocket frames are text frames holding one JSON object with a `type`.
 - **Every route and message names a robot id**, in the path or as `robot_id`. The exceptions are
   server-wide: health, bootstrap, diagnostics, self-test, config, and **Stop, which needs none and
-  stops every robot**.
+  stops every robot the dashboard has command of** (every robot whose `power` is available; a
+  robot without it is listed and left alone: section 5.4, BOARD.md ruling 167).
 - Field names are `snake_case` and carry their unit: `_deg`, `_deg_s`, `_mm`, `_mm_s`, `_s`, `_ms`,
   `_kg`, `_percent`, `_permille`, `_hz`, `_bytes`.
 - `t_ms` is **server time**: milliseconds since server start on the server's `perf_counter`, as a
@@ -43,7 +44,8 @@ Contents: 1 conventions · 2 errors · 3 not available yet · 4 routes · 5 mode
     115(f) and 116(e)). A frame that contains `NaN` or `Infinity`, or a number too large for a
     float (`1e400`), is not JSON at all and closes the socket with 4400 (`bad_message`), as any
     other frame that is not a JSON object does.
-  - `POST /stop` validates nothing in its body: the latch is set whatever the body holds.
+  - `POST /stop` validates nothing in its body: the latch is set whatever the body holds (on each
+    robot that can have one, section 5.4).
 
   Clients ignore unknown fields in responses and unknown message `type`s and event `kinds` (the
   version handshake, section 9, makes that a formality).
@@ -205,7 +207,13 @@ Notes:
   next server start, and the response says so.
 - Recording, diagnostics, self-test and alarm refresh change nothing on the robot and need no lock.
 - `POST /stop` is accepted in every state, from any client, with or without a lock, and is
-  answered after the latch is set on every robot, not after the arms have stopped.
+  **never refused** for a robot's capability, phase lock, state or lock, nor while the server
+  shuts down: only checks 1 to 3 of `session.md` 1 (host and origin, token, build id) can refuse
+  it, as they refuse every request. It is answered
+  after the latch is set on every robot whose `power` is available, not after the arms have
+  stopped; a robot without `power` is listed in the answer, not latched and sent nothing
+  (section 5.4; BOARD.md ruling 167, which amends ruling 20 so far: ruling 20's "the latch is set
+  before the body is read" holds for every robot that has a latch).
 
 ## 5. Models
 
@@ -384,7 +392,7 @@ class LockInfo(BaseModel):            # phase 2; before it: available false, hol
     since_ms: float | None
 
 class StopInfo(BaseModel):            # phase 2
-    latched: bool
+    latched: bool                     # always false, and phase null, on a robot whose `power` is not available (ruling 167)
     phase: Literal["planned_stop", "reset_robot", "disable_robot", "estop_required", "at_rest"] | None
     cause: str | None
 
@@ -546,12 +554,12 @@ class StopRequest(BaseModel):
 
 class StopRobotResult(BaseModel):
     robot_id: str
-    latched: bool                     # always true
-    state: RobotStateName
+    latched: bool                     # true exactly when the robot's `power` is available (table below)
+    state: RobotStateName             # the state after the stop was submitted
     sent_to_robot: bool               # false when the robot has no `power` capability or is not connected
 
 class StopResponse(BaseModel):
-    robots: list[StopRobotResult]     # every configured robot
+    robots: list[StopRobotResult]     # every configured robot, in configuration order
 
 class ConfirmationRequest(BaseModel):
     action: Literal["enable", "drag_start", "gripper_home"]
@@ -582,6 +590,18 @@ class ConfigChange(BaseModel):
     restart_required: Literal[True]
     backup_path: str | None
 ```
+
+**`POST /stop`, per robot** (BOARD.md ruling 167(a); `core.md` 3.1 and 7.3). The answer is always
+`200 StopResponse`; Stop is never refused (section 4, notes). Each configured robot has one entry:
+
+| The robot | `latched` | `sent_to_robot` | What happened |
+|---|---|---|---|
+| `power` not available (not implemented, or not unlocked: no phase passed, or only Phase 0) | `false` | `false` | nothing: no latch, no Stop sequence, no `stop` event, nothing sent to the robot; `state` is the state it had, and its message is unchanged |
+| `power` available, the dashboard link and the feedback link both up | `true` | `true` | the latch is set and the Stop sequence runs as `core.md` 7.4 and `motion.md` 12 say (a latch already set keeps its first cause); its commands can reach the robot. `true` does not say that a command was written: an unarmed Stop of an arm at rest writes none (`motion.md` 12) |
+| `power` available, the dashboard link or the feedback link not up | `true` | `false` | the latch is set and the sequence runs; nothing can reach the robot until the links return (`motion.md` 12: a `STOP` job is still queued) |
+
+A simulated robot always has `power` available. No `stop` event of any kind is ever published for
+a robot of the first row; for the others the events are those of section 7.
 
 ### 5.5 Phase 3 and 4 requests and results
 
@@ -991,15 +1011,21 @@ feedback at all; the three figures are then null).
 | The UI shows | When |
 |---|---|
 | the robot selector | more than one robot |
+| the Stop button | at least one robot has `power` available; otherwise, in its place, the monitoring text of `ui.md` 6.2 (BOARD.md ruling 167(b)) |
+| a robot's Stop status, Clear Stop and E-stop instruction | that robot's `power` is available (`ui.md` 6.2) |
 | the 3D view | `ui_model` names a model the build contains |
 | joint rows, plot series | `joint_count`, `joints` |
 | the Simulator panel | `simulated` |
 | the Gripper panel | `end_effector` is not null |
 | the Points panel | `points` is implemented; its path and run controls need `goto`, its drag toggle `drag` |
 | the joint limits form | always with the jog controls: for a joint whose `limits_configured` is false the boxes start empty and every number must be typed (the ceilings are never pre-filled); for a configured joint they show its limits; saving first shows the numbers back and asks for confirmation (BOARD.md ruling 98) |
-| a function's controls | its capability is `implemented` |
+| a function's controls | its capability is `implemented` (Stop and Clear Stop excepted: the two rows above) |
 | those controls disabled, with `message` | the capability is implemented but not `available` |
 | nothing at all for a function | its capability is not `implemented` |
+
+Stop is the exception to "implemented means shown, disabled": a Stop button that did nothing for
+a robot would look as if it did (BOARD.md ruling 167(d)), so a robot whose `power` is not
+available is offered no Stop at all, and the physical E-stop is named for it.
 
 Descriptors are fixed for the life of a server instance (the phase lock and the configuration are
 read at start).
