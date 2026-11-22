@@ -1,7 +1,7 @@
 {
  "id": "B054",
  "source": "tests/faults/test_shutdown_phase4.py::test_a_stop_drag_that_is_never_answered_keeps_the_exit_inside_the_total#0",
- "docstring": "Proven by breaking the product: the total raised to 6.0 s (`SHUTDOWN_BUDGET_S`) made the one-connection case fail (the exit took longer than 4.3 s); in `robot_core.py`, a reply timeout treated like a closed connection (the job put back) made the reserved case fail (`StopDrag()` written a third time).",
+ "docstring": "Proven by breaking the product: the total raised to 6.0 s (`SHUTDOWN_BUDGET_S`) AND step 4's end for a robot whose drag mode did not end raised to 6.0 s (`DRAG_FAILED_DISABLE_UNTIL_S`) made it fail (the exit took longer than 4.3 s). (The total alone is missed: the exit then ends at step 4's own end, 3.5 s.)",
  "product_file": "backend/api/runtime.py",
  "patch": "--- a/backend/api/runtime.py\n+++ b/backend/api/runtime.py\n@@ -45,7 +45,7 @@\n \n UiState = Literal[\"ok\", \"missing\", \"mismatch\"]\n \n-SHUTDOWN_BUDGET_S: Final = 4.0\n+SHUTDOWN_BUDGET_S: Final = 6.0\n EXIT_WAIT_S: Final = 4.5  # the longest the process waits for the sequence (session.md 10.2)\n HALT_BUDGET_S: Final = 1.5  # step 2 of session.md 10.1\n DRAG_STOP_BUDGET_S: Final = 0.5  # step 3 of session.md 10.1 (gripper.md 2)\n@@ -53,7 +53,7 @@\n # Step 4 of a robot whose drag mode did not end in step 3 lasts until this long after the\n # shutdown was requested (session.md 10.1; M6 section 9.4), so that the Stop sequence's own\n # DisableRobot() (3.0 s after the request with the provisional times) is carried out.\n-DRAG_FAILED_DISABLE_UNTIL_S: Final = 3.5\n+DRAG_FAILED_DISABLE_UNTIL_S: Final = 6.0\n RELEASE_BUDGET_S: Final = 0.3  # step 5 of session.md 10.1\n _DISABLE_POLL_S: Final = 0.02\n _STEP_JOIN_SLACK_S: Final = 0.02  # a step's worker returns at its own deadline, a little after\n",
  "caught_by": [
@@ -9,6 +9,6 @@
  ],
  "rule": "The exit total is 6.0 s instead of 4.0 s and step 4 of a robot whose drag mode did not end lasts until 6.0 s.",
  "status": "runnable",
- "note": "The docstring's change (SHUTDOWN_BUDGET_S raised to 6.0) alone is missed on this commit (measured): the exit ends at step 4's own end, DRAG_FAILED_DISABLE_UNTIL_S (3.5 s). With that raised as well the exit goes beyond its total and the test fails.",
+ "note": "T7.16a: the docstring now names the pair the entry holds. The docstring's second break (in robot_core.py, a reply timeout treated like a closed connection) was not part of the entry and was not re-measured; its sentence was removed.",
  "rulings": []
 }

@@ -7,17 +7,13 @@ the dashboard client, the frontend's button labels, the tools' parsers, the pref
 ids, the constants of `backend/`), never typed into a test.
 
 **What happens to a rule the present text does not meet.** M7 13.5 says: a strict expected
-failure for each such rule, which T7.15 removes as the text meets it. Rules 1, 3, 4 and 9 are
-about parts that the runbook does not have yet (the "Where everyone is" lines, the results-sheet
-tables, the questions table, the "Before the first day" and "order of the days" tables): their
-tests are `xfail(strict=True)`, and each says in `reason` what T7.15 adds. Every rule that the
+failure for each such rule, which is removed as the text meets it. The runbook now has every part
+that rules 1, 3, 4 and 9 read (T7.15), and T7.16a corrected the matchers that proved wrong
+against the real text (ruling 157): no rule is an expected failure any more. Every rule that the
 text meets in part keeps its findings the way `test_guides_whole.py` does (`KNOWN`, compared as a
 set: a new finding fails, a corrected one must leave the list), so that a second fault is not
 hidden behind a first. Each rule's matcher is also run on a small planted document (a text in this
 file) that does and does not meet it: that is how the matchers are shown to catch and to accept.
-Because those four rules have no real text yet, their matchers are written from M7 13.1 to 13.4
-and will meet the real text for the first time in T7.15; T7.16 adjusts a matcher that proves too
-strict, in the same merge.
 """
 
 from __future__ import annotations
@@ -26,8 +22,6 @@ import ast
 import functools
 import re
 from pathlib import Path
-
-import pytest
 
 from backend.robot import dashboard
 from tests.unit import test_guides_phase4 as phase4
@@ -188,6 +182,21 @@ def mover_labels() -> dict[str, list[str]]:
     return found
 
 
+@functools.cache
+def jog_label_pattern() -> re.Pattern[str]:
+    """The label of a joint jog button ("J3 +", or "Jn +" for any joint, and the minus one) as the
+    page builds it: the template is read from `JogPanel.tsx`, so a label that changes is followed.
+    A check that names a jog only by that label ("press and hold **J3 +**") is one in which the
+    arm moves."""
+    source = (ROOT / "frontend" / "src" / "panels" / "jog" / "JogPanel.tsx").read_text(
+        encoding="utf-8"
+    )
+    found = re.search(r"`(\w+)\$\{String\(joint\)\} \$\{direction < 0 \? '(.)' : '(.)'\}`", source)
+    assert found, "the joint jog button's label template is gone from JogPanel.tsx"
+    prefix, minus, plus = found.groups()
+    return re.compile(rf"(?<!\w){prefix}(?:[1-6]|n) [{re.escape(minus)}{re.escape(plus)}](?!\w)")
+
+
 def mover_commands() -> set[str]:
     """The command names (as the documents spell them) that move something: the allow-lists of the
     dashboard client without the two that do not, and the motion port's command."""
@@ -210,8 +219,10 @@ def mover_patterns() -> list[re.Pattern[str]]:
         ),
         re.compile(rf"\b(?:{commands})\("),
         re.compile(
-            r"\bjog(?:s|ging)?\b|\bstep buttons?\b|\bCartesian steps?\b|\bgo-?to\b|\bGo to\b"
+            r"\bjog(?:s|ging)?\b|\bstep buttons?\b|\bCartesian steps?\b|\bgo-?to\b"
+            r"|\bGo to a point\b"
         ),
+        jog_label_pattern(),
         re.compile(r"\bGripper Home\b|\bhoming\b|\bdrag mode on\b"),
     ]
 
@@ -220,7 +231,11 @@ def names_a_mover(check_text: str) -> bool:
     """The check names a control or command that can move something. A check whose heading says
     "(read-only)" and that has no "Robot changes" step names such controls only to say what is
     shown or what to do afterwards: it is not one in which anything can move."""
-    flat = where_text(check_text)
+    # "What the review reads" says what the reviewer looks at in an upload; it moves nothing.
+    kept = re.sub(
+        r"^- \*\*What the review reads:\*\*.*?(?=^- |^#|\Z)", "", check_text, flags=re.M | re.S
+    )
+    flat = where_text(kept)
     heading = check_text.splitlines()[0] if check_text else ""
     if "read-only" in heading and "Robot changes" not in flat:
         return False
@@ -260,7 +275,7 @@ def where_line(check_text: str) -> str | None:
 def findings_rule_1(phase_lines: dict[int, list[str]]) -> set[str]:
     """Every check of Phases 2 to 4 that names something that can move has the line, directly under
     its heading, in the fixed form, with its places from the fixed list. The line is run together
-    over wrapped lines first."""
+    over its wrapped lines first: the paragraph, up to the first blank line, and no further."""
     problems = set()
     for phase in (2, 3, 4):
         for number, text in split_checks(phase_lines.get(phase, [])).items():
@@ -268,16 +283,17 @@ def findings_rule_1(phase_lines: dict[int, list[str]]) -> set[str]:
                 continue
             head = text.splitlines()
             flat = ""
-            for line in head[1:]:
+            for index, line in enumerate(head[1:], start=1):
                 if line.strip():
-                    flat = line.strip()
+                    if line.startswith("**Where everyone is:**"):
+                        # the line's own paragraph: up to the first blank line, nothing after it
+                        paragraph = []
+                        for following in head[index:]:
+                            if not following.strip() or following.startswith("- "):
+                                break
+                            paragraph.append(following.strip())
+                        flat = " ".join(paragraph)
                     break
-            if flat.startswith("**Where everyone is:**"):
-                index = head.index(next(x for x in head[1:] if x.strip()))
-                flat = " ".join(
-                    x.strip() for x in head[index:] if x.strip() and not x.startswith("- ")
-                )
-                flat = flat.split(" - ")[0]
             match = WHERE.match(flat)
             if not match:
                 problems.add(f"Phase {phase} check {number}: no line in the fixed form")
@@ -300,9 +316,9 @@ HAND_COMES_OFF = re.compile(
     re.I,
 )
 MOTION_WORD = re.compile(
-    r"\bjog(?:s|ging)?\b|\bstep buttons?\b|\bCartesian steps?\b|\bgo-?to\b|\bGo to\b"
+    r"\bjog(?:s|ging)?\b|\bstep buttons?\b|\bCartesian steps?\b|\bgo-?to\b|\bGo to a point\b"
     r"|\bHold to run\b"
-)
+)  # "Go to a point" is the title of the page's section (`GotoSection.tsx`); "Go to the tab" is not
 
 
 def findings_rule_2(phase_lines: dict[int, list[str]]) -> set[str]:
@@ -393,6 +409,8 @@ def findings_rule_4(text: str, phase_lines: dict[int, list[str]]) -> set[str]:
     problems = set()
     section = second_level(text, "Questions only this robot can answer")
     rows = table_rows(section)
+    header = next((r for r in rows if "Answered by" in r), None)
+    answered_at = header.index("Answered by") if header else None
     by_question = {norm(row[1] if len(row) > 1 else row[0]): row for row in rows}
     checks = {n: check_set(lines) for n, lines in phase_lines.items()}
     for ident, question, answered in appendix_b():
@@ -400,7 +418,11 @@ def findings_rule_4(text: str, phase_lines: dict[int, list[str]]) -> set[str]:
         if row is None:
             problems.add(f"{ident}: not in the questions table")
             continue
-        if not any(norm(answered) in norm(cell) or norm(cell) in norm(answered) for cell in row):
+        cell = row[answered_at] if answered_at is not None and answered_at < len(row) else ""
+        if not cell.strip():
+            problems.add(f"{ident}: its answered-by cell is empty")
+        elif norm(answered) and not (norm(answered) in norm(cell) or norm(cell) in norm(answered)):
+            # (a dash in Appendix B, "no check", takes any words, but not none)
             problems.add(f"{ident}: its answered-by cell differs from Appendix B")
     for _, _, cell in [(r[0], r[1], " ".join(r)) for r in rows]:
         for phase, number in CHECK_REF.findall(cell):
@@ -586,6 +608,14 @@ def findings_rule_8(text: str) -> set[str]:
 # -- rule 9: the numbers of the two tables ---------------------------------------------------------
 
 
+# The numbers with a unit that the two tables write and that are not a named constant of the
+# product, each with why (the same form as `guides.PROSE_NUMBERS`, which is the guides' own).
+RUNBOOK_PROSE_NUMBERS: dict[tuple[str, str], str] = {
+    ("720", "px"): "the height of the smallest supported window, 1280 by 720 (rulings 131(c), "
+    "133(a), 149(a); M7 12.3): the width is a named constant, the height has none yet",
+}
+
+
 def findings_rule_9(text: str) -> set[str]:
     """The numbers with a unit in "Before the first day" and "The order of the days" that are
     product constants equal them: a number whose unit is one the product has constants for and that
@@ -601,7 +631,7 @@ def findings_rule_9(text: str) -> set[str]:
             value = round(float(number) * factor, 9)
             if (family, value) in typed or (family == "count" and value in plain_values):
                 continue
-            if (number, unit) in guides.PROSE_NUMBERS:
+            if (number, unit) in guides.PROSE_NUMBERS or (number, unit) in RUNBOOK_PROSE_NUMBERS:
                 continue
             problems.add(f"{title}: {number} {unit}")
     return problems
@@ -655,13 +685,49 @@ def test_rule_1_the_matcher_accepts_a_line_in_the_fixed_form_and_finds_a_missing
     }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="T7.15 adds the 'Where everyone is' line to every check in which anything can move "
-    "(M7 13.1); none has it today",
-)
 def test_rule_1_every_check_in_which_anything_can_move_has_a_where_everyone_is_line() -> None:
     assert not findings_rule_1(PHASES)
+
+
+def _one_check(body: str) -> dict[int, list[str]]:
+    return split_phases("## Phase 3: x\n### Checks\n#### 1. A check\n" + body)
+
+
+LINE = (
+    "**Where everyone is:** operator: one hand on the mouse, the other on the E-stop; second "
+    "person: not\nneeded; who is inside the arm's reach: nobody.\n"
+)
+
+
+def test_rule_1_the_line_is_its_own_paragraph_and_nothing_after_it_counts() -> None:
+    """Whatever follows the blank line (a bullet, its indented continuation, a paragraph) is not
+    part of the line; a line with its own text added after the full stop is not in the form."""
+    body = (
+        LINE
+        + "\n- **Do:** press **Enable**.\n  Write this down - and that.\n\nA closing paragraph.\n"
+    )
+    assert not findings_rule_1(_one_check(body))
+    wrong = LINE.replace("nobody.", "nobody. And more words.") + "\n- **Do:** press **Enable**.\n"
+    assert findings_rule_1(_one_check(wrong)) == {"Phase 3 check 1: no line in the fixed form"}
+    # a line not directly under the heading is not "directly under" it
+    late = "- **Do:** press **Enable**.\n\n" + LINE
+    assert findings_rule_1(_one_check(late)) == {"Phase 3 check 1: no line in the fixed form"}
+
+
+def test_rule_1_a_jog_named_only_by_its_button_label_moves_and_a_review_note_does_not() -> None:
+    assert jog_label_pattern().search("press and hold J3 + for 5 seconds")
+    assert jog_label_pattern().search("press and hold Jn \u2212 for 5 seconds")
+    assert not jog_label_pattern().search("J3 - at 0.5: no usable record")
+    assert names_a_mover("#### 1. A\n- **Do:** press and hold **J3 +** for 5 seconds.\n")
+    assert findings_rule_1(_one_check("- **Do:** press and hold **J3 +** for 5 seconds.\n")) == {
+        "Phase 3 check 1: no line in the fixed form"
+    }
+    read_only = (
+        "#### 1. A\n- **Do:** press **Save diagnostics**.\n"
+        "- **What the review reads:** the lag and stop distance of every jog.\n"
+    )
+    assert not names_a_mover(read_only)
+    assert names_a_mover(read_only.replace("press **Save diagnostics**", "jog J1"))
 
 
 def test_rule_1_the_runbook_has_checks_that_name_something_that_moves() -> None:
@@ -674,6 +740,10 @@ def test_rule_1_the_runbook_has_checks_that_name_something_that_moves() -> None:
     }
     assert len(flagged) >= 30, len(flagged)
     assert any(p == 2 for p, _ in flagged)
+    # the checks whose motion is named only by a jog button's label (T7.16a)
+    assert {(3, 6), (3, 8), (3, 15)} <= flagged
+    # and the one that only says what the review reads
+    assert (3, 24) not in flagged
 
 
 def test_rule_2_the_matcher_finds_a_hand_on_the_arm_before_a_jog_and_accepts_one_that_comes_off() -> (  # noqa: E501
@@ -688,6 +758,19 @@ def test_rule_2_the_matcher_finds_a_hand_on_the_arm_before_a_jog_and_accepts_one
     )
     assert findings_rule_2(bad) == {"Phase 3 check 1"}
     assert not findings_rule_2(good)
+
+
+def test_rule_2_go_to_a_tab_is_not_a_motion_and_go_to_a_point_is() -> None:
+    tab = split_phases(
+        "## Phase 4: x\n### Checks\n#### 1. A\n"
+        "- **Do:** hand on the arm, turn drag mode on again. Go to the second browser tab.\n"
+    )
+    point = split_phases(
+        "## Phase 4: x\n### Checks\n#### 1. A\n"
+        "- **Do:** put a hand on the arm, then use Go to a point.\n"
+    )
+    assert not findings_rule_2(tab)
+    assert findings_rule_2(point) == {"Phase 4 check 1"}
 
 
 def test_rule_2_no_check_puts_a_hand_on_the_arm_before_a_motion_without_taking_it_off() -> None:
@@ -738,6 +821,15 @@ def test_rule_4_the_matcher_finds_a_row_that_is_missing_or_differs() -> None:
         + whole
     )
     assert findings_rule_4(text, PHASES) == set()
+    # an empty "answered by" cell matches nothing; an empty last column (the answer) is fine
+    empty = (
+        "## Questions only this robot can answer\n\n| # | Question | Answered by | Answer |\n"
+        "|---|---|---|---|\n"
+        + "\n".join(f"| {i} | {q} | {'' if i == 'B5' else a} | |" for i, q, a in rows)
+    )
+    assert findings_rule_4(empty, PHASES) == {"B5: its answered-by cell is empty"}
+    filled = empty.replace("|  | |", f"| {rows[4][2]} | |")
+    assert findings_rule_4(filled, PHASES) == set()
 
 
 def test_rule_4_every_row_of_appendix_b_is_in_the_runbooks_questions_table() -> None:
@@ -804,11 +896,26 @@ def test_rule_9_the_matcher_finds_a_number_that_is_not_a_constant() -> None:
     assert found == {"Before the first day: 999 px"}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="T7.15 adds the sections 'Before the first day' and 'The order of the days' (M7 13.3, "
-    "13.4); the runbook has neither today",
-)
+def test_rule_9_a_named_prose_number_is_allowed_and_must_still_be_written_and_not_a_constant() -> (
+    None
+):
+    text = "## Before the first day\n\n| 1 | a window of 1280 by 720 px, not 721 px |\n"
+    assert findings_rule_9(text) == {"Before the first day: 721 px"}
+    typed, _ = guides.product_numbers()
+    written = {
+        (m.group(1), m.group(2))
+        for title in ("Before the first day", "The order of the days")
+        for m in guides.NUMBER_WITH_UNIT.finditer(second_level(runbook_text(), title))
+    }
+    for number, unit in RUNBOOK_PROSE_NUMBERS:
+        family, factor = guides.UNITS[unit]
+        assert (number, unit) in written, f"{number} {unit} is no longer written"
+        assert (family, round(float(number) * factor, 9)) not in typed, (
+            f"{number} {unit} is a product constant now"
+        )
+    assert all(reason.strip() for reason in RUNBOOK_PROSE_NUMBERS.values())
+
+
 def test_rule_9_the_two_tables_exist_and_their_numbers_are_the_products_constants() -> None:
     text = runbook_text()
     assert second_level(text, "Before the first day"), "no section 'Before the first day'"

@@ -102,8 +102,10 @@ def test_stop_in_drag_mode_of_ours_sends_stop_drag_first_and_reaches_rest(
     then off and the arm still the sequence reaches `at_rest` without `ResetRobot()`; Clear Stop
     gives ENABLED_IDLE (the session was not reset).
 
-    Proven by breaking the product: the `drag_ours` input of the Stop sequencer fed false made
-    it fail: no `StopDrag()`."""
+    Proven by breaking the product: the `drag_ours` input of the Stop sequencer fed false AND
+    the drag supervisor of ruling 134 (`_supervise_drag_under_stop_locked`) made to return at once
+    made it fail: no `StopDrag()`. (Either change alone is covered by the other: the supervisor
+    sends the `StopDrag()` anyway.)"""
     rig = drag_rig(core_factory)
     rig.start_drag()
     t0 = time.perf_counter_ns()

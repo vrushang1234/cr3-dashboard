@@ -124,7 +124,9 @@ def test_drag_mode_of_ours_is_left_with_one_stop_drag_and_then_the_arm_is_disabl
     arm ends disabled and out of drag mode, nothing latched, inside the total.
 
     Proven by breaking the product: step 3 skipped (`_leave_drag_all` submitting nothing for
-    any robot) made it fail: nothing at all was sent."""
+    any robot) AND step 4's second look (ruling 129(a): `again` in `_disable_all`) switched off
+    made it fail: nothing at all was sent. (Step 3 skipped alone is covered by the second look,
+    which sends the `StopDrag()` instead.)"""
     server = server_factory(robots=1, serve=False, robot_extra=LIMITS)
     (rig,) = robot_rigs(server)
     start_drag_of_ours(server, rig)
@@ -278,10 +280,10 @@ def test_a_stop_drag_that_is_never_answered_keeps_the_exit_inside_the_total(
     (at the latch + 2.5 ± 0.1); the arm is disabled and out of drag mode at exit; the reserved
     connection carried nothing but `RobotMode()` and Stop commands (criterion 17).
 
-    Proven by breaking the product: the total raised to 6.0 s (`SHUTDOWN_BUDGET_S`) made the
-    one-connection case fail (the exit took longer than 4.3 s); in `robot_core.py`, a reply
-    timeout treated like a closed connection (the job put back) made the reserved case fail
-    (`StopDrag()` written a third time)."""
+    Proven by breaking the product: the total raised to 6.0 s (`SHUTDOWN_BUDGET_S`) AND step 4's
+    end for a robot whose drag mode did not end raised to 6.0 s (`DRAG_FAILED_DISABLE_UNTIL_S`)
+    made it fail (the exit took longer than 4.3 s). (The total alone is missed: the exit then
+    ends at step 4's own end, 3.5 s.)"""
     extra = {**LIMITS, **(RESERVED if reserved else {})}
     server = server_factory(robots=1, serve=False, robot_extra=extra)
     (rig,) = robot_rigs(server)

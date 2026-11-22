@@ -1,0 +1,12 @@
+{
+ "id": "B167",
+ "source": "tests/integration/test_two_robots.py::<module>#0",
+ "docstring": "Rows 9 and 10 are safety-relevant. Proven by breaking the product: see each test's docstring.",
+ "product_file": "",
+ "patch": "",
+ "caught_by": [],
+ "rule": "",
+ "status": "prose",
+ "note": "The module's sentence only points to the two tests' own docstrings; their breaks are entries B168 and B169.",
+ "rulings": []
+}

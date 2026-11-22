@@ -588,8 +588,9 @@ def test_an_operator_stops_reset_and_disable_are_still_dropped_once_at_rest(
     so Clear Stop is accepted within `CLEAR_AFTER_DROP_S` of the reconnect.
 
     Proven by breaking the product: the line of `_drop_stop_job_locked` that ends the
-    outstanding-disable record removed made it fail (Clear Stop refused `stop_in_progress` for
-    ever)."""
+    outstanding-disable record removed AND its copy in `_disable_outstanding_locked` (a record
+    with no claim ends there, ruling 145(b)) removed made it fail (Clear Stop refused
+    `stop_in_progress` for ever). (Either copy alone changes nothing observable.)"""
     rig = enabled_rig(core_factory)
     fake = rig.fake
     try:

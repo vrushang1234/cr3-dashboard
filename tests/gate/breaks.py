@@ -144,7 +144,11 @@ def _named(failed: list[tuple[str, str]], caught_by: tuple[str, ...]) -> list[st
     return hits
 
 
-def _copy_tree(root: Path, scratch: Path) -> None:
+def copy_checkout(root: Path, scratch: Path) -> None:
+    """Copy the checkout to `scratch` (a folder that does not exist yet): everything but `.git`,
+    the dependency folders, caches and the data and log folders. Also used by the probe of WP9,
+    which starts the real tools against such a copy."""
+
     def ignore(_dir: str, names: list[str]) -> list[str]:
         return [n for n in names if n in _IGNORE or n.endswith(".pyc")]
 
@@ -249,7 +253,7 @@ def run_catalogue(
     previous = signal.signal(signal.SIGTERM, _raise_interrupt)
     try:
         scratch = scratch_dir / "tree"
-        _copy_tree(root, scratch)
+        copy_checkout(root, scratch)
         for entry in runnable:
             result = run_entry(entry, root, scratch, timeout_s)
             results.append(result)

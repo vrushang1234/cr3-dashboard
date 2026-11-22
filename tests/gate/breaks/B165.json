@@ -1,0 +1,14 @@
+{
+ "id": "B165",
+ "source": "tests/faults/test_two_robots_isolation.py::test_row_6_a_silent_gripper_that_costs_cr3_its_dashboard_link#0",
+ "docstring": "Proven by breaking the product: one lock shared by every core held across a dashboard exchange (`_exchange`) made all four scenes fail: while cr3's unanswered gripper read waited for its timeout, cr3b's `GetErrorID()` poll stopped for 1.11 to 1.19 s (bound 0.7 s) and came in a burst after it, and with a gripper cr3b's register poll stopped for 1.09 s.",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -997,6 +997,9 @@\n     path: Literal[\"joint\", \"linear\"] | None = None\n \n \n+_SHARED_LOCK = threading.Lock()  # break: one lock for every core\n+\n+\n class _LoopHost:\n     \"\"\"The core's side of ``MotionLoop`` (``LoopHost``); every method returns at once, no I/O.\"\"\"\n \n@@ -6195,7 +6198,8 @@\n         local = self._local\n         local.captured = None\n         try:\n-            return call()\n+            with _SHARED_LOCK:\n+                return call()\n         finally:\n             exchange: Exchange | None = getattr(local, \"captured\", None)\n             local.captured = None\n",
+ "caught_by": [
+  "tests/faults/test_two_robots_isolation.py::test_row_6_a_silent_gripper_that_costs_cr3_its_dashboard_link"
+ ],
+ "rule": "One lock, shared by every core, is held across a dashboard exchange.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

@@ -1,0 +1,14 @@
+{
+ "id": "B169",
+ "source": "tests/integration/test_two_robots.py::test_row_10_shutdown_with_cr3_in_drag_mode_and_cr3b_holding_an_object#0",
+ "docstring": "Proven by breaking the product: the shutdown's step 3 (`_leave_drag_all` submitting no `drag_stop`) made the `StopDrag()` arrive 0.50 s late, from the Stop of cause `drag_stop_failed`, and failed the step-3 budget assertion; the step 5 skipped (`_release_modbus_all` returning at once) left no `ModbusClose` and failed the count (T7.7a).",
+ "product_file": "backend/api/runtime.py",
+ "patch": "--- a/backend/api/runtime.py\n+++ b/backend/api/runtime.py\n@@ -597,7 +597,7 @@\n             if not ours:\n                 continue\n             leaving[robot_id] = time.perf_counter_ns()\n-            if self._submit_quietly(\n+            if False and self._submit_quietly(\n                 robot_id,\n                 CommandKind.DRAG_STOP,\n                 {\"reason\": \"shutdown\"},\n",
+ "caught_by": [
+  "tests/integration/test_two_robots.py::test_row_10_shutdown_with_cr3_in_drag_mode_and_cr3b_holding_an_object"
+ ],
+ "rule": "Step 3 of the shutdown submits no drag_stop.",
+ "status": "runnable",
+ "note": "The docstring's second break (step 5 skipped) is not in this entry.",
+ "rulings": []
+}

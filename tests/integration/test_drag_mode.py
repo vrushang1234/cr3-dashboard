@@ -699,7 +699,9 @@ def test_drag_mode_started_elsewhere_without_a_session_is_external_control_and_s
     derivation (ENABLED_UNCLAIMED).
 
     Proven by breaking the product: the term `self._drag and drag_on` removed from the Stop
-    sequencer's `drag_ours` input made it fail: no `StopDrag()`."""
+    sequencer's `drag_ours` input AND the drag supervisor of ruling 134
+    (`_supervise_drag_under_stop_locked`) made to return at once made it fail: no `StopDrag()`.
+    (Either change alone is covered by the other: the supervisor sends the `StopDrag()` anyway.)"""
     rig = drag_rig(core_factory, enable=False)
     rig.fake.set_power(powered=True, enabled=True)
     rig.wait_state(RobotState.ENABLED_UNCLAIMED)

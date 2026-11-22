@@ -1,0 +1,14 @@
+{
+ "id": "B164",
+ "source": "tests/faults/test_two_robots_isolation.py::test_row_4_a_stop_sequence_of_cr3_that_escalates_to_its_disable_rung#0",
+ "docstring": "Proven by breaking the product: the `STOP` jobs queued to the last-built core's queue (cr3b's) in `_queue_stop_job_locked` made all four scenes fail: cr3's sequence never had its commands written (no `DisableRobot()` reached cr3 within 8 s).",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -997,6 +997,9 @@\n     path: Literal[\"joint\", \"linear\"] | None = None\n \n \n+_LIVE_CORES: list[RobotCore] = []  # break: every core, as the registry would know them\n+\n+\n class _LoopHost:\n     \"\"\"The core's side of ``MotionLoop`` (``LoopHost``); every method returns at once, no I/O.\"\"\"\n \n@@ -1004,6 +1007,7 @@\n \n     def __init__(self, core: RobotCore) -> None:\n         self._core = core\n+        _LIVE_CORES.append(core)\n \n     def sample(self) -> LoopSample | None:\n         \"\"\"The newest feedback view as the loop needs it: one reference read of the snapshot.\"\"\"\n@@ -3227,7 +3231,7 @@\n             stop_latch=self._stop_latches,\n             stop_seq=self._stop_issued,\n         )\n-        result = self._jobs.put(job)\n+        result = _LIVE_CORES[-1]._jobs.put(job)\n         seq = job.stop_seq\n         if result == \"merged\":\n             seq = next((other.stop_seq for other in self._jobs.pending() if other == job), seq)\n",
+ "caught_by": [
+  "tests/faults/test_two_robots_isolation.py::test_row_4_a_stop_sequence_of_cr3_that_escalates_to_its_disable_rung"
+ ],
+ "rule": "A Stop job is queued to the last-built core's queue.",
+ "status": "runnable",
+ "note": "",
+ "rulings": []
+}

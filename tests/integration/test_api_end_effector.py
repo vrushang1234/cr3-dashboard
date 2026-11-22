@@ -956,8 +956,12 @@ def test_stop_sends_no_gripper_write_and_a_waiting_move_is_never_written(
     is latched is `state_refused`, a move waiting in the slot when Stop was pressed is never
     written (also after Clear Stop), and after Clear Stop a move works.
 
-    Proven by breaking the product: a Stop that writes the present position to register 259, or a
-    manager that keeps its waiting move across the latch, fails this test."""
+    This test does not catch a manager that keeps its waiting move across the latch (measured,
+    ruling 159(a)): the core's own refusal of a write under a latched Stop is a third rule, and
+    the test reads only the value 321. That break is caught by
+    `tests/integration/test_gripper.py::test_a_move_waiting_when_stop_is_pressed_is_never_written`
+    and, in the manager itself, by
+    `tests/unit/core/test_end_effector.py::test_a_latch_seen_in_one_cycle_only_still_discards_the_waiting_request`."""
     rig = maker(robots=1)
     holder(rig, tabs)
     gripper_up(rig)

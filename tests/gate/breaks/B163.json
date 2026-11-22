@@ -1,0 +1,14 @@
+{
+ "id": "B163",
+ "source": "tests/faults/test_two_robots_isolation.py::test_row_3_a_fault_latch_belongs_to_its_robot#0",
+ "docstring": "Proven by breaking the product: a fault of one core's motion loop handed to every core (`_LoopHost.fault` calling `_on_loop_fault` of each live `RobotCore`) made all four scenes fail: cr3b latched `tracking_error`, received `ResetRobot()` (and `StopDrag()` in drag mode), its jog ended with the fault and its state went to `stop_latched`.",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -997,6 +997,9 @@\n     path: Literal[\"joint\", \"linear\"] | None = None\n \n \n+_LIVE_CORES: list[RobotCore] = []  # break: every core, as the registry would know them\n+\n+\n class _LoopHost:\n     \"\"\"The core's side of ``MotionLoop`` (``LoopHost``); every method returns at once, no I/O.\"\"\"\n \n@@ -1004,6 +1007,7 @@\n \n     def __init__(self, core: RobotCore) -> None:\n         self._core = core\n+        _LIVE_CORES.append(core)\n \n     def sample(self) -> LoopSample | None:\n         \"\"\"The newest feedback view as the loop needs it: one reference read of the snapshot.\"\"\"\n@@ -1021,7 +1025,8 @@\n \n     def fault(self, cause: str, detail: Mapping[str, Any]) -> None:\n         \"\"\"A fault of the loop: sets the Stop latch with ``cause``.\"\"\"\n-        self._core._on_loop_fault(cause, detail)\n+        for core in list(_LIVE_CORES):\n+            core._on_loop_fault(cause, detail)\n \n \n class _CoreRegisterLink:\n",
+ "caught_by": [
+  "tests/faults/test_two_robots_isolation.py::test_row_3_a_fault_latch_belongs_to_its_robot"
+ ],
+ "rule": "A loop fault of one robot is handed to every core.",
+ "status": "runnable",
+ "note": "The docstring's second break (one StopSequencer shared by every core) is not in this entry.",
+ "rulings": []
+}
