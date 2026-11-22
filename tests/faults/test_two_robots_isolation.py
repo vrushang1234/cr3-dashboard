@@ -895,8 +895,11 @@ def _unattended(pair: _Pair) -> None:
     pair.attended = False
 
 
-def _idle_disabled(pair: _Pair, _start_ns: int) -> bool:
-    return pair.cr3.snap().state is RobotState.DISABLED
+def _idle_disabled(pair: _Pair, start_ns: int) -> bool:
+    """Disabled, and the notice published (session.md 9: once that disable has succeeded, so
+    a little after the state reads DISABLED)."""
+    notices = [e for e in pair.events(CR3, start_ns) if e.kind == "notice"]
+    return pair.cr3.snap().state is RobotState.DISABLED and bool(notices)
 
 
 def _idle_notice(pair: _Pair, start_ns: int) -> None:
