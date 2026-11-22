@@ -1268,7 +1268,7 @@ this table; as the cause of a Stop, which a shutdown's halt can set too, it read
 | `not_started` | "The gripper did not start homing." |
 | `timeout` | "Homing did not finish in time." |
 | `no_end` | "The gripper stopped away from an end of its travel. Remove anything between the jaws and home again." |
-| `direction_mismatch` | "The gripper's position register runs the other way from the configuration. Open and Close stay locked. Check the jaws by eye, then set end_effector.open_at_1000 in config.yaml." |
+| `direction_mismatch` | "The gripper's position register runs the other way from the configuration. Open and Close stay locked. Check the jaws by eye. Do not press anything else: stop the gripper checks, save diagnostics and report it." (ruling 131(e): the remedy that named the setting is withdrawn) |
 | `comms` | "The gripper stopped answering while it was homing." |
 
 | Grasp | `GRASP_WORDS` |

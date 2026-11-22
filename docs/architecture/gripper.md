@@ -365,8 +365,10 @@ are at the open end, so the register shows which way it runs:
 - The finding equals the configuration: the confirmation is stored (section 5); publish `homed`.
 - The finding is the opposite: `direction_mismatch`, "The gripper's position register runs the
   other way from the configuration (after homing open it reads {r}). Open and Close stay locked.
-  Check the jaws by eye, then set end_effector.open_at_1000 in config.yaml." The stored
-  confirmation, if any, is removed. The server never flips the conversion by itself.
+  Check the jaws by eye. Do not press anything else: stop the gripper checks, save diagnostics
+  and report it." (BOARD.md ruling 131(e): the sentence no longer names the setting as the
+  remedy.) The stored confirmation, if any, is removed. The server never flips the conversion by
+  itself.
 
 The software check proves the register and the configuration agree. That the jaws are **visibly
 open** after Home is checked by eye in the Phase 4 robot test, before any grasp.
