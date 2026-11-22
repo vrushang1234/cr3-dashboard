@@ -90,7 +90,7 @@ review walks the page at both.
 
 | Part | Rule |
 |---|---|
-| Shell | exactly one window tall and at least 1280 px wide. Only the panel area scrolls, so the top bar and the Stop region never scroll away |
+| Shell | exactly one window tall and at least 1280 px wide. Only the panel area scrolls, so the top bar and the Stop region never scroll away. The shell and the panel area are positioned, and so is every list that scrolls inside a panel (the points list, the tables), so that every absolutely positioned part inside them, the visually hidden labels included, is contained and clipped there: the document itself never scrolls vertically, and at a supported size not sideways; bringing any element into view leaves the top bar where it is (BOARD.md ruling 164(a)) |
 | Top bar | 64 px high: the title "CR3 Dashboard", the status strip (6.1), then the robot selector and the theme choice at the right. It keeps 176 px plus a gap free at its right end, so nothing is laid out under the Stop region |
 | Stop region | fixed to the top right corner of the window, 176 px wide and 64 px high, above every other layer (4.1) |
 | Banners | page-wide, above the panel grid, in this order: connection, robot state, external control, Stop status (6.1, 6.2) |
