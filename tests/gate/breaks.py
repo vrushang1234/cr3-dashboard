@@ -177,6 +177,8 @@ def _run_pytest(
         "0",
         "-q",
         "--no-header",
+        "-o",
+        "junit_family=xunit1",
         f"--junitxml={junit}",
         *tests,
     ]

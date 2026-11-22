@@ -145,6 +145,8 @@ def _run_chunk(
         "-q",
         "--no-header",
         "--durations=0",
+        "-o",
+        "junit_family=xunit1",
         f"--junitxml={junit}",
         *PASSES[name],
     ]
@@ -314,11 +316,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--python", default=sys.executable)
     parser.add_argument("--note", default="")
     parser.add_argument("--frontend", action="store_true", help="also run the frontend suites")
+    parser.add_argument(
+        "--collect-only", action="store_true", help="run nothing: make the file from the state dir"
+    )
     parser.add_argument("--no-write", action="store_true", help="measure only, do not write --out")
     args = parser.parse_args(argv)
     args.passes = args.passes or ["serial", "parallel"]
 
-    complete = run_passes(args)
+    complete = True if args.collect_only else run_passes(args)
     if not complete:
         print("budget used: run the same command again to go on")
         return 3
