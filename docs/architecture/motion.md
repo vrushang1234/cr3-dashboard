@@ -688,8 +688,12 @@ active, drag mode of ours was on, or fresh feedback showed the arm not motionles
   rung is counted from that moment. A robot that is disconnected or powered off when Stop is
   pressed therefore shows no escalation, and `clear_stop` stays refused (`stop_in_progress`,
   guard G2) until its state is known.
-- A rung whose command cannot be sent (dashboard link down, or no `power` capability) is entered
-  and timed all the same.
+- A rung whose command cannot be sent (dashboard link down) is entered and timed all the same.
+  **Without the `power` capability there is no sequence at all**: a robot whose `power` is not
+  available has no Stop latch, so nothing ever starts a sequence for it (`core.md` 3.1 and 7.3;
+  BOARD.md ruling 167, which removed the words "or no `power` capability" from this sentence:
+  such a sequence ran every rung with nothing sent and put the E-stop instruction over the page
+  for a robot the dashboard never commanded).
 - Each rung's deadline is computed once, from the deadline of the rung before it, so the worst
   case from the latch to `ESTOP_REQUIRED` is the sum of the rung timeouts passed through however
   the calls are spaced: for an operator latch 4.0 s (1.5 + 1.0 + 1.5); for a fault latch, whose
@@ -719,8 +723,8 @@ by the main one (BOARD.md ruling 127).
 
 - A `STOP` job is queued whenever the `power` capability is granted, also while the dashboard link
   is known to be down (BOARD.md ruling 85). Whether it is still written when the link returns is decided there: a job
-  is dropped once the sequence has reached `AT_REST` (`core.md` 4.4). Without `power` nothing is
-  queued.
+  is dropped once the sequence has reached `AT_REST` (`core.md` 4.4). Without `power` there is no
+  latch and no sequence, so nothing is queued (ruling 167).
 - Each job carries the number of the latch that queued it (BOARD.md rulings 86 and 104). Just before the job is written, on
   whichever connection, the core checks that the sequence still wants it: the latch that queued
   it is still set (not cleared by Clear Stop, and no later latch since). A job the sequence no
@@ -756,8 +760,8 @@ by the main one (BOARD.md ruling 127).
   exchange ends as not allowed on its connection is no longer owed either, and that is logged at
   `ERROR` (BOARD.md ruling 141(e): it cannot happen with today's allow-lists, and it must not hang
   the day they change). Rulings 8 and 19 are
-  unchanged for an operator's Stop and for `DisableRobot()`. Without `power` nothing is queued
-  and nothing is owed.
+  unchanged for an operator's Stop and for `DisableRobot()`. Without `power` there is no latch,
+  so nothing is queued and nothing is owed (ruling 167).
 - **Clear Stop waits for every Stop command of its latch, queued or in flight** (BOARD.md rulings
   127 and 143(a)). While a `STOP` job of the current latch is queued, or claimed with its exchange
   not ended, `clear_stop` is refused with `stop_in_progress`, whether the reset is owed or not,

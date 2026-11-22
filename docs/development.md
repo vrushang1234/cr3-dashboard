@@ -74,7 +74,12 @@ on the system's Python 3.14 with the standard library only.
 
 - **Own environment.** It creates `.venv-test` (git-ignored) and installs `requirements-dev.lock`
   into it with `--require-hashes` and `pip check`, again only when the lock file changed. `.venv`,
-  the dashboard's environment, is never touched.
+  the dashboard's environment, is never touched. For the tool's own tests only, the variable
+  `CR3_PC_TESTS_ONLY_FOR_ITS_OWN_TESTS_SKIP_SETUP_USE_ENV` set to the folder of an existing
+  environment makes it skip that set-up (no `.venv-test`, nothing installed, the environment not
+  checked against the lock file) and run with that environment's Python; the report then says
+  "SET-UP SKIPPED" in its first line, its options and its notes, because such a run proves
+  nothing about the lock file. Never set it for a real run (BOARD.md rulings 154(b) and 162(b)).
 - **Default** is the Python suite as `scripts/run_tests.py` runs it: the parallel part, then the
   `serial` part alone in a second process. `--quick` is the parallel part only. Workers: half the
   logical cores, at least 1, at most 8 (the project's own setting); `--workers N` overrides it.
@@ -132,7 +137,10 @@ on the system's Python 3.14 with the standard library only.
     and build, the timer resolution in force (`NtQueryTimerResolution`), the power plan and
     battery, memory total and free, the console host and code pages, the display's size and
     scale, the locale name. With `--browser`: the Chromium version and the GPU's renderer name.
-    A fact that cannot be read is `unknown (why)`.
+    Every fact has its line on every system: one that cannot be read here says `unknown (why)`
+    with the reason, never nothing (on Linux, for example, the Windows version and build, the
+    timer resolution in force, the power plan and the battery; BOARD.md rulings 154(b) and
+    162(b)).
   - Commands, soak tables, notes, skipped tests, the network guard, the zip.
 - **The zip** (`test-results-<time>.zip`, only when something failed, at most 50 MB): the JUnit
   files, the plugin's records, the Playwright traces and screenshots of this run, the soak
@@ -142,7 +150,8 @@ on the system's Python 3.14 with the standard library only.
 - **What is never in the file.** The whole text of the report, and every text file in the zip,
   passes through one scrubber at the end: the checkout's path is removed (paths are relative to
   it), the home folder is written `~`, any other `C:\Users\<name>`, `/home/<name>` or
-  `/Users/<name>` is `~user`, the account's name is `<user>` and the machine's name is `<host>`
+  `/Users/<name>` is `~user`, the account's name, and its short (8.3) Windows form such as
+  `LONGNA~1` (ruling 155(f)), is `<user>` and the machine's name is `<host>`
   (whole words, three characters or more), every IPv4 address but `127.x` and `0.0.0.0` is
   `<ip>`, full or link-local IPv6 addresses are `<ip6>` and MAC addresses `<mac>`. A network guard
   refusal therefore says what was tried but not to which address.
