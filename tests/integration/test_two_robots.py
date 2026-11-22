@@ -207,7 +207,7 @@ def end_jogs(
 # -- row 1: Phase 1, both stream, a recording on each at the same time --
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: 123 to 127 recorded rows a second on each
 def test_row_1_both_stream_and_a_recording_on_each_holds_125_rows_a_second_and_only_its_own_angles(
     two: ServerRig,
 ) -> None:
@@ -281,7 +281,7 @@ def test_row_2_enable_on_both_at_once_carries_each_robots_payload_and_names_its_
 # -- row 3: Phase 3, a jog on both for 10 s --
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: no ServoJ gap above 45 ms on either arm
 def test_row_3_a_jog_on_both_for_10_s_keeps_the_servoj_cadence_and_each_arms_own_cap(
     two: ServerRig, tabs: list[Tab]
 ) -> None:
@@ -448,7 +448,7 @@ def test_row_5_a_joint_go_to_on_cr3_and_a_linear_go_to_on_cr3b_both_arrive_with_
 # -- row 6: Phase 4, drag mode on cr3 while cr3b jogs --
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: no ServoJ gap above 45 ms while the other drags
 def test_row_6_drag_mode_on_cr3_gets_no_servoj_while_cr3b_jogs_undisturbed(
     two: ServerRig, tabs: list[Tab]
 ) -> None:
@@ -621,7 +621,7 @@ def test_row_7_gripper_commands_on_both_reach_only_their_own_robot_and_their_own
 # -- row 8: one client holds both locks and jogs cr3; its control socket closes --
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: the stop begins within 0.15 s of the close
 def test_row_8_a_closed_control_socket_ends_the_jog_and_keeps_both_locks_for_5_s_then_frees_them(
     two: ServerRig, tabs: list[Tab]
 ) -> None:
@@ -745,7 +745,7 @@ def test_row_9_the_operators_stop_latches_both_and_clear_stop_is_per_robot(
 # -- row 10: shutdown while cr3 is in drag mode and cr3b holds an object --
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: the shutdown ends within 4.3 s
 def test_row_10_shutdown_with_cr3_in_drag_mode_and_cr3b_holding_an_object(
     two: ServerRig, tabs: list[Tab]
 ) -> None:
