@@ -274,8 +274,8 @@ can be off the screen.
    ("Stop the dashboard before updating (close its window or press Ctrl+C in it).", exit code 5)
    and refuses if tracked files in the folder have been changed (exit code 1). Without `--to` on
    a checkout that is not on a branch it says "This checkout runs a fixed version. Say which one
-   to move to: update --to phase-N." and lists the tags (exit code 1); give it the commit id of
-   the tested version, not one of those tags. A refusal, and a failed fetch or checkout (exit
+   to move to: update --to COMMIT (the tested version) or a tag." and lists the tags (exit
+   code 1); give it the commit id of the tested version, not one of those tags. A refusal, and a failed fetch or checkout (exit
    code 1), changes nothing.
 3. It prints where you were (`To come back: update --to ...`). Write it down: that is how you go
    back.

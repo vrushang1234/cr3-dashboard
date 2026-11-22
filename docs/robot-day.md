@@ -270,9 +270,11 @@ Copy this table to your sheet and fill in the blanks. "Result" is pass, fail or 
 Run this only after Phase 0 has passed on this robot and you have marked it
 (`scripts\phase.bat pass 0 --robot cr3`). The dashboard only reads. It does not power on, enable
 or move the robot: the tested version has the controls of the later phases, and the phase lock
-keeps them greyed out on this robot (the general rules). The Stop region shows the page's Stop
-button, which this phase does not use. **The physical emergency stop is the safety device.** Keep
-it within reach. Installation is in `docs/setup-guide.md`, daily use in
+keeps them greyed out on this robot (the general rules). **In this phase the dashboard cannot stop
+the robot.** The page has no Stop button: the Stop region shows instead "Monitoring only. This
+dashboard is not controlling the robot. To stop the robot use the physical E-stop.", and nothing on
+the page offers Stop or Clear Stop. **The physical emergency stop is the safety device**, in this
+phase as in every phase. Keep it within reach. Installation is in `docs/setup-guide.md`, daily use in
 `docs/operator-guide.md`, and every message in `docs/troubleshooting.md`.
 
 - **Before this phase starts:** Phase 0's file has been reviewed and `phase pass 0` typed; the
@@ -319,7 +321,7 @@ it within reach. Installation is in `docs/setup-guide.md`, daily use in
 
 | # | Check | What you should see |
 |---|---|---|
-| 1 | Values match the preflight | The joint angles and tool pose in the Status panel match the preflight report (and `GetAngle`/`GetPose` values in it) at the same pose. |
+| 1 | Values match the preflight | The joint angles and tool pose in the Status panel match the preflight report (and `GetAngle`/`GetPose` values in it) at the same pose. The Stop region shows "Monitoring only. This dashboard is not controlling the robot. To stop the robot use the physical E-stop." and no Stop button. A Stop button there means the phase lock is not what this runbook assumes: do not continue; save diagnostics, close the dashboard, run `scripts\phase.bat status` and report it. |
 | 2 | The 3D arm matches | The picture matches the real arm at rest. "Model check" reads `ok`. |
 | 3 | Leaving TCP mode | In DobotStudio Pro leave TCP/IP mode (do not close it for this check, or switch back after). The top bar shows a red banner with the TCP mode message. Switch back and close DobotStudio Pro: the dashboard reconnects by itself, with no restart. Write down which of the two the robot did: it closed the connection, or it answered with an error that says it is not in TCP mode (read the Log). |
 | 4 | Unplug the cable | Unplug the robot's network cable. A clear message appears within a few seconds, values go "stale", plots show a gap. Plug it back in: the dashboard recovers by itself. Write down how long after you plugged the cable back the values were live again (your estimate; the reviewer reads the exact reconnect time from the zip of check 7). |
@@ -335,7 +337,7 @@ upload it, and report the check number.
 
 | Check | What is written | Unit | Pass mark | Value | Result | File |
 |---|---|---|---|---|---|---|
-| 1 | whether the Status panel matched the preflight report | — | the same values at the same pose | | | |
+| 1 | whether the Status panel matched the preflight report; what the Stop region showed | — | the same values at the same pose; the text "Monitoring only. ..." and no Stop button | | | |
 | 2 | what "Model check" read | — | `ok` | | | |
 | 3 | which of the two the robot did out of TCP/IP mode: closed the connection, or answered with an error | — | the banner shown; reconnected with no restart | | | |
 | 4 | how long after the cable was plugged back the values were live again | s | recovered with no restart | | | the zip of check 7 |
@@ -359,7 +361,9 @@ Type the confirmation exactly as the tool shows it. The dashboard must be closed
 Run this only after Phase 1 has passed on this robot and you have marked it
 (`scripts\phase.bat pass 1 --robot cr3`). **This is the first phase that changes the robot.** The
 dashboard can power the arm on, enable it, disable it and clear its errors. It still cannot move
-it: the motion port is never opened and nothing in this phase moves a joint. The dashboard's Stop
+it: the motion port is never opened and nothing in this phase moves a joint. This is the first
+phase in which the page has a Stop button: it appears after `phase pass 1`, at the next start of
+the dashboard, where Phase 1 showed the text "Monitoring only. ...". The dashboard's Stop
 button is a convenience. **The physical emergency stop is the safety device.** Keep it within
 reach for every check, with your hand near it for every step marked "Robot changes". Daily use is
 in `docs/operator-guide.md`, every message in `docs/troubleshooting.md`.
@@ -459,10 +463,12 @@ press Disable (under "If not"); second person: not needed; who is inside the arm
   are on." The top bar says "You have control". For a moment after the page loads (the tab sends five
   messages 50 ms apart to synchronise its clock, so normally well under a second, longer if the
   page is busy) it reads "Control is being set up for this tab." instead; wait for "You have
-  control" before you go on. The Stop button is in the Stop region. Power On,
+  control" before you go on. The Stop button is in the Stop region (the first time you see it on
+this robot: in Phase 1 the region had only the text "Monitoring only. ..."). Power On,
   Enable, Disable, Clear Errors and the speed slider are shown. Nothing is red.
 - **If not:** if the controls are missing, or are greyed out with a message saying the function is
-  locked until the previous phase has passed, Phase 1 is not marked on this robot. Close the
+  locked until the previous phase has passed, or the Stop region still shows "Monitoring only. ..."
+  instead of the Stop button, Phase 1 is not marked on this robot. Close the
   dashboard and run `scripts\phase.bat status`. If the state is "enabled, but not by this dashboard
   session", someone enabled the arm earlier: press Disable (it is a Robot changes step), then
   carry on. Any other state: save diagnostics and stop.
