@@ -616,11 +616,16 @@ def _run_scene(pairs: _Pairs, event: _Event, scene: str) -> _Pair:
     _sleep_until(time.perf_counter() + event.min_window_s / 2)
     window.probe_in_window = _probe(pair)
     _sleep_until(time.perf_counter() + event.min_window_s / 2)
-    _wait(lambda: event.done(pair, start_ns), event.timeout_s, f"cr3 through {event.name}")
+    timed_out: list[str] = []
+    try:
+        _wait(lambda: event.done(pair, start_ns), event.timeout_s, f"cr3 through {event.name}")
+    except AssertionError as exc:  # cr3b is judged all the same, and both are reported
+        timed_out.append(str(exc))
     window.end_ns = time.perf_counter_ns()
-    event.check(pair, start_ns)
     found = _judge_untouched(pair, window)
     assert not found, f"{event.name}: cr3b ({scene}) was touched:\n" + "\n".join(found)
+    assert not timed_out, timed_out[0]
+    event.check(pair, start_ns)
     # The operator is back (row 7 ends attendance; an idle arm would rightly be disabled).
     pair.attended = True
     pair.server.runtime.registry.touch_attendance()
@@ -1189,7 +1194,11 @@ def test_row_3_a_fault_latch_belongs_to_its_robot(pairs: _Pairs, scene: str) -> 
     `tracking_error` at the reset rung and `ResetRobot()` reaches cr3, once; cr3b's latch, its
     number of latches and its sequence stay as they were, and `ResetRobot()` never reaches it.
 
-    Proven by breaking the product: XXX"""
+    Proven by breaking the product: a fault of one core's motion loop handed to every core
+    (`_LoopHost.fault` calling `_on_loop_fault` of each live `RobotCore`) made all four scenes
+    fail: cr3b latched `tracking_error`, received `ResetRobot()` (and `StopDrag()` in drag mode),
+    its jog ended with the fault and its state went to `stop_latched`. One `StopSequencer` shared
+    by every core also made it fail (cr3's own sequence never came to rest)."""
     _run_scene(pairs, TRACKING, scene)
 
 
@@ -1201,7 +1210,10 @@ def test_row_4_a_stop_sequence_of_cr3_that_escalates_to_its_disable_rung(
     alone goes from the planned stop through `ResetRobot()` to `DisableRobot()` (motion.md 12);
     cr3b is untouched: none of the sequence's commands reaches it.
 
-    Proven by breaking the product: XXX"""
+    Proven by breaking the product: the `STOP` jobs queued to the last-built core's queue (cr3b's)
+    in `_queue_stop_job_locked` made all four scenes fail: cr3's sequence never had its commands
+    written (no `DisableRobot()` reached cr3 within 8 s). cr3b's own claim rules dropped the
+    misplaced jobs, so nothing of them reached cr3b's record."""
     _run_scene(pairs, STOP_ESCALATES, scene)
 
 
@@ -1223,7 +1235,10 @@ def test_row_6_a_silent_gripper_that_costs_cr3_its_dashboard_link(
     cr3's dashboard link and resets its session; cr3b's own polls go on at their cadence and it
     is untouched.
 
-    Proven by breaking the product: XXX"""
+    Proven by breaking the product: one lock shared by every core held across a dashboard
+    exchange (`_exchange`) made all four scenes fail: while cr3's unanswered gripper read waited
+    for its timeout, cr3b's `GetErrorID()` poll stopped for 1.11 to 1.19 s (bound 0.7 s) and came
+    in a burst after it, and with a gripper cr3b's register poll stopped for 1.09 s."""
     _run_scene(pairs, GRIPPER_SILENT, scene)
 
 
@@ -1316,7 +1331,9 @@ def test_row_12_a_stop_drag_of_cr3_never_answered_at_shutdown(pairs: _Pairs, sce
     when step 3's 0.5 s has run out (within its tolerance of 0.1 s), and is never latched; cr3
     latches `drag_stop_failed`.
 
-    Proven by breaking the product: XXX"""
+    Proven by breaking the product: step 4 of the shutdown disabling one robot after the other
+    (`_disable_all` joining each worker before it starts the next) made all four scenes fail:
+    cr3b's `DisableRobot()` arrived at 3.49 s, after cr3's lengthened step 4 (bound 0.6 s)."""
     pair = pairs.make()
     _cr3_in_drag_ignoring_stop_drag(pair)
     pair.cr3.fake.faults.stop_drag_ignored = False
