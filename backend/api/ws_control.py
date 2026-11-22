@@ -43,6 +43,7 @@ from backend.api.routes_server import control_settings
 from backend.api.routes_views import lock_info
 from backend.api.ws_telemetry import ConnectionClosing, WsConn, handshake, parse_frame
 from backend.control.planner import FRAME_TOL
+from backend.core.capabilities import Capability
 from backend.core.drivers import Command, CommandOrigin
 from backend.core.selftest import WebProbeResults
 from backend.core.snapshot import RobotSnapshot
@@ -50,6 +51,7 @@ from backend.core.state_machine import CommandKind, RobotState
 from backend.session.clients import ClientRegistry, ClockOffset
 from backend.session.control_lock import (
     CONTROL_SILENCE_S,
+    DRAG_TAKE_OVER_AT_ROBOT_MESSAGE,
     DRAG_TAKE_OVER_MESSAGE,
     LockChange,
     LockResult,
@@ -358,7 +360,10 @@ class ControlHub:
                 # Drag mode began while the take-over waited (ruling 117(b)): it ends, with no
                 # halt and no Stop; the lock stays where it was.
                 await self._send_to(
-                    requester, robot_id, code=result.code, message=DRAG_TAKE_OVER_MESSAGE
+                    requester,
+                    robot_id,
+                    code=result.code,
+                    message=self._drag_take_over_message(robot_id),
                 )
                 continue
             if result.code == "halt_failed":
@@ -379,6 +384,18 @@ class ControlHub:
                 message="The take over failed: the arm did not come to rest in time. "
                 "Stop was applied. Control stays where it was.",
             )
+
+    def _drag_take_over_message(self, robot_id: str) -> str:
+        """The words of a take-over refused in drag mode (ruling 117(b)). The refusal is given
+        for drag mode whatever the robot's grant, so they offer Stop only where Stop sends
+        ``StopDrag()``: ``power`` and ``drag`` both implemented and unlocked (the rule of
+        BOARD.md ruling 167(c), ``core.md`` 7.6); elsewhere they say to turn it off at the robot.
+        """
+        statuses = self._ctx.runtime.registry.unit(robot_id).capability_statuses()
+        granted = {s.capability for s in statuses if s.implemented and s.unlocked}
+        if Capability.POWER in granted and Capability.DRAG in granted:
+            return DRAG_TAKE_OVER_MESSAGE
+        return DRAG_TAKE_OVER_AT_ROBOT_MESSAGE
 
     def _end_drag_when_free(self) -> None:
         """``session.md`` 5, ``gripper.md`` 11.3 rule 3: a robot whose control lock is free while
@@ -684,7 +701,10 @@ class ControlHub:
             if result.code == "state_refused":
                 # Ruling 117(b): refused at once; no halt, nothing is sent to the robot.
                 await self._send_to(
-                    client_id, robot_id, code=result.code, message=DRAG_TAKE_OVER_MESSAGE
+                    client_id,
+                    robot_id,
+                    code=result.code,
+                    message=self._drag_take_over_message(robot_id),
                 )
                 return
             if result.ok:

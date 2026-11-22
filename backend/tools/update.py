@@ -98,7 +98,11 @@ def _update(argv: Sequence[str] | None, run: Runner) -> int:
             say("git pull could not fast-forward this checkout. Nothing was changed.")
             return EXIT_FAILED
     else:
-        say("This checkout runs a fixed version. Say which one to move to: update --to phase-N.")
+        # BOARD.md ruling 157(a): the tested version is named by its commit id.
+        say(
+            "This checkout runs a fixed version. Say which one to move to: "
+            "update --to COMMIT (the tested version) or a tag."
+        )
         say("Available versions:")
         run(["git", "tag", "--list", "phase-*", "--sort=version:refname"], root)
         return EXIT_FAILED

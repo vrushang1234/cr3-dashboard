@@ -4,7 +4,7 @@ import type { Confirmation, OperationAccepted, RobotDescriptor } from '../../api
 import { ConfirmDialog } from '../../components/ConfirmDialog.tsx';
 import { useApi, useStale } from '../../live/hooks.ts';
 import { useControlAccess } from '../control/access.ts';
-import { motionCapability, type MotionAccess } from '../jog/access.ts';
+import type { MotionAccess } from '../jog/access.ts';
 import { HINT_MOTION, HINT_OPERATION, stateWords } from '../jog/text.ts';
 import type { PointsView } from './access.ts';
 import { PressButton, usePressedConfirm } from './PressButton.tsx';
@@ -30,6 +30,13 @@ export interface DragSectionProps {
   /** The `drag` capability's access: lock, connection, Stop, session, limits, stale data. */
   access: MotionAccess;
   view: PointsView | null;
+}
+
+/** Stop sends `StopDrag()` for drag mode that is not ours: `power` and `drag` are granted. */
+function stopEndsDrag(robot: RobotDescriptor): boolean {
+  const granted = (name: string): boolean =>
+    robot.capabilities.some((c) => c.name === name && c.implemented && c.unlocked);
+  return granted('power') && granted('drag');
 }
 
 function messageOf(error: unknown): string {
@@ -65,13 +72,13 @@ export function DragSection({ robot, access, view }: DragSectionProps): ReactEle
   // Drag mode that this session did not start (BOARD.md ruling 128(a)): the derived reason, or,
   // once an enabled session has latched it, the latched reason for as long as the feedback still
   // shows drag mode. The words tell the operator what ends it: Stop where Stop sends `StopDrag()`
-  // (`drag` available), otherwise the robot itself (BOARD.md ruling 167(c)).
+  // (`power` and `drag` both implemented and unlocked: the grant, joint limits or not), otherwise
+  // the robot itself (BOARD.md ruling 167(c); `core.md` 7.6, `ui.md` 6.6).
   const foreign =
     view?.state === 'external_control' &&
     (view.reason === 'drag_started_elsewhere' ||
       (view.reason === 'drag_started_during_session' && view.dragFlag));
-  const foreignWords =
-    motionCapability(robot, 'drag')?.available === true ? DRAG_FOREIGN : DRAG_FOREIGN_AT_ROBOT;
+  const foreignWords = stopEndsDrag(robot) ? DRAG_FOREIGN : DRAG_FOREIGN_AT_ROBOT;
 
   // Drag mode is on while the state is something else, and not drag mode started elsewhere: the
   // toggle does not offer to turn it on and an alert replaces the state's hint (RR-C-M6).

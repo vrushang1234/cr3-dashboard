@@ -48,9 +48,9 @@ export const DRAG_NOTE =
   'Drag mode is on: the arm moves freely under your hand. Stop turns it off.';
 /**
  * Drag mode this session did not start (the server's message for `drag_started_elsewhere`). Its
- * last sentence says what ends it: Stop, only where Stop sends `StopDrag()` (the robot's `drag`
- * capability available); otherwise the robot itself (BOARD.md ruling 167(c)). The same words as
- * the server's (`backend/core/state_machine.py`).
+ * last sentence says what ends it: Stop, only where Stop sends `StopDrag()` (the robot's `power`
+ * and `drag` both implemented and unlocked); otherwise the robot itself (BOARD.md ruling 167(c);
+ * `core.md` 7.6). The same words as the server's (`backend/core/state_machine.py`).
  */
 export const DRAG_FOREIGN =
   'The arm is in drag mode that this dashboard session did not start. Press Stop to turn drag mode off.';

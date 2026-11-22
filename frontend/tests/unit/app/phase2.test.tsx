@@ -793,6 +793,10 @@ describe('Stop only where the dashboard has command (ruling 167)', () => {
     );
     expect(byId('stop-button').textContent).toContain('all robots');
     expect(byId('stop-button').getAttribute('aria-label')).toBe('Stop all robots');
+    const describedBy = byId('stop-button').getAttribute('aria-describedby') ?? '';
+    expect(document.getElementById(describedBy)?.textContent).toBe(
+      'Software stop. The physical E-stop is the safety device.',
+    );
   });
 
   it('says how many of how many and names them when robots are mixed', () => {
@@ -806,9 +810,12 @@ describe('Stop only where the dashboard has command (ruling 167)', () => {
     expect(button.getAttribute('aria-label')).toBe('Stop 1 of 2 robots');
     const describedBy = button.getAttribute('aria-describedby') ?? '';
     const description = document.getElementById(describedBy)?.textContent ?? '';
-    expect(description).toContain('Robot cr3b');
-    expect(description).not.toContain('Robot cr3.');
-    expect(description).toContain('The physical E-stop is the safety device.');
+    expect(description).toBe(
+      'Software stop for Robot cr3b only; Robot cr3 can be stopped only with the physical E-stop. The physical E-stop is the safety device.',
+    );
+    expect(button.getAttribute('title')).toBe(
+      'Software stop. The physical E-stop is the safety device.',
+    );
     // The E-stop instruction is drawn for the robot with power only.
     const overlays = screen.getAllByTestId('estop-overlay');
     expect(overlays).toHaveLength(1);

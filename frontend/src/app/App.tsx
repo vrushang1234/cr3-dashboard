@@ -259,7 +259,7 @@ function Dashboard({ bootstrap }: { bootstrap: Bootstrap }): ReactElement | null
       }
       stop={
         commanded.length > 0 ? (
-          <StopRegion stopped={commanded} total={bootstrap.robots.length} />
+          <StopRegion robots={bootstrap.robots} />
         ) : (
           <p className="stop-note" data-testid="stop-region">
             Monitoring only. This dashboard is not controlling the robot. To stop the robot use the

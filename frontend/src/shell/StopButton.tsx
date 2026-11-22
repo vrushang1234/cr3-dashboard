@@ -8,14 +8,14 @@ export interface StopButtonProps {
   /** Small text under the word STOP, for example "all robots". */
   caption?: string;
   /**
-   * The robots the button stops, named in its accessible description when it does not stop every
-   * robot (BOARD.md ruling 167). Empty: the description names none.
+   * The hidden description; by default the title's words. With robots mixed it names the robots
+   * the button stops and those only the physical E-stop stops (`ui.md` 6.2, BOARD.md ruling 167).
    */
-  robotNames?: readonly string[];
+  description?: string;
   'data-testid'?: string;
 }
 
-const STOP_NOTE = 'Software stop. The physical E-stop is the safety device.';
+export const STOP_NOTE = 'Software stop. The physical E-stop is the safety device.';
 
 /**
  * The software Stop. A convenience, not a safety function: the physical E-stop is the safety
@@ -24,12 +24,11 @@ const STOP_NOTE = 'Software stop. The physical E-stop is the safety device.';
 export function StopButton({
   onStop,
   caption = 'all robots',
-  robotNames = [],
+  description = STOP_NOTE,
   ...rest
 }: StopButtonProps): ReactElement {
   const firedByPointer = useRef(false);
   const noteId = useId();
-  const note = robotNames.length === 0 ? STOP_NOTE : `Stops ${robotNames.join(', ')}. ${STOP_NOTE}`;
   return (
     <button
       type="button"
@@ -59,7 +58,7 @@ export function StopButton({
         <span className="stop-button__caption">{caption}</span>
       </span>
       <span id={noteId} className="visually-hidden">
-        {note}
+        {description}
       </span>
     </button>
   );
