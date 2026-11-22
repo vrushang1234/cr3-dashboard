@@ -38,9 +38,25 @@ with its results sheet; the summary sheet; and the questions only this robot can
   check in which a hand is on the arm and a motion follows says in its own "Where everyone is"
   line when the hand comes off. The one exception is the 12 seconds of Phase 4, check 11, in
   which no hand is on the arm in drag mode; that check has its own precautions.
-- **A mouse.** Every press of the page is a mouse press. If the bench PC has a touchscreen and you
-  use it in a check, the second person stands at the physical E-stop throughout that check,
-  because then neither of your hands is free for it.
+- **A mouse.** Every press of the page that is meant to act is a mouse press, with one exception:
+  in Phase 3, check 12 and Phase 4, check 7, part 3, the second person presses Space on the page's
+  Stop button, which they have given the focus with the keyboard before the motion. (Phase 3,
+  check 4 and Phase 4, check 18 also press keys on the page, to see that they do nothing.) If the
+  bench PC has a touchscreen and you use it in a check, the second person stands at the physical
+  E-stop throughout that check, because then neither of your hands is free for it.
+- **One version for every phase: the tested version.** Every phase on the robot runs the same
+  commit, the one the accepted bench run W2 ran on ("Before the first day", row 1). Its commit id is
+  on the summary sheet; you were given it by the project's orchestrator. Each phase's Prepare
+  updates the PC to it and checks it. Do not update the PC to `phase-0`, `phase-1` or `phase-2`
+  for a robot test: those tags are older commits, from before the Stop path was corrected, and a
+  phase is not tested on the robot with code known to be wrong. The tested version has every
+  function of Phases 1 to 4. **What the dashboard may do on this robot is decided by the phase
+  lock**, which unlocks a phase's functions only when the phase before it has been marked as
+  passed on this robot (`scripts\phase.bat status` shows how far it is). A control of a later
+  phase is greyed out with "Locked until phase 2 has passed on this robot (passed so far: ...)."
+  (with the number of the phase that has to pass first), and a request for it is refused with
+  "this function is locked until the previous phase has passed on this robot". That is the lock
+  working: do not try to get round it, and never edit the phase-lock file.
 - **Diagnostics before anything is switched off.** Save diagnostics and upload every zip by hand.
   Nothing is sent anywhere automatically.
 
@@ -50,8 +66,9 @@ None of them sends anything to the robot unless this list says so.
 | Tool | Used in | What it sends to the robot |
 |---|---|---|
 | `py -3.14 -m backend.tools.preflight` | Phase 0 | read-only queries, and a second dashboard and a second status connection for a moment (its checks C10 and C11); it changes nothing |
-| `scripts\update.bat --to phase-N` | the Prepare of Phases 1 to 4 | nothing |
-| `scripts\doctor.bat --no-robot` | the Prepare of Phases 1 to 4 | nothing; without `--no-robot` it sends `RobotMode()` only |
+| `git fetch --tags`, `git checkout COMMIT`, `git rev-parse HEAD` | Phase 0, "Get the code" (COMMIT is the tested version's commit id) | nothing (git's own commands) |
+| `scripts\update.bat --to COMMIT` | the Prepare of Phases 1 to 4 (COMMIT is the tested version's commit id) | nothing |
+| `scripts\doctor.bat --no-robot` | the Prepare of Phases 1 to 4; its line `D03 Version` names the commit the PC runs | nothing; without `--no-robot` it sends `RobotMode()` only |
 | `scripts\phase.bat status` and `scripts\phase.bat pass N --robot cr3` | every phase | nothing |
 | `scripts\start.bat`, and `scripts\start.bat --no-restart` | Phases 1 to 4 | the dashboard itself: what each phase's table "Commands the robot receives in this phase" lists |
 | `scripts\check_speeds.bat` | Phases 2 and 3 | nothing: it reads a recording |
@@ -59,7 +76,7 @@ None of them sends anything to the robot unless this list says so.
 | `scripts\suspend_server.bat --after 10 --for 3` | Phase 3, check 17 only | nothing: it freezes the dashboard server for 3 seconds |
 | `scripts\characterise.bat report` and `apply` | Phase 3, check 23; Phase 4, Prepare step 5 | nothing |
 | `scripts\check_path.bat`, with `line` or `drift` | Phase 4, checks 9 and 11 | nothing: it reads a recording |
-| `taskkill /F /PID`, `type data\state\server.json`, `timeout`, `powercfg /requests`, `powershell` | Phases 2 to 4, where a check names them | nothing (Windows' own commands) |
+| `taskkill /F /PID`, `type data\state\server.json`, `timeout`, `powercfg /requests`, `powershell` | Phases 2 to 4, where a check names them, and "Before the first day", row 11 | nothing (Windows' own commands) |
 | DobotStudio Pro | Phase 0 Prepare; Phase 1 check 3; the joint limits | it is closed before any tool of this project runs |
 
 ## Before the first day
@@ -69,7 +86,7 @@ Each row is settled, measured or checked before the phase in "Needed before", an
 
 | # | What | Who | How | Needed before | Recorded |
 |---|---|---|---|---|---|
-| 1 | The bench run W2 is accepted on the commit that will be tested | the owner runs it; the project's orchestrator accepts it | `scripts\test.bat --browser --soak 30` on the bench PC; its report uploaded | everything | summary sheet: the tag |
+| 1 | **The tested version.** The bench run W2 is accepted on the commit that will be tested. That commit is the tested version: every phase on the robot runs it (the general rules). The orchestrator gives the owner its commit id; it carries the tags `phase-3` and `phase-4`. If a correction is made between two days, the tested version becomes the commit of the bench run that accepted the correction, again given as a commit id (no tag is moved) | the owner runs it; the project's orchestrator accepts it and gives the commit id | `scripts\test.bat --browser --soak 30` on the bench PC; its report uploaded | everything | summary sheet: the tested version's commit id (and a correction's, with its date) |
 | 2 | **The gripper's mass**: 1.3 kg (`PLAN.md`, decision 25, and the default in `config.yaml`) or 1.2 kg (the maker's manual for the AG-145). Which is right is not decided, and this document does not pick one | **the owner** | by the maker's manual, or by weighing the gripper with its fingers and cable | **Phase 2**, not Phase 4: the payload is sent with every Enable from Phase 2 on, and the motion calibration of Phase 3 is bound to it. A mass changed later makes the 48 jogs of Phase 3, check 22, a calibration of another setup, and they are repeated | summary sheet; Phase 2, Prepare step 4 |
 | 3 | The tool's reach, `reach_mm` | the owner, with a ruler | Phase 3, Prepare step 5 | Phase 3, check 22 | Phase 3 results sheet |
 | 4 | **The six joint limits** from DobotStudio Pro: twelve numbers, each read back against the screen a second time | the owner | Phase 0, "Prepare the robot", step 4; read again on the day of Phase 3 (its Prepare step 4 uses that day's values) | Phase 3 | Phase 0 and Phase 3 results sheets |
@@ -79,7 +96,7 @@ Each row is settled, measured or checked before the phase in "Needed before", an
 | 8 | The bench PC: a display of at least 1280 by 720 px; a mouse (with a touchscreen, a second person is at the E-stop throughout every check in which it is used); Windows updates paused for the day (a forced restart is a power loss for the dashboard: the arm is left enabled, `PLAN.md` item 21); the laptop not connected to the robot | the owner | by eye | every day | summary sheet |
 | 9 | The bench: the arm's whole reach clear; for Phase 4 a soft, worthless object, a box or a block it stands on, a soft pad, boxes to raise the pad, and a ruler; the physical E-stop within reach of the PC | the owner | by eye | Phase 2; the object, the pad and the ruler before Phase 4 | — |
 | 10 | The data directory of the bench PC, if the dashboard is already installed there: no phase passed on `cr3`, no motion calibration applied, `joint_limits_deg: null` | the owner | `scripts\phase.bat status`; `scripts\doctor.bat --no-robot` | Phase 0 | Phase 0 results sheet |
-| 11 | If the bench run skipped probe WP1 or WP2 (closing the console window) on this PC: their form by hand on the simulator. Start `scripts\start.bat --sim`, enable the simulated arm and turn its drag mode on, close the console window with its X button, start it again: the Log's first lines say whether the arm was disabled | the owner | as described | Phase 2 | summary sheet |
+| 11 | **Closing the console window.** The bench run's probes WP1 and WP2 close the window of the dashboard server as an operator does. A program cannot close a window that **Windows Terminal** shows (tabs along the top of the window, the usual one on Windows 11), so there the bench run skips them, and this row's check by hand is the test; under the older **console window** (a plain title bar, no tabs) they run. Write down which of the two shows the window of `scripts\start.bat` on the bench PC. If the bench run skipped WP1 or WP2: start `scripts\start.bat --sim`, enable the simulated arm and turn its drag mode on, and close the console window with its X button. The window must go by itself within a few seconds. Before you start anything again, read the end of the server's log: `powershell -NoProfile -Command "Get-Content data\logs\server.jsonl -Tail 40"`. Near the end it must show `StopDrag()` and then `DisableRobot()`, and its very last line must contain `disconnected (shutdown)`, the last line an orderly shutdown writes. A log that ends earlier means the shutdown did not run to its end. (Starting the dashboard again does not show it: a new simulated arm starts disabled, whatever the old one was.) | the owner | as described | Phase 2 | summary sheet |
 
 ## The order of the days
 
@@ -90,8 +107,8 @@ review is waited for. The lengths are estimates; they do not count the time a re
 | Day | Phases | Estimate | The day may end | If it ends there, the next day begins with |
 |---|---|---|---|---|
 | 1 | Phase 0 (30 min); upload; review; `phase pass 0`; Phase 1 (1 h); upload; review; `phase pass 1`; then Phase 2 (2 h to 3 h) if the review came back | 4 h to 5 h | after Phase 1, or after Phase 2 | the head of the next phase |
-| 2 | Phase 3: "Before the first motion", checks 1 to 21, then the characterisation run (check 22, 48 jogs), checks 23 to 25 | 5 h to 6 h | after check 21, or after check 25. Never between the two parts of "Before the first motion", never during check 22 (a restart during it is allowed for, but a night is not) | the joint limits read again in DobotStudio Pro and compared with the summary sheet; **whether the robot was still in TCP/IP mode after its power was cycled, written down**; the robot switched to TCP/IP mode; then Phase 3's Run and the next check |
-| 3 | Phase 4: checks 1 to 9 (points and go-to), 10 to 14 (drag mode), 15 to 23 (gripper), 26; 24, 25 and the optional parts 13a and 22a only with their go-ahead | 5 h to 6 h | after check 9, after check 14, or at the end | as day 2; the payload and the reach checked against the summary sheet; the calibration notice read (Phase 4, Prepare step 5) |
+| 2 | Phase 3: "Before the first motion", checks 1 to 21, then the characterisation run (check 22, 48 jogs), checks 23 to 25 | 5 h to 6 h | after check 21, or after check 25. Never between the two parts of "Before the first motion", never during check 22 (a restart during it is allowed for, but a night is not) | the version checked (Phase 3, Prepare step 2: the commit in `doctor`'s line `D03 Version` is the tested version on the summary sheet; if a correction has made a new tested version since the day before, Prepare step 1 first, and the person leading the test says which checks are done again); the joint limits read again in DobotStudio Pro and compared with the summary sheet; **whether the robot was still in TCP/IP mode after its power was cycled, written down**; the robot switched to TCP/IP mode; then Phase 3's Run and the next check |
+| 3 | Phase 4: checks 1 to 9 (points and go-to), 10 to 14 (drag mode), 15 to 23 (gripper), 26; 24, 25 and the optional parts 13a and 22a only with their go-ahead | 5 h to 6 h | after check 9, after check 14, or at the end | as day 2 (the version checked with Phase 4, Prepare step 2); the payload and the reach checked against the summary sheet; the calibration notice read (Phase 4, Prepare step 5) |
 
 At the end of every day, in this order:
 
@@ -128,8 +145,14 @@ Nothing else is needed for Phase 0: no virtual environment, no packages, no Node
 2. Go to the folder where the code should live, for example `cd %USERPROFILE%`.
 3. The first time only: `git clone https://github.com/vrushang1234/cr3-dashboard.git`
 4. `cd cr3-dashboard`
-5. Fetch the tested version: `git fetch --tags` and then `git checkout phase-0`.
-6. Check Python: `py -3.14 --version` must print `Python 3.14.` followed by a number.
+5. Fetch the tested version and select it: `git fetch --tags` and then `git checkout COMMIT`,
+   where COMMIT is the commit id you were given (the summary sheet has it once; the general
+   rules say why every phase runs this one version).
+6. Check the version: `git rev-parse HEAD` prints the commit the checkout is on, as 40 letters and
+   digits. It must begin with the commit id on the summary sheet. If it does not, do not run the
+   tool: run step 5 again with the right commit id. (The dashboard's `doctor` names the commit in
+   the later phases; it needs the installation, which Phase 0 does not.)
+7. Check Python: `py -3.14 --version` must print `Python 3.14.` followed by a number.
 
 ### Prepare the robot
 
@@ -246,8 +269,10 @@ Copy this table to your sheet and fill in the blanks. "Result" is pass, fail or 
 
 Run this only after Phase 0 has passed on this robot and you have marked it
 (`scripts\phase.bat pass 0 --robot cr3`). The dashboard only reads. It does not power on, enable
-or move the robot, and it has no Stop button: **the physical emergency stop is the safety
-device.** Keep it within reach. Installation is in `docs/setup-guide.md`, daily use in
+or move the robot: the tested version has the controls of the later phases, and the phase lock
+keeps them greyed out on this robot (the general rules). The Stop region shows the page's Stop
+button, which this phase does not use. **The physical emergency stop is the safety device.** Keep
+it within reach. Installation is in `docs/setup-guide.md`, daily use in
 `docs/operator-guide.md`, and every message in `docs/troubleshooting.md`.
 
 - **Before this phase starts:** Phase 0's file has been reviewed and `phase pass 0` typed; the
@@ -260,8 +285,19 @@ device.** Keep it within reach. Installation is in `docs/setup-guide.md`, daily 
 ### Prepare
 
 1. Close the dashboard if it is running. Update to the tested version:
-   `scripts\update.bat --to phase-1`. It ends with `Setup finished.`
-2. Check the installation: `scripts\doctor.bat --no-robot`. It must not show `[FAIL]`.
+   `scripts\update.bat --to COMMIT`, where COMMIT is the commit id of the tested version on the
+   summary sheet (`--to` takes any tag or commit). It first prints where the PC was, in a line
+   that ends `To come back: update --to ...`: write that commit down, it is how you go back. It
+   runs setup and ends with `Setup finished.` The update refuses to run while the dashboard is open
+   ("Stop the dashboard before updating (close its window or press Ctrl+C in it).", exit code 5)
+   and refuses if tracked files in the folder have been changed (exit code 1); a refusal, and a
+   failed fetch or checkout, changes nothing (`docs/setup-guide.md`, "Updating").
+2. Check the installation and the version: `scripts\doctor.bat --no-robot`. It must not show
+   `[FAIL]`, and its version line, `[INFO] D03 Version: Server version ..., commit ...`, must name
+   the tested version: the 12 letters and digits after `commit` are the first 12 of the commit id
+   on the summary sheet (a tag may follow them). Write them on the summary sheet. If they differ,
+   or the line is `[WARN]` with "Tracked files are modified.", do not start the phase: run step 1
+   again, or ask the person leading the test.
 3. In `config.yaml`, write the controller's joint limits you noted in Phase 0 into
    `joint_limits_deg` if you have not yet (or leave `null`; the rows then say "limits not set").
 4. Power the robot on, leave it **disabled** and at rest, switch it to TCP/IP secondary
@@ -361,9 +397,12 @@ above; it adds no command of its own.
 
 ### Prepare
 
-1. Close the dashboard if it is running. Update to the tested version:
-   `scripts\update.bat --to phase-2`. It ends with `Setup finished.`
-2. Check the installation: `scripts\doctor.bat --no-robot`. It must not show `[FAIL]`.
+1. Close the dashboard if it is running. Update to the tested version, as in Phase 1, Prepare
+   step 1: `scripts\update.bat --to COMMIT` with the commit id on the summary sheet. It ends with
+   `Setup finished.`
+2. Check the installation and the version as in Phase 1, Prepare step 2:
+   `scripts\doctor.bat --no-robot` shows no `[FAIL]`, and the commit in its line `D03 Version` is
+   the tested version.
 3. Check what is unlocked: `scripts\phase.bat status` must show Phase 1 passed on `cr3`.
 4. Check the payload, and settle the gripper's mass before the first Enable. The dashboard sends
    the payload of `config.yaml` (`robots[].payload`: `mass_kg` and `center_mm`; by default 1.3 kg
@@ -768,8 +807,8 @@ scripts\phase.bat pass 2 --robot cr3
 
 This runs `python -m backend.tools.phase pass 2 --robot cr3`. The dashboard must be closed first and
 the command must be typed at the PC. Type the confirmation exactly as the tool shows it. Marking
-Phase 2 as passed unlocks the jog and step capabilities on the robot; nothing moves until a later
-version of the dashboard that implements them is installed.
+Phase 2 as passed unlocks the jog and step capabilities on the robot the next time the dashboard
+is started. The tested version has them: from then on the dashboard can move this arm.
 
 > **Note for Phase 3.** The comparison of the joint speeds the robot reports against the measured
 > change in joint angle on a **moving** arm is the first check of Phase 3, at the lowest speed.
@@ -797,13 +836,15 @@ are placed after the basic jog checks on purpose: do not do them earlier.
   payload and `reserve_stop_connection` are those of Phase 2, Prepare steps 4 and 5; the reach
   has been measured ("Before the first day", row 3); a metal ruler or a tape measure is at hand.
 - **How long:** 5 to 6 hours (an estimate), not counting the review that check 23 waits for.
-- **A second person:** for check 12 (to press Stop while you hold a jog; with a touchscreen, at
-  the physical E-stop instead). Without one, check 12 is "not done" and the reviewer decides. No
-  other check of this phase needs one.
+- **A second person:** for check 12 (at the keyboard, to press the page's Stop with the Space key
+  while you hold a jog; with a touchscreen, at the physical E-stop instead). Without one, check 12
+  is "not done" and the reviewer decides. No other check of this phase needs one.
 - **The day may end:** after check 21, or after check 25. Never between part A and part B of
   "Before the first motion", and never during check 22. If the day ends after check 21, the next
-  day begins with Prepare step 4.1 (the limits read again in DobotStudio Pro and compared with your
-  sheet, and the TCP/IP mode written down), then step 8, then "Run", then check 22.
+  day begins with Prepare step 2 (the version: if a correction has made a new tested version since
+  the day before, step 1 first, and the person leading the test says which checks are done
+  again), then step 4.1 (the limits read again in DobotStudio Pro and compared with your sheet,
+  and the TCP/IP mode written down), then step 8, then "Run", then check 22.
 
 ### Rules for the whole phase
 
@@ -857,9 +898,12 @@ things this phase records (`servoj_replies` in the diagnostics): either is accep
 
 ### Prepare
 
-1. Close the dashboard if it is running. Update to the tested version:
-   `scripts\update.bat --to phase-3`. It ends with `Setup finished.`
-2. Check the installation: `scripts\doctor.bat --no-robot`. It must not show `[FAIL]`.
+1. Close the dashboard if it is running. Update to the tested version, as in Phase 1, Prepare
+   step 1: `scripts\update.bat --to COMMIT` with the commit id on the summary sheet. It ends with
+   `Setup finished.`
+2. Check the installation and the version as in Phase 1, Prepare step 2:
+   `scripts\doctor.bat --no-robot` shows no `[FAIL]`, and the commit in its line `D03 Version` is
+   the tested version.
 3. Check what is unlocked: `scripts\phase.bat status` must show Phase 2 passed on `cr3`.
 4. **The six joint limits.** The dashboard moves nothing until it knows the controller's own
    limits for every joint, and it stops 3 degrees inside each of them.
@@ -1313,30 +1357,59 @@ needed; who is inside the arm's reach: nobody.
 
 #### 12. Stop during a jog
 
-**Where everyone is:** operator: one hand on the mouse, the other on the E-stop (with a
-touchscreen: a finger of one hand holds the jog button and the other hand presses Stop with the
-mouse, so neither is at the E-stop); second person: at the PC, away from the arm and the gripper,
-to press Stop when you say, or, if you use the touchscreen, on the E-stop; who is inside the arm's
-reach: nobody.
+**Where everyone is:** operator: one hand on the mouse, the other on the E-stop for the whole
+check, also while the second person gives Stop the focus (with a touchscreen: a finger of one hand
+holds the jog button and the other hand presses Stop with the mouse, so neither is at the E-stop);
+second person: at the keyboard, with their hands off the keys from the moment the Stop button
+shows the focus outline until you give the word, then one press of Space, or, if you use the
+touchscreen, on the E-stop; who is inside the arm's reach: nobody.
 
-This is the one check that needs a second person or a second pointing device. The Stop button
-needs a mouse click, and your mouse is busy holding the jog button. Use a touchscreen (hold the jog
-with a finger and press Stop with the mouse; then neither of your hands is at the E-stop, so a
-second person stands at the physical E-stop for this check) or ask the person leading the test to
-stand at the PC and press Stop when you say. Nobody goes near the arm. If neither is possible, write "not done"
-and say so; the reviewer decides.
+This is the one check of this phase that needs a second person. It tests the page's Stop pressed
+while a jog is held; the physical E-stop stays the answer to an arm that does not stop. Your mouse
+is busy holding the jog button, so Stop is pressed another way:
 
-- **Robot changes. The arm moves.** Hand near the E-stop. Speed 5 %.
-- **Do:** hold **J6 +**. After about 3 seconds the Stop button is pressed once. Keep holding the jog
-  button until the arm is at rest, then let go. Read the Log. Then press **Clear Stop**.
+- **With one mouse,** the second person presses Stop with the keyboard. The Stop button is given
+  the focus **before** the jog, while nothing moves: how many key presses it takes to reach it once
+  a button is held is not dependable, and there is no hurry before the motion. The press that
+  starts the jog does not take the focus away from Stop.
+- **With a touchscreen,** hold the jog with a finger and press Stop with the mouse. Then neither of
+  your hands is at the E-stop, so the second person stands at the physical E-stop for this check.
+
+Nobody goes near the arm. If neither is possible, write "not done" and say so; the reviewer
+decides.
+
+- **Robot changes. The arm moves.** Hand near the E-stop. Speed 5 %. The arm is "Ready." and at
+  rest.
+- **Do, with one mouse:**
+  1. While nothing moves, the second person presses Tab (or Shift+Tab) until the **Stop** button
+     shows the focus outline (a ring drawn around the button), and then takes their hands off the
+     keys. These keys send nothing to the robot.
+  2. Look at the Stop button: the outline is on it. From now on click nothing else on the page: a
+     click elsewhere takes the focus from Stop. **If the outline is not on Stop when you are about
+     to press, the check does not start:** go back to step 1.
+  3. Press and hold **J6 +** with the mouse. After about 3 seconds give the second person the word;
+     they look that the outline is still on Stop and press Space once. If it is not on Stop, they
+     press nothing and say so, and you let go of the mouse button: that ends the jog.
+  4. Keep holding the jog button until the arm is at rest, then let go. Read the Log. Then press
+     **Clear Stop**.
+- **Do, with a touchscreen:** hold **J6 +** with a finger. After about 3 seconds press the Stop
+  button once with the mouse. Keep holding the jog button until the arm is at rest, then let go.
+  Read the Log. Then press **Clear Stop**.
+- **If Space was pressed before the jog began:** the Stop is set with the arm at rest, and the jog
+  buttons are greyed out with "Stop is set. Clear Stop before moving the arm." Nothing moved.
+  Press **Clear Stop** and begin again at step 1 (Clear Stop is a mouse press, so the focus has to
+  be brought back to Stop).
 - **You must see:** the arm stops (the dashboard makes a planned stop); the top bar shows "Stopped.
   Press Clear Stop to allow motion again." and the Stop status "The arm is at rest"; the motion
   status reads "Stopped: Stop was pressed or set."; the jog buttons are greyed out until Clear
   Stop. The Log shows "Motion ended (stop)." No "Sent a reset to the robot" or "Sent a disable
   to the robot", and no `ResetRobot()` or `DisableRobot()` in the Log.
-- **If not:** an arm that was still moving after 1.5 seconds: the dashboard will start sending a
-  reset and a disable; the physical E-stop is the answer. The full-screen "Press the emergency stop
-  button" message is for that case. Save diagnostics afterwards and report: Stop did not work.
+- **If not:** if the Space press changes nothing (the arm goes on moving and the top bar does not
+  show the Stop), let go of the mouse button at once, as the list in "Rules for the whole phase"
+  says; write down that Stop pressed with the keyboard did nothing, save diagnostics and report it.
+  An arm that was still moving after 1.5 seconds: the dashboard will start sending a reset and a
+  disable; the physical E-stop is the answer. The full-screen "Press the emergency stop button"
+  message is for that case. Save diagnostics afterwards and report: Stop did not work.
 - **If the arm does anything else:** the list in "Rules for the whole phase".
 
 #### 13. A second tab cannot jog
@@ -1977,8 +2050,9 @@ scripts\phase.bat pass 3 --robot cr3
 
 This runs `python -m backend.tools.phase pass 3 --robot cr3`. The dashboard must be closed first and
 the command must be typed at the PC. Type the confirmation exactly as the tool shows it. Marking
-Phase 3 as passed unlocks saved points, go-to, drag mode and the gripper on the robot; nothing
-moves for those until a later version of the dashboard that implements them is installed.
+Phase 3 as passed unlocks saved points, go-to, drag mode and the gripper on the robot the next
+time the dashboard is started. The tested version has them: from then on the dashboard can move
+the arm to saved points, put it in drag mode and move the gripper's jaws.
 
 ## Phase 4: points, go-to, drag mode and the gripper (the arm and the gripper move)
 
@@ -2008,12 +2082,14 @@ other check makes; without that go-ahead, write "not done" for it.
   row 9).
 - **How long:** 5 to 6 hours (an estimate).
 - **A second person:** at the physical E-stop for every drag check (10 to 14, the drag part of
-  23, and 24); in check 7, part 3, and check 13, to press the dashboard's Stop. No gripper check
+  23, and 24); in check 7, part 3 (at the keyboard, to press the page's Stop with the Space key
+  while you hold Hold to run), and in check 13, to press the dashboard's Stop. No gripper check
   needs one.
 - **The day may end:** after check 9 (the arm disabled at `A`), after check 14 (the arm disabled
   in the pose for the gripper checks, nothing in the jaws), or at the end. The next day begins
-  with Prepare steps 4, 5, 8 and 10 again (the payload, the reach and the calibration notice read
-  against the summary sheet, the limits looked at, the TCP/IP mode written down), then "Run".
+  with Prepare steps 2, 4, 5, 8 and 10 again (the version, as in Phase 3's head; the payload, the
+  reach and the calibration notice read against the summary sheet, the limits looked at, the
+  TCP/IP mode written down), then "Run".
 
 ### Rules for the whole phase
 
@@ -2108,9 +2184,12 @@ The dashboard never sends the robot's own jog or move commands (`MovJ`, `MovL`, 
 
 ### Prepare
 
-1. Close the dashboard if it is running. Update to the tested version:
-   `scripts\update.bat --to phase-4`. It ends with `Setup finished.`
-2. Check the installation: `scripts\doctor.bat --no-robot`. It must not show `[FAIL]`.
+1. Close the dashboard if it is running. Update to the tested version, as in Phase 1, Prepare
+   step 1: `scripts\update.bat --to COMMIT` with the commit id on the summary sheet. It ends with
+   `Setup finished.`
+2. Check the installation and the version as in Phase 1, Prepare step 2:
+   `scripts\doctor.bat --no-robot` shows no `[FAIL]`, and the commit in its line `D03 Version` is
+   the tested version.
 3. Check what is unlocked: `scripts\phase.bat status` must show Phase 3 passed on `cr3`.
 4. **Settle the gripper's mass before anything else.** The owner settled it before Phase 2, and
    it is on the summary sheet (Phase 2, Prepare step 4); Phase 3 was measured with it. `PLAN.md`
@@ -2158,9 +2237,9 @@ The dashboard never sends the robot's own jog or move commands (`MovJ`, `MovL`, 
 6. **The gripper's settings.** In `config.yaml`, under `robots:` then `end_effector:` must stand
    `driver: dh_ag145`; `slave_id` is the gripper's Modbus address (1 by default: the number set
    with the maker's software), `reach_mm` the reach of step 4, and `open_at_1000` (default `true`)
-   says whether the register value 1000 is the fully open end. Leave `open_at_1000` as it is: check
-   17 says in which one case it is changed. Without an `end_effector:` block the Gripper panel is not
-   shown. The gripper is on the flange's RS485 connector, not on digital outputs.
+   says whether the register value 1000 is the fully open end. Leave `open_at_1000` as it is, and do
+   not change it on your own: check 17 says in which one case it is changed, and who decides.
+   Without an `end_effector:` block the Gripper panel is not shown. The gripper is on the flange's RS485 connector, not on digital outputs.
 7. **The reserved Stop connection.** Where a gripper is configured or drag mode is used (always in
    this phase) it matters most (see "Stop can be slow when a gripper or drag mode is used" above).
    It was set in Phase 2, Prepare step 5: set `reserve_stop_connection: true` under the robot in
@@ -2366,18 +2445,23 @@ needed; who is inside the arm's reach: nobody.
 #### 7. Every other way a go-to ends
 
 **Where everyone is:** operator: one hand on the mouse, the other on the E-stop, except for the
-moment in part 2 when it presses Alt+Tab at the keyboard (with a touchscreen for part 3: a finger
-holds Hold to run and the other hand presses Stop with the mouse, so neither is at the E-stop);
-second person: at the PC, away from the arm and the gripper, to press Stop in part 3 when you say,
-or, if you use the touchscreen, on the E-stop for part 3; who is inside the arm's reach: nobody.
+moment in part 2 when it presses Alt+Tab at the keyboard, and in part 3 also while the second
+person gives Stop the focus (with a touchscreen for part 3: a finger holds Hold to run and the
+other hand presses Stop with the mouse, so neither is at the E-stop); second person: away from the
+arm and the gripper in parts 1, 2 and 4, and at the keyboard for part 3, with their hands off the
+keys from the moment the Stop button shows the focus outline until you give the word, then one
+press of Space, or, if you use the touchscreen, on the E-stop for part 3; who is inside the arm's
+reach: nobody.
 
-- **Robot changes. The arm moves.** Hand near the E-stop. Speed 5 %. Part 3 needs a second person
-  or a second pointing device, as in Phase 3, check 12: your mouse is busy holding the button.
-  Ask the person leading the test to stand at the PC and press the dashboard's Stop when you say;
-  your other hand stays at the E-stop. Or use a touchscreen (hold the button with a finger and
-  press Stop with the mouse): then neither of your hands is at the E-stop, so with the touchscreen
-  a second person stands at the E-stop for part 3. Nobody goes near the arm. If neither is
-  possible, write "not done" for part 3 and say so.
+- **Robot changes. The arm moves.** Hand near the E-stop. Speed 5 %. Part 3 tests the page's Stop
+  pressed while Hold to run is held; the physical E-stop stays the answer to an arm that does not
+  stop. It needs a second person or a second pointing device, as in Phase 3, check 12: your mouse
+  is busy holding the button. With one mouse, the second person presses Stop with the keyboard,
+  on a Stop button they gave the focus before the run, while nothing moved (step by step in part 3
+  below); your other hand stays at the E-stop. Or use a touchscreen (hold the button with a finger
+  and press Stop with the mouse): then neither of your hands is at the E-stop, so with the
+  touchscreen a second person stands at the E-stop for part 3. Nobody goes near the arm. If
+  neither is possible, write "not done" for part 3 and say so.
 - **Do**, each time starting a new go-to to the other point (check the path, hold **Hold to run**
   for about 2 seconds, then):
   1. move the pointer, with the button still held, out of the browser window;
@@ -2387,8 +2471,23 @@ or, if you use the touchscreen, on the E-stop for part 3; who is inside the arm'
      part 2; the browser tests cover it.) Come back to the browser with Alt+Tab, not with a click
      (a click could land on **Hold to continue**): nothing restarts;
   3. in a new run, with the button held, the dashboard's **Stop** is pressed (once, as above).
-     Keep holding until the arm is at rest, then let go, wait until "Stopped. Press Clear Stop to allow motion again.", and press **Clear
-     Stop** when the arm is at rest.
+     With one mouse, in this order: (a) check the path as above (**Check joint path**) and wait
+     for "Path ready", with nothing moving; (b) the second person presses Tab (or Shift+Tab)
+     until the **Stop** button shows the focus outline (a ring drawn around the button), and
+     takes their hands off the keys; (c) look at the Stop button: from now on click nothing else
+     on the page, because a click elsewhere takes the focus from Stop, and **if the outline is not
+     on Stop when you are about to press, part 3 does not start:** go back to (b); (d) press and
+     hold **Hold to run**; after about 2 seconds give the second person the word, and they look
+     that the outline is still on Stop and press Space once (if it is not on Stop, they press
+     nothing and say so, and you let go of the mouse button: that ends the run). With a
+     touchscreen: hold **Hold to run** with a finger and, after about 2 seconds, press Stop with
+     the mouse. Then, either way: keep holding until the arm is at rest, then let go, wait until
+     "Stopped. Press Clear Stop to allow motion again.", and press **Clear Stop** when the arm is
+     at rest. If Space was pressed before Hold to run (the Stop is set with the arm at rest):
+     nothing moved; press **Clear Stop** and begin part 3 again at (a). If the Space press
+     changes nothing (the arm goes on moving and the top bar does not show the Stop), let go of
+     the mouse button at once, as the list in "Rules for the whole phase" says, and write down
+     that Stop pressed with the keyboard did nothing.
   4. Finally check the joint path to `A` and hold **Hold to run** to the end ("Arrived (within x
      deg)."): check 8 starts at `A`.
 - **You must see:** in 1 and 2 the arm stops and the status reads "Stopped: the button was
@@ -2818,13 +2917,17 @@ arm and the gripper; second person: not needed; who is inside the arm's reach: n
 - **Write down:** how long Home took from the press until "Homing." went away; the Opening shown;
   whether the Log showed register 256 reading 1 at all (the reviewer reads it from the zip).
 - **If not:** the page says "The gripper's position register runs the other way from the
-  configuration. Open and Close stay locked. Check the jaws by eye, then set
-  end_effector.open_at_1000 in config.yaml." Look at the jaws. If they are **open**, the register
-  runs the other way from the configuration, and this is the one case in which `open_at_1000` is
-  changed: close the dashboard, set `open_at_1000` to the other value (`false` if it was `true`)
-  under `end_effector:` in `config.yaml`, start it again, press Connect gripper (go-ahead) and Home
-  again, with nothing between the jaws. If they are **closed**, the gripper homed by closing: do as
-  in the next sentence, and do not change `open_at_1000`. **If the page says Homed "yes" but the
+  configuration. Open and Close stay locked. Check the jaws by eye. Do not press anything else:
+  stop the gripper checks, save diagnostics and report it." Look at the jaws and press nothing
+  else in the Gripper panel. Stop the gripper checks, save diagnostics and report it, with what you
+  saw: the jaws **open** or **closed**. Do not change `open_at_1000` yourself. If the jaws were
+  **open**, the register runs the other way from the configuration: that is the one case in which
+  `open_at_1000` is changed, and the decision is not made at the bench. The review reads the
+  diagnostics, and the person leading the test decides; if they decide to change it, you change it
+  as they tell you, with the dashboard closed, and then press Connect gripper (with its go-ahead)
+  and Home again, with nothing between the jaws, before check 18. If the jaws were **closed**, the gripper
+  homed by closing: nothing in the configuration changes that; do as in the next sentence.
+  **If the page says Homed "yes" but the
   jaws are visibly closed**, the gripper homed by closing although it reported opening: do not
   press Home, Open, Close or the slider again, stop the gripper checks, save diagnostics and
   report it (the dashboard's protection against homing by closing does not hold for this
@@ -3270,7 +3373,7 @@ phase ran.
 | | Phase 0 | Phase 1 | Phase 2 | Phase 3 | Phase 4 |
 |---|---|---|---|---|---|
 | Date | | | | | |
-| The tag (`--to phase-N`; for Phase 0 `git checkout phase-0`) and the commit `git rev-parse --short HEAD` prints | | | | | |
+| The commit the PC ran: the 12 letters and digits after `commit` in `doctor`'s line `D03 Version` (Prepare step 2); for Phase 0, the first 12 that `git rev-parse HEAD` printed. Each must be the start of the tested version below | | | | | |
 | The operator | | | | | |
 | The second person (or "none") | | | | | |
 | Joint limits J1 to J6, lower and upper | | | | | |
@@ -3286,12 +3389,14 @@ And once for the bench (rows 1, 7, 8 and 11 of "Before the first day"):
 
 | Item | Value |
 |---|---|
-| Bench run W2: the commit it was accepted on | |
+| **The tested version**: the commit id the accepted bench run W2 ran on, as the orchestrator gave it (it carries the tags `phase-3` and `phase-4`) | |
+| A correction between two days, if one was made: the commit id of the bench run that accepted it, and the date from which it is the tested version | |
 | The second person for each day | |
 | The display's size; a mouse; a touchscreen used (yes, no) | |
 | Windows updates paused for each day (yes, no) | |
 | The laptop not connected to the robot on each day (yes, no) | |
-| The form by hand of probes WP1 and WP2, if they were skipped: whether the arm was disabled | |
+| The window that shows `scripts\start.bat` on the bench PC: Windows Terminal (tabs along its top) or the console window (no tabs) | |
+| The check by hand of row 11, if the bench run skipped WP1 or WP2: whether the window went by itself, whether `StopDrag()` and `DisableRobot()` were near the end of the log, and whether its last line contained `disconnected (shutdown)` | |
 
 ## Questions only this robot can answer
 
@@ -3353,7 +3458,7 @@ B1 to B59 are appendix B of `docs/tasks/M7-hardening.md`; row B60 is added from 
 | B49 | Does `DisableRobot()` end drag mode | rulings 126(c), 131(f) | no check: write down if seen. Disable is refused in drag mode and no check sends it then | |
 | B50 | Does `StartDrag()` need an enabled arm | ruling 131(f); M6 17 (9) | no check: write down if seen. The dashboard sends `StartDrag()` only to an enabled arm | |
 | B51 | Does the drag flag show in the first packet after `StartDrag()` is answered, or later | ruling 143(a) | the recording and the diagnostics of P4.10; P4.10's sheet: the `host_time_s` of the first row with `drag_status` 1, compared by the reviewer with the reply to `StartDrag()` | |
-| B52 | Does Chrome on the bench PC pass the click that activates the window to the page | ruling 138(a) | P3.9; P4.7 (partly: both checks come back to the browser with Alt+Tab, never with a click, so neither provokes it; write down if a click that brought the window back was seen to act on the page) | |
+| B52 | Does Chrome on the bench PC pass the click that activates the window to the page | ruling 138(a) | P3.9; P4.7 (partly: both checks come back to the browser with Alt+Tab, never with a click, so neither provokes it, and no check does so on purpose: by ruling 136(c) the runbook never brings the window back with a click, which could land on a control that moves the arm; write down if a click that brought the window back was seen to act on the page) | |
 | B53 | What the real gripper does with a write of several registers, and at addresses the dashboard never uses | ruling 120(e) | no check: write down if seen. By design the dashboard never does either | |
 | B54 | Do a Modbus master, the gripper's initialisation and its grip survive a reconnect, Disable, the exit and a restart | ruling 117(e); M6 17 (1), (4) | P4.15, P4.20, P4.21 | |
 | B55 | The gripper's times: an exchange; register 256 during homing; how long a home takes | M6 17 (2), (5) | P4.15, P4.17 | |

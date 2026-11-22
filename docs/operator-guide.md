@@ -68,6 +68,7 @@ If the window closes at once, or prints an error, see `docs/troubleshooting.md`.
 | Robot speed ratio | The controller's own speed setting. Read only. |
 | Control holder | "Monitoring only" in Phase 1. From Phase 2: "You have control", "Controlled by tab-xxxx" or "Nobody has control" (section 8). |
 | Stop region | In monitoring only: the text "Monitoring only. This dashboard is not controlling the robot. To stop the robot use the physical E-stop." and no button. From Phase 2: the Stop button (section 10). |
+| Other robots | Only when `config.yaml` has more than one robot. A robot that is not the selected one gets one line next to the robot selector when it needs attention: a warning sign, its name, a colon and why. The why is its state (error, stop latched, external control or disconnected) or the Stop sequence's words "The arm has not stopped: press the emergency stop button", several of them joined by semicolons. Select that robot to see it and act. Nothing is shown for a robot that needs nothing. |
 
 The sentence next to the robot state is one of these, from Phase 2:
 
@@ -116,7 +117,9 @@ says what to do. When the cause is removed the dashboard reconnects by itself; d
 
 **The window.** The page needs a browser window at least 1280 pixels wide and 720 high: maximise
 it. A smaller window is not supported. The Stop button stays reachable in it, the page shows one
-line that says the window is too small, and parts of the dashboard can be off the screen. The
+line, "This window is smaller than 1280 by 720. Parts of the dashboard are off the screen. Make
+the window larger.", and parts of the dashboard can be off the screen. The line hides nothing and
+greys out nothing; it goes when the window is large enough. The
 list of saved points scrolls inside its own height, so the go-to and drag mode controls are never
 pushed off the screen by a long list.
 
@@ -127,6 +130,10 @@ Cancel, Back and close button, and the controls that only change what you see (t
 selector, the theme switch, the Log's filter, the view and plot buttons) work at the very first
 press.
 
+**A greyed-out control says why.** Every control that is greyed out has words beside or under it
+that give the reason, for example "Stop is set. Clear Stop before moving the arm." under the jog
+buttons, or "Type a name for the point." beside **Save** in the Points panel: do what they say.
+
 ## 5. Recording
 
 1. Optionally type a short label.
@@ -135,6 +142,9 @@ press.
    space is low.
 4. The finished file is listed with its name, rows, size and status. Its full path is shown: it is
    in the `data\recordings` folder of the `cr3-dashboard` folder. Select the path text to copy it.
+   The list shows the newest 50 recordings. When there are more, a line under the list counts the
+   others, for example "3 older recordings are not listed here. They are CSV files on the PC that
+   runs the server." Nothing is deleted: every recording stays in `data\recordings`.
 
 A healthy recording has about 125 rows per second and "dropped" stays 0. A non-zero "dropped" is
 shown in red: note it and save diagnostics.
@@ -232,6 +242,13 @@ time limit) and then the result in words.
   button" with the text "The arm has not stopped. Press the emergency stop button now. The
   dashboard's Stop did not stop it." **Press the physical E-stop.** The Stop button stays visible
   and usable under that message.
+- **Stop from the keyboard while the mouse holds a button.** Before the motion, while nothing
+  moves, a second person presses Tab (or Shift+Tab) until the Stop button shows the focus outline
+  and takes their hands off the keys; the press that then starts the jog or Hold to run leaves the
+  focus on Stop, the keys do not end the hold, and on your word one press of Space on Stop stops
+  the arm with the planned stop, as a click would. Give Stop the focus before the motion, never
+  during it: once a button is held, the number of key presses needed to reach Stop is not
+  dependable.
 - If the dashboard's connection to the robot is down, Stop cannot reach the robot at all. Use the
   physical E-stop.
 - If no answer comes from the server within one second, the page says "The server did not confirm
