@@ -5,7 +5,8 @@ the server makes, and, on Windows, every `SetThreadExecutionState` flag word the
 really passed to the system (the real call is still made). Expected on Windows: `0x80000001`
 (continuous and system required) after Enable, `0x80000000` (continuous alone) after Disable, and
 `0x80000000` when the server closes. Off Windows the keep-awake is a no-op: only the `set` calls
-are checked. Windows-only lines: the stand-in for `ctypes.WinDLL` (`_spy_on_dll`) and the flag asserts.
+are checked. Windows-only lines: the stand-in for `ctypes.WinDLL` (`_spy_on_dll`) and the flag
+asserts.
 """
 
 from __future__ import annotations
