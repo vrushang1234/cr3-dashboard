@@ -73,6 +73,11 @@ checked against the type of its default, a set or dictionary is given as an arra
 bytes as Latin-1 strings), `reset_faults`, `demo_motion` (`enabled`), `received` and
 `clear_received`. `drop_connection` (one connection) is in-process only.
 
+Each entry of the `received` reply has five fields: `port` (`"dashboard"` or `"motion"`),
+`connection_id`, `text`, `name`, and `time_ns`, the fake robot's own `perf_counter_ns()` at the
+moment the command was complete (`ReceivedCommand.time_ns`). `time_ns` is a reading of that
+process's clock: only differences between two entries mean anything (BOARD.md ruling 160(a)).
+
 ## 2. Control API (in-process)
 
 Public names are exported from `backend.sim`. Everything in this section is binding.
