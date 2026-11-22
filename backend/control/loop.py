@@ -628,9 +628,9 @@ class MotionLoop:
         send of every stream (BOARD.md ruling 112(c))."""
         return self._streams_total
 
-    def tick_ring(self) -> tuple[Mapping[str, Any], ...]:
+    def tick_ring(self, *, pace: Callable[[], None] | None = None) -> tuple[Mapping[str, Any], ...]:
         """A copy of the last ``TICK_RING_SIZE`` ticks with a stream active (motion.md 18)."""
-        return self._ring.rows()
+        return self._ring.rows(pace)
 
     def statistics(self) -> Mapping[str, Any]:
         """Loop interval statistics since start, and the ``ServoJ`` counters (motion.md 18)."""
@@ -1494,36 +1494,47 @@ class _TickRing:
             if self._count < self._size:
                 self._count += 1
 
-    def rows(self) -> tuple[Mapping[str, Any], ...]:
+    def rows(self, pace: Callable[[], None] | None = None) -> tuple[Mapping[str, Any], ...]:
+        """The rows, oldest first. The lock is held only for three flat copies of the storage
+        (the motion thread waits for it at its next ``append``: copying row by row under it held
+        that thread for 2 to 3 ms, measured in T7.12c); the rows are made after it is released,
+        with ``pace`` (the diagnostics export's ``InterpreterPacer``) called after each."""
         with self._lock:
             count = self._count
             first = (self._next - count) % self._size
-            slots = [(first + k) % self._size for k in range(count)]
-            refs = [tuple(self._refs[s * _RING_REFS : (s + 1) * _RING_REFS]) for s in slots]
-            floats = [tuple(self._floats[s * _RING_FLOATS : (s + 1) * _RING_FLOATS]) for s in slots]
-            flags = [self._flags[s] for s in slots]
-        return tuple(
-            {
-                "tick": ref[0],
-                "due_ns": ref[1],
-                "woke_ns": ref[2],
-                "send_ns": ref[3],
-                "motion_id": ref[4],
-                "state": ref[5],
-                "s": num[0],
-                "v": num[1],
-                "generated_deg": num[3:9] if flag & _RING_HAS_GENERATED else None,
-                "sent_deg": num[9:15] if flag & _RING_HAS_SENT else None,
-                "measured_deg": ref[6],
-                "packet_seq": ref[7],
-                "fresh": ref[8],
-                "tracking_error_deg": num[15:21] if flag & _RING_HAS_TRACKING else None,
-                "tool_speed_mm_s": num[2] if flag & _RING_HAS_TOOL_SPEED else None,
-                "clamped": ref[9],
-                "skipped": ref[10],
-            }
-            for ref, num, flag in zip(refs, floats, flags, strict=True)
-        )
+            all_refs = self._refs[:]
+            all_floats = self._floats[:]
+            all_flags = bytes(self._flags)
+        rows: list[Mapping[str, Any]] = []
+        for k in range(count):
+            s = (first + k) % self._size
+            ref = all_refs[s * _RING_REFS : (s + 1) * _RING_REFS]
+            num = tuple(all_floats[s * _RING_FLOATS : (s + 1) * _RING_FLOATS])
+            flag = all_flags[s]
+            rows.append(
+                {
+                    "tick": ref[0],
+                    "due_ns": ref[1],
+                    "woke_ns": ref[2],
+                    "send_ns": ref[3],
+                    "motion_id": ref[4],
+                    "state": ref[5],
+                    "s": num[0],
+                    "v": num[1],
+                    "generated_deg": num[3:9] if flag & _RING_HAS_GENERATED else None,
+                    "sent_deg": num[9:15] if flag & _RING_HAS_SENT else None,
+                    "measured_deg": ref[6],
+                    "packet_seq": ref[7],
+                    "fresh": ref[8],
+                    "tracking_error_deg": num[15:21] if flag & _RING_HAS_TRACKING else None,
+                    "tool_speed_mm_s": num[2] if flag & _RING_HAS_TOOL_SPEED else None,
+                    "clamped": ref[9],
+                    "skipped": ref[10],
+                }
+            )
+            if pace is not None:
+                pace()
+        return tuple(rows)
 
 
 def _safe_record(stream: _Stream) -> dict[str, Any]:

@@ -59,7 +59,7 @@ import threading
 import time
 import uuid
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from enum import IntEnum
@@ -471,6 +471,19 @@ _STOP_ESTOP_TEXT: Final[str] = (
 
 def _now_ns() -> int:
     return time.perf_counter_ns()
+
+
+def _no_pace() -> None:
+    return None
+
+
+def _paced[T](pace: Callable[[], None], items: Iterable[T]) -> tuple[T, ...]:
+    """``tuple(items)`` with ``pace()`` called after each item (``diagnostics_view``)."""
+    out: list[T] = []
+    for item in items:
+        out.append(item)
+        pace()
+    return tuple(out)
 
 
 _STALE_KEYS: Final = ("rule", "age_ms", "lag_ms", "controller_dt_ms")
@@ -2451,21 +2464,36 @@ class RobotCore:
         """The unit's recorder; safe to use from any thread."""
         return self._recorder
 
-    def diagnostics_view(self) -> RobotDiagnostics:
-        """Copies of the rings of core.md 12, JSON-ready; ``_ns`` values are raw perf_counter_ns."""
+    def diagnostics_view(self, *, pace: Callable[[], None] | None = None) -> RobotDiagnostics:
+        """Copies of the rings of core.md 12, JSON-ready; ``_ns`` values are raw perf_counter_ns.
+
+        The rings lock is held only to copy the rings' references (the feedback reader takes it
+        every cycle); their entries are immutable, so they are turned into plain values after it
+        is released. ``pace`` (the export's ``InterpreterPacer``) is called between entries.
+        """
+        step = pace if pace is not None else _no_pace
         with self._rings_lock:
-            exchanges = tuple(record.to_json() for record in self._exchange_ring)
-            history = tuple(dict(row) for row in self._history_ring)
+            exchange_ring = tuple(self._exchange_ring)
+            history_ring = tuple(self._history_ring)
             raw = tuple(self._raw_ring)
-            status_bytes = tuple(dict(row) for row in self._status_ring)
-            operations = tuple(dict(row) for row in self._operation_ring)
-            records = tuple(dict(row) for row in self._motion_records)
+            status_ring = tuple(self._status_ring)
+            operation_ring = tuple(self._operation_ring)
+            record_ring = tuple(self._motion_records)
+        exchanges = _paced(step, (record.to_json() for record in exchange_ring))
+        history = _paced(step, (dict(row) for row in history_ring))
+        status_bytes = tuple(dict(row) for row in status_ring)
+        operations = _paced(step, (dict(row) for row in operation_ring))
+        records = _paced(step, (dict(row) for row in record_ring))
         if self._record_store is not None:
             # On disk plus anything newer in memory, no duplicates; memory's copy wins (it keeps
             # this run's raw *_ns values, which the exporter makes relative).
             kept = {record_key(row) for row in records}
             records = (
-                *(row for row in self._record_store.read_all() if record_key(row) not in kept),
+                *(
+                    row
+                    for row in self._record_store.read_all(pace=step)
+                    if record_key(row) not in kept
+                ),
                 *records,
             )
         end_effector = self._end_effector_diagnostics()
@@ -2492,7 +2520,7 @@ class RobotCore:
             timing=self._timing_json(),
             status_bytes=status_bytes,
             operations=operations,
-            motion_tail=loop.tick_ring(),
+            motion_tail=loop.tick_ring(pace=step),
             motion_records=records,
             motion_health=self._motion_health(loop),
             plans=tuple(plans),

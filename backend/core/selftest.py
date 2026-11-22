@@ -54,6 +54,7 @@ _LATE_NS: Final[int] = 5_000_000  # a tick that woke more than 5 ms after due is
 _NS_PER_MS: Final[int] = 1_000_000
 _NS_PER_S: Final[int] = 1_000_000_000
 _JOIN_TIMEOUT_S: Final[float] = 3.0
+_PLOT_PAGE: Final[int] = 500  # plot samples read at once
 _log: Final = logging.getLogger(__name__)
 _UTC_FORMAT: Final[str] = "%Y-%m-%dT%H:%M:%SZ"
 _STAMP_FORMAT: Final[str] = "%Y%m%dT%H%M%SZ"
@@ -231,8 +232,44 @@ class _Probe:
         self._plot_seq = 0
 
     def start_plot_cursor(self) -> None:
-        samples = self.unit.plot_samples(0, limit=500)
-        self._plot_seq = samples[-1].packet_seq if samples else 0
+        """Put the cursor at the newest plot sample, so the run judges only its own publications.
+
+        ``plot_samples`` gives the oldest samples after a cursor first, so it is read until it
+        has no more. Read once from 0, the cursor stood up to ten seconds (the plot ring) in the
+        past, and the publications before the run were counted in its ``publish_gap_max_ms``:
+        a diagnostics export just before a self-test read as a gap of the self-test's (T7.12c).
+        """
+        seq = 0
+        while True:
+            samples = self.unit.plot_samples(seq, limit=_PLOT_PAGE)
+            if not samples:
+                break
+            seq = samples[-1].packet_seq
+            if len(samples) < _PLOT_PAGE:
+                break
+        self._plot_seq = seq
+
+    def catch_up(self, end_ns: int) -> None:
+        """Take in the publications up to ``end_ns`` that the last tick did not read, so that
+        the time from the last publication to the end of the run is not lengthened by up to one
+        tick period of the probe's own (T7.12c)."""
+        while True:
+            samples = self.unit.plot_samples(self._plot_seq, limit=_PLOT_PAGE)
+            if not samples:
+                return
+            for sample in samples:
+                if sample.t_rx_ns > end_ns:
+                    return
+                self._note_sample(sample)
+            if len(samples) < _PLOT_PAGE:
+                return
+
+    def _note_sample(self, sample: PlotSample) -> None:
+        if sample.t_rx_ns != self.last_rx_ns:
+            if self.last_rx_ns is not None:
+                self.gap_max_ns = max(self.gap_max_ns, sample.t_rx_ns - self.last_rx_ns)
+            self.last_rx_ns = sample.t_rx_ns
+        self._plot_seq = sample.packet_seq
 
     def _run(self) -> None:
         ticker = PeriodicTicker(TICK_PERIOD_S)
@@ -271,13 +308,9 @@ class _Probe:
             self.bad_state_ticks += 1
         if snapshot.recording is None:
             self.no_recording_ticks += 1
-        samples: tuple[PlotSample, ...] = self.unit.plot_samples(self._plot_seq, limit=500)
+        samples: tuple[PlotSample, ...] = self.unit.plot_samples(self._plot_seq, limit=_PLOT_PAGE)
         for sample in samples:
-            if sample.t_rx_ns != self.last_rx_ns:
-                if self.last_rx_ns is not None:
-                    self.gap_max_ns = max(self.gap_max_ns, sample.t_rx_ns - self.last_rx_ns)
-                self.last_rx_ns = sample.t_rx_ns
-            self._plot_seq = sample.packet_seq
+            self._note_sample(sample)
 
 
 class _Run:
@@ -373,6 +406,9 @@ class SelfTest:
             probe.stop.set()
         for probe in run.probes:
             probe.thread.join(_JOIN_TIMEOUT_S)
+        for probe in run.probes:
+            if not probe.thread.is_alive():  # a probe still ticking owns its figures
+                probe.catch_up(end_ns)
         with contextlib.suppress(ValueError):
             gc.callbacks.remove(run.gc_callback)
 

@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import logging
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Final
 
@@ -69,8 +69,12 @@ class MotionRecordStore:
     def path(self) -> Path:
         return self._path
 
-    def read_all(self) -> list[dict[str, Any]]:
-        """Every record on disk, oldest first; a line that is not a JSON object is skipped."""
+    def read_all(self, *, pace: Callable[[], None] | None = None) -> list[dict[str, Any]]:
+        """Every record on disk, oldest first; a line that is not a JSON object is skipped.
+
+        ``pace``, when given, is called after each line: the diagnostics export's
+        ``InterpreterPacer`` (``backend.core.pacing``), since a full file is about 2000 records.
+        """
         try:
             raw = self._path.read_bytes()
         except FileNotFoundError:
@@ -80,6 +84,8 @@ class MotionRecordStore:
             return []
         rows: list[dict[str, Any]] = []
         for line in raw.decode("utf-8", errors="replace").splitlines():
+            if pace is not None:
+                pace()
             try:
                 row = json.loads(line)
             except ValueError:
