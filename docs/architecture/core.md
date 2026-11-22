@@ -269,7 +269,7 @@ imports `backend.sim`; the two only share a pipe and three sockets.
 | feedback reader `cr3-fb-<id>` | the 30004 `PacketStream` | section 4.3 |
 | dashboard worker `cr3-dash-<id>` | the 29999 `TextChannel` | section 4.4 |
 | supervisor `cr3-sup-<id>` | no socket | section 4.5; runs every 20 ms |
-| recorder `cr3-rec-<id>` | the CSV file, only while recording | section 10 |
+| recorder `cr3-recorder-<id>` | the CSV file, only while recording | section 10 |
 | recording figures `cr3-recinfo-<id>` | no socket | refreshes the active recording's figures (a file stat) |
 | reserved Stop connection `cr3-stop-<id>` (M4) | a second 29999 `TextChannel`, only with `reserve_stop_connection` and `power` | `STOP` jobs only (section 4.4) |
 | motion loop `cr3-motion-<id>` (M5) | the 30003 channel | `motion.md` |
