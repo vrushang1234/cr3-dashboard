@@ -19,20 +19,24 @@ Differences from the task file's text, each reported in the run's notes and in t
 # ruff: noqa: PLC0415, ARG002, SIM105
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import threading
 import time
 import uuid
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
+from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect
 
 from tests.soak.pageprobe import PageProbe
 from tests.soakutil import (
+    NO_KEEPALIVE,
     Collector,
     Result,
     ServerProcess,
@@ -41,6 +45,7 @@ from tests.soakutil import (
     dir_stats,
     judge_s1,
     proc_figures,
+    socket_table,
 )
 
 
@@ -63,6 +68,7 @@ class Client:
                 "Host": f"127.0.0.1:{server.port}",
             },
             timeout=15.0,
+            limits=NO_KEEPALIVE,
         )
         self.mu = threading.Lock()
         self.messages: list[dict[str, Any]] = []
@@ -126,7 +132,10 @@ class Client:
             self.closed.set()
 
     def _send_raw(self, message: dict[str, Any]) -> None:
-        self.ws.send(json.dumps(message))
+        try:
+            self.ws.send(json.dumps(message))
+        except ConnectionClosed as exc:
+            raise StepFailed("the control socket is closed") from exc
 
     def send(self, message: dict[str, Any]) -> None:
         with self.mu:
@@ -151,17 +160,17 @@ class Client:
                             "n": self._n,
                         }
                     )
-                if beat % 10 == 0:
+                if beat % 10 == 0 or self.report_selftest:  # every 100 ms during a self-test
                     self.send({"type": "ping", "n": 100 + beat})
-                    if self.report_selftest:
-                        self.send(
-                            {
-                                "type": "selftest_report",
-                                "document_visible": True,
-                                "plots_visible": True,
-                                "viewer_visible": True,
-                            }
-                        )
+                if beat % 10 == 0 and self.report_selftest:
+                    self.send(
+                        {
+                            "type": "selftest_report",
+                            "document_visible": True,
+                            "plots_visible": True,
+                            "viewer_visible": True,
+                        }
+                    )
             except Exception:  # noqa: BLE001 - closed
                 return
             while time.perf_counter() < nxt:
@@ -377,75 +386,87 @@ class Client:
         self.http.close()
 
 
+class TelemetryClient:
+    """A `/ws/telemetry` subscriber of the plots, for the whole run, that reads and drops what it
+    is sent. A timing self-test is valid only with one (`core.md` 13: "a telemetry client was
+    subscribed to plots throughout"); the headless page's own plots are below its fold."""
+
+    def __init__(self, server: ServerProcess) -> None:
+        self.ws = connect(
+            f"ws://127.0.0.1:{server.port}/ws/telemetry",
+            origin=f"http://127.0.0.1:{server.port}",
+            open_timeout=5.0,
+            close_timeout=2.0,
+            max_size=None,
+            legacy=True,
+        )
+        self.ws.send(
+            json.dumps(
+                {
+                    "type": "hello",
+                    "token": server.token,
+                    "build_id": None,
+                    "client_id": "soak-plots",
+                    "robots": None,
+                    "plots": True,
+                    "instance_id": None,
+                    "last_event_seq": None,
+                }
+            )
+        )
+        self.messages = 0
+        threading.Thread(target=self._drain, daemon=True, name="soak-plots").start()
+
+    def _drain(self) -> None:
+        try:
+            for _ in self.ws:
+                self.messages += 1
+        except Exception:  # noqa: BLE001 - closed
+            pass
+
+    def close(self) -> None:
+        try:
+            self.ws.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 # -- reading ServoJ arrivals from the fake's snapshot -------------------------------------------
 
 
 class ArrivalPoller:
-    """Polls a fake's snapshot at about 100 Hz while a jog runs (see the module docstring)."""
+    """The arrival times of one fake robot's ServoJ commands during a jog.
+
+    Read from the fake robot's own record of what arrived (the control line's ``received`` reply,
+    each entry with ``time_ns``, the fake's ``perf_counter_ns()`` when the command was complete):
+    nothing is polled while the jog runs, so the harness puts no load on the server. The name is
+    kept from the first version, which polled ``snapshot`` at 100 Hz.
+    """
 
     def __init__(self, server: ServerProcess, robot: str) -> None:
         self.sim = Sim(server)
         self.robot = robot
-        self.obs: list[tuple[int, int | None]] = []
-        self._stop = threading.Event()
-        self._thread: threading.Thread | None = None
 
     def start(self) -> None:
-        self.obs = []
-        self._stop = threading.Event()  # a new one: a thread of an earlier run must stay stopped
-        self._thread = threading.Thread(
-            target=self._run,
-            args=(self._stop, self.obs),
-            daemon=True,
-            name=f"arrivals-{self.robot}",
-        )
-        self._thread.start()
+        self.sim.call(self.robot, "clear_received")
 
-    def _run(self, stop: threading.Event, obs: list[tuple[int, int | None]]) -> None:
-        nxt = time.perf_counter()
-        while not stop.is_set():
-            try:
-                snap = self.sim.snapshot(self.robot)
-                obs.append((int(snap["servoj_total"]), snap["last_servoj_ns"]))
-            except Exception:  # noqa: BLE001 - a poll failed: a gap, nothing else
-                pass
-            nxt += 0.01
-            while time.perf_counter() < nxt and not stop.is_set():
-                time.sleep(0.002)
-
-    def stop(self) -> list[tuple[int, int | None]]:
-        self._stop.set()
-        if self._thread is not None:
-            self._thread.join(3.0)
+    def stop(self) -> list[int]:
+        """The arrival times (ns) of every ServoJ since `start`, in order."""
         try:
-            snap = self.sim.snapshot(self.robot)
-            self.obs.append((int(snap["servoj_total"]), snap["last_servoj_ns"]))
-        except Exception:  # noqa: BLE001
-            pass
-        return self.obs
+            entries = self.sim.call(self.robot, "received")
+        except Exception:  # noqa: BLE001 - nothing read: no intervals, nothing else
+            return []
+        return sorted(
+            e["time_ns"] for e in entries if e["port"] == "motion" and e["name"] == "servoj"
+        )
 
     @staticmethod
-    def intervals(obs: list[tuple[int, int | None]]) -> tuple[list[float], dict[str, Any]]:
-        """Intervals (ms) between consecutive arrivals both seen, and the jog's n and duration."""
-        out: list[float] = []
-        last: tuple[int, int] | None = None
-        first_ns: int | None = None
-        total0 = obs[0][0] if obs else 0
-        for total, ns in obs:
-            if ns is None or total == 0:
-                continue
-            if last is not None and total == last[0] + 1:
-                out.append((ns - last[1]) / 1e6)
-            if first_ns is None and total == total0 + 1:
-                first_ns = ns
-            if last is None or total != last[0]:
-                last = (total, ns)
-        n = (obs[-1][0] - total0) if obs else 0
-        info: dict[str, Any] = {"n": n}
-        if first_ns is not None and last is not None and n >= 2:
-            info["duration_ms"] = (last[1] - first_ns) / 1e6
-        else:
-            info["n"] = 0  # the first arrival was not seen alone: not usable
+    def intervals(times: list[int]) -> tuple[list[float], dict[str, Any]]:
+        """Intervals (ms) between consecutive arrivals, and the jog's n and first-to-last time."""
+        out = [(b - a) / 1e6 for a, b in itertools.pairwise(times)]
+        info: dict[str, Any] = {"n": len(times)}
+        if len(times) >= 2:
+            info["duration_ms"] = (times[-1] - times[0]) / 1e6
         return out, info
 
 
@@ -494,13 +515,27 @@ class Session:
     cycle_no: dict[str, int] = field(default_factory=dict)
     disturbance_no: int = 0
     gripper_ready: dict[str, bool] = field(default_factory=dict)
+    parked: dict[str, threading.Event] = field(
+        default_factory=lambda: {"cr3": threading.Event(), "cr3b": threading.Event()}
+    )
+    a_step4_done: threading.Event = field(default_factory=threading.Event)
+    rss_trail: list[tuple[float, float]] = field(default_factory=list)
     stopped_by_stop: dict[str, bool] = field(default_factory=dict)
+    quiet: threading.Event = field(default_factory=threading.Event)
 
     def now(self) -> float:
         return time.perf_counter() - self.t0
 
     def scaled(self, seconds: float) -> float:
         return seconds * self.params.cycle_scale
+
+    def wait_event(self, event: threading.Event, timeout_s: float) -> bool:
+        end = time.perf_counter() + timeout_s
+        while time.perf_counter() < end and not self.stop.is_set():
+            if event.is_set():
+                return True
+            time.sleep(0.05)
+        return event.is_set()
 
     def hold(self, seconds: float) -> None:
         end = time.perf_counter() + seconds
@@ -579,11 +614,13 @@ class Session:
     def step3(self, c: Client, r: str) -> None:
         names = [f"s{self.cycle_no.get(r, 0)}a", f"s{self.cycle_no.get(r, 0)}b"]
         ids: list[str] = []
+        c.rest(r)
         ids.append(c.post(f"/robots/{r}/points", name=names[0])["point_id"])
         plan_id = c.plan(
             r, {"kind": "cartesian_step", "frame": "base", "axis": "x", "direction": 1, "step": 10}
         )
         c.run_plan(r, plan_id)
+        c.rest(r)
         ids.append(c.post(f"/robots/{r}/points", name=names[1])["point_id"])
         try:
             for path in ("joint", "linear"):
@@ -602,6 +639,11 @@ class Session:
                 c.http.delete(f"/robots/{r}/points/{point}")
 
     def step4(self, c: Client, r: str, p: ArrivalPoller) -> None:
+        # Stop stops every robot (api.md 1), so it is pressed only while the other robot is parked
+        # (disabled, between its cycles): `cr3` first in a pair of cycles, `cr3b` once `cr3` has
+        # ended its cycle and waits at the idle point.
+        if not self.wait_event(self.parked["cr3b" if r == "cr3" else "cr3"], 900.0):
+            raise StepFailed("the other robot was not parked for the Stop")
         self.expect_fault[r] = True
         try:
             c.rest(r)
@@ -658,6 +700,11 @@ class Session:
         """Step 6's Connect gripper, made at the start of the cycle: the route is accepted only with
         the arm disabled or unclaimed (api.md 4), and the arm is disabled between cycles."""
         c.lock(r)
+        # The Stop of the other robot's step 4 latched this one too (api.md 1): clear it first.
+        if c.state(r)["control"]["stop"]["latched"]:
+            c.until(lambda: c.state(r)["control"]["at_rest"], 20.0, f"{r} at rest")
+            c.post(f"/robots/{r}/clear-stop", expect=(200, 202, 409))
+            c.until(lambda: not c.state(r)["control"]["stop"]["latched"], 10.0, "latch cleared")
         c.recover_to(r, ("disabled", "enabled_unclaimed", "enabled_idle"))
         if self.gripper_ok(c, r):
             return
@@ -671,6 +718,7 @@ class Session:
         return bool(ee and ee["comms"] == "ok")
 
     def step6(self, c: Client, r: str, sim: Sim) -> None:
+        sim.call(r, "set_gripper_object", width_permille=None)
         if not self.gripper_ok(c, r):
             raise StepFailed("the gripper is not connected")
         if not c.state(r)["end_effector"]["homed"]:
@@ -703,39 +751,44 @@ class Session:
 
     def step7(self, c: Client, r: str) -> None:
         cycle = self.cycle_no.get(r, 0)
-        info = c.post(f"/robots/{r}/recordings", expect=(200, 201, 409), label=f"soak{cycle}")
-        self.hold(self.scaled(60.0))
-        c.post(f"/robots/{r}/recordings/stop", expect=(200, 409))
-        if (
-            cycle % int(os.environ.get("SOAK_EVERY", "10"))
-            == int(os.environ.get("SOAK_EVERY", "10")) - 1
-            and r == "cr3"
-        ):
-            stored = c.post("/diagnostics", note="soak")
-            try:
-                outside = proc_figures(self.server.pid)["rss_mb"]
-                compared = compare_procstat(Path(stored["path"]), outside)
-            except Exception as exc:  # noqa: BLE001
-                compared = {"error": repr(exc)}
-            self.result.extra.setdefault("procstat_vs_outside", []).append(compared)
-            c.report_selftest = True
-            try:
-                c.post("/selftest", duration_s=10.0)
-                c.until(
-                    lambda: not c.http.get("/selftest").json()["running"], 60.0, "self-test ended"
+        every = int(os.environ.get("SOAK_EVERY", "10"))
+        selftest_cycle = cycle % every == every - 1 and r == "cr3"
+        c.post(f"/robots/{r}/recordings", expect=(200, 201, 409), label=f"soak{cycle}")
+        if not selftest_cycle:
+            self.hold(self.scaled(60.0))
+            c.post(f"/robots/{r}/recordings/stop", expect=(200, 409))
+            return
+        # A diagnostics export (and the server's own process figures against the outside
+        # reading) and a timing self-test. The self-test is valid only with a recording on every
+        # robot, a plots subscriber, control pings every 100 ms and the page visible, and it runs
+        # 60 s at least (`core.md` 13), whatever the scale of the cycle.
+        other = "cr3b" if r == "cr3" else "cr3"
+        c.post(f"/robots/{other}/recordings", expect=(200, 201, 409), label=f"soak{cycle}t")
+        stored = c.post("/diagnostics", note="soak")
+        try:
+            compared = compare_procstat(Path(stored["path"]), list(self.rss_trail))
+        except Exception as exc:  # noqa: BLE001
+            compared = {"error": repr(exc)}
+        self.result.extra.setdefault("procstat_vs_outside", []).append(compared)
+        c.report_selftest = True
+        try:
+            c.post("/selftest", duration_s=60.0)
+            c.until(lambda: not c.http.get("/selftest").json()["running"], 120.0, "self-test ended")
+            latest = c.http.get("/selftest").json()["latest"]
+            late = next(
+                (k["value"] for k in latest["checks"] if k["name"] == "tick_late_fraction"), None
+            )
+            with self.col.lock:
+                self.col.selftests.append(
+                    {"verdict": latest["verdict"], "tick_late_fraction": late}
                 )
-                latest = c.http.get("/selftest").json()["latest"]
-                late = next(
-                    (k["value"] for k in latest["checks"] if k["name"] == "tick_late_fraction"),
-                    None,
-                )
-                with self.col.lock:
-                    self.col.selftests.append(
-                        {"verdict": latest["verdict"], "tick_late_fraction": late}
-                    )
-            finally:
-                c.report_selftest = False
-        del info
+            self.result.extra.setdefault("selftests_full", []).append(
+                {"t_s": round(self.now(), 1), "result": latest}
+            )
+        finally:
+            c.report_selftest = False
+            for robot in (r, other):
+                c.post(f"/robots/{robot}/recordings/stop", expect=(200, 409))
 
     def step9(self, c: Client, r: str) -> None:
         c.disable(r)
@@ -859,7 +912,11 @@ class Session:
             if self.stop.is_set():
                 return
             try:
-                fn()
+                try:
+                    fn()
+                finally:
+                    if label == "step 4" and r == "cr3":
+                        self.a_step4_done.set()
             except (StepFailed, httpx.HTTPError, KeyError) as exc:
                 self.result.unexpected_event(
                     f"{r} cycle {self.cycle_no.get(r, 0)} {label}: {exc!r}"
@@ -872,7 +929,10 @@ class Session:
                 finally:
                     self.expect_fault[r] = False
         if not self.stop.is_set() and names:
-            self.disturb(c, other, r, names[(self.cycle_no.get(r, 0)) % len(names)], sim, p)
+            # `cr3b` starts half way down the list, so that one pass of half the cycles of a
+            # robot has drawn every kind of disturbance at least once.
+            shift = len(names) // 2 if r == "cr3b" else 0
+            self.disturb(c, other, r, names[(self.cycle_no.get(r, 0) + shift) % len(names)], sim, p)
         if not self.stop.is_set():
             try:
                 self.step9(c, r)
@@ -886,6 +946,7 @@ class Session:
         sim_a, sim_b = Sim(self.server), Sim(self.server)
         poll_a, poll_b = ArrivalPoller(self.server, "cr3"), ArrivalPoller(self.server, "cr3b")
         names = self.params.disturbances or DISTURBANCES
+        self.parked["cr3b"].set()
         barrier = threading.Barrier(2, timeout=900)
         idle_lock = threading.Lock()
 
@@ -895,17 +956,27 @@ class Session:
             try:
                 client.lock(robot)
                 while not self.stop.is_set() and self.now() < self.deadline_s:
-                    if delay and self.cycle_no.get(robot, 0) >= 0:
-                        self.hold(self.scaled(150.0))
+                    if delay:  # `cr3b` starts once `cr3` has pressed its Stop (step 4)
+                        self.wait_event(self.a_step4_done, 900.0)
+                        self.parked["cr3b"].clear()
+                    else:
+                        self.a_step4_done.clear()
+                        self.parked["cr3"].clear()
                     self.one_cycle(client, other, robot, sim, poller, tuple(names))
                     self.cycle_no[robot] = self.cycle_no.get(robot, 0) + 1
+                    self.parked[robot].set()
                     try:
                         barrier.wait()
                     except threading.BrokenBarrierError:
                         return
                     if robot == "cr3":  # both idle: the idle point
+                        # Quiet first: the server closes a keep-alive HTTP connection of a client
+                        # after 5 s, so the sockets of the idle point are the long-lived ones.
+                        self.quiet.set()
+                        time.sleep(6.5)
                         with idle_lock:
                             sampler.take(idle=True)
+                        self.quiet.clear()
                     try:
                         barrier.wait()
                     except threading.BrokenBarrierError:
@@ -927,6 +998,7 @@ class Session:
                 name="other-cycle",
             ),
         ]
+        plots = TelemetryClient(self.server)
         monitor = threading.Thread(target=self.monitor, args=(c_page,), name="monitor", daemon=True)
         monitor.start()
         for t in threads:
@@ -940,6 +1012,7 @@ class Session:
                 barrier.abort()
         for t in threads:
             t.join(60.0)
+        plots.close()
         for client in (c_page, c_other):
             client.close()
         for sim in (sim_a, sim_b, poll_a.sim, poll_b.sim):
@@ -948,6 +1021,9 @@ class Session:
     def monitor(self, client: Client) -> None:
         """Once a second: a latch or a fault of a robot nobody asked for is counted."""
         while not self.stop.is_set():
+            if self.quiet.is_set():
+                time.sleep(0.2)
+                continue
             for robot in ("cr3", "cr3b"):
                 try:
                     s = client.state(robot)
@@ -977,12 +1053,27 @@ class Sampler:
                 "Host": f"127.0.0.1:{session.server.port}",
             },
             timeout=10.0,
+            limits=NO_KEEPALIVE,
         )
         self.sim = Sim(session.server)
         self.next_at = session.params.sample_s
         self.cpu_ns = 0
         self.takes = 0
         self.lock = threading.Lock()
+        threading.Thread(target=self._trail, name="rss-trail", daemon=True).start()
+
+    def _trail(self) -> None:
+        """The server's resident memory once a second (UTC stamped), to compare the server's own
+        process figures with (M7 12.2 criterion 5)."""
+        nxt = time.perf_counter()
+        while not self.s.stop.is_set():
+            mb = proc_figures(self.s.server.pid).get("rss_mb")
+            if mb is not None:
+                self.s.rss_trail.append((datetime.now(UTC).timestamp(), mb))
+                del self.s.rss_trail[:-7200]
+            nxt += 1.0
+            while time.perf_counter() < nxt and not self.s.stop.is_set():
+                time.sleep(0.05)
 
     def maybe_take(self) -> None:
         if self.s.now() >= self.next_at:
@@ -996,6 +1087,8 @@ class Sampler:
                 raise RuntimeError("injected harness failure")
             sample: dict[str, Any] = {"t_s": round(self.s.now(), 2), "idle": idle}
             sample.update(proc_figures(self.s.server.pid))
+            if idle:
+                sample["socket_table"] = socket_table(self.s.server.pid, self.s.server.children())
             sample["dirs"] = dir_stats(self.s.server.data_dir)
             health: dict[str, Any] = {}
             fake: dict[str, Any] = {}
@@ -1021,6 +1114,8 @@ class Sampler:
             sample["health"] = health
             sample["fake"] = fake
             sample["states"] = states
+            if idle and any(st not in ("disabled", "powered_off") for st in states.values()):
+                sample["idle"] = idle = False  # the run ended mid-cycle: not an idle point
             if idle:
                 self.s.idle_masters.append(
                     max((f.get("masters", 0) for f in fake.values()), default=0)
@@ -1166,6 +1261,10 @@ def run_s1(
     )
     result.disturbances = session.col.disturbances
     result.extra["log"] = log
+    result.extra["load_average_at_end"] = (
+        list(os.getloadavg()) if hasattr(os, "getloadavg") else None
+    )
+    result.extra["backlog_rises"] = backlog_rises(result.samples, session.col.disturbances)
     all_iv = sorted(
         (a["interval_ms"], robot, round(a["t_s"], 1))
         for robot, items in session.col.arrivals.items()
@@ -1177,7 +1276,16 @@ def run_s1(
         "largest": all_iv[-12:],
         "median_ms": all_iv[len(all_iv) // 2][0] if all_iv else None,
     }
-    result.extra["jogs"] = session.col.jogs[:40]
+    result.extra["jogs"] = session.col.jogs[:20]
+    result.extra["jog_outliers"] = [
+        j for j in session.col.jogs if abs(j["duration_ms"] - (j["n"] - 1) * 30.0) > 5.0
+    ]
+    result.extra["servoj_gaps_over_35_ms"] = [
+        [round(a["interval_ms"], 2), robot, round(a["t_s"], 1)]
+        for robot, items in session.col.arrivals.items()
+        for a in items
+        if a["interval_ms"] > 35.0 and not a["disturbed"]
+    ]
     result.extra["unasked"] = session.unasked[:20]
     result.extra["cycles"] = dict(session.cycle_no)
     result.extra["sampler_cpu_ms_per_take"] = round(sampler.cpu_ns / 1e6 / max(sampler.takes, 1), 2)
@@ -1208,29 +1316,82 @@ def other_robot_problems(session: Session) -> list[str]:
     return problems
 
 
-def compare_procstat(zip_path: Path, outside_rss_mb: float | None) -> dict[str, Any]:
-    """M7 12.2 criterion 5: the server's own latest figures (``server/process.json`` of a
-    diagnostics export) against the sampler's outside reading, within 5 %."""
+def compare_procstat(zip_path: Path, trail: list[tuple[float, float]]) -> dict[str, Any]:
+    """M7 12.2 criterion 5: every sample of the server's own ring (``server/process.json`` of a
+    diagnostics export, each stamped ``t_utc`` to the second) against the outside reading taken
+    within 2 s of it (`trail`: UTC epoch seconds and resident MB, one a second), within 5 %."""
     import zipfile
+    from datetime import datetime
 
     with zipfile.ZipFile(zip_path) as archive:
         try:
             document = json.loads(archive.read("server/process.json"))
         except KeyError:
             return {"present": False}
-    samples = document.get("samples") or []
-    if not samples or outside_rss_mb is None:
-        return {"present": True, "compared": False}
-    own = samples[-1].get("rss_bytes")
-    if own is None:
-        return {"present": True, "compared": False}
-    own_mb = own / (1024.0 * 1024.0)
-    diff = abs(own_mb - outside_rss_mb) / outside_rss_mb
+    rows = []
+    for own in document.get("samples") or []:
+        if own.get("rss_bytes") is None:
+            continue
+        at = datetime.strptime(own["t_utc"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp()
+        near = [(abs(t - at), mb) for t, mb in trail if abs(t - at) <= 2.0]
+        if not near:
+            continue
+        dt, outside = min(near)
+        own_mb = own["rss_bytes"] / (1024.0 * 1024.0)
+        rows.append(
+            {
+                "t_utc": own["t_utc"],
+                "own_mb": round(own_mb, 2),
+                "outside_mb": round(outside, 2),
+                "dt_s": round(dt, 2),
+                "diff": round(abs(own_mb - outside) / outside, 4),
+            }
+        )
+    worst = max((r["diff"] for r in rows), default=None)
     return {
         "present": True,
-        "compared": True,
-        "own_mb": own_mb,
-        "outside_mb": outside_rss_mb,
-        "diff": diff,
-        "within_5_percent": diff <= 0.05,
+        "compared": len(rows),
+        "worst_diff": worst,
+        "within_5_percent": None if worst is None else worst <= 0.05,
+        "rows": rows,
     }
+
+
+def backlog_rises(
+    samples: list[dict[str, Any]], disturbances: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Every rise of ``backlog_events`` or ``resync_events`` between two samples: robot, the two
+    times, the amounts, both robots' states at the later sample, and the nearest disturbance."""
+    out: list[dict[str, Any]] = []
+    prev: dict[str, tuple[float, dict[str, Any]]] = {}
+    for sample in samples:
+        for robot, health in (sample.get("health") or {}).items():
+            if health is None:
+                continue
+            if robot in prev:
+                t0, h0 = prev[robot]
+                rose = {
+                    k: health[k] - h0[k]
+                    for k in ("backlog_events", "resync_events")
+                    if health[k] > h0[k]
+                }
+                if rose:
+                    near = min(
+                        disturbances,
+                        key=lambda d: abs(d["t_s"] - sample["t_s"]),
+                        default=None,
+                    )
+                    out.append(
+                        {
+                            "robot": robot,
+                            "between_s": [t0, sample["t_s"]],
+                            "rose": rose,
+                            "states": sample.get("states"),
+                            "lag_ms_max_10s": health.get("lag_ms_max_10s"),
+                            "nearest_disturbance": None
+                            if near is None
+                            else [near["robot"], near["name"], near["t_s"], near.get("end_t_s")],
+                        }
+                    )
+            prev[robot] = (sample["t_s"], health)
+    return out

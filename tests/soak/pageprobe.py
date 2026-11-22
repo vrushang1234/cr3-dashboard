@@ -58,6 +58,17 @@ def _inject_script(spec: str) -> str:
     return ""
 
 
+# Elements per test id (the page marks its parts with data-testid): the twelve largest, and the
+# whole document. Says which part of the page grew (criterion 7).
+_PANELS_JS = (
+    "(()=>{const o={};document.querySelectorAll('[data-testid]').forEach(e=>{"
+    "const k=e.getAttribute('data-testid');o[k]=(o[k]||0)+e.getElementsByTagName('*').length+1});"
+    "const top=Object.entries(o).sort((a,b)=>b[1]-a[1]).slice(0,12);"
+    "const r=Object.fromEntries(top);r['__all']=document.getElementsByTagName('*').length;"
+    "return JSON.stringify(r)})()"
+)
+
+
 class PageProbe:
     def __init__(self, url: str, inject: str = "", size: tuple[int, int] = (1600, 1000)) -> None:
         chrome = find_chromium()
@@ -179,8 +190,11 @@ class PageProbe:
         heap = self.call("Runtime.getHeapUsage")
         dom = self.call("Memory.getDOMCounters")
         self.pump(0.05)
+        probe = self.call("Runtime.evaluate", {"expression": _PANELS_JS, "returnByValue": True})
+        panels = (probe.get("result") or {}).get("value")
         return {
             "heap_mb": heap["usedSize"] / (1024.0 * 1024.0),
+            "dom_panels": json.loads(panels) if isinstance(panels, str) else None,
             "dom_nodes": dom["nodes"],
             "console_errors": len(self.console_errors),
             "navigations": self.navigations,

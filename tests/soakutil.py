@@ -47,11 +47,13 @@ import json
 import math
 import os
 import platform
+import re
 import statistics
 import subprocess
 import sys
 import threading
 import time
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -60,6 +62,9 @@ from typing import Any
 import httpx
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+# The harness's HTTP clients keep no connection alive, so that the server's sockets at an idle
+# point are the long-lived ones (the pages' and clients' WebSockets), not a keep-alive pool.
+NO_KEEPALIVE = httpx.Limits(max_keepalive_connections=0)
 PYTHON = sys.executable
 LINUX = sys.platform.startswith("linux")
 WINDOWS = sys.platform == "win32"
@@ -175,11 +180,69 @@ class Criterion:
     status: str  # PASS, FAIL, INCOMPLETE, REPORTED
 
 
+TOO_SHORT = "TOO SHORT"
+# Thread pools whose threads start on demand and end when idle: the asyncio default executor
+# (``asyncio_<n>``, at most ``min(32, cpu_count + 4)``) and anyio's worker threads of the web
+# framework's blocking calls (``AnyIO worker th``, its default limiter of 40). Measured: the first
+# cycle had four more of the second kind than a later idle point (they end after 10 s idle).
+POOL_NAME = re.compile(r"^(asyncio_\d+|AnyIO worker th.*)$")
+ANYIO_BOUND = 40
+FILE_PANELS = ("panel-record", "panel-selftest")
+
+
+def pool_bound() -> int:
+    """The bound of the asyncio default executor: ``min(32, cpu_count + 4)`` (`concurrent.futures`)."""
+    return min(32, (os.cpu_count() or 1) + 4)
+
+
+# The shortest run for which a criterion that compares times means anything (a number that a run
+# below it measures is shown, but never judged: PASS or FAIL on it would say nothing). Chosen from
+# the 10-minute proving runs: the server's memory was still rising at 230 MB/h after a 2-minute
+# warm-up and the page heap's slope was 3 MB/h, both transients of the first minutes (logs,
+# recordings and caches filling), so a slope needs a full hour after the 30-minute warm-up and at
+# least 30 samples in it; two half-hour windows (criterion 2) need an hour after the warm-up too;
+# the hour windows of 4 and 11 need real hours (`SOAK_HOUR_S` 3600) and two of them; a share of
+# 0.001 (criterion 10) needs a thousand intervals to be resolved.
+MIN_SLOPE_SPAN_S = 3600.0
+MIN_SLOPE_SAMPLES = 30
+MIN_STEP_SPAN_S = 3600.0
+MIN_HOURS_RUN_S = 7200.0
+MIN_INTERVALS = 1000
+
+
+def too_short(
+    criteria: list[Criterion],
+    samples: list[dict[str, Any]],
+    arrivals: dict[str, Any],
+    params: SoakParams,
+) -> list[Criterion]:
+    """Turn the PASS or FAIL of a criterion that needs a length the run does not have into
+    ``TOO SHORT`` (the measured value stays, so the number is still reported)."""
+    end_s = max([s["t_s"] for s in samples], default=0.0)
+    after = [s for s in samples if s["t_s"] >= params.warmup_s]
+    span = (after[-1]["t_s"] - after[0]["t_s"]) if len(after) > 1 else 0.0
+    n_iv = sum(1 for items in arrivals.values() for a in items if not a.get("disturbed"))
+    needs = {
+        1: (span >= MIN_SLOPE_SPAN_S and len(after) >= MIN_SLOPE_SAMPLES, "slope span"),
+        2: (span >= MIN_STEP_SPAN_S, "two half-hour windows"),
+        4: (end_s >= MIN_HOURS_RUN_S and params.hour_s >= 3600.0, "first and last hour"),
+        6: (span >= MIN_SLOPE_SPAN_S and len(after) >= MIN_SLOPE_SAMPLES, "slope span"),
+        10: (n_iv >= MIN_INTERVALS, "intervals"),
+        11: (end_s >= MIN_HOURS_RUN_S and params.hour_s >= 3600.0, "hour bins"),
+    }
+    for c in criteria:
+        enough, what = needs.get(c.number, (True, ""))
+        if not enough and c.status in ("PASS", "FAIL"):
+            c.measured = f"{c.measured} [too short: needs {what}]"
+            c.status = TOO_SHORT
+    return criteria
+
+
 def verdict_of(criteria: list[Criterion]) -> str:
     states = {c.status for c in criteria}
     if "FAIL" in states:
         return "FAIL"
-    if "INCOMPLETE" in states:
+    if "INCOMPLETE" in states or TOO_SHORT in states:
         return "INCOMPLETE"
     return "PASS"
 
@@ -413,6 +476,100 @@ def _proc_windows(pid: int) -> dict[str, Any]:  # pragma: no cover - not run on 
     finally:
         kernel32.CloseHandle(handle)
     return out
+
+
+_TCP_STATES = {
+    "01": "ESTABLISHED",
+    "06": "TIME_WAIT",
+    "07": "CLOSE",
+    "08": "CLOSE_WAIT",
+    "0A": "LISTEN",
+}
+
+
+def socket_table(pid: int, child_pids: list[int]) -> list[dict[str, Any]]:
+    """The process's TCP sockets by peer (Linux): state, local and remote port, and who is at the
+    other end: a listening socket of one of the child processes (a fake robot, by the child's
+    order), the process's own listener, or a client (anything else). Used to say which sockets a
+    later idle point lacks (criterion 5)."""
+    if not LINUX:
+        return []
+
+    def inodes(of: int) -> set[str]:
+        found = set()
+        try:
+            for fd in Path(f"/proc/{of}/fd").iterdir():
+                try:
+                    target = str(fd.readlink())
+                except OSError:
+                    continue
+                if target.startswith("socket:["):
+                    found.add(target[8:-1])
+        except OSError:
+            pass
+        return found
+
+    def table() -> list[tuple[str, int, int, str]]:
+        rows = []
+        try:
+            lines = Path(f"/proc/{pid}/net/tcp").read_text(encoding="utf-8").splitlines()[1:]
+        except OSError:
+            return rows
+        for line in lines:
+            f = line.split()
+            rows.append((f[9], int(f[1].split(":")[1], 16), int(f[2].split(":")[1], 16), f[3]))
+        return rows
+
+    all_rows = table()
+    own = inodes(pid)
+    listeners: dict[int, str] = {}
+    for index, child in enumerate(sorted(child_pids)):
+        mine = inodes(child)
+        for inode, local, _remote, state in all_rows:
+            if inode in mine and state == "0A":
+                listeners[local] = f"fake#{index}"
+    for inode, local, _remote, state in all_rows:
+        if inode in own and state == "0A":
+            listeners.setdefault(local, "server")
+    # who owns the other end of a client's socket: the process that holds the matching row
+    ends = {(local, remote): inode for inode, local, remote, _state in all_rows}
+    owner_of: dict[str, str] = {}
+
+    def owner(inode: str) -> str:
+        if not owner_of:
+            for entry in Path("/proc").iterdir():
+                if not entry.name.isdigit():
+                    continue
+                try:
+                    comm = (entry / "comm").read_text(encoding="utf-8").strip()
+                    fds = list((entry / "fd").iterdir())
+                except OSError:
+                    continue
+                for fd in fds:
+                    try:
+                        target = str(fd.readlink())
+                    except OSError:
+                        continue
+                    if target.startswith("socket:["):
+                        owner_of.setdefault(target[8:-1], f"{comm}[{entry.name}]")
+        return owner_of.get(inode, "?")
+
+    out = []
+    for inode, local, remote, state in all_rows:
+        if inode not in own:
+            continue
+        other = ends.get((remote, local))
+        out.append(
+            {
+                "state": _TCP_STATES.get(state, state),
+                "local_port": local,
+                "peer_port": remote,
+                "peer": listeners.get(remote, "listen" if state == "0A" else "client"),
+                "local_is": listeners.get(local, "ephemeral"),
+                "owner": owner(other) if other is not None and local in listeners else "",
+            }
+        )
+    return sorted(out, key=lambda r: (r["peer"], r["local_port"]))
 
 
 def dir_stats(root: Path) -> dict[str, dict[str, int]]:
@@ -669,6 +826,7 @@ class Sim:
             base_url=f"{server.base}/api/v1",
             headers={"X-CR3-Token": server.token, "Host": f"127.0.0.1:{server.port}"},
             timeout=10.0,
+            limits=NO_KEEPALIVE,
         )
         self._lock = threading.Lock()
 
@@ -777,16 +935,33 @@ def judge_s1(
     if names_first is None or len(idle) < 2:
         out.append(ok(3, "thread names at idle points", "equal to the first cycle's", "n/a", None))
     else:
-        base = set(names_first)
-        diffs = [
-            (s["t_s"], sorted(set(s["thread_names"]) - base), sorted(base - set(s["thread_names"])))
-            for s in idle[1:]
-            if s.get("thread_names") is not None and set(s["thread_names"]) != base
-        ]
+        # The rule: threads are compared as a multiset (a leak of threads that all have the same
+        # name is a growing count), except the pool threads of the asyncio default executor
+        # (``asyncio_<n>``): the pool starts threads on demand up to a bound of
+        # ``min(32, cpu_count + 4)`` and keeps them, so the first cycle cannot have seen them
+        # all. Those are judged by their count: at most the bound.
+        base = Counter(n for n in names_first if not POOL_NAME.match(n))
+        diffs = []
+        for s in idle[1:]:
+            names = s.get("thread_names")
+            if names is None:
+                continue
+            others = Counter(n for n in names if not POOL_NAME.match(n))
+            pool = sum(1 for n in names if POOL_NAME.match(n))
+            bound = int(run.get("pool_bound", pool_bound())) + ANYIO_BOUND
+            if others != base or pool > bound:
+                diffs.append(
+                    (
+                        s["t_s"],
+                        dict(others - base),
+                        dict(base - others),
+                        f"pool {pool} of at most {bound}" if pool > bound else "",
+                    )
+                )
         out.append(
             ok(
                 3,
-                "thread names at idle points",
+                "thread names at idle points (multiset; asyncio pool threads up to the pool's bound)",
                 "equal to the first cycle's",
                 "all equal" if not diffs else f"{len(diffs)} idle points differ, first {diffs[0]}",
                 not diffs,
@@ -817,9 +992,37 @@ def judge_s1(
         out.append(ok(5, "sockets at idle points", "equal to the first cycle's", "n/a", None))
     else:
         first = sock_idle[0]
+
+        # The rule: the sockets to each fake robot, and the listener, must equal the first
+        # cycle's exactly (a socket left at a reconnect is a leak there); the sockets of clients
+        # (the harness's keep-alive HTTP connections, which the server closes after its keep-alive
+        # time, and the page's and clients' WebSockets) may not exceed the first cycle's count.
+        # Measured: the first cycle had two more client sockets than every later idle point.
+        # Without the table of sockets by peer, the server's whole count is compared.
+        def groups(sample: dict[str, Any]) -> dict[str, int] | None:
+            rows = sample.get("socket_table")
+            if not rows:
+                return None
+            return dict(Counter(r["peer"] for r in rows))
+
+        base_groups = groups(first)
         for s in sock_idle[1:]:
-            if s["sockets"] != first["sockets"]:
-                problems.append(f"server {first['sockets']} -> {s['sockets']} at {s['t_s']:.0f} s")
+            now_groups = groups(s)
+            if base_groups is None or now_groups is None:
+                if s["sockets"] != first["sockets"]:
+                    problems.append(
+                        f"server {first['sockets']} -> {s['sockets']} at {s['t_s']:.0f} s"
+                    )
+                    break
+                continue
+            bad = {
+                k: (base_groups.get(k, 0), now_groups.get(k, 0))
+                for k in set(base_groups) | set(now_groups)
+                if (k != "client" and base_groups.get(k, 0) != now_groups.get(k, 0))
+                or (k == "client" and now_groups.get(k, 0) > base_groups.get(k, 0))
+            }
+            if bad:
+                problems.append(f"sockets by peer (first, now) {bad} at {s['t_s']:.0f} s")
                 break
         for robot in first.get("fake", {}):
             for s in sock_idle[1:]:
@@ -831,7 +1034,8 @@ def judge_s1(
         out.append(
             ok(
                 5,
-                "sockets at idle points: the server's, and each fake robot's per port",
+                "sockets at idle points by peer (fake robots, listener equal; clients not more), "
+                "and each fake robot's open connections per port",
                 "equal to the first cycle's",
                 "all equal" if not problems else "; ".join(problems),
                 not problems,
@@ -861,17 +1065,31 @@ def judge_s1(
                 good6,
             )
         )
-        dom_idle = [s["dom_nodes"] for s in page if s.get("idle") and s.get("dom_nodes")]
+
+        # The rule: the nodes of the lists of the operator's own files (``panel-record``, the
+        # recordings, one row for each the run keeps; ``panel-selftest``, the last result) are
+        # left out: they grow with the files criterion 24 reports, not with a leak. The page's
+        # event list is cut at 5,000 events in the store (`frontend/src/live/store.ts`,
+        # ``MAX_EVENTS``) and shows a few rows; it does not grow the document.
+        def kept(sample: dict[str, Any]) -> int | None:
+            panels = sample.get("dom_panels")
+            if not panels or not sample.get("dom_nodes"):
+                return sample.get("dom_nodes")
+            return int(sample["dom_nodes"] - sum(panels.get(k, 0) for k in FILE_PANELS))
+
+        dom_idle = [(kept(s), s["dom_nodes"]) for s in page if s.get("idle") and s.get("dom_nodes")]
         if len(dom_idle) < 2:
             out.append(ok(7, "page DOM nodes", "<= 1.10 x the first cycle's", "n/a", None))
         else:
-            ratio = dom_idle[-1] / dom_idle[0]
+            ratio = dom_idle[-1][0] / dom_idle[0][0]
             out.append(
                 ok(
                     7,
-                    "page DOM nodes at the last idle point / the first cycle's",
+                    "page DOM nodes (without the lists of the operator's files) at the last idle "
+                    "point / the first cycle's",
                     f"<= {lim['dom_ratio']}",
-                    f"{ratio:.3f} ({dom_idle[0]} -> {dom_idle[-1]})",
+                    f"{ratio:.3f} ({dom_idle[0][0]} -> {dom_idle[-1][0]}; all nodes "
+                    f"{dom_idle[0][1]} -> {dom_idle[-1][1]})",
                     ratio <= lim["dom_ratio"],
                 )
             )
@@ -988,9 +1206,11 @@ def judge_s1(
         verdicts = [t.get("verdict") for t in selftests]
         late_first = selftests[0].get("tick_late_fraction")
         late_last = selftests[-1].get("tick_late_fraction")
-        good = all(v == "pass" for v in verdicts)
-        if late_first is not None and late_last is not None and len(selftests) > 1:
-            good = good and late_last <= late_first + lim["late_fraction_slack"]
+        good: bool | None = all(v == "pass" for v in verdicts)
+        if "fail" not in verdicts and not good:
+            good = None  # `incomplete`: its conditions were not met, so it cannot be judged
+        if good and late_first is not None and late_last is not None and len(selftests) > 1:
+            good = late_last <= late_first + lim["late_fraction_slack"]
         out.append(
             ok(
                 13,
@@ -1227,7 +1447,7 @@ def judge_s1(
             reached >= wanted - 1.0 and herr is None,
         )
     )
-    return out
+    return too_short(out, samples, arrivals, params)
 
 
 @dataclass

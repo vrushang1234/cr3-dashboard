@@ -77,8 +77,29 @@ def lock_free(data_dir: Path) -> bool:
         return True
 
 
-def one_cycle(index: int, work: Path, scene: str, end: str, ui: Path | None) -> dict[str, Any]:
-    server = ServerProcess(work / f"c{index}", ui_dir=ui, robots=("cr3",))
+def stray_pids() -> set[int]:
+    """Processes that look like a server or a fake robot (Linux): the command line has
+    ``backend.api`` or ``backend.sim``. Taken before a start and after the exit."""
+    found: set[int] = set()
+    if os.name == "nt":
+        return found
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            text = (entry / "cmdline").read_bytes().decode("utf-8", "replace")
+        except OSError:
+            continue
+        if "backend.api" in text or "backend.sim" in text:
+            found.add(int(entry.name))
+    return found
+
+
+def one_cycle(
+    index: int, work: Path, scene: str, end: str, ui: Path | None, inject: str = ""
+) -> dict[str, Any]:
+    known = stray_pids()
+    server = ServerProcess(work / f"c{index}", ui_dir=ui, robots=("cr3",), inject=inject)
     record: dict[str, Any] = {"cycle": index, "scene": scene, "end": end, "problems": []}
     problems: list[str] = record["problems"]
     record["listen_s"] = round(server.start(), 3)
@@ -152,19 +173,23 @@ def one_cycle(index: int, work: Path, scene: str, end: str, ui: Path | None) -> 
     if not lock_free(server.data_dir):
         problems.append("the instance lock is still held")
     left = [pid for pid in children if Path(f"/proc/{pid}").exists()] if os.name != "nt" else []
+    time.sleep(0.3)
+    left += sorted(p for p in stray_pids() - known - set(left) if Path(f"/proc/{p}").exists())
     if left:
         problems.append(f"child processes remain: {left}")
     return record
 
 
-def run_s3(cycles: int, out_dir: Path, work: Path) -> Result:
-    result = Result("S3", {"cycles": cycles, "scenes": SCENES, "ends": ENDS}, out_dir)
+def run_s3(cycles: int, out_dir: Path, work: Path, inject: str = "") -> Result:
+    result = Result(
+        "S3", {"cycles": cycles, "scenes": SCENES, "ends": ENDS, "inject": inject}, out_dir
+    )
     ui = default_ui_dir()
     records: list[dict[str, Any]] = []
     for index in range(cycles):
         scene, end = SCENES[index % len(SCENES)], ENDS[(index // len(SCENES)) % len(ENDS)]
         try:
-            records.append(one_cycle(index, work, scene, end, ui))
+            records.append(one_cycle(index, work, scene, end, ui, inject))
         except Exception as exc:  # noqa: BLE001
             records.append(
                 {"cycle": index, "scene": scene, "end": end, "problems": [f"harness: {exc!r}"]}

@@ -23,7 +23,7 @@ from tests.soakutil import (
     verdict_of,
 )
 
-PARAMS = SoakParams(minutes=60.0, warmup_min=5.0, sample_s=60.0, hour_s=1200.0)
+PARAMS = SoakParams(minutes=480.0, warmup_min=30.0, sample_s=60.0, hour_s=3600.0)
 HEALTH = {
     "packet_rate_hz": 125.0,
     "backlog_events": 0,
@@ -35,7 +35,7 @@ HEALTH = {
 
 def good_data() -> dict[str, Any]:
     samples = []
-    for k in range(61):
+    for k in range(481):
         t = k * 60.0
         samples.append(
             {
@@ -55,8 +55,8 @@ def good_data() -> dict[str, Any]:
         )
     arrivals = {
         "cr3": [
-            {"t_s": float(i * 60), "interval_ms": 30.0 + (i % 2) * 0.1, "disturbed": False}
-            for i in range(60)
+            {"t_s": float(i * 24), "interval_ms": 30.0 + (i % 2) * 0.1, "disturbed": False}
+            for i in range(1200)
         ]
     }
     jogs = [{"robot": "cr3", "n": 100, "duration_ms": 99 * 30.0, "disturbed": False}]
@@ -77,7 +77,7 @@ def good_data() -> dict[str, Any]:
     ]
     log = {"bad_error_lines": 0, "tracebacks": 0}
     run = {
-        "reached_s": 3600.0,
+        "reached_s": 28800.0,
         "harness_error": None,
         "console_errors": 0,
         "unasked_reloads": 0,
@@ -153,7 +153,7 @@ def test_each_criterion_can_fail() -> None:
 
     def step(d: dict[str, Any]) -> None:
         for s in d["samples"]:
-            if s["t_s"] >= 1800.0:
+            if s["t_s"] >= 20000.0:
                 s["rss_mb"] += 25.0
 
     _fail(step, 2)
@@ -165,7 +165,7 @@ def test_each_criterion_can_fail() -> None:
 
     def fds(d: dict[str, Any]) -> None:
         for s in d["samples"]:
-            if s["t_s"] > 2400.0:
+            if s["t_s"] > 20000.0:
                 s["fds"] = 40
 
     _fail(fds, 4)
@@ -201,7 +201,7 @@ def test_each_criterion_can_fail() -> None:
 
     def drift(d: dict[str, Any]) -> None:
         for a in d["arrivals"]["cr3"]:
-            if a["t_s"] >= 2400.0:
+            if a["t_s"] >= 25000.0:
                 a["interval_ms"] += 0.4  # the last hour's median is 0.4 ms above the first's
 
     _fail(drift, 11)
@@ -274,3 +274,64 @@ def test_result_file_has_every_field(tmp_path: Path) -> None:
     assert "criterion 1 figure = 1.0 limit <= 2 PASS" in text
     assert "verdict" not in text or "PASS" in text
     assert text.startswith("Soak S1: PASS")
+
+
+def test_a_run_too_short_for_a_criterion_is_never_fail_for_that_reason() -> None:
+    """A slope, a growth or an hour window below its minimum length is `TOO SHORT` (the number
+    stays in the line), and the run's verdict is INCOMPLETE; a full-length run has none."""
+    full = judge(good_data())
+    assert [n for n, c in full.items() if c.status == "TOO SHORT"] == []
+    short_params = SoakParams(minutes=10.0, warmup_min=2.0, sample_s=15.0, hour_s=120.0)
+    data = good_data()
+    data["samples"] = [s for s in data["samples"] if s["t_s"] <= 600.0]
+    for s in data["samples"]:
+        s["rss_mb"] += s["t_s"] * 0.05  # a slope of 180 MB/h: a warm-up transient, not a leak
+        s["heap_mb"] += s["t_s"] * 0.01
+    data["arrivals"]["cr3"] = data["arrivals"]["cr3"][:100]
+    data["run"]["reached_s"] = 600.0
+    out = judge_s1(
+        data["samples"],
+        data["arrivals"],
+        data["jogs"],
+        data["disturbances"],
+        data["selftests"],
+        data["log"],
+        short_params,
+        data["run"],
+    )
+    by = {c.number: c for c in out}
+    for n in (1, 2, 4, 6, 10, 11):
+        assert by[n].status == "TOO SHORT", (n, by[n])
+        assert "too short" in by[n].measured
+    assert not any(c.status == "FAIL" for c in out)
+    assert verdict_of(out) == "INCOMPLETE"
+    # the same transient over a full-length run IS a failure
+    long_data = good_data()
+    for s in long_data["samples"]:
+        s["rss_mb"] += s["t_s"] / 3600.0 * 5.0
+    assert judge(long_data)[1].status == "FAIL"
+
+
+def test_criterion_3_pool_threads_are_bounded_and_same_named_leaks_are_caught() -> None:
+    base = ["MainThread", "a", "b", "asyncio_0"]
+    data = good_data()
+    for s in data["samples"]:
+        s["thread_names"] = list(base)
+    data["run"]["pool_bound"] = 4
+    # the pool grows to its bound after the first cycle: not a leak
+    for s in data["samples"][50:]:
+        s["thread_names"] = [*base, "asyncio_1", "asyncio_2", "asyncio_3"]
+    assert judge(data)[3].status == "PASS"
+    # one thread beyond the bound is
+    data["samples"][-1]["thread_names"] = [*base, *(f"asyncio_{i}" for i in range(1, 50))]
+    assert judge(data)[3].status == "FAIL"
+    # anyio workers that the first cycle had and a later idle point has not: pool threads ended
+    data = good_data()
+    for k, s in enumerate(data["samples"]):
+        s["thread_names"] = ["MainThread", "a", "b", *(["AnyIO worker th"] * (4 if k < 10 else 0))]
+    assert judge(data)[3].status == "PASS"
+    # a thread left behind per cycle that always has the same name is a count that grows
+    data = good_data()
+    for k, s in enumerate(data["samples"]):
+        s["thread_names"] = ["MainThread", "a", "b", *(["leak"] * (k // 5))]
+    assert judge(data)[3].status == "FAIL"

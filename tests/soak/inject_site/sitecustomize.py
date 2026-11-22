@@ -11,6 +11,9 @@ product file is edited: the leak is made from outside the product's code, inside
     threads:<seconds>          start a thread that never ends every <seconds>
     sockets:<seconds>          open a socket and never close it every <seconds>
     logfile:<MB per minute>    append to <SOAK_INJECT_DIR>/data/logs/leak.log
+    samethreads:<seconds>      as threads, but every thread has the same name
+    exit_slow:<seconds>        (S3) the process ends that many seconds late
+    exit_child:<ignored>       (S3) a child process named like a fake robot outlives the server
     drift:<ppm per minute>     make this process's `perf_counter` run slow, more every minute, so
                                the loops that pace themselves by it run late by that much
 
@@ -64,6 +67,27 @@ def _start(spec: str) -> None:
             lambda n: threading.Thread(
                 target=lambda: threading.Event().wait(), name=f"leak-{n}", daemon=True
             ).start(),
+        )
+    elif kind == "samethreads":  # a thread per interval, all with the same name
+        loop(
+            value,
+            lambda n: threading.Thread(
+                target=lambda: threading.Event().wait(), name="leak", daemon=True
+            ).start(),
+        )
+    elif kind == "exit_slow":  # S3: the process takes <value> seconds longer to end
+        import atexit
+
+        atexit.register(lambda: time.sleep(value))
+    elif kind == "exit_child":  # S3: a child process (named like a fake robot) outlives the server
+        import atexit
+        import subprocess
+
+        atexit.register(
+            lambda: subprocess.Popen(
+                [sys.executable, "-c", "import time; time.sleep(30)", "backend.sim"],
+                start_new_session=True,
+            )
         )
     elif kind == "sockets":
         import socket

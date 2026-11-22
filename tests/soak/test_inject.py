@@ -15,12 +15,14 @@ from pathlib import Path
 import pytest
 
 from tests.soak.session import run_s1
+from tests.soak.test_start_exit import run_s3
 from tests.soakutil import SoakParams
 
 # kind -> (SOAK_INJECT, SOAK_INJECT_PAGE, the criterion that must FAIL, uses the page)
 CASES: dict[str, tuple[str, str, int, bool]] = {
     "memory": ("memory:600", "", 1, False),
     "threads": ("threads:20", "", 3, False),
+    "samethreads": ("samethreads:20", "", 3, False),
     "sockets": ("sockets:20", "", 5, False),
     "logfile": ("logfile:600", "", 21, False),
     "drift": ("drift:6000", "", 11, False),
@@ -50,4 +52,22 @@ def test_injected_failure_is_reported(kind: str, tmp_path: Path) -> None:
     result.write()
     by_number = {c.number: c for c in result.criteria}
     print(f"\n{kind}: criterion {number} {by_number[number].status}: {by_number[number].measured}")
+    assert by_number[number].status == "FAIL", by_number[number]
+
+
+# S3 (start and exit): a server whose exit takes too long, and one that leaves a process behind.
+S3_CASES = {"exit_slow": ("exit_slow:6", 2), "exit_child": ("exit_child:1", 1)}
+
+
+@pytest.mark.soak
+@pytest.mark.timeout(300)
+@pytest.mark.parametrize("kind", sorted(S3_CASES))
+def test_s3_break_is_reported(kind: str, tmp_path: Path) -> None:
+    inject, number = S3_CASES[kind]
+    result = run_s3(2, tmp_path / "out", tmp_path, inject=inject)
+    result.write()
+    by_number = {c.number: c for c in result.criteria}
+    print(
+        f"\n{kind}: S3 criterion {number} {by_number[number].status}: {by_number[number].measured}"
+    )
     assert by_number[number].status == "FAIL", by_number[number]
