@@ -10,14 +10,26 @@ So the process watches itself: a thread sleeps 5 ms at a time and notes every ti
 than 40 ms late, and a collector callback notes every collection longer than 20 ms. When a test
 fails, what was noted during that test is added to its report (`tests/conftest.py`). A failure
 with a stall beside it is the environment; a failure with "none" is not, and must be investigated.
+
+The same report carries what else a failure needs to be read from the one file the owner uploads
+from the bench PC (`docs/tasks/M7-hardening.md` 11.2 row 3 and 11.3): the tails of the logs of the
+processes the test started and the record of every fake robot it used. Everything attached is
+scrubbed by `scrub` first: paths are relative to the checkout or start with `~`, and the user's
+name, the PC's name and every address but 127.0.0.1 are replaced.
 """
 
 from __future__ import annotations
 
+import contextlib
 import gc
+import os
+import re
+import socket
 import threading
 import time
 from collections import deque
+from collections.abc import Callable, Iterable
+from pathlib import Path
 from typing import Any, Final
 
 STALL_MS: Final = 40.0
@@ -73,3 +85,194 @@ def report_since(start_ns: int) -> str:
             "This failure is not explained by the test process standing still."
         )
     return "\n".join(lines)
+
+
+# -- what else a failing test attaches ---------------------------------------------------------
+
+LOG_TAIL_LINES: Final = 200  # the last lines of each log file
+RECORD_ENTRIES: Final = 100  # the last commands of each fake robot
+MAX_LOG_FILES: Final = 4  # newest first
+MAX_FILE_CHARS: Final = 8_000  # of the tail of one log file
+MAX_RECORD_CHARS: Final = 12_000  # of one fake robot's record
+MAX_LINE_CHARS: Final = 300
+_ROOT: Final = Path(__file__).resolve().parents[1]
+_LOG_NAMES: Final = ("*.out", "*.err", "*.log", "server.jsonl")
+_SCAN_LIMIT: Final = 3000  # directory entries looked at in one test's folder
+_NOT_NAMES: Final = frozenset({"localhost", "root", "user", "users", "admin", "runner"})
+
+# What a test asks to attach: a heading and a function that makes its text when the test fails.
+Supplier = Callable[[], str]
+Attachment = tuple[str, Supplier]
+
+
+def _path_forms(path: Path) -> list[str]:
+    text = str(path)
+    forms = {text, path.as_posix(), text.replace("\\", "\\\\")}
+    return sorted((f for f in forms if len(f) > 3), key=len, reverse=True)
+
+
+def _scrub_rules() -> list[tuple[re.Pattern[str], str]]:
+    rules: list[tuple[re.Pattern[str], str]] = []
+    rules.extend(
+        (re.compile(re.escape(form) + r"[/\\]*", re.IGNORECASE), "") for form in _path_forms(_ROOT)
+    )
+    rules.extend(
+        (re.compile(re.escape(form), re.IGNORECASE), "~") for form in _path_forms(Path.home())
+    )
+    names = {os.environ.get("USER", ""), os.environ.get("USERNAME", ""), Path.home().name}
+    with contextlib.suppress(OSError):  # no terminal
+        names.add(os.getlogin())
+    names.add(socket.gethostname().split(".")[0])
+    rules.extend(
+        (re.compile(re.escape(name), re.IGNORECASE), "<name>")
+        for name in sorted(names, key=len, reverse=True)
+        if len(name) >= 3 and name.lower() not in _NOT_NAMES
+    )
+    octet = r"(?:25[0-5]|2[0-4]\d|1?\d?\d)"
+    rules.append(
+        (
+            re.compile(
+                r"(?<![\d.])(?!127\.0\.0\.1(?![\d.]))(?!0\.0\.0\.0(?![\d.]))"
+                rf"{octet}(?:\.{octet}){{3}}(?![\d.])"
+            ),
+            "<ip>",
+        )
+    )
+    return rules
+
+
+_rules: list[tuple[re.Pattern[str], str]] = []
+
+
+def scrub(text: str) -> str:
+    """`text` without the checkout's and the home folder's paths, the user's and the PC's name,
+    and any address but 127.0.0.1 (the report is uploaded by hand to cloud storage)."""
+    if not _rules:
+        _rules.extend(_scrub_rules())
+    for pattern, replacement in _rules:
+        text = pattern.sub(replacement, text)
+    return text
+
+
+def tail_of_file(path: Path, lines: int = LOG_TAIL_LINES, max_chars: int = MAX_FILE_CHARS) -> str:
+    """The last `lines` lines of a text file, each cut at `MAX_LINE_CHARS`, at most `max_chars`."""
+    try:
+        with path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - 4 * max_chars))
+            raw = handle.read()
+    except OSError as exc:
+        return f"(cannot be read: {exc.strerror or type(exc).__name__})"
+    out = [
+        line if len(line) <= MAX_LINE_CHARS else line[:MAX_LINE_CHARS] + " ..."
+        for line in raw.decode("utf-8", "replace").splitlines()[-lines:]
+    ]
+    text = "\n".join(out)
+    return text if len(text) <= max_chars else "... " + text[-max_chars:]
+
+
+def _mtime(path: Path) -> float:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def log_files(folder: Path) -> list[Path]:
+    """Log files below `folder` (a test's own temporary folder), newest first, at most four."""
+    found: list[Path] = []
+    seen = 0
+    for base, _dirs, names in os.walk(folder):
+        for name in names:
+            seen += 1
+            if seen <= _SCAN_LIMIT and any(Path(name).match(p) for p in _LOG_NAMES):
+                found.append(Path(base) / name)
+    found.sort(key=_mtime, reverse=True)
+    return found[:MAX_LOG_FILES]
+
+
+def logs_text(folder: Path) -> str:
+    """The tail of each log file below `folder`; empty when there is none."""
+    parts = []
+    for path in log_files(folder):
+        try:
+            label = path.relative_to(folder).as_posix()
+        except ValueError:
+            label = path.name
+        parts.append(f"--- {label} (last {LOG_TAIL_LINES} lines)\n{tail_of_file(path)}")
+    return "\n".join(parts)
+
+
+def fake_record_text(robot: Any, start_ns: int, label: str = "fake robot") -> str:
+    """One fake robot's state and its last `RECORD_ENTRIES` received commands, newest last."""
+    try:
+        snap = robot.snapshot()
+        head = (
+            f"{label}: powered={snap.powered} enabled={snap.enabled} dragging={snap.dragging} "
+            f"mode={snap.robot_mode} open={dict(snap.connections_open)} "
+            f"total={dict(snap.connections_total)} alarms={snap.controller_alarms}"
+        )
+        received = robot.received()
+    except Exception as exc:  # noqa: BLE001 - an attachment must never hide the failure itself
+        return f"{label}: its record cannot be read ({type(exc).__name__}: {exc})"
+    rows = [
+        f"+{(r.time_ns - start_ns) / 1e9:8.3f} s {r.port[0]}{r.connection_id} {r.text[:120]}"
+        for r in received[-RECORD_ENTRIES:]
+    ]
+    text = "\n".join(
+        [head, f"{len(received)} commands received in all; the last {len(rows)}:", *rows]
+    )
+    return text if len(text) <= MAX_RECORD_CHARS else "... " + text[-MAX_RECORD_CHARS:]
+
+
+def sections_for(
+    extra: Iterable[Attachment],
+    folder: Path | None,
+    robots: Iterable[Any],
+    start_ns: int,
+    test_name: str = "test",
+) -> list[tuple[str, str]]:
+    """The sections a failing test adds: the logs of its processes, the records of its fake
+    robots, and what the test asked to attach. Each is scrubbed; one that fails says so."""
+    made: list[Attachment] = []
+    if folder is not None:
+        made.append(("process logs of this test", lambda: logs_text(folder)))
+        if os.environ.get(ATTACH_DIR_ENV):  # the larger tail goes to the zip, not the report
+            for path in log_files(folder):
+                save_attachment(f"{test_name}-{path.name}", tail_of_file(path, 2000, 200_000))
+    for index, robot in enumerate(robots, start=1):
+        made.append(
+            (
+                f"fake robot {index} record of this test",
+                lambda robot=robot, index=index: fake_record_text(
+                    robot, start_ns, f"fake robot {index}"
+                ),
+            )
+        )
+    made.extend(extra)
+    out: list[tuple[str, str]] = []
+    for heading, supplier in made:
+        try:
+            text = supplier()
+        except Exception as exc:  # noqa: BLE001 - see fake_record_text
+            text = f"(could not be made: {type(exc).__name__}: {exc})"
+        if text:
+            out.append((heading, scrub(text)))
+    return out
+
+
+ATTACH_DIR_ENV: Final = "CR3_REPORT_ATTACH_DIR"
+
+
+def save_attachment(name: str, text: str) -> None:
+    """Put `text` (scrubbed) in the folder the bench run's tool names, where it goes into the zip
+    beside the report. Nothing is written when the variable is not set."""
+    folder = os.environ.get(ATTACH_DIR_ENV)
+    if not folder:
+        return
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name)[:100]
+    target = Path(folder) / f"{safe}-{os.getpid()}.txt"
+    with contextlib.suppress(OSError):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(scrub(text), encoding="utf-8")
