@@ -40,6 +40,8 @@ recovers by itself when the cause is removed.
 | The robot's command queue is paused. Press Enable to resume it. | The robot's queue is paused or not running. | Press Enable. |
 | Stopped. Press Clear Stop to allow motion again. | The Stop is set. | Press Clear Stop when the arm is at rest (section 8). |
 | The robot reports type {value} ({name}), but the configuration says {model}. The dashboard stays read-only. Correct config.yaml and restart. | You are connected to a different robot model than the one configured. | Check the address in `config.yaml`. Close the dashboard, fix the file, start again. |
+| {robot name}: {why} | A line with a warning sign next to the robot selector, only with more than one robot in `config.yaml`: a robot that is not the selected one needs attention. The why is its state (error, stop latched, external control or disconnected) or "The arm has not stopped: press the emergency stop button", several joined by semicolons. | Select that robot and deal with it as its own top bar says. For the emergency stop words, press the physical E-stop. |
+| This window is smaller than 1280 by 720. Parts of the dashboard are off the screen. Make the window larger. | The browser window, or the display, is smaller than the page needs. Nothing is hidden or greyed out by it, and Stop stays reachable. | Maximise the browser window (`docs/setup-guide.md`, section 8). |
 
 ## 3. Full-page messages in the browser
 
@@ -61,6 +63,7 @@ recovers by itself when the cause is removed.
 | Run scripts\setup.bat first. | The environment does not exist yet. Run `scripts\setup.bat`. |
 | Python 3.14 was not found. Install it from python.org for your own account. (code 3) | Install Python 3.14 with the `py` launcher. |
 | Code 4: the configuration is missing or invalid, ending with "Fix config.yaml, then start again." | The lines above it name the field in `config.yaml`. Fix the file. |
+| Code 4 with a line for `robots[0].id` that ends "is a reserved Windows device name, and a robot id becomes file and folder names, which Windows would refuse; choose another id" | The robot's `id` is one of `con`, `prn`, `aux`, `nul`, `com1` to `com9` or `lpt1` to `lpt9`, which Windows keeps for itself. Choose another id (`docs/setup-guide.md`, section 4, step 2): a new id makes the robot a new one, with no phase passed on it. |
 | Code 5: a server is already running | The message names its process. Use that window, or close it first. Only one dashboard can run, and only one program may talk to the robot. |
 | Code 5: "Another dashboard on this PC is already connected to the robot. Close it before starting this one." | Another program of this project on this PC holds the robot: a dashboard of another folder, the preflight or `reset_check`. Close it, then start again. The laptop is not seen by this check: make sure nothing there is connected. |
 | Port {port} is in use by another program. Close it, or set server.port in config.yaml. (code 6) | Close the other program, or change `server.port`. |
@@ -106,6 +109,7 @@ stop the dashboard first, which ends with exit code 5.
 |---|---|
 | There is no robot "{id}" in config.yaml. | Use the id from `config.yaml` (`cr3`). |
 | Phase {n} cannot be marked as passed on {id}: the last phase passed there is {level}. | Phases go in order. Mark the earlier one first. |
+| {id} is at {level}. Revoking can only lower the level (to below {level}). | The phase tool's `revoke` was given a level that is not below the robot's present one. Run `scripts\phase.bat status` and give `--to` a lower level (`docs/setup-guide.md`, section 7). |
 | Stop the dashboard first. The change takes effect when it is started again. (code 5) | Close the dashboard window. |
 | This command must be typed at the PC. | Run it by hand in a Command Prompt, not from a script. |
 | Not confirmed. Nothing was changed. | Type the confirmation exactly as shown. |

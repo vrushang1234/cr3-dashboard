@@ -75,7 +75,10 @@ local configuration; it is not part of the code and updates never overwrite it.
    the dashboard's address, and `start.bat` refuses with code 6 when another program uses it),
    and for the robot `id` (default `cr3`: lower-case, starting with a letter, at most 32
    characters; the phase marks, the saved points and the calibration are kept under it, so changing
-   it makes the robot a new one), `name`, `driver` and `model`.
+   it makes the robot a new one), `name`, `driver` and `model`. An id that is a reserved Windows
+   device name (`con`, `prn`, `aux`, `nul`, `com1` to `com9`, `lpt1` to `lpt9`) is refused when
+   the configuration is read, with the message that it "is a reserved Windows device name, and a
+   robot id becomes file and folder names, which Windows would refuse; choose another id".
 3. **Joint limits (Phase 3).** Leave `joint_limits_deg: null` until the controller's six joint
    limits have been read in DobotStudio Pro and written down (see `docs/robot-day.md`, Phase 3,
    Prepare step 4). Then write them as six pairs, J1 first: `joint_limits_deg: [[-178.0, 178.0],
@@ -232,6 +235,24 @@ been reviewed. The server reads the marks when it starts, so a change
 takes effect the next time the dashboard is started. Never edit the phase-lock file by hand. If the
 server cannot read it, every robot stays locked and the doctor says why.
 
+**Taking a mark back.** If a phase was marked as passed by mistake, or the person leading the test
+says that a phase must be tested again on the robot, lower the robot's level with the phase tool:
+
+```
+scripts\phase.bat revoke --robot cr3 --to 1
+```
+
+`--to` is the level to go back to: `none`, `0`, `1`, `2` or `3`. With `--to 1`, Phase 1 is the
+last phase passed again: jog and steps, which the mark of Phase 2 unlocked, and everything a later
+mark unlocked, are locked again.
+The tool can only lower the level, and it refuses in the same cases as `pass` (an id that is not
+in `config.yaml`, a phase-lock file it cannot read, the dashboard running, a command not typed at
+the PC). It prints what it is about to lock and asks you to type the confirmation exactly as
+shown, for example `cr3 back to 1`; `--note TEXT` adds a note to the history, where the step is
+recorded. The change takes effect the next time the dashboard is started. Exit codes: 0 done; 1
+refused, not confirmed or not written (nothing was changed); 2 a wrong option; 5 the dashboard is
+running. The next phase is then marked again with `pass`, in order, after its test has passed.
+
 The dashboard asks for Enable to be pressed in every new server session before the arm is treated
 as ready, even if the arm is found enabled.
 
@@ -250,12 +271,12 @@ can be off the screen.
 2. In the `cr3-dashboard` folder: `scripts\update.bat --to COMMIT`, where COMMIT is the commit id
    of the tested version (section 2; `--to` takes any tag or commit). Do not update to `phase-0`,
    `phase-1` or `phase-2` for a robot test. The update refuses to run while the dashboard is open
-   ("Stop the dashboard before updating (close its window or press Ctrl+C in it).") and refuses if
-   tracked files in the folder have been changed. Without `--to` on a checkout that is not on a
-   branch it says "This checkout runs a fixed version. Say which one to move to: update --to
-   phase-N." and lists the tags; give it the commit id of the tested version, not one of those
-   tags. Each of these refusals, and a failed fetch or checkout, ends with exit code 1 and
-   changes nothing.
+   ("Stop the dashboard before updating (close its window or press Ctrl+C in it).", exit code 5)
+   and refuses if tracked files in the folder have been changed (exit code 1). Without `--to` on
+   a checkout that is not on a branch it says "This checkout runs a fixed version. Say which one
+   to move to: update --to phase-N." and lists the tags (exit code 1); give it the commit id of
+   the tested version, not one of those tags. A refusal, and a failed fetch or checkout (exit
+   code 1), changes nothing.
 3. It prints where you were (`To come back: update --to ...`). Write it down: that is how you go
    back.
 4. It runs setup for you. When it ends with `Setup finished.`, start the dashboard again.
