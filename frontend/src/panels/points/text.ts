@@ -27,6 +27,9 @@ export function voidWords(reason: string | null): string {
 export const POINT_NAME_MAX = 40;
 export const NAME_TOO_LONG = `A point name is at most ${String(POINT_NAME_MAX)} characters.`;
 
+/** Beside Save while the name box is empty (ruling 152(f)). */
+export const HINT_POINT_NAME = 'Type a name for the point.';
+
 export const HINT_NOT_AT_REST = 'The arm is not at rest.';
 export const HINT_DRAG_STATE = 'Drag mode needs the arm enabled and idle.';
 
@@ -61,6 +64,9 @@ export const DRAG_TOGGLE_ON_OTHER_STATE = 'Drag mode is on';
 export const PLAN_FRAMES_DIFFER =
   'The active user or tool frame is not the one this point was taught in.';
 export const PLAN_OUTSIDE_LIMITS = 'The point is outside the joint limits.';
+
+/** Beside the disabled Hold to run while no path has been checked (ruling 152(f)). */
+export const GOTO_NO_PLAN = 'No path is ready. Check a path to a saved point first.';
 
 export const GOTO_NOTE =
   'Check the path first, then hold the button to move. The arm moves only while you hold it. Keys do not move the arm.';

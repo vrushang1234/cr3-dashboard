@@ -7,7 +7,7 @@ import type { MotionAccess } from '../jog/access.ts';
 import { END_REASON_WORDS } from '../jog/text.ts';
 import { DROP_CONTINUE_STATES } from './access.ts';
 import { useNewEvents } from './events.ts';
-import { GOTO_NOTE, HINT_POINTS_HEARTBEAT_TIMING, voidWords } from './text.ts';
+import { GOTO_NO_PLAN, GOTO_NOTE, HINT_POINTS_HEARTBEAT_TIMING, voidWords } from './text.ts';
 import type { GotoPath } from './types.ts';
 import type { GotoPlan, PlanCard } from './useGotoPlan.ts';
 
@@ -171,7 +171,12 @@ export function GotoSection({
     access.blocked !== null ||
     timingProblem !== null ||
     (holding ? !stateOk : !(ready && access.busy === null));
-  const hint = access.blocked ?? timingProblem ?? (ready ? access.busy : null);
+  // Why the button is disabled, in words (ruling 152(f)): the access reasons, or no plan to run. A
+  // plan that is being checked, void, refused or already run says so on its card.
+  const hint =
+    access.blocked ??
+    timingProblem ??
+    (ready ? access.busy : card === null && !holding ? GOTO_NO_PLAN : null);
 
   return (
     <div className="control-section" data-testid="goto-section">
@@ -193,7 +198,7 @@ export function GotoSection({
           {continuing ? 'Hold to continue' : 'Hold to run'}
         </HoldButton>
       </div>
-      {hint !== null && card !== null && (
+      {hint !== null && (
         <p className="control-hint" data-testid="goto-hint">
           {hint}
         </p>

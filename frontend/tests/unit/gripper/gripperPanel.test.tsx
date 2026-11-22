@@ -550,6 +550,18 @@ describe('open, close and force', () => {
     expect(api.sent).toEqual([{ method: 'PUT', path: `${EE}/force`, body: { force_percent: 75 } }]);
   });
 
+  it('says why Apply is disabled while the box holds no whole number from 20 to 100 (ruling 152(f))', async () => {
+    await mount({ state: stateOf('enabled_idle', OK()) });
+    for (const bad of ['19', '101', 'abc', '5.5', '']) {
+      fireEvent.change(el('gripper-force'), { target: { value: bad } });
+      expect(el('gripper-force-hint').textContent, bad).toBe(
+        'Enter a whole number from 20 to 100.',
+      );
+    }
+    fireEvent.change(el('gripper-force'), { target: { value: '75' } });
+    expect(screen.queryByTestId('gripper-force-hint')).toBeNull();
+  });
+
   it('does not retry a refused request, and shows the server message', async () => {
     const refusal = new ApiError(409, {
       code: 'end_effector_down',

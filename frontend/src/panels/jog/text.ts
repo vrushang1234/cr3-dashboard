@@ -16,7 +16,6 @@ export const HINT_HEARTBEAT_TIMING =
   'The server reports a heartbeat timeout that is not longer than the heartbeat interval. Jogging is unavailable.';
 
 export const PLAN_NOT_READY = 'The step was not ready in time. Click the step button again.';
-export const PLAN_VOID = 'The step plan is no longer valid. Click the step button again.';
 
 export const END_REASON_WORDS: Record<NonNullable<MotionState['end_reason']>, string> = {
   released: 'Stopped: the button was released.',

@@ -3,6 +3,7 @@ import type { ReactElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RecordingInfo } from '../../../src/api/types.ts';
 import { App } from '../../../src/app/App.tsx';
+import { RECORDINGS_SHOWN_MAX } from '../../../src/panels/record/RecordPanel.tsx';
 import { ApiProvider, LiveStoreProvider } from '../../../src/live/hooks.ts';
 import { FakeLiveStore } from '../live/fakeStore.ts';
 import { bootstrap, fakeApi, noticeEvent, robotDescriptor, robotState } from '../live/fixtures.ts';
@@ -111,6 +112,99 @@ describe('shell, boot and refusal', () => {
     expect(screen.queryByTestId('panel-simulator')).toBeNull();
     expect(screen.queryByTestId('topbar-sim')).toBeNull();
     expect(byId('panel-plots')).toBeTruthy();
+  });
+
+  it('names a robot that is not selected and needs attention, next to the selector (ruling 152(e))', async () => {
+    const robots = [
+      robotDescriptor('a', 6, { simulated: false }),
+      robotDescriptor('b', 6, { simulated: false }),
+    ];
+    const store = new FakeLiveStore(bootstrap(robots));
+    store.pushState(robotState('a', 6));
+    store.pushState(robotState('b', 6, { state: 'enabled_idle' }));
+    mount(store);
+    expect(screen.queryByTestId('robot-other-state')).toBeNull();
+    act(() => {
+      store.pushState(robotState('b', 6, { state: 'error' }));
+    });
+    await waitFor(() => {
+      expect(byId('robot-other-state').textContent.trim()).toBe(`${robots[1]?.name ?? ''}: error`);
+    });
+    act(() => {
+      store.pushState(robotState('b', 6, { state: 'stop_latched' }));
+    });
+    await waitFor(() => {
+      expect(byId('robot-other-state').textContent).toContain('stop latched');
+    });
+    act(() => {
+      store.pushState(robotState('b', 6, { state: 'disabled' }));
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('robot-other-state')).toBeNull();
+    });
+    // the selected robot is never named there
+    act(() => {
+      store.pushState(robotState('a', 6, { state: 'error' }));
+    });
+    await new Promise((r) => setTimeout(r, 400));
+    expect(screen.queryByTestId('robot-other-state')).toBeNull();
+  });
+
+  it('names a robot whose E-stop instruction is up', () => {
+    const robots = [
+      robotDescriptor('a', 6, { simulated: false }),
+      robotDescriptor('b', 6, { simulated: false }),
+    ];
+    const store = new FakeLiveStore(bootstrap(robots));
+    store.pushState(robotState('a', 6));
+    const b = robotState('b', 6);
+    store.pushState({
+      ...b,
+      control: {
+        ...b.control,
+        stop: { latched: true, phase: 'estop_required', cause: 'operator' },
+      },
+    });
+    mount(store);
+    expect(byId('robot-other-state').textContent).toContain(
+      'The arm has not stopped: press the emergency stop button',
+    );
+  });
+
+  it('shows the one-line notice in a window under 1280 by 720 only (ruling 152(g))', () => {
+    const wide = [window.innerWidth, window.innerHeight] as const;
+    const resize = (w: number, h: number): void => {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: w });
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: h });
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+    };
+    try {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 });
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 720 });
+      const store = new FakeLiveStore();
+      store.pushState(robotState());
+      mount(store);
+      expect(screen.queryByTestId('window-too-small')).toBeNull();
+      for (const [w, h] of [
+        [1279, 720],
+        [1280, 719],
+        [800, 500],
+      ] as const) {
+        resize(w, h);
+        expect(byId('window-too-small').textContent).toBe(
+          'This window is smaller than 1280 by 720. Parts of the dashboard are off the screen. Make the window larger.',
+        );
+        // it hides nothing
+        expect(byId('topbar-state')).toBeTruthy();
+      }
+      resize(1280, 720);
+      expect(screen.queryByTestId('window-too-small')).toBeNull();
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: wide[0] });
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: wide[1] });
+    }
   });
 
   it('has no robot selector for one robot', () => {
@@ -334,6 +428,46 @@ describe('record, log, diagnostics and self-test panels', () => {
     await waitFor(() => {
       expect(api.sends).toEqual(['DELETE /robots/cr3/recordings/rec1.csv']);
     });
+  });
+
+  it('lists at most the 50 newest recordings and counts the rest in one line (ruling 160(d))', async () => {
+    const store = new FakeLiveStore();
+    store.pushState(robotState());
+    // The server lists newest first: rec000 is the newest.
+    const items = Array.from({ length: 53 }, (_, i) =>
+      info({ name: `rec${String(i).padStart(3, '0')}.csv` }),
+    );
+    mount(store, { '/robots/cr3/recordings': () => ({ active: null, items }) });
+    await screen.findAllByTestId('record-item');
+    const rows = screen.getAllByTestId('record-item');
+    expect(rows).toHaveLength(RECORDINGS_SHOWN_MAX);
+    expect(rows[0]?.dataset.name).toBe('rec000.csv');
+    expect(rows[49]?.dataset.name).toBe('rec049.csv');
+    expect(byId('record-list').dataset.count).toBe('50');
+    expect(byId('recordings-more').textContent).toBe(
+      '3 older recordings are not listed here. They are CSV files on the PC that runs the server.',
+    );
+  });
+
+  it('shows no count line with 50 recordings or fewer, and the singular for one', async () => {
+    const store = new FakeLiveStore();
+    store.pushState(robotState());
+    const fifty = Array.from({ length: 50 }, (_, i) => info({ name: `r${String(i)}.csv` }));
+    const first = mount(store, {
+      '/robots/cr3/recordings': () => ({ active: null, items: fifty }),
+    });
+    await screen.findAllByTestId('record-item');
+    expect(screen.getAllByTestId('record-item')).toHaveLength(50);
+    expect(screen.queryByTestId('recordings-more')).toBeNull();
+    first.ui.unmount();
+    const store2 = new FakeLiveStore();
+    store2.pushState(robotState());
+    const fiftyOne = Array.from({ length: 51 }, (_, i) => info({ name: `r${String(i)}.csv` }));
+    mount(store2, { '/robots/cr3/recordings': () => ({ active: null, items: fiftyOne }) });
+    await screen.findByTestId('recordings-more');
+    expect(byId('recordings-more').textContent).toBe(
+      '1 older recording is not listed here. It is a CSV file on the PC that runs the server.',
+    );
   });
 
   it('shows log entries with attributes and filters them', () => {

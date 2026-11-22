@@ -15,6 +15,9 @@ export interface RecordPanelProps {
 /** api.md 5.3: StartRecording.label. */
 export const LABEL_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
 
+/** The list shows at most this many recordings, the newest (ruling 160(d)); nothing is deleted. */
+export const RECORDINGS_SHOWN_MAX = 50;
+
 function errorText(error: unknown): string {
   return error instanceof ApiError ? error.body.message : 'The request failed.';
 }
@@ -44,6 +47,10 @@ export function RecordPanel({ robot }: RecordPanelProps): ReactElement {
   const [busy, setBusy] = useState(false);
   const [toDelete, setToDelete] = useState<RecordingInfo | null>(null);
   const loadToken = useRef(0);
+
+  // The server lists newest first (`core/recording.py`).
+  const shown = items.slice(0, RECORDINGS_SHOWN_MAX);
+  const notListed = items.length - shown.length;
 
   const labelValid = label === '' || LABEL_PATTERN.test(label);
   const capability = robot.capabilities.find((c) => c.name === 'record');
@@ -182,8 +189,12 @@ export function RecordPanel({ robot }: RecordPanelProps): ReactElement {
             Stop recording
           </Button>
         </div>
-        {!available && capability !== undefined && capability.message !== '' && (
-          <p className="record-note">{capability.message}</p>
+        {!available && (
+          <p className="record-note">
+            {capability !== undefined && capability.message !== ''
+              ? capability.message
+              : 'Not available'}
+          </p>
         )}
 
         <div
@@ -231,17 +242,29 @@ export function RecordPanel({ robot }: RecordPanelProps): ReactElement {
           </Banner>
         )}
 
-        <div data-testid="record-list" data-count={String(items.length)}>
+        <div
+          data-testid="record-list"
+          data-count={String(shown.length)}
+          data-total={String(items.length)}
+        >
           <DataTable
             caption="Recordings"
             columns={columns}
-            rows={items}
+            rows={shown}
             rowKey={(r) => r.name}
             rowAttributes={(r) => ({ 'data-testid': 'record-item', 'data-name': r.name })}
             emptyText="No recordings yet."
             maxHeightPx={200}
           />
         </div>
+        {notListed > 0 && (
+          <p className="record-note" data-testid="recordings-more" data-count={String(notListed)}>
+            {notListed === 1
+              ? '1 older recording is not listed here. It is a CSV file'
+              : `${String(notListed)} older recordings are not listed here. They are CSV files`}{' '}
+            on the PC that runs the server.
+          </p>
+        )}
         <p className="record-note">
           Recordings are CSV files on the PC that runs the server. The file path is shown so you can
           upload it by hand.

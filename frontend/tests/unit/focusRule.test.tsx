@@ -497,6 +497,8 @@ const EXEMPT_KEYS = [
   'text:Refresh', // the plots' refresh in the table view
   'text:Reset view', // the 3D view's reset
   'refusal-reload', // the refusal page's reload
+  'theme-toggle', // the theme choice: changes only the view (ruling 152(c))
+  'log-filter', // the log's filter: changes only the view (ruling 152(c))
 ];
 
 describe('every control of the application is guarded or marked, and the marked ones are pinned', () => {
@@ -538,6 +540,10 @@ describe('every control of the application is guarded or marked, and the marked 
         }
         if (exempt && el.closest('[data-testid="log-exchanges"]') !== null)
           key = 'log-exchanges-switch';
+        // The controls inside the exempt wrappers of the view-only choices (ruling 152(c)).
+        for (const wrapper of ['theme-toggle', 'log-filter', 'robot-select']) {
+          if (exempt && el.closest(`[data-testid="${wrapper}"]`) !== null) key = wrapper;
+        }
         const was = found.get(key);
         // The same key must never be exempt in one place and guarded in another.
         if (was !== undefined)

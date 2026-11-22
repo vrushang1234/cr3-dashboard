@@ -64,8 +64,9 @@ export interface HoldTiming {
   /** Interval between heartbeats. Default 100 ms. */
   heartbeatIntervalMs: number;
   /**
-   * A gap between heartbeats longer than this stops the run with reason `stalled`. The jog panel
-   * sets it to the server's heartbeat timeout minus one interval; the default is 250 ms.
+   * A gap between heartbeats longer than this stops the run with reason `stalled`. The jog panel and
+   * the Points panel set it to the midpoint between the heartbeat interval and the server's
+   * heartbeat timeout (ruling 103(b)); the default is 250 ms.
    */
   stallLimitMs: number;
 }

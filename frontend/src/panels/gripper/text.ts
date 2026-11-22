@@ -77,3 +77,6 @@ export function graspWords(grasp: string | null): string {
   if (grasp === null) return '-';
   return GRASP_WORDS[grasp] ?? grasp.replace(/_/g, ' ');
 }
+
+/** Shown beside the force box while it holds no whole number from 20 to 100 (ruling 152(f)). */
+export const FORCE_INVALID = 'Enter a whole number from 20 to 100.';

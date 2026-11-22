@@ -365,6 +365,42 @@ describe('Power On, Disable, Clear Errors', () => {
   });
 });
 
+describe('a disabled button of the row says why (ruling 152(f))', () => {
+  it('names the state each button does not allow, and nothing for the ones that are allowed', () => {
+    mount(withControl('enabled_idle'), HOLD);
+    expect(byId('control-hint-power-on').textContent).toBe(
+      'The robot is enabled idle. Power On needs the robot to be powered off.',
+    );
+    expect(byId('control-hint-clear-errors').textContent).toBe(
+      'The robot is enabled idle. Clear Errors needs the robot to be error.',
+    );
+    expect(byId('control-hint-enable').textContent).toBe(
+      'The robot is enabled idle. Enable needs the robot to be disabled, enabled unclaimed, paused or stop latched.',
+    );
+    expect(screen.queryByTestId('control-hint-disable')).toBeNull();
+    expect(byId('power-on')).toHaveProperty('disabled', true);
+    expect(byId('enable')).toHaveProperty('disabled', true);
+  });
+
+  it('says an operation is in progress for every button', () => {
+    mount(
+      withControl('disabled', {
+        operation: { kind: 'enable', operation_id: 'o1', started_ms: 0, timeout_s: 10 } as never,
+      }),
+      HOLD,
+    );
+    for (const id of ['power-on', 'enable', 'disable', 'clear-errors']) {
+      expect(byId(`control-hint-${id}`).textContent, id).toBe('An operation is in progress.');
+    }
+  });
+
+  it('shows the control words and no state words when this tab does not hold control', () => {
+    mount(withControl('enabled_idle'), OTHER);
+    expect(byId('control-hint').textContent).toBe('Another tab has control');
+    expect(screen.queryByTestId('control-hint-power-on')).toBeNull();
+  });
+});
+
 describe('Enable', () => {
   const MESSAGE =
     'Enable the arm? It will hold its position under power. Payload 1.3 kg at (0, 0, 60) mm will be set. Keep clear of the arm and keep the E-stop within reach.';
@@ -429,20 +465,83 @@ describe('Enable', () => {
     expect(posts(api, '/robots/cr3/confirmations')).toHaveLength(1);
   });
 
-  it('closes the dialog if the Stop latch is set while it is open', async () => {
-    const { store } = mount(withControl('disabled'), HOLD, handlers);
+  const LATCH = { stop: { latched: true, phase: 'planned_stop', cause: 'operator' } } as const;
+  const confirmButton = (): HTMLButtonElement =>
+    within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Enable' });
+
+  it('the dialog stays and is not disabled when Stop is latched while it is open (ruling 152(a))', async () => {
+    const { store, api } = mount(withControl('disabled'), HOLD, handlers);
     fireEvent.click(byId('enable'));
     await waitFor(() => {
       byId('confirm-enable');
     });
     act(() => {
-      store.pushState(
-        withControl('stop_latched', {
-          stop: { latched: true, phase: 'planned_stop', cause: 'operator' },
-        }),
+      store.pushState(withControl('stop_latched', LATCH));
+    });
+    expect(byId('confirm-enable').textContent).toBe(MESSAGE);
+    expect(screen.queryByTestId('confirm-unavailable')).toBeNull();
+    expect(confirmButton().disabled).toBe(false);
+    fireEvent.click(confirmButton());
+    await waitFor(() => {
+      expect(posts(api, '/robots/cr3/enable')).toHaveLength(1);
+    });
+  });
+
+  it('Enable under a latched Stop at rest can be asked for and confirmed', async () => {
+    const { api } = mount(withControl('stop_latched', LATCH), HOLD, handlers);
+    fireEvent.click(byId('enable'));
+    await waitFor(() => {
+      byId('confirm-enable');
+    });
+    expect(confirmButton().disabled).toBe(false);
+    fireEvent.click(confirmButton());
+    await waitFor(() => {
+      expect(posts(api, '/robots/cr3/enable')).toHaveLength(1);
+    });
+  });
+
+  it('the dialog stays when control is lost: the confirm is off, with the reason, and Cancel closes', async () => {
+    const { store, api } = mount(withControl('disabled'), HOLD, handlers);
+    fireEvent.click(byId('enable'));
+    await waitFor(() => {
+      byId('confirm-enable');
+    });
+    act(() => {
+      store.setControl('cr3', OTHER);
+    });
+    expect(byId('confirm-enable')).toBeTruthy();
+    expect(confirmButton().disabled).toBe(true);
+    expect(byId('confirm-unavailable').textContent).toBe('Another tab has control');
+    fireEvent.click(confirmButton());
+    expect(posts(api, '/robots/cr3/enable')).toHaveLength(0);
+    fireEvent.click(
+      within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel' }),
+    );
+    expect(screen.queryByTestId('confirm-enable')).toBeNull();
+  });
+
+  it('the dialog stays when the confirmation has expired: the confirm is off, with the words', async () => {
+    const { api } = mount(withControl('disabled'), HOLD, {
+      ...handlers,
+      'POST /robots/cr3/confirmations': () => ({
+        token: 'tok-1',
+        action: 'enable',
+        message: MESSAGE,
+        expires_in_s: 0.05,
+      }),
+    });
+    fireEvent.click(byId('enable'));
+    await waitFor(() => {
+      byId('confirm-enable');
+    });
+    await waitFor(() => {
+      expect(byId('confirm-unavailable').textContent).toBe(
+        'The confirmation has expired. Cancel and ask again.',
       );
     });
-    expect(screen.queryByTestId('confirm-enable')).toBeNull();
+    expect(confirmButton().disabled).toBe(true);
+    fireEvent.click(confirmButton());
+    expect(posts(api, '/robots/cr3/enable')).toHaveLength(0);
   });
 
   it('a refusal from the server for the confirmation shows its message', async () => {
