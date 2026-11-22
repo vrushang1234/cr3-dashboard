@@ -610,10 +610,8 @@ def findings_rule_8(text: str) -> set[str]:
 
 # The numbers with a unit that the two tables write and that are not a named constant of the
 # product, each with why (the same form as `guides.PROSE_NUMBERS`, which is the guides' own).
-RUNBOOK_PROSE_NUMBERS: dict[tuple[str, str], str] = {
-    ("720", "px"): "the height of the smallest supported window, 1280 by 720 (rulings 131(c), "
-    "133(a), 149(a); M7 12.3): the width is a named constant, the height has none yet",
-}
+# Empty since `WINDOW_MIN_HEIGHT_PX` (720) became a named constant of the page (ruling 152(g)).
+RUNBOOK_PROSE_NUMBERS: dict[tuple[str, str], str] = {}
 
 
 def findings_rule_9(text: str) -> set[str]:
