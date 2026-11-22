@@ -12,7 +12,7 @@ import { GripperPanel } from '../panels/gripper/GripperPanel.tsx';
 import { PointsPanel } from '../panels/points/PointsPanel.tsx';
 import { PlotsPanel } from '../panels/plots/PlotsPanel.tsx';
 import { RecordPanel } from '../panels/record/RecordPanel.tsx';
-import { useControlAccess, hasPower } from '../panels/control/access.ts';
+import { useControlAccess, hasPower, powerAvailable } from '../panels/control/access.ts';
 import { ExternalBanner, StopStatus } from '../panels/control/Banners.tsx';
 import { hasJog, hasPoints } from '../panels/jog/access.ts';
 import { JogPanel } from '../panels/jog/JogPanel.tsx';
@@ -227,6 +227,9 @@ function Dashboard({ bootstrap }: { bootstrap: Bootstrap }): ReactElement | null
   const [selected, setSelected] = useState<string | null>(null);
   const robot = bootstrap.robots.find((r) => r.id === selected) ?? bootstrap.robots[0];
   if (robot === undefined) return null;
+  // BOARD.md ruling 167: only a robot with `power` available has a Stop latch. Stop, its status,
+  // Clear Stop and the E-stop instruction are for those robots and no other.
+  const commanded = bootstrap.robots.filter(powerAvailable);
 
   return (
     <AppShell
@@ -255,8 +258,8 @@ function Dashboard({ bootstrap }: { bootstrap: Bootstrap }): ReactElement | null
         </>
       }
       stop={
-        bootstrap.robots.some(hasPower) ? (
-          <StopRegion />
+        commanded.length > 0 ? (
+          <StopRegion stopped={commanded} total={bootstrap.robots.length} />
         ) : (
           <p className="stop-note" data-testid="stop-region">
             Monitoring only. This dashboard is not controlling the robot. To stop the robot use the
@@ -276,7 +279,7 @@ function Dashboard({ bootstrap }: { bootstrap: Bootstrap }): ReactElement | null
           )}
           <RobotBanner key={robot.id} robot={robot} />
           {hasPower(robot) && <ExternalBanner key={`external-${robot.id}`} robot={robot} />}
-          {hasPower(robot) && <StopStatus key={`stopstatus-${robot.id}`} robot={robot} />}
+          {powerAvailable(robot) && <StopStatus key={`stopstatus-${robot.id}`} robot={robot} />}
         </>
       }
     >
@@ -292,7 +295,7 @@ function Dashboard({ bootstrap }: { bootstrap: Bootstrap }): ReactElement | null
       <DiagnosticsPanel />
       <SelfTestPanel />
       {robot.simulated && <SimulatorPanel key={`sim-${robot.id}`} robot={robot} />}
-      {bootstrap.robots.filter(hasPower).map((r) => (
+      {commanded.map((r) => (
         <EstopOverlay key={`estop-${r.id}`} robot={r} many={bootstrap.robots.length > 1} />
       ))}
     </AppShell>

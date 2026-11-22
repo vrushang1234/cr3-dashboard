@@ -46,8 +46,16 @@ export const HINT_POINTS_LIMITS_NOT_CONFIGURED =
 
 export const DRAG_NOTE =
   'Drag mode is on: the arm moves freely under your hand. Stop turns it off.';
+/**
+ * Drag mode this session did not start (the server's message for `drag_started_elsewhere`). Its
+ * last sentence says what ends it: Stop, only where Stop sends `StopDrag()` (the robot's `drag`
+ * capability available); otherwise the robot itself (BOARD.md ruling 167(c)). The same words as
+ * the server's (`backend/core/state_machine.py`).
+ */
 export const DRAG_FOREIGN =
   'The arm is in drag mode that this dashboard session did not start. Press Stop to turn drag mode off.';
+export const DRAG_FOREIGN_AT_ROBOT =
+  'The arm is in drag mode that this dashboard session did not start. Turn drag mode off at the robot.';
 
 /** A dialog whose action is no longer possible stays and says why (ruling 136(d)). Proposed words. */
 export const CONFIRM_EXPIRED = 'The confirmation has expired. Cancel and ask again.';

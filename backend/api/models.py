@@ -693,7 +693,7 @@ class StopRequest(_Request):
 
 class StopRobotResult(BaseModel):
     robot_id: str
-    latched: bool  # always true
+    latched: bool  # false only for a robot without `power`, which has no Stop latch
     state: RobotStateName
     sent_to_robot: bool  # false when the robot has no `power` capability or is not connected
 

@@ -14,8 +14,18 @@ export const STOP_ANSWER_WAIT_MS = 1000;
  * The content of the fixed Stop region: the software Stop and, when the server did not answer,
  * the instruction to use the emergency stop button. One press sends one `POST /stop`; nothing
  * is repeated. The software Stop is a convenience; the physical E-stop is the safety device.
+ *
+ * `stopped` are the robots with `power` available, the only ones Stop latches (BOARD.md ruling
+ * 167), out of `total` robots. The caption says "all robots" only when that is true; otherwise it
+ * says how many of how many, and the button's description names them.
  */
-export function StopRegion(): ReactElement {
+export function StopRegion({
+  stopped,
+  total,
+}: {
+  stopped: readonly RobotDescriptor[];
+  total: number;
+}): ReactElement {
   const api = useApi();
   const [unconfirmed, setUnconfirmed] = useState(false);
   const latest = useRef(0);
@@ -51,9 +61,15 @@ export function StopRegion(): ReactElement {
     );
   };
 
+  const all = stopped.length === total;
   return (
     <div className="stop-region" data-testid="stop-region">
-      <StopButton onStop={onStop} data-testid="stop-button" />
+      <StopButton
+        onStop={onStop}
+        caption={all ? 'all robots' : `${String(stopped.length)} of ${String(total)} robots`}
+        robotNames={all ? [] : stopped.map((r) => r.name)}
+        data-testid="stop-button"
+      />
       {unconfirmed && (
         <p className="stop-unconfirmed" role="alert" data-testid="stop-unconfirmed">
           <StatusIcon status="critical" size={16} /> {STOP_UNCONFIRMED_TEXT}

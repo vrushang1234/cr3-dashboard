@@ -34,11 +34,13 @@ _log = logging.getLogger("cr3.core.registry")
 
 @dataclass(frozen=True, slots=True)
 class StopResult:
-    """What ``stop_all`` did for one robot (the API's ``StopRobotResult``)."""
+    """What ``stop_all`` did for one robot (the API's ``StopRobotResult``). Only a robot with
+    ``power`` is latched (BOARD.md ruling 167); ``latched`` says whether this one is."""
 
     robot_id: str
     state: RobotState
     sent_to_robot: bool
+    latched: bool  # BOARD.md ruling 167: false for a robot without ``power``, which has no latch
 
 
 def is_loopback(host: str) -> bool:
@@ -182,7 +184,15 @@ class DeviceRegistry:
                     robot_id,
                     extra={"robot_id": robot_id},
                 )
-                results.append(StopResult(robot_id, unit.snapshot().state, sent_to_robot=False))
+                snapshot = unit.snapshot()
+                results.append(
+                    StopResult(
+                        robot_id,
+                        snapshot.state,
+                        sent_to_robot=False,
+                        latched=snapshot.control.stop.latched,
+                    )
+                )
                 continue
             data = result.data or {}
             results.append(
@@ -190,6 +200,7 @@ class DeviceRegistry:
                     robot_id=robot_id,
                     state=result.state,
                     sent_to_robot=data.get("sent_to_robot") is True,
+                    latched=data.get("latched") is True,
                 )
             )
         return tuple(results)

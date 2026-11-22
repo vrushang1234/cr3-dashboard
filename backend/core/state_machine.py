@@ -636,20 +636,35 @@ _LATCHED_ONLY_REASONS: Final[frozenset[str]] = frozenset(
 )
 
 
-# The message of D10's derived reason (core.md 7.6, M6).
+# The message of D10's derived reason (core.md 7.6, M6). Its last sentence says what ends drag
+# mode: Stop only where Stop sends StopDrag() (``drag`` available), otherwise the robot itself
+# (BOARD.md ruling 167(c)). The page has the same words (frontend/src/panels/points/text.ts).
 _DRAG_ELSEWHERE_MESSAGE: Final = (
     "The arm is in drag mode that this dashboard session did not start. Press Stop to turn drag "
     "mode off."
 )
+_DRAG_ELSEWHERE_AT_ROBOT_MESSAGE: Final = (
+    "The arm is in drag mode that this dashboard session did not start. Turn drag mode off at "
+    "the robot."
+)
 
 
-def state_message(state: RobotState, reason: str | None, *, link_text: str, detail: str) -> str:
+def state_message(
+    state: RobotState,
+    reason: str | None,
+    *,
+    link_text: str,
+    detail: str,
+    stop_ends_drag: bool = True,
+) -> str:
     """The operator message for a state (core.md 6.1, 6.2 and 7.6).
 
     ``link_text`` is the link message (``link_message``) used in ``DISCONNECTED`` and
     ``NOT_IN_TCP_MODE``. ``detail`` fills the state's variable part: the alarm count in ``ERROR``;
     in ``EXTERNAL_CONTROL`` the robot mode name, or the observation for a latched reason; in
     ``WRONG_ROBOT`` the text "{value} ({name}), but the configuration says {model}".
+    ``stop_ends_drag`` is true when Stop would send ``StopDrag()`` (the robot's ``drag``
+    capability available); the message of drag mode started elsewhere offers Stop only then.
     """
     if state in (_S.DISCONNECTED, _S.NOT_IN_TCP_MODE):
         return link_text
@@ -662,7 +677,7 @@ def state_message(state: RobotState, reason: str | None, *, link_text: str, deta
         return f"The robot has {detail} alarm(s). See the alarm list."
     if state is _S.EXTERNAL_CONTROL:
         if reason == _DRAG_STARTED_ELSEWHERE:
-            return _DRAG_ELSEWHERE_MESSAGE
+            return _DRAG_ELSEWHERE_MESSAGE if stop_ends_drag else _DRAG_ELSEWHERE_AT_ROBOT_MESSAGE
         if reason in _LATCHED_ONLY_REASONS:
             return (
                 f"Something other than this dashboard changed the robot ({detail}). The dashboard "

@@ -7,8 +7,15 @@ export interface StopButtonProps {
   onStop: () => void;
   /** Small text under the word STOP, for example "all robots". */
   caption?: string;
+  /**
+   * The robots the button stops, named in its accessible description when it does not stop every
+   * robot (BOARD.md ruling 167). Empty: the description names none.
+   */
+  robotNames?: readonly string[];
   'data-testid'?: string;
 }
+
+const STOP_NOTE = 'Software stop. The physical E-stop is the safety device.';
 
 /**
  * The software Stop. A convenience, not a safety function: the physical E-stop is the safety
@@ -17,10 +24,12 @@ export interface StopButtonProps {
 export function StopButton({
   onStop,
   caption = 'all robots',
+  robotNames = [],
   ...rest
 }: StopButtonProps): ReactElement {
   const firedByPointer = useRef(false);
   const noteId = useId();
+  const note = robotNames.length === 0 ? STOP_NOTE : `Stops ${robotNames.join(', ')}. ${STOP_NOTE}`;
   return (
     <button
       type="button"
@@ -29,7 +38,7 @@ export function StopButton({
       data-testid={rest['data-testid']}
       aria-label={`Stop ${caption}`}
       aria-describedby={noteId}
-      title="Software stop. The physical E-stop is the safety device."
+      title={STOP_NOTE}
       onPointerDown={(e) => {
         if (e.button !== 0) return;
         firedByPointer.current = true;
@@ -50,7 +59,7 @@ export function StopButton({
         <span className="stop-button__caption">{caption}</span>
       </span>
       <span id={noteId} className="visually-hidden">
-        Software stop. The physical E-stop is the safety device.
+        {note}
       </span>
     </button>
   );

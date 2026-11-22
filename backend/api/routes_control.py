@@ -263,7 +263,9 @@ async def _lenient_reason(request: Request) -> str | None:
 
 
 async def stop(request: Request) -> Response:
-    """``POST /stop``: latch Stop on every robot. No lock, no state or capability check.
+    """``POST /stop``: latch Stop on every robot with ``power``. Never refused: no lock, no state
+    or capability check; a robot without ``power`` has no latch and is listed with ``latched``
+    and ``sent_to_robot`` false (BOARD.md ruling 167).
 
     The latch is set before the body is read, so a body that is slow to arrive cannot delay it;
     the reason is recorded in the server log once the body has arrived (BOARD.md, rulings after
@@ -284,7 +286,7 @@ async def stop(request: Request) -> Response:
             robots=[
                 models.StopRobotResult(
                     robot_id=item.robot_id,
-                    latched=True,
+                    latched=item.latched,
                     state=item.state.value,
                     sent_to_robot=item.sent_to_robot,
                 )

@@ -1297,6 +1297,20 @@ describe('the drag toggle', () => {
     );
   });
 
+  it('tells the reader to turn it off at the robot when Stop would not send StopDrag()', async () => {
+    // Ruling 167(c): without `drag` available Stop sends no StopDrag(), so it is not offered.
+    await mount({
+      robot: robotWith({
+        drag: { available: false, unlocked: false, reason: 'phase_locked', message: 'Locked.' },
+      }),
+      state: stateOf('external_control', {}, { reason: 'drag_started_elsewhere' }),
+      handlers: dragHandlers(),
+    });
+    expect(screen.getByTestId('drag-foreign').textContent).toBe(
+      'The arm is in drag mode that this dashboard session did not start. Turn drag mode off at the robot.',
+    );
+  });
+
   it('says so too once an enabled session has latched it, while drag mode is still on', async () => {
     // Ruling 128(a): 100 ms after drag mode begins elsewhere in an enabled session the reason
     // becomes the latched one; the arm is still in drag mode and Stop is still what ends it.
