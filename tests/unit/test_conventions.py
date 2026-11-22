@@ -461,14 +461,6 @@ PRIVATE_FINDINGS: dict[str, tuple[int, str]] = {
         1,
         PRIVATE_WHY,
     ),
-    "tests/unit/test_architecture_docs.py::for f in dataclasses.fields(external._Previous):": (
-        1,
-        PRIVATE_WHY,
-    ),
-    "tests/unit/test_guides_whole.py::from backend.core.snapshot import _LINK_MESSAGES": (
-        1,
-        PRIVATE_WHY,
-    ),
 }
 
 

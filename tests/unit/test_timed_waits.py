@@ -99,17 +99,6 @@ PINNED: dict[str, tuple[int, str]] = {
 # Findings: places that break the rule. Each entry is a strict expected failure (below); the
 # counts are exact, so a new one or a corrected one fails until the entry is updated.
 FINDINGS: dict[str, tuple[int, str]] = {
-    R + "RobotCore._recording_main": (
-        1,
-        (
-            "ruling 149(a): the recording figures' refresh every 0.25 s is periodic work "
-            "(RECORDING_REFRESH_S); sleep to a perf_counter deadline"
-        ),
-    ),
-    "backend/core/recording.py::Recorder._writer_main": (
-        1,
-        "the recording file writer polls for a batch with Event.wait(_WRITER_POLL_S) in a loop",
-    ),
     "backend/api/ws_telemetry.py::TelemetryHub._sender": (
         1,
         "the plot batches are paced by asyncio.wait_for(wake, time to the next plot)",

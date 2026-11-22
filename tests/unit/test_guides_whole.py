@@ -43,7 +43,7 @@ from backend.api import models
 from backend.core.config import Config
 from backend.core.drag import DRAG_NOTICE_CODES, DRAG_STOP_CAUSES
 from backend.core.end_effector import COMMS_REASONS, HOME_FAILURE_REASONS
-from backend.core.snapshot import _LINK_MESSAGES
+from backend.core.snapshot import LINK_MESSAGES
 from backend.core.state_machine import RobotState, state_message
 from backend.session.tokens import VOID_REASONS
 from tests.unit.test_guides_phase4 import (
@@ -453,7 +453,7 @@ def product_items() -> dict[str, tuple[str, str | None]]:
             add(end, "end_reason", words_of.get(end))
     for fault in fault_names():
         add(fault, "motion fault", words_of.get(fault))
-    for reason, message in _LINK_MESSAGES.items():
+    for reason, message in LINK_MESSAGES.items():
         if message:  # `not_needed` has no message: the operator never sees it
             add(reason, "link reason (core.md 4.2)", message)
     for code in collected_notice_codes():
@@ -510,7 +510,7 @@ def pieces_of(message: str) -> list[str]:
 def findings_2() -> set[str]:
     """The state's own sentence (`state_message`, its variable part cut out) must stand in the
     operator guide or in troubleshooting section 2. `DISCONNECTED` and `NOT_IN_TCP_MODE` show the
-    link message of core.md 4.2 (`_LINK_MESSAGES`), which the guides keep in troubleshooting
+    link message of core.md 4.2 (`LINK_MESSAGES`), which the guides keep in troubleshooting
     section 1: the task file says "section 2", read here as sections 1 and 2."""
     where = plain(doc("operator-guide.md") + numbered_sections("troubleshooting.md")[2])
     links = plain(numbered_sections("troubleshooting.md")[1])
@@ -521,10 +521,10 @@ def findings_2() -> set[str]:
                 ("tcp_mode_closed",)
                 if state is RobotState.NOT_IN_TCP_MODE
                 else tuple(
-                    r for r in _LINK_MESSAGES if r not in ("tcp_mode_closed", "tcp_mode_reply")
+                    r for r in LINK_MESSAGES if r not in ("tcp_mode_closed", "tcp_mode_reply")
                 )
             )
-            texts = [_LINK_MESSAGES[r] for r in reasons if _LINK_MESSAGES[r]]
+            texts = [LINK_MESSAGES[r] for r in reasons if LINK_MESSAGES[r]]
             ok = any(all(p in where or p in links for p in pieces_of(t)) for t in texts)
         else:
             message = state_message(state, None, link_text="", detail="{n}")

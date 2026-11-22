@@ -227,7 +227,7 @@ def findings_fake_robot() -> set[str]:
 
 def findings_core_external() -> set[str]:
     """Ruling 118(a): while drag mode is ours the detector keeps the previous values it compares
-    (the fields of its `_Previous` record), and core.md 6.2's paragraph "Drag mode of ours" says
+    (the fields of its `PreviousFacts` record), and core.md 6.2's paragraph "Drag mode of ours" says
     so: it says they are kept, and names each (`robot_mode` as "mode")."""
     # the paragraph "Drag mode of ours" and the paragraph(s) of the section that cite ruling 118(a)
     # (the document says it in the paragraph that follows)
@@ -238,7 +238,7 @@ def findings_core_external() -> set[str]:
     problems = set()
     if not re.search(r"\b(previous|kept|keeps|comparison)\b", text):
         problems.add("core.md 6.2: 'Drag mode of ours' does not say the previous values are kept")
-    for f in dataclasses.fields(external._Previous):
+    for f in dataclasses.fields(external.PreviousFacts):
         if not mentions(text, f.name) and not mentions(text, f.name.removeprefix("robot_")):
             problems.add(f"core.md 6.2: 'Drag mode of ours' does not name `{f.name}`")
     return problems
