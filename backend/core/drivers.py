@@ -127,8 +127,9 @@ class RobotUnit(Protocol):
         """The unit's telemetry recorder."""
         ...
 
-    def diagnostics_view(self) -> RobotDiagnostics:
-        """Copies of the diagnostic rings of core.md 12."""
+    def diagnostics_view(self, *, pace: Callable[[], None] | None = None) -> RobotDiagnostics:
+        """Copies of the diagnostic rings of core.md 12; ``pace``, when given, is called between
+        entries (the export's ``InterpreterPacer``, ``backend.core.pacing``)."""
         ...
 
     def plan(self, plan_id: str) -> Mapping[str, Any] | None:

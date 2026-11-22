@@ -16,10 +16,11 @@ never by the motion loop; ``read_all`` by the diagnostics path and at server sta
 
 from __future__ import annotations
 
+import io
 import json
 import logging
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Final
 
@@ -69,8 +70,14 @@ class MotionRecordStore:
     def path(self) -> Path:
         return self._path
 
-    def read_all(self) -> list[dict[str, Any]]:
-        """Every record on disk, oldest first; a line that is not a JSON object is skipped."""
+    def read_all(self, *, pace: Callable[[], None] | None = None) -> list[dict[str, Any]]:
+        """Every record on disk, oldest first; a line that is not a JSON object is skipped.
+
+        ``pace``, when given, is called after each line: the diagnostics export's
+        ``InterpreterPacer`` (``backend.core.pacing``), since a full file is about 2000 records.
+        The lines are taken one at a time (decoding and splitting 4 MiB in one call keeps the
+        interpreter for about 4 ms); the records are ASCII JSON, so a line ends only at ``\\n``.
+        """
         try:
             raw = self._path.read_bytes()
         except FileNotFoundError:
@@ -79,7 +86,10 @@ class MotionRecordStore:
             _log.warning("could not read %s", self._path.name, exc_info=True)
             return []
         rows: list[dict[str, Any]] = []
-        for line in raw.decode("utf-8", errors="replace").splitlines():
+        for raw_line in io.BytesIO(raw):
+            if pace is not None:
+                pace()
+            line = raw_line.decode("utf-8", errors="replace")
             try:
                 row = json.loads(line)
             except ValueError:
