@@ -203,11 +203,15 @@ export function ControlPanel({ robot }: ControlPanelProps): ReactElement {
             {access.hint}
           </p>
         )}
-        {stateHints.map((h) => (
-          <p className="control-hint" key={h.id} data-testid={`control-hint-${h.id}`}>
-            {h.reason}
-          </p>
-        ))}
+        {stateHints.length > 0 && (
+          <div className="control-hints">
+            {stateHints.map((h) => (
+              <p className="control-hint" key={h.id} data-testid={`control-hint-${h.id}`}>
+                {h.reason}
+              </p>
+            ))}
+          </div>
+        )}
         {error !== null && (
           <div data-testid="control-error">
             <Banner kind="warning" title={error} />
