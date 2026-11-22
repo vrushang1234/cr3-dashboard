@@ -1,0 +1,43 @@
+# Two simulated robots with every capability (T7.7, E56 to E60): joint limits, a gripper each,
+# the values of M7 9.1 (cr3 reserves a Stop connection, 1.3 kg; cr3b does not, 0.5 kg). Run with --sim.
+config_version: 1
+
+server:
+  host: 127.0.0.1
+  port: 8200
+  idle_disable_s: 600
+
+limits:
+  joint_speed_cap_deg_s: 18.0
+  tool_speed_cap_mm_s: 250.0
+
+robots:
+  - id: cr3
+    name: CR3 left
+    driver: dobot_cr_v3
+    model: CR3
+    address:
+      host: 127.0.0.1
+    reserve_stop_connection: true
+    joint_limits_deg: [[-120.0, 120.0], [-100.0, 100.0], [-120.0, 120.0], [-150.0, 150.0], [-150.0, 150.0], [-150.0, 150.0]]
+    payload:
+      mass_kg: 1.3
+      center_mm: [0.0, 0.0, 60.0]
+    end_effector:
+      driver: dh_ag145
+  - id: cr3b
+    name: CR3 right
+    driver: dobot_cr_v3
+    model: CR3
+    address:
+      host: 127.0.0.1
+      dashboard_port: 30009
+      motion_port: 30008
+      feedback_port: 30010
+    reserve_stop_connection: false
+    joint_limits_deg: [[-120.0, 120.0], [-100.0, 100.0], [-120.0, 120.0], [-150.0, 150.0], [-150.0, 150.0], [-150.0, 150.0]]
+    payload:
+      mass_kg: 0.5
+      center_mm: [0.0, 0.0, 30.0]
+    end_effector:
+      driver: dh_ag145
