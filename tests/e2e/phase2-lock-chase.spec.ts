@@ -31,12 +31,13 @@ import type { BrowserContext, Page, TestInfo } from '@playwright/test';
  *  - after an event: whether and when the tab got control within the next 10 s.
  * Candidates the record tells apart are listed in `classify`.
  *
- * CR3_CHASE_RUNS: runs in all (default 300), in tests of 25. CR3_CHASE_OUT: a file that gets one
+ * CR3_CHASE_RUNS: runs in all (default 25, one batch, for the gate; 300 for the chase), in tests of 25. CR3_CHASE_OUT: a file that gets one
  * JSON line per run (default none). A failing test attaches the record of every run that showed the event; the trace is the
  * config's own (`retain-on-failure`, a trace per context, kept when the test fails).
  */
 
-const RUNS = Number(process.env['CR3_CHASE_RUNS'] ?? '300');
+// The gate runs one batch; the chase itself is `CR3_CHASE_RUNS=300` (BOARD.md ruling 154).
+const RUNS = Number(process.env['CR3_CHASE_RUNS'] ?? '25');
 const BATCH = 25;
 const OUT = process.env['CR3_CHASE_OUT'] ?? '';
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
