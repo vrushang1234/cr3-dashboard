@@ -253,7 +253,37 @@ def _events(registry: DeviceRegistry, start_ns: int, pace: Callable[[], None] = 
             )
             pace()
         after = batch[-1].seq
-    return _jsonl(rows, pace)
+    text = _jsonl(rows, pace)
+    _release(rows, pace)
+    return text
+
+
+def _release(items: list[Any], pace: Callable[[], None]) -> None:
+    """Empty ``items`` one entry at a time, with ``pace`` between.
+
+    Freeing a large structure is one call that keeps the interpreter until the last object of it
+    is gone, and no pause can come inside it: a full day's copies of one robot (about 5000
+    motion records and 2000 ticks) took about 3.5 ms at once (T7.12c).
+    """
+    while items:
+        items.pop()
+        pace()
+
+
+def _release_view(holder: dict[str, Any], pace: Callable[[], None]) -> None:
+    """Free the copies ``_robot_members`` read (``holder`` is their only reference) in pieces."""
+    view = holder.pop("diag", None)
+    holder.clear()
+    if view is None:
+        return
+    pieces = [
+        list(value)
+        for value in (getattr(view, field.name) for field in dataclasses.fields(view))
+        if isinstance(value, tuple)
+    ]
+    del view  # the view and its tuples go; their entries are held by ``pieces`` alone now
+    for items in pieces:
+        _release(items, pace)
 
 
 def _robot_members(
@@ -263,8 +293,11 @@ def _robot_members(
     context: DiagnosticsContext,
     emit: Callable[[str, Callable[[], str | bytes]], None],
     pace: Callable[[], None] = _no_pause,
-) -> None:
-    """Add the ``robots/<id>/`` members. Each is collected through ``emit`` on its own."""
+) -> dict[str, Any]:
+    """Add the ``robots/<id>/`` members. Each is collected through ``emit`` on its own.
+
+    Returns what it read (the robot's snapshot and copies), for ``_release_view`` to free.
+    """
     prefix = f"robots/{robot_id}/"
     start_ns = context.server_start_ns
     holder: dict[str, Any] = {}
@@ -362,7 +395,7 @@ def _robot_members(
     except Exception:  # noqa: BLE001 - the members above already report the failure
         has_motion = False
     if not has_motion:
-        return
+        return holder
 
     def motion_tail() -> str:
         return _jsonl((_relative_ns(row, start_ns) for row in diag().motion_tail), pace)
@@ -381,6 +414,7 @@ def _robot_members(
     emit(prefix + "motion_records.jsonl", motion_records)
     emit(prefix + "motion_health.json", motion_health)
     emit(prefix + "plans.jsonl", plans)
+    return holder
 
 
 def _reset_check_files(data_dir: Path, robot_id: str) -> list[Path]:
@@ -440,7 +474,7 @@ def export_diagnostics(
     optional_log("server.jsonl")
     optional_log("server.jsonl.1")
     for robot_id in robot_ids:
-        _robot_members(robot_id, registry, data_dir, context, emit, pace)
+        _release_view(_robot_members(robot_id, registry, data_dir, context, emit, pace), pace)
 
     git_commit = _git_commit(Path(__file__).resolve().parents[2])
 
