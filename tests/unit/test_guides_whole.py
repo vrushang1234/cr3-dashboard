@@ -130,92 +130,7 @@ WHY: dict[str, str] = {
     "8": "a forbidden sentence",
     "9": "a stale phrase (M7 14.2 rule 9)",
 }
-KNOWN: dict[str, frozenset[str]] = {
-    "1": frozenset(
-        [
-            "alarm_tables_missing (notice code published by the backend)",
-            "already_recording (ErrorCode)",
-            "bad_host (ErrorCode)",
-            "bad_origin (ErrorCode)",
-            "build_mismatch (ErrorCode)",
-            "clear_error (OPERATION_WORDS)",
-            "clear_stop (OPERATION_WORDS)",
-            "disable (OPERATION_WORDS)",
-            "disabled_elsewhere (EXTERNAL_REASON_WORDS)",
-            "disk_low (ErrorCode)",
-            "drag_start (OPERATION_WORDS)",
-            "drag_stop (OPERATION_WORDS)",
-            "enable (OPERATION_WORDS)",
-            "end_effector_confirmation_not_stored (notice code published by the backend)",
-            "end_effector_confirmation_set_aside (notice code published by the backend)",
-            "estop_required (STOP_PHASE_WORDS)",
-            "event_invalid (notice code published by the backend)",
-            "idle_disable (notice code published by the backend)",
-            "ik_failure_raises_alarm (notice code published by the backend)",
-            "kinematics_slow (notice code published by the backend)",
-            "mode_brake_open_during_session (EXTERNAL_REASON_WORDS)",
-            "mode_jog_during_session (EXTERNAL_REASON_WORDS)",
-            "mode_recording_during_session (EXTERNAL_REASON_WORDS)",
-            "moved_during_session (EXTERNAL_REASON_WORDS)",
-            "moved_elsewhere (EXTERNAL_REASON_WORDS)",
-            "not_recording (ErrorCode)",
-            "orientation_convention (notice code published by the backend)",
-            "payload_mismatch (notice code published by the backend)",
-            "phase_lock_unreadable (notice code published by the backend)",
-            "planned_stop (STOP_PHASE_WORDS)",
-            "points_file_corrupt (notice code published by the backend)",
-            "points_restored_from_backup (notice code published by the backend)",
-            "power_on (OPERATION_WORDS)",
-            "selftest_running (ErrorCode)",
-            "shutting_down (ErrorCode)",
-            "speed_ratio_changed (EXTERNAL_REASON_WORDS)",
-            "token_invalid (ErrorCode)",
-            "token_missing (ErrorCode)",
-            "unknown_robot (ErrorCode)",
-        ]
-    ),
-    "2": frozenset(["queue_move"]),
-    "3a": frozenset(
-        [
-            "characterise: exit code 1",
-            "characterise: exit code 4",
-            "characterise: exit code 5",
-            "doctor: exit code 1",
-            "phase: exit code 5",
-            "preflight: exit code 130",
-            "preflight: exit code 3",
-            "preflight: exit code 4",
-            "preflight: exit code 70",
-            "reset_check: exit code 130",
-            "reset_check: exit code 5",
-            "setup: exit code 1",
-            "update: exit code 1",
-        ]
-    ),
-    "3b": frozenset(
-        [
-            "characterise: Fix config.yaml (or run scripts\\setup.bat), then try again.",
-            "characterise: Give --config PATH or fix config.yaml, then run report again",
-            "characterise: It cannot be applied: repeat the missing jogs, save diagnost",
-            "characterise: The dashboard reads them the next time it is started. This t",
-            "reset_check: GetErrorID() lists no error after the command.",
-            "reset_check: This sends ResetRobot() to the robot once. Keep a hand at th",
-            "setup: The old .venv could not be deleted. Close programs using it.",
-            "start: Another dashboard on this PC is already connected to the rob",
-            "start: Fix config.yaml, then start again.",
-            "start: The server did not stop in time; ending it.",
-            "update: Stop the dashboard before updating (close its window or pres",
-            "update: This checkout runs a fixed version. Say which one to move to",
-        ]
-    ),
-    "6b": frozenset(["config_version", "id", "port"]),
-    "9": frozenset(
-        [
-            "tro 131(e): Check the jaws by eye, then set end_effector.open_at_10",
-            "tro 131(e): Open: the register runs the other way; set open_at_1000",
-        ]
-    ),
-}
+KNOWN: dict[str, frozenset[str]] = {}
 EXCEPTION_WHY: dict[str, str] = {
     "template": "the product builds the text from fields in several places (an f-string or JSX); "
     "the shared matcher of test_guides_phase4 cannot follow it, the product has the "
@@ -226,6 +141,8 @@ EXCEPTION_WHY: dict[str, str] = {
     "table",
     "note": "the guide adds a parenthesis of its own to the tool's sentence; the tool has the "
     "words",
+    "escape": "the tool's source writes the backslash of a Windows path doubled (an escape in a "
+    "Python string); the tool prints the sentence as the guide has it",
 }
 EXCEPTIONS: dict[str, dict[str, str]] = {
     "4": {
@@ -235,6 +152,7 @@ EXCEPTIONS: dict[str, dict[str, str]] = {
         "ope: Plan ready: 0.8 s at 12.5 mm/s tool speed.": "template",
         "ope: Tool reach in use: 200 mm. Motion calibration: provisional. ": "template",
         "tro: (... at its end).": "continuation",
+        "tro: Fix config.yaml (or run scripts\\setup.bat), then try again.": "escape",
         "tro: Feedback stopped: {n} ms between packets received and/or {n}": "template",
         "tro: J{n} + at {f}: needs a released joint jog with at least 1 s ": "template",
         "tro: RUNNING AGAIN after {n} s followed by Interrupted.": "connective",

@@ -403,8 +403,8 @@ the move reached its end."
   along the base axes need no convention.
 - A step that cannot be made is refused and nothing moves; the reason is shown under the step
   buttons, with the problem in words (see `docs/troubleshooting.md`, section 9). "The step was not
-  ready in time. Click the step button again." and "The step plan is no longer valid. Click the
-  step button again." mean nothing moved; click once more, after you have looked at the top bar.
+  ready in time. Click the step button again." and a sentence that begins "The plan is no longer
+  valid:" mean nothing moved; click once more, after you have looked at the top bar.
 - Steps and jogs only start with a real mouse or touch press. Space, Enter or any other key on a
   focused button does nothing, and neither does the press that only brought the browser window
   to the front (section 4).
@@ -570,9 +570,9 @@ dashboard session was no longer enabled), `latched` (Stop was already set). If t
 words for a cause, it shows the name with spaces instead; the meaning is in this table.
 
 A planned step can also be refused at the moment it starts because the tool frame changed after
-the plan was made (`tool_changed`). The page then shows "The step plan is no longer valid. Click
-the step button again." or "The plan is no longer valid: the robot's active tool changed after it
-was planned. Ask for a new one." Nothing moved and no Stop is set; click the step again.
+the plan was made (`tool_changed`). The page then shows "The plan is no longer valid: the robot's
+active tool changed after it was planned. Ask for a new one." Nothing moved and no Stop is set;
+click the step again.
 
 ## 20. Saved points (from Phase 4)
 
