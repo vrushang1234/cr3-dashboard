@@ -7,7 +7,7 @@
   "cpus": 28,
   "parallel_workers": 2
  },
- "note": "ONE run per pass, not the median of three; taken on a SHARED machine: other agents' browsers and test runs ran during parts of both passes (load average 1 to 16, per chunk in the state files); parallel pass with 2 workers (the gate's default is 8) in chunks of 40 files (each a pytest process); serial pass in chunks of 12 files. Durations are inflated where the load was high. Rerun on a quiet machine: python -m tests.gate.baseline --runs 3 --chunk-files 0",
+ "note": "ONE run per pass, not the median of three; taken on a SHARED machine: other agents' browsers and test runs ran during parts of both passes (load average 1 to 16, per chunk in the state files); parallel pass with 2 workers (the gate's default is 8) in chunks of 40 files (each a pytest process); serial pass in chunks of 12 files. Durations are inflated where the load was high. Rerun on a quiet machine: python -m tests.gate.baseline --runs 3 --chunk-files 0 T7.16f: two ids corrected without a new run (timings are the baseline's): one renamed, one removed (BOARD.md ruling 167 / commit b40b697).",
  "passes": {
   "serial": {
    "runs": 1,
@@ -1172,9 +1172,9 @@
    "wall_s_each_run": [
     1208.3
    ],
-   "tests": 9741,
+   "tests": 9740,
    "outcomes": {
-    "passed": 9722,
+    "passed": 9721,
     "failed": 5,
     "skipped": 14
    },
@@ -1375,8 +1375,8 @@
      "markers": [
       "serial"
      ],
-     "tests": 37,
-     "total_s": 21.625,
+     "tests": 36,
+     "total_s": 21.366,
      "longest_wait_s": 4.166,
      "longest_test": "test_one_alarms_event_per_change_and_polls_do_not_flood_the_log"
     },
@@ -3369,7 +3369,6 @@
     "tests/integration/test_core_monitor.py::test_stop_returns_within_three_seconds_in_every_state[healthy]": 0.034,
     "tests/integration/test_core_monitor.py::test_stop_returns_within_three_seconds_in_every_state[powered_off]": 0.042,
     "tests/integration/test_core_monitor.py::test_stop_with_power_phase_keeps_the_latch_until_clear_stop": 0.555,
-    "tests/integration/test_core_monitor.py::test_stop_without_power_phase_clears_the_latch_itself_once_the_arm_is_at_rest": 0.259,
     "tests/integration/test_core_monitor.py::test_the_gripper_commands_without_an_end_effector_are_refused_and_change_nothing[one-robot]": 0.234,
     "tests/integration/test_core_monitor.py::test_the_gripper_commands_without_an_end_effector_are_refused_and_change_nothing[two-robots]": 0.249,
     "tests/integration/test_core_monitor.py::test_thirty_start_stop_cycles_leak_nothing": 0.865,
@@ -3622,7 +3621,7 @@
     "tests/integration/test_phase_lock_power.py::test_with_phases_0_to_2_passed_the_motion_capabilities_are_unlocked_not_phase_locked": 0.546,
     "tests/integration/test_phase_lock_power.py::test_with_power_stop_reports_sent_to_robot_true": 0.036,
     "tests/integration/test_phase_lock_power.py::test_without_power_every_phase_2_command_is_phase_locked_and_nothing_is_sent": 0.33,
-    "tests/integration/test_phase_lock_power.py::test_without_power_stop_latches_and_reports_sent_to_robot_false": 0.329,
+    "tests/integration/test_phase_lock_power.py::test_without_power_stop_is_accepted_never_latches_and_reports_sent_to_robot_false": 0.329,
     "tests/integration/test_plan_expiry.py::test_a_ready_plan_expires_after_60_seconds": 60.53,
     "tests/integration/test_plans.py::test_a_new_plan_while_one_is_ready_leaves_the_first_ready": 1.304,
     "tests/integration/test_plans.py::test_a_plan_goes_planning_ready_running_done_with_one_event_per_change": 1.185,

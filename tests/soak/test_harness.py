@@ -19,6 +19,7 @@ from tests.soakutil import (
     judge_s1,
     median,
     percentile,
+    recordings_shown_max,
     slope,
     verdict_of,
 )
@@ -335,3 +336,96 @@ def test_criterion_3_pool_threads_are_bounded_and_same_named_leaks_are_caught() 
     for k, s in enumerate(data["samples"]):
         s["thread_names"] = ["MainThread", "a", "b", *(["leak"] * (k // 5))]
     assert judge(data)[3].status == "FAIL"
+
+
+# -- criterion 7: the document in three parts (ruling 176(a)) ----------------------------------
+
+ROW_NODES = 12
+
+
+def _dom_data(parts: Any) -> dict[str, Any]:
+    """Good data whose samples carry the probe's parts. `parts(k)` gives, for the k-th sample,
+    (nodes outside the two panels, rows of the list, nodes of the self-test panel or None for no
+    result); the Recording panel is 30 nodes and ROW_NODES for each row."""
+    data = copy.deepcopy(good_data())
+    for k, s in enumerate(data["samples"]):
+        outside, rows, selftest = parts(k)
+        record = 30 + ROW_NODES * rows
+        s["dom_all"] = outside + record + (selftest or 40)
+        s["dom_record"] = record
+        s["dom_selftest"] = selftest or 40
+        s["selftest_result"] = selftest is not None
+        s["record_rows"] = rows
+    return data
+
+
+def test_the_bound_of_the_list_is_read_from_the_pages_source() -> None:
+    assert recordings_shown_max() == 50
+
+
+def test_criterion_7_a_steady_page_passes_and_the_line_carries_the_three_figures() -> None:
+    c = judge(_dom_data(lambda _k: (3000, 3, None)))[7]
+    assert c.status == "PASS", c
+    for part in ("(a) 3000 -> 3000", "(b) ", "rows at most 3 of 50", "(c) no result -> 0"):
+        assert part in c.measured, c.measured
+    assert "left out" not in f"{c.figure} {c.measured}"
+
+
+def test_criterion_7_a_leak_outside_the_two_panels_fails_part_a() -> None:
+    c = judge(_dom_data(lambda k: (3000 + k * 2, 3, None)))[7]
+    assert c.status == "FAIL", c
+    assert "(a) 3000 -> 3960" in c.measured
+
+
+def test_criterion_7_the_list_filling_from_0_to_50_passes() -> None:
+    c = judge(_dom_data(lambda k: (3000, min(k // 4, 50), None)))[7]
+    assert c.status == "PASS", c
+    assert "rows at most 50 of 50" in c.measured
+
+
+def test_criterion_7_51_rows_at_any_idle_point_fails_part_b() -> None:
+    def parts(k: int) -> tuple[int, int, int | None]:
+        return 3000, 51 if k == 200 else min(k // 4, 50), None
+
+    c = judge(_dom_data(parts))[7]
+    assert c.status == "FAIL", c
+    assert "rows at most 51 of 50" in c.measured
+
+
+def test_criterion_7_the_list_panel_growing_after_it_is_full_fails_part_b() -> None:
+    data = _dom_data(lambda k: (3000, min(k // 4, 50), None))
+    for k, s in enumerate(data["samples"]):
+        if k > 300:  # rows stay 50, the panel's nodes grow (a leak inside the panel)
+            s["dom_record"] += 200
+            s["dom_all"] += 200
+    c = judge(data)[7]
+    assert c.status == "FAIL", c
+
+
+def test_criterion_7_the_self_test_panel_appearing_once_passes_and_growing_fails() -> None:
+    def appears(k: int) -> tuple[int, int, int | None]:
+        return 3000, 3, (150 if k >= 100 else None)
+
+    assert judge(_dom_data(appears))[7].status == "PASS"
+
+    def grows(k: int) -> tuple[int, int, int | None]:
+        return 3000, 3, (None if k < 100 else 150 + k)
+
+    c = judge(_dom_data(grows))[7]
+    assert c.status == "FAIL", c
+    assert "(c) 250 -> 630" in c.measured
+
+
+def test_criterion_7_references_the_run_never_reached_are_judged_on_what_can_be() -> None:
+    """Never 50 rows and never a result: no part is TOO SHORT; the bound of rows still holds."""
+    c = judge(_dom_data(lambda _k: (3000, 5, None)))[7]
+    assert c.status == "PASS", c
+    assert "never full" in c.measured
+    assert "TOO SHORT" not in c.status
+    assert judge(_dom_data(lambda k: (3000, 51 if k == 100 else 5, None)))[7].status == "FAIL"
+
+
+def test_the_harness_no_longer_names_a_panel_to_leave_out_of_the_count() -> None:
+    source = (Path(__file__).resolve().parents[1] / "soakutil.py").read_text(encoding="utf-8")
+    assert "FILE_PANELS" not in source
+    assert "operator's files" not in source

@@ -187,7 +187,77 @@ TOO_SHORT = "TOO SHORT"
 # cycle had four more of the second kind than a later idle point (they end after 10 s idle).
 POOL_NAME = re.compile(r"^(asyncio_\d+|AnyIO worker th.*)$")
 ANYIO_BOUND = 40
-FILE_PANELS = ("panel-record", "panel-selftest")
+
+
+def recordings_shown_max() -> int:
+    """The page's bound on the list of recordings, read as text from the Record panel's source
+    so that the harness cannot drift from the page; an error that says so if it cannot be read."""
+    path = REPO_ROOT / "frontend" / "src" / "panels" / "record" / "RecordPanel.tsx"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise RuntimeError(f"criterion 7 cannot read RECORDINGS_SHOWN_MAX: {exc!r}") from exc
+    found = re.search(r"export const RECORDINGS_SHOWN_MAX\s*=\s*(\d+)\s*;", text)
+    if found is None:
+        raise RuntimeError(f"criterion 7: no `RECORDINGS_SHOWN_MAX = <n>` in {path}")
+    return int(found.group(1))
+
+
+def _dom_parts(sample: dict[str, Any]) -> tuple[int, int, int, bool, int | None]:
+    """(outside the two panels, the Recording panel, the self-test panel's nodes if it shows a
+    result else 0, has a result, rows of the list) of one sample, in elements. A sample from
+    before the probe gave the parts has its `dom_nodes` as the whole and no panels."""
+    if sample.get("dom_all") is None:
+        return int(sample.get("dom_nodes") or 0), 0, 0, False, None
+    record = int(sample.get("dom_record") or 0)
+    selftest = int(sample.get("dom_selftest") or 0)
+    has_result = bool(sample.get("selftest_result"))
+    return (
+        int(sample["dom_all"]) - record - selftest,
+        record,
+        selftest if has_result else 0,
+        has_result,
+        sample.get("record_rows"),
+    )
+
+
+def judge_dom(page: list[dict[str, Any]], limit: float) -> Criterion:
+    """Criterion 7 (ruling 176(a)): the whole document in three parts at the idle points:
+    (a) outside the Recording panel and the self-test panel, at most `limit` x the first cycle's;
+    (b) the list never above the page's bound of rows, and from the first idle point with the
+    bound's rows on at most `limit` x that point's nodes; (c) the self-test panel at most
+    `limit` x its nodes at the first idle point with a result. A part whose reference the run did
+    not reach is judged by what can be judged; none of this is TOO SHORT."""
+    idle = [
+        _dom_parts(s) for s in page if s.get("idle") and (s.get("dom_all") or s.get("dom_nodes"))
+    ]
+    figure = "page DOM nodes at the last idle point: (a) outside the two panels, (b) Recording panel, (c) self-test panel"
+    limit_text = (
+        f"(a) <= {limit} x the first cycle's; (b) rows <= bound, then <= {limit} x the first "
+        f"full list's; (c) <= {limit} x the first result's"
+    )
+    if len(idle) < 2:
+        return ok(7, figure, limit_text, "n/a", None)
+    bound = recordings_shown_max()
+    good_a = idle[-1][0] <= limit * idle[0][0]
+    rows = [r[4] for r in idle if r[4] is not None]
+    max_rows = max(rows, default=None)
+    good_b = max_rows is None or max_rows <= bound
+    full = next((r for r in idle if r[4] is not None and r[4] >= bound), None)
+    if full is not None and good_b:
+        good_b = idle[-1][1] <= limit * full[1]
+    first_result = next((r for r in idle if r[3]), None)
+    good_c = True
+    if first_result is not None:
+        good_c = idle[-1][2] <= limit * first_result[2]
+    b_ref = "never full" if full is None else str(full[1])
+    c_ref = "no result" if first_result is None else str(first_result[2])
+    measured = (
+        f"(a) {idle[0][0]} -> {idle[-1][0]} ({idle[-1][0] / max(idle[0][0], 1):.3f}); "
+        f"(b) {b_ref} -> {idle[-1][1]}, rows at most {max_rows} of {bound}; "
+        f"(c) {c_ref} -> {idle[-1][2]}"
+    )
+    return ok(7, figure, limit_text, measured, good_a and good_b and good_c)
 
 
 def pool_bound() -> int:
@@ -1066,33 +1136,8 @@ def judge_s1(
             )
         )
 
-        # The rule: the nodes of the lists of the operator's own files (``panel-record``, the
-        # recordings, one row for each the run keeps; ``panel-selftest``, the last result) are
-        # left out: they grow with the files criterion 24 reports, not with a leak. The page's
-        # event list is cut at 5,000 events in the store (`frontend/src/live/store.ts`,
-        # ``MAX_EVENTS``) and shows a few rows; it does not grow the document.
-        def kept(sample: dict[str, Any]) -> int | None:
-            panels = sample.get("dom_panels")
-            if not panels or not sample.get("dom_nodes"):
-                return sample.get("dom_nodes")
-            return int(sample["dom_nodes"] - sum(panels.get(k, 0) for k in FILE_PANELS))
-
-        dom_idle = [(kept(s), s["dom_nodes"]) for s in page if s.get("idle") and s.get("dom_nodes")]
-        if len(dom_idle) < 2:
-            out.append(ok(7, "page DOM nodes", "<= 1.10 x the first cycle's", "n/a", None))
-        else:
-            ratio = dom_idle[-1][0] / dom_idle[0][0]
-            out.append(
-                ok(
-                    7,
-                    "page DOM nodes (without the lists of the operator's files) at the last idle "
-                    "point / the first cycle's",
-                    f"<= {lim['dom_ratio']}",
-                    f"{ratio:.3f} ({dom_idle[0][0]} -> {dom_idle[-1][0]}; all nodes "
-                    f"{dom_idle[0][1]} -> {dom_idle[-1][1]})",
-                    ratio <= lim["dom_ratio"],
-                )
-            )
+        # Ruling 176(a): the whole document, in three parts (see `judge_dom`).
+        out.append(judge_dom(page, lim["dom_ratio"]))
 
     # 8: console errors, reloads nobody asked for
     if not params.page:
