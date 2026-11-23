@@ -9,7 +9,13 @@ from backend.sim.faults import (
     ServoJReply,
     TcpModeFault,
 )
-from backend.sim.records import FakeRobotConfig, FakeRobotSnapshot, PortName, ReceivedCommand
+from backend.sim.records import (
+    FakeRobotConfig,
+    FakeRobotSnapshot,
+    FeedbackSample,
+    PortName,
+    ReceivedCommand,
+)
 
 __all__ = [
     "EchoStyle",
@@ -17,6 +23,7 @@ __all__ = [
     "FakeRobotConfig",
     "FakeRobotSnapshot",
     "Faults",
+    "FeedbackSample",
     "IkFailureMode",
     "MultiClientPolicy",
     "PortName",

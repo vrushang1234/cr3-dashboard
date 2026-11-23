@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import math
 import os
+import random
 import select
 import socket
 import struct
@@ -30,7 +31,7 @@ from backend.sim.faults import EchoStyle, Faults, MultiClientPolicy, ServoJReply
 from backend.sim.gripper import Gripper, NoReply
 from backend.sim.kinematics import ArmModel
 from backend.sim.packet import PACKET_SIZE, build_packet
-from backend.sim.records import FakeRobotConfig, PortName, ReceivedCommand
+from backend.sim.records import FakeRobotConfig, FeedbackSample, PortName, ReceivedCommand
 from backend.sim.state import RobotState
 
 __all__ = ["RobotServer"]
@@ -47,6 +48,10 @@ _NOT_TCP_MODE_BODY = "not tcp mode or system is starting"
 
 # a silence of the feedback stream at least this long (s) is listed in the snapshot
 _SILENCE_RECORD_S = 0.1
+# the seed of the draws of `feedback_jitter_s`: every instance draws the same sequence
+_JITTER_SEED = 179
+# how many feedback ticks `feedback_samples()` keeps (about 8 s at the default period)
+_SAMPLE_RECORD = 1024
 
 
 def _turn_about_z(
@@ -61,6 +66,21 @@ def _turn_about_z(
     # q * (c, 0, 0, s): a rotation about the tool's z axis is applied on the right
     out = (w * c - z * s, x * c + y * s, y * c - x * s, z * c + w * s)
     return out if out[0] >= 0.0 else (-out[0], -out[1], -out[2], -out[3])
+
+
+@dataclass(eq=False, slots=True)
+class _Sample:
+    """A tick's entry in the record of `feedback_samples()`; `released_ns` is set once, under
+    the server lock, when the packet is handed to the connections."""
+
+    tick: int
+    timestamp_ms: int
+    sampled_ns: int
+    dragging: bool
+    enabled: bool
+    powered: bool
+    alarm: bool
+    released_ns: int | None = None
 
 
 @dataclass(eq=False)
@@ -166,6 +186,8 @@ class RobotServer:
         self._servo_pending: deque[tuple[float, ServoJArgs]] = deque()
         self._servo_last_due_s = 0.0
         self._feedback_silences: deque[tuple[int, float, int, str]] = deque(maxlen=64)
+        self._samples: deque[_Sample] = deque(maxlen=_SAMPLE_RECORD)  # under `_lock`
+        self._jitter = random.Random(_JITTER_SEED)  # the tick thread's only
         self._started = False
         self._clock_start_ms = 0
         self._frozen_timestamp_ms: int | None = None
@@ -309,6 +331,22 @@ class RobotServer:
     def feedback_silences(self) -> tuple[tuple[int, float, int, str], ...]:
         with self._lock:
             return tuple(self._feedback_silences)
+
+    def feedback_samples(self) -> tuple[FeedbackSample, ...]:
+        with self._lock:
+            return tuple(
+                FeedbackSample(
+                    tick=s.tick,
+                    timestamp_ms=s.timestamp_ms,
+                    sampled_ns=s.sampled_ns,
+                    released_ns=s.released_ns,
+                    dragging=s.dragging,
+                    enabled=s.enabled,
+                    powered=s.powered,
+                    alarm=s.alarm,
+                )
+                for s in self._samples
+            )
 
     def servo_stats(self) -> tuple[int, int | None, int, int, str]:
         """(total, last time_ns, accepted, ignored, last outcome) of the ServoJ commands."""
@@ -657,7 +695,8 @@ class RobotServer:
         t0 = time.perf_counter()
         k = 0
         previous_pose: tuple[float, ...] | None = None
-        pending: deque[tuple[float, bytes]] = deque()  # (send time, packet), in tick order
+        # (send time, packet, its sample record), in tick order
+        pending: deque[tuple[float, bytes, _Sample]] = deque()
         last_due = 0.0
         pause_until: float | None = None
         while not self._stop.is_set():
@@ -668,19 +707,33 @@ class RobotServer:
             now = time.perf_counter()
             if now >= next_tick:
                 with self._tick_lock:
-                    previous_pose, packet = self._tick(k, period_s, previous_pose)
+                    previous_pose, packet, sample = self._tick(k, period_s, previous_pose)
                 k += 1
                 faults = self._faults
                 if pause_until is None and faults.feedback_pause_s > 0.0:
                     pause_until = now + faults.feedback_pause_s
-                due = max(now + max(0.0, faults.feedback_delay_s), last_due, pause_until or 0.0)
-                pending.append((due, packet))
+                # `feedback_delay_s` (and `feedback_jitter_s`) count from the moment the
+                # packet's state was read; a packet never overtakes an earlier one
+                delay_s = max(0.0, faults.feedback_delay_s)
+                jitter_s = faults.feedback_jitter_s
+                if jitter_s > 0.0:
+                    delay_s += self._jitter.uniform(0.0, jitter_s)
+                sampled_s = sample.sampled_ns / 1e9
+                due = max(sampled_s + delay_s, last_due, pause_until or 0.0)
+                pending.append((due, packet, sample))
                 last_due = due
             batch: list[bytes] = []
+            released: list[_Sample] = []
             while pending and pending[0][0] <= time.perf_counter():
-                batch.append(pending.popleft()[1])
+                _, packet, sample = pending.popleft()
+                batch.append(packet)
+                released.append(sample)
             if batch:
                 with self._tick_lock:  # a backlog goes out in one write, "at once"
+                    released_ns = time.perf_counter_ns()
+                    with self._lock:
+                        for sample in released:
+                            sample.released_ns = released_ns
                     self._broadcast(batch)
             if pause_until is not None and not pending and time.perf_counter() >= pause_until:
                 pause_until = None
@@ -710,7 +763,7 @@ class RobotServer:
 
     def _tick(
         self, k: int, period_s: float, previous_pose: tuple[float, ...] | None
-    ) -> tuple[tuple[float, ...], bytes]:
+    ) -> tuple[tuple[float, ...], bytes, _Sample]:
         state = self._state
         self._next_k = k + 1
         self.gripper.settle()
@@ -740,6 +793,7 @@ class RobotServer:
             user = state.user_frames[user_index]
             tool = state.tool_frames[tool_index]
             enabled = state.enabled
+            powered = state.powered
             dragging = state.dragging
             moving = any(s != 0.0 for s in speeds)
             alarm = bool(state.controller_alarms or any(state.servo_alarms))
@@ -747,6 +801,7 @@ class RobotServer:
             ratio = state.speed_ratio
             payload = state.payload
             queue_running, paused = state.queue_running, state.paused
+            sampled_ns = time.perf_counter_ns()
         reported = (0.0,) * 4 if self._faults.payload_not_reported else payload
         pose = self._model.fk(joints, tool=tool, user=user).as_tuple()
         if previous_pose is None:
@@ -775,6 +830,9 @@ class RobotServer:
         else:
             self._frozen_timestamp_ms = None
         self._last_timestamp_ms = timestamp_ms
+        sample = _Sample(k, timestamp_ms, sampled_ns, dragging, enabled, powered, alarm)
+        with self._lock:
+            self._samples.append(sample)
         values = {
             "digital_inputs": di,
             "digital_outputs": do,
@@ -831,10 +889,10 @@ class RobotServer:
         if self._faults.feedback_repeat:
             if self._repeated_packet is None:
                 self._repeated_packet = self._last_packet or packet
-            return pose, self._repeated_packet
+            return pose, self._repeated_packet, sample
         self._repeated_packet = None
         self._last_packet = packet
-        return pose, packet
+        return pose, packet, sample
 
     def _broadcast(self, packets: list[bytes]) -> None:
         faults = self._faults

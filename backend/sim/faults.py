@@ -125,6 +125,9 @@ class Faults:
         self.feedback_multi_client: MultiClientPolicy = MultiClientPolicy.ALLOW
         self.feedback_pause_s: float = 0.0
         self.feedback_delay_s: float = 0.0
+        # each packet also waits a further time drawn uniformly from 0 to this, in order
+        # (a later packet never overtakes an earlier one): a jittery feedback latency
+        self.feedback_jitter_s: float = 0.0
         self.feedback_first_packet_hold_s: float = 0.0
         self.feedback_timestamp_frozen: bool = False
         # while set, every packet sent is a byte-for-byte copy of the last one built before it

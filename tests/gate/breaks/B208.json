@@ -1,0 +1,19 @@
+{
+ "id": "B208",
+ "source": "tests/faults/test_clear_stop_stale_view.py::test_an_interrupted_start_drag_is_settled_only_by_a_view_sent_after_its_end#0",
+ "docstring": "Proven by breaking the product: the comparison of ruling 143(a) put back in `_interrupted_command_unsettled_locked` (`view.t_rx_ns > ended_ns` for `sent_after`) made every variant fail at 12 ms (catalogue).",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -5283,7 +5283,7 @@\n         if record.hold_until_ns is not None and now_ns < record.hold_until_ns:\n             return True\n         view = self._view\n-        if view is not None and sent_after(view, ended_ns):\n+        if view is not None and view.t_rx_ns > ended_ns:\n             self._interrupted = None\n             return False\n         return True\n",
+ "caught_by": [
+  "tests/faults/test_clear_stop_stale_view.py::test_an_interrupted_start_drag_is_settled_only_by_a_view_sent_after_its_end[one-connection-stop-drag-obeyed-12ms]",
+  "tests/faults/test_clear_stop_stale_view.py::test_an_interrupted_start_drag_is_settled_only_by_a_view_sent_after_its_end[one-connection-stop-drag-ignored-12ms]",
+  "tests/faults/test_clear_stop_stale_view.py::test_an_interrupted_start_drag_is_settled_only_by_a_view_sent_after_its_end[reserved-stop-drag-obeyed-12ms]",
+  "tests/faults/test_clear_stop_stale_view.py::test_an_interrupted_start_drag_is_settled_only_by_a_view_sent_after_its_end[reserved-stop-drag-ignored-12ms]"
+ ],
+ "rule": "An interrupted command is settled by the first view received after its end, though the robot sent it before (ruling 179(a)).",
+ "status": "runnable",
+ "rulings": [
+  "179(a)",
+  "179(b)"
+ ]
+}
