@@ -1,0 +1,16 @@
+{
+ "id": "B205",
+ "source": "tests/integration/test_selftest_cursor.py::<module>#0",
+ "docstring": "Ruling 174, cause 3: the self-test's plot cursor starting at the oldest samples (the cursor left at 0 instead of put at the newest sample).",
+ "product_file": "backend/core/selftest.py",
+ "patch": "--- a/backend/core/selftest.py\n+++ b/backend/core/selftest.py\n@@ -247,7 +247,7 @@\n             seq = samples[-1].packet_seq\n             if len(samples) < _PLOT_PAGE:\n                 break\n-        self._plot_seq = seq\n+        self._plot_seq = 0\n \n     def catch_up(self, end_ns: int) -> None:\n         \"\"\"Take in the publications up to ``end_ns`` that the last tick did not read, so that\n",
+ "caught_by": [
+  "tests/integration/test_selftest_cursor.py::test_a_pause_before_the_self_test_is_not_its_publication_gap"
+ ],
+ "rule": "The self-test judges the publications from up to ten seconds before it began: an 80 ms pause of the feedback just before a run is the run's publish_gap_max_ms.",
+ "status": "runnable",
+ "rulings": [
+  "174",
+  "175"
+ ]
+}

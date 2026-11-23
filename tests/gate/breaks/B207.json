@@ -1,0 +1,18 @@
+{
+ "id": "B207",
+ "source": "tests/unit/core/test_motion_records_trim.py::<module>#0",
+ "docstring": "Ruling 175: the motion-record trim cutting one line too far.",
+ "product_file": "backend/core/motion_records.py",
+ "patch": "--- a/backend/core/motion_records.py\n+++ b/backend/core/motion_records.py\n@@ -139,7 +139,7 @@\n         if torn:\n             lines += 1\n         cut = 0\n-        for _ in range(lines // 2):\n+        for _ in range(lines // 2 + 1):\n             cut = data.index(b\"\\n\", cut) + 1\n         kept = memoryview(data)[cut:]\n         write_atomic(self._path, bytes(kept) + b\"\\n\" if torn and len(kept) else kept)\n",
+ "caught_by": [
+  "tests/unit/core/test_motion_records_trim.py::test_a_full_file_keeps_the_bytes_of_its_newest_half",
+  "tests/unit/core/test_motion_records_trim.py::test_a_file_with_a_torn_last_line_keeps_the_bytes_of_its_newest_half",
+  "tests/unit/core/test_motion_records_trim.py::test_a_short_file_over_its_bound_keeps_the_bytes_of_its_newest_half"
+ ],
+ "rule": "After a trim the motion-record file holds the newest half of its lines less one line (a one-line file is emptied).",
+ "status": "runnable",
+ "rulings": [
+  "174",
+  "175"
+ ]
+}
