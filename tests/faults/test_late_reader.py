@@ -32,7 +32,7 @@ from tests.support import wait_until
 
 # Every test here depends on real time (a deliberate hold, or a measured limit), so the whole
 # file runs in the solo pass: in the parallel pass a starved machine adds delays of its own.
-pytestmark = pytest.mark.serial
+pytestmark = pytest.mark.serial  # d: holds every thread of the process (the interpreter) on purpose
 
 HOLD_S = 0.4
 
@@ -287,7 +287,7 @@ def test_a_reader_held_up_before_the_first_packet_of_a_connection_loses_nothing(
 # -- 3: a really silent robot is still detected in time -------------------------------------------
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: stalled 0.249 to 0.47 s after the silence began
 def test_a_stream_that_goes_silent_is_declared_stalled_after_250_ms(
     core_factory: CoreFactory, sim: SimProcess
 ) -> None:
@@ -307,7 +307,7 @@ def test_a_stream_that_goes_silent_is_declared_stalled_after_250_ms(
     assert 0.249 <= silence_s <= 0.47, silence_s
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: stalled 1.0 to 1.6 s after the connect
 def test_a_connection_that_never_sends_a_byte_is_declared_stalled_after_1_s(
     core_factory: CoreFactory, sim: SimProcess
 ) -> None:
@@ -431,7 +431,7 @@ def test_a_reply_after_the_limit_is_a_timeout_even_if_it_waits_when_the_thread_r
     assert "reply" not in result, result
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: the timeout 0.299 to 0.55 s after the send
 def test_a_command_the_robot_never_answers_times_out_at_the_specified_time(
     sim: SimProcess,
 ) -> None:
@@ -445,7 +445,7 @@ def test_a_command_the_robot_never_answers_times_out_at_the_specified_time(
     assert 0.299 <= elapsed_s <= 0.55, elapsed_s
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: the timeout 0.299 to 0.55 s after the send
 def test_a_robot_that_keeps_sending_bytes_without_a_reply_still_times_out(
     sim: SimProcess,
 ) -> None:

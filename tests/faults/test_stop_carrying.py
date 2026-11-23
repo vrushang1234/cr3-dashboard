@@ -103,7 +103,7 @@ from tests.stopcarryutil import (
 )
 from tests.support import wait_until
 
-pytestmark = pytest.mark.serial
+pytestmark = pytest.mark.serial  # a: the rungs within 0.1 s of their times, arrivals within 0.005 s
 
 SLOW_MAIN_S = 1.8  # a slow GetErrorID(), below the 2.0 s reply timeout
 SLOW_POLL_S = 1.9  # criterion 10: RobotMode() answered after 1.9 s

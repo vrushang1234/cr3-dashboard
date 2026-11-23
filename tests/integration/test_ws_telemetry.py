@@ -43,7 +43,7 @@ def test_welcome_fields(server: ServerRig, clients: list[WsClient]) -> None:
     assert welcome["t_ms"] >= 0
 
 
-@pytest.mark.serial  # a rate measured in real time over 3 s
+@pytest.mark.serial  # a: a rate measured in real time over 3 s
 def test_state_arrives_at_30_hz_for_every_subscribed_robot(
     server: ServerRig, clients: list[WsClient]
 ) -> None:

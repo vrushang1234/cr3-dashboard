@@ -1043,7 +1043,7 @@ def test_the_stamps_do_not_change_the_figures_whatever_they_start_at(
 # ---- the cost of the search
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: the tool measures a 60 s recording in under 5 s
 def test_a_60_second_recording_is_measured_in_under_5_seconds(tmp_path: Path) -> None:
     rng = random.Random(60)
 

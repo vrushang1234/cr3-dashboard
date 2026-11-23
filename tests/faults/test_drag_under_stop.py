@@ -347,7 +347,7 @@ def _dashboard_conns(rig: DragRig) -> frozenset[int]:
 # -- ruling 134(b): a StartDrag() in flight when Stop is pressed with the arm at rest -------------
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: the rungs within 0.1 s; Clear Stop not before rest less 0.03 s
 @pytest.mark.parametrize("ignored", [False, True], ids=["stop-drag-obeyed", "stop-drag-ignored"])
 @pytest.mark.parametrize("reserved", [False, True], ids=["one-connection", "reserved"])
 def test_start_drag_in_flight_at_stop_restarts_the_sequence_under_the_same_latch(
@@ -460,7 +460,6 @@ def test_start_drag_in_flight_at_stop_restarts_the_sequence_under_the_same_latch
     assert not rig.fake.snapshot().enabled, "the arm was not disabled"
 
 
-@pytest.mark.serial
 @pytest.mark.parametrize("reply", ["answered-ignored", "never-answered"])
 @pytest.mark.parametrize("reserved", [False, True], ids=["one-connection", "reserved"])
 def test_only_an_answered_stop_drag_is_followed_by_another(
@@ -498,7 +497,7 @@ def test_only_an_answered_stop_drag_is_followed_by_another(
     assert (snap.enabled, snap.dragging) == (False, False), snap
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: StopDrag() within 0.1 s of drag mode coming on
 def test_drag_mode_started_from_outside_under_a_latched_stop_at_rest_is_ended(
     core_factory: CoreFactory,
 ) -> None:
@@ -552,7 +551,6 @@ def test_drag_mode_under_stop_where_the_rule_does_not_apply_sends_nothing(
     rig.fake.set_dragging(False)
 
 
-@pytest.mark.serial
 def test_at_most_three_restarts_per_latch_then_the_error_notice_and_nothing_more(
     core_factory: CoreFactory,
 ) -> None:
@@ -599,7 +597,7 @@ def test_at_most_three_restarts_per_latch_then_the_error_notice_and_nothing_more
     rig.fake.set_dragging(False)
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: the reset rung within 0.1 s of its time
 def test_drag_mode_on_while_the_sequence_is_in_progress_gets_one_more_stop_drag_per_run(
     core_factory: CoreFactory,
 ) -> None:
@@ -636,7 +634,6 @@ def test_drag_mode_on_while_the_sequence_is_in_progress_gets_one_more_stop_drag_
     assert _restarts(rig, t0) == []
 
 
-@pytest.mark.serial
 def test_drag_mode_under_a_fault_latch_at_rest_restarts_from_the_planned_stop_rung(
     core_factory: CoreFactory,
 ) -> None:
@@ -667,7 +664,6 @@ def test_drag_mode_under_a_fault_latch_at_rest_restarts_from_the_planned_stop_ru
     assert not rig.fake.snapshot().dragging
 
 
-@pytest.mark.serial
 def test_a_restart_keeps_the_fence_and_admits_no_servoj_until_clear_stop(
     core_factory: CoreFactory,
 ) -> None:
@@ -741,7 +737,7 @@ def _restart_stop_event_ok(rig: DragRig, after_ns: int, cause: str) -> Event:
     return first
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: StopDrag() within 0.1 s of drag mode seen on
 @pytest.mark.parametrize("arm", ["arm-enabled", "arm-disabled"])
 @pytest.mark.parametrize("reserved", [False, True], ids=["one-connection", "reserved"])
 def test_drag_mode_on_at_rest_after_an_unanswered_stop_drag_is_acted_on(
@@ -827,7 +823,6 @@ def test_drag_mode_on_at_rest_after_an_unanswered_stop_drag_is_acted_on(
     assert "cleared" not in whats, whats
 
 
-@pytest.mark.serial
 @pytest.mark.parametrize("where", ["queued", "exchange-open"])
 def test_while_the_latchs_stop_drag_is_queued_or_open_drag_mode_on_at_rest_gets_nothing_more(
     core_factory: CoreFactory, where: str
@@ -893,7 +888,7 @@ def test_while_the_latchs_stop_drag_is_queued_or_open_drag_mode_on_at_rest_gets_
 # -- ruling 137(i): Clear Stop's guard for drag mode ----------------------------------------------
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: Clear Stop every 2 ms, polled from within 0.05 s of the latch
 @pytest.mark.parametrize("ignored", [False, True], ids=["stop-drag-obeyed", "stop-drag-ignored"])
 @pytest.mark.parametrize("reserved", [False, True], ids=["one-connection", "reserved"])
 def test_clear_stop_every_2_ms_is_never_accepted_while_the_newest_view_shows_drag_mode_on(
@@ -953,7 +948,7 @@ def test_clear_stop_every_2_ms_is_never_accepted_while_the_newest_view_shows_dra
     assert "cleared" not in whats, whats
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: Clear Stop accepted within 2.0 s of the feedback's return
 @pytest.mark.parametrize("back_with", ["drag-mode-off", "drag-mode-on"])
 def test_with_feedback_stale_clear_stop_is_refused_feedback_not_fresh_until_it_returns(
     core_factory: CoreFactory, back_with: str

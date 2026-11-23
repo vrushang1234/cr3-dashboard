@@ -54,7 +54,7 @@ from tests.motionrig import (
 from tests.sinkrig import Gate, StallingSink
 from tests.support import wait_until
 
-pytestmark = pytest.mark.serial
+pytestmark = pytest.mark.serial  # a: the watch fires within its limit plus a cycle, not before
 
 WATCH_S = MAX_SEND_GAP_S + 2 * SUPERVISOR_PERIOD_S  # ruling 114(e): 0.19 s
 # The supervisor looks every 20 ms, so it sees the limit passed up to one cycle late; then this

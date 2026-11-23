@@ -30,7 +30,7 @@ from tests.support import wait_until
 from tests.wsmotion import Tab, enable_robot, server_extra, server_fake
 from tests.wsutil import telemetry
 
-pytestmark = pytest.mark.serial
+pytestmark = pytest.mark.serial  # a: heartbeats reach the core within 5 ms; stop at 0.3 to 0.36 s
 
 
 @pytest.fixture

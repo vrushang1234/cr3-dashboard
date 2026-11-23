@@ -256,7 +256,7 @@ def test_a_recording_still_saying_recording_is_interrupted_at_start_up(
         rec.close()
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: a rate: 125 rows a second against a writer slowed to drop them
 def test_the_queue_is_2500_and_a_slow_writer_drops_rows_counted_and_visible(
     config: Config, tmp_path: Path, events: EventBus, monkeypatch: pytest.MonkeyPatch
 ) -> None:

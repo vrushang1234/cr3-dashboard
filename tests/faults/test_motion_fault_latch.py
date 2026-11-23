@@ -48,8 +48,6 @@ from tests.motionrig import (
 )
 from tests.support import wait_until
 
-pytestmark = pytest.mark.serial
-
 # The expected Stop cause (and record fault) of each kind; the loop's first finding decides
 # between tracking_error and stalled for a frozen follower (ruling 75).
 KIND_CAUSES: dict[str, frozenset[str]] = {
@@ -79,6 +77,7 @@ def _fault_during_a_jog(rig: MotionRig, kind: str) -> str:
     return motion_id
 
 
+@pytest.mark.serial  # a: the last ServoJ within a tick plus 0.02 s of the latch
 @pytest.mark.parametrize("kind", list(KIND_CAUSES))
 def test_a_fault_latch_resets_at_once_and_the_freed_arm_stays_where_it_is(
     core_factory: CoreFactory, kind: str
@@ -148,6 +147,7 @@ def test_a_fault_latch_resets_at_once_and_the_freed_arm_stays_where_it_is(
     rig.jog_works()
 
 
+@pytest.mark.serial  # a: the rungs within 0.1 s of their times
 @pytest.mark.parametrize("rung", ["disable_robot", "estop_required"])
 def test_a_fault_latch_escalates_on_schedule_from_the_latch(
     core_factory: CoreFactory, rung: str

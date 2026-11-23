@@ -13,7 +13,7 @@ from tests.support import check_reported_pid, connect, exchange, read_packets
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
-pytestmark = pytest.mark.serial
+pytestmark = pytest.mark.serial  # d: stops the simulator process with SIGINT
 
 
 def free_ports(count: int) -> list[int]:

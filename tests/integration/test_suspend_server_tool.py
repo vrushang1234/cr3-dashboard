@@ -279,7 +279,7 @@ def test_options_out_of_range_are_a_usage_error(bench: Bench, args: list[str]) -
     assert "No dashboard server" not in out, out
 
 
-@pytest.mark.serial  # measures the length of the freeze
+@pytest.mark.serial  # d: suspends the server process; measures the length of the freeze
 def test_for_4_is_accepted_and_the_server_runs_again_after_4_s(bench: Bench) -> None:
     bench.start_server()
     t0 = time.perf_counter_ns()
@@ -423,7 +423,7 @@ def test_an_unknown_process_id_is_said_before_the_identity_is_asked(bench: Bench
 # -- the run ------------------------------------------------------------------------------------
 
 
-@pytest.mark.serial  # measures the length of the freeze
+@pytest.mark.serial  # d: suspends the server process; measures the length of the freeze
 def test_the_server_is_frozen_for_the_time_and_runs_again(bench: Bench) -> None:
     child = bench.start_server()
     t0 = time.perf_counter_ns()
@@ -444,7 +444,7 @@ def test_the_server_is_frozen_for_the_time_and_runs_again(bench: Bench) -> None:
     assert child.proc.poll() is None
 
 
-@pytest.mark.serial  # measures when the server runs again
+@pytest.mark.serial  # d: suspends the server process; measures when the server runs again
 @pytest.mark.parametrize("for_s", [0.5, 1.5, 3.0])
 def test_the_timed_release_is_on_time(bench: Bench, for_s: float) -> None:
     """THE release happens within 0.3 s of `--for`: the stand-in's stamps stop for `for_s` and
@@ -458,7 +458,7 @@ def test_the_timed_release_is_on_time(bench: Bench, for_s: float) -> None:
     assert for_s - 0.05 <= gap <= for_s + 0.3, gap
 
 
-@pytest.mark.serial  # measures when the server runs again
+@pytest.mark.serial  # d: suspends the server process; measures when the server runs again
 @pytest.mark.skipif(not POSIX, reason="Ctrl+C is sent as SIGINT")
 def test_ctrl_c_before_the_freeze_changes_nothing(bench: Bench) -> None:
     bench.start_server()
@@ -473,7 +473,7 @@ def test_ctrl_c_before_the_freeze_changes_nothing(bench: Bench) -> None:
     assert longest_gap_s(bench.stamp_file, t0) < 0.2
 
 
-@pytest.mark.serial  # measures when the server runs again
+@pytest.mark.serial  # d: suspends the server process; measures when the server runs again
 @pytest.mark.skipif(not POSIX, reason="Ctrl+C is sent as SIGINT")
 @pytest.mark.parametrize(
     "gap_s",
@@ -516,7 +516,7 @@ def test_ctrl_c_during_the_freeze_lets_the_server_run_again_at_once_whatever_fol
     wait_until(lambda: not frozen_now(bench.stamp_file), 3.0, "the server runs on")
 
 
-@pytest.mark.serial  # measures when the server runs again
+@pytest.mark.serial  # d: suspends the server process; measures when the server runs again
 @pytest.mark.skipif(not POSIX, reason="SIGTERM and SIGHUP are POSIX signals")
 @pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP] if POSIX else [], ids=str)
 def test_a_request_to_end_the_tool_while_frozen_releases_the_server_first(
@@ -591,7 +591,7 @@ def _drain(read_fd: int, timeout_s: float = 10.0) -> str:
         chunks.append(data)
 
 
-@pytest.mark.serial  # measures when the server runs again
+@pytest.mark.serial  # d: suspends the server process; measures when the server runs again
 @pytest.mark.skipif(
     not POSIX or not hasattr(__import__("fcntl"), "F_SETPIPE_SZ"),
     reason="needs a pipe of a chosen size (Linux)",
@@ -654,7 +654,7 @@ class _FailingRelease:
         self.real(pid)
 
 
-@pytest.mark.serial  # measures the retries
+@pytest.mark.serial  # d: suspends the server process; measures the retries
 @pytest.mark.skipif(not POSIX, reason="the release is replaced on the POSIX path")
 def test_a_release_that_fails_is_tried_again_every_0_2_s_until_it_succeeds(
     bench: Bench, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
@@ -680,7 +680,7 @@ def test_a_release_that_fails_is_tried_again_every_0_2_s_until_it_succeeds(
     assert 0.5 + 0.7 <= longest_gap_s(bench.stamp_file, t0) <= 0.5 + 0.8 + 0.3
 
 
-@pytest.mark.serial  # measures the 3 s
+@pytest.mark.serial  # d: suspends the server process; measures the 3 s
 @pytest.mark.skipif(not POSIX, reason="the release is replaced on the POSIX path")
 def test_a_release_that_fails_for_3_s_gives_the_message_and_exit_1(
     bench: Bench, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]

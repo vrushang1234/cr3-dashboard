@@ -40,7 +40,7 @@ from tests.integration.test_server_process import REPO_ROOT, ServerProcess
 from tests.motionrig import LIMITS_DEG, TICK_S, ms
 from tests.support import wait_until
 
-pytestmark = pytest.mark.serial
+pytestmark = pytest.mark.serial  # d: suspends the server process during a jog
 __all__ = ["servers"]  # the fixture, imported for this module's tests
 
 FREEZE_S = 1.0

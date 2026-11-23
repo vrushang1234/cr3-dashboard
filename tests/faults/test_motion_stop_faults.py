@@ -52,7 +52,7 @@ from tests.serverutil import request
 from tests.support import wait_until
 from tests.wsutil import WsClient, control
 
-pytestmark = pytest.mark.serial
+pytestmark = pytest.mark.serial  # a: the reset rung at once, the rungs within 0.1 s
 
 ARRIVAL_TOL_NS = 2_000_000
 DETECT_S = 0.15  # the product sees the fault in the next packet or at once; plus one tick

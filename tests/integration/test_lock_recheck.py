@@ -396,7 +396,7 @@ def test_bodies_that_arrive_after_the_holder_released_the_lock_are_refused(
     assert a.client_id not in watcher.everything()
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: the lock kept for the 5 s grace less 0.1 s
 def test_bodies_that_arrive_after_the_lock_expired_are_refused(
     server_factory: ServerFactory, clients: Clients
 ) -> None:

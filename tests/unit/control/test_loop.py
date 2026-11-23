@@ -1349,7 +1349,7 @@ def _long_jog() -> Rig:
     return rig
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: under 1 ms a tick at the median
 def test_ten_thousand_ticks_cost_under_a_millisecond_each_at_the_median() -> None:
     rig = _long_jog()
     durations = []

@@ -49,7 +49,7 @@ from tests.support import wait_until
 from tests.unit.tools.test_ui_build import write_build
 from tests.wsutil import WsClient, control
 
-pytestmark = pytest.mark.serial
+pytestmark = pytest.mark.serial  # d: kills the server process
 
 POSIX = os.name == "posix"
 J1_CAP_DEG_S = 18.0  # the default joint cap; J1's lever arm allows all of it (motion.md 9.2)

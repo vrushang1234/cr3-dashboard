@@ -384,7 +384,6 @@ def test_the_hand_moving_the_arm_in_drag_mode_latches_nothing_and_changes_no_sta
     assert rig.servojs(t0) == []
 
 
-@pytest.mark.serial
 def test_the_arm_coming_to_rest_within_the_settle_window_after_drag_mode_is_never_external(
     core_factory: CoreFactory,
 ) -> None:
@@ -414,7 +413,7 @@ def test_the_arm_coming_to_rest_within_the_settle_window_after_drag_mode_is_neve
     assert rig.drag_commands(t0) == ["stopdrag"]
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: not_settled 0.7 to 1.4 s after drag mode ended
 def test_the_arm_still_moving_past_the_settle_time_after_drag_mode_latches_not_settled(
     core_factory: CoreFactory,
 ) -> None:
@@ -541,7 +540,7 @@ def test_a_joint_dragged_to_its_soft_limit_ends_drag_mode_with_the_notice_and_no
 # -- criterion 5: the unattended rule (10 s, tested once) ----------------------------------------
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: drag mode ended within -0.05/+0.5 s of 10 s
 def test_nobody_in_control_for_ten_seconds_ends_drag_mode_and_the_idle_timer_waits_for_it(
     core_factory: CoreFactory,
 ) -> None:

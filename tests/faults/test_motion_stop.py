@@ -53,8 +53,6 @@ from tests.motionrig import (
 )
 from tests.support import wait_until
 
-pytestmark = pytest.mark.serial
-
 SLACK_MS = 2.0  # the reset is written by another thread than the one that publishes the event
 FENCE_TOL_NS = 500_000  # the fake stamps arrivals on its own threads: 0.5 ms of scheduling
 
@@ -95,6 +93,7 @@ def _assert_planned_stop(rig: MotionRig, t_stop: int, joint: int, max_advance_de
     assert values[-1] - values[0] <= max_advance_deg, values[-1] - values[0]
 
 
+@pytest.mark.serial  # a: latched at once; the planned stop's distance at 4.5 deg/s
 def test_stop_during_a_jog_latches_at_once_stops_as_planned_and_refuses_jog_until_clear_stop(
     core_factory: CoreFactory,
 ) -> None:
@@ -146,6 +145,7 @@ def test_stop_during_a_jog_latches_at_once_stops_as_planned_and_refuses_jog_unti
     rig.jog_works()
 
 
+@pytest.mark.serial  # a: latched at once
 def test_stop_during_a_step_latches_at_once_and_voids_the_plan(core_factory: CoreFactory) -> None:
     rig = enabled_rig(core_factory)
     rig.set_speed(0.1)
@@ -179,6 +179,7 @@ def test_stop_during_a_step_latches_at_once_and_voids_the_plan(core_factory: Cor
     rig.jog_works()
 
 
+@pytest.mark.serial  # a: each rung within 0.1 s of its time
 @pytest.mark.parametrize("rung", ["reset_robot", "disable_robot", "estop_required"])
 def test_stop_escalates_on_schedule_when_the_arm_ignores_the_hold(
     core_factory: CoreFactory, rung: str
@@ -306,6 +307,7 @@ def _calibrated_rig(
     return rig
 
 
+@pytest.mark.serial  # a: held for the settle time within a tick plus 0.02 s
 def test_a_halted_stream_the_arm_ignores_ends_at_the_calibrated_times(
     core_factory: CoreFactory, tmp_path: Path
 ) -> None:
@@ -356,6 +358,7 @@ def test_a_halted_stream_the_arm_ignores_ends_at_the_calibrated_times(
     assert not rig.servojs(last.time_ns)
 
 
+@pytest.mark.serial  # a: the reset within 0.1 s of the calibrated stop timeout
 def test_stop_with_a_calibrated_stop_timeout_escalates_and_bounds_the_stream_at_it(
     core_factory: CoreFactory, tmp_path: Path
 ) -> None:
@@ -435,6 +438,7 @@ def test_a_released_jog_settling_is_never_external_control(
     rig.jog_works()
 
 
+@pytest.mark.serial  # a: at rest within 1.0 s of the latch
 @pytest.mark.parametrize("tau_factor", [1.0, 2.0])
 def test_an_aborted_streams_settling_is_never_external_control(
     core_factory: CoreFactory, tau_factor: float
@@ -481,6 +485,7 @@ def test_an_aborted_streams_settling_is_never_external_control(
     rig.jog_works()
 
 
+@pytest.mark.serial  # a: not_settled at the settle time within a tick plus 0.02 s
 def test_an_arm_that_never_settles_is_not_settled_with_stop_latched(
     core_factory: CoreFactory,
 ) -> None:

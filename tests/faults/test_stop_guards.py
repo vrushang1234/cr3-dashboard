@@ -52,8 +52,6 @@ from tests.stopcarryutil import (
 )
 from tests.support import wait_until
 
-pytestmark = pytest.mark.serial
-
 QUERY_NAMES = frozenset({"robotmode", "geterrorid", "getangle", "getpose"})
 STOP_BOUND_S = 3.0  # RobotCore.stop's budget, as the existing stop tests use it
 
@@ -196,6 +194,7 @@ def test_power_on_is_refused_while_the_sequence_is_in_progress(core_factory: Cor
     wait_until(lambda: rig.fake.snapshot().powered, 5.0, "the fake powered")
 
 
+@pytest.mark.serial  # a: held 1.5 s -0.05/+0.1 from the disable's claim
 def test_enable_is_refused_while_the_sequences_disable_is_outstanding(
     core_factory: CoreFactory,
 ) -> None:
@@ -564,6 +563,7 @@ def connect_failures() -> Iterator[_Failures]:
     logger.setLevel(level)
 
 
+@pytest.mark.serial  # a: stop() returns within 3 s, and within 0.5 s
 @pytest.mark.parametrize("where", ["reconnect_back_off", "main_link_down"])
 def test_stop_ends_every_thread_while_the_reserved_worker_waits(
     core_factory: CoreFactory, where: str, connect_failures: _Failures

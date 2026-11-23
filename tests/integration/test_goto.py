@@ -145,7 +145,7 @@ def check_arrival(run: Any, last_sample: tuple[float, ...]) -> float:
 # -- criterion 1: the joint go-to ------------------------------------------------------------------
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: a rate: every joint's speed inside both caps
 def test_a_joint_go_to_both_ways_arrives_with_all_joints_together_inside_both_caps(
     core_factory: CoreFactory,
 ) -> None:
@@ -175,7 +175,7 @@ def test_a_joint_go_to_both_ways_arrives_with_all_joints_together_inside_both_ca
         assert snap(rig).control.stop.latched is False
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: a rate: the joint speed at the cap trips no guard
 @pytest.mark.parametrize("cap_deg_s", [1.0, 36.0])
 def test_a_joint_go_to_at_the_lowest_and_highest_joint_cap_trips_no_guard(
     core_factory: CoreFactory, cap_deg_s: float
@@ -202,14 +202,14 @@ def test_a_joint_go_to_at_the_lowest_and_highest_joint_cap_trips_no_guard(
 # -- criterion 2: the linear go-to -----------------------------------------------------------------
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: a rate: the tool's speed inside its cap
 def test_a_linear_go_to_of_110_mm_both_ways_arrives_on_the_point_along_the_straight_line(
     core_factory: CoreFactory,
 ) -> None:
     check_linear_both_ways(core_factory, L)
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: a rate: the tool's speed inside its cap
 def test_a_linear_go_to_on_which_a_joint_turns_back_arrives_on_the_point(
     core_factory: CoreFactory,
 ) -> None:
@@ -278,7 +278,7 @@ def still_for(rig: CoreRig, seconds: float) -> float:
     return worst
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: settled within 0.6 s plus the stop's time
 def test_a_release_mid_way_stops_the_arm_on_the_path_and_a_new_plan_from_there_arrives(
     core_factory: CoreFactory,
 ) -> None:
@@ -421,7 +421,7 @@ def _reject_next_servoj(rig: MotionRig) -> None:
     rig.fake.faults.servoj_error_after = 1
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: ResetRobot() at once, no ServoJ a tick after it
 @pytest.mark.parametrize(
     ("fault", "causes"),
     [

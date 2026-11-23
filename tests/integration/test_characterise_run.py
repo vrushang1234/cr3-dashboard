@@ -28,7 +28,11 @@ from tests.conftest import CoreFactory
 from tests.motionutil import fake_config
 from tests.phase2 import snap
 
-pytestmark = [pytest.mark.slow, pytest.mark.serial, pytest.mark.timeout(400)]
+pytestmark = [
+    pytest.mark.slow,
+    pytest.mark.serial,  # c: four fake robots jogging in real time at once
+    pytest.mark.timeout(400),
+]
 
 FACTORS = (1.0, 2.0)
 

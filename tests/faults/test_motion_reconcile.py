@@ -38,8 +38,6 @@ from tests.motionrig import (
     ms,
 )
 
-pytestmark = pytest.mark.serial
-
 GRACE_S = 2 * TICK_S  # ruling 104(c): a cycle counts only from two tick periods after admission
 CYCLES = 2  # ruling 89: two supervisor cycles in a row
 RECONCILED_WITHIN_S = CYCLES * SUPERVISOR_S + SLACK_S
@@ -120,6 +118,7 @@ def _lose_a_jog(
     return motion_id, lost, admitted_ns
 
 
+@pytest.mark.serial  # a: reconciled within RECONCILED_WITHIN_S of the grace's end
 @pytest.mark.parametrize("when", ["streaming", "at_admission"])
 def test_a_motion_the_loop_lost_without_telling_the_core_is_ended_as_internal(
     core_factory: CoreFactory, monkeypatch: pytest.MonkeyPatch, when: str
@@ -227,6 +226,7 @@ def test_a_late_end_report_for_a_motion_the_core_ended_publishes_nothing_more(
 JOGS = 200
 
 
+@pytest.mark.serial  # a: nothing reconciled in the two tick periods after admission
 def test_no_motion_is_reconciled_in_the_grace_after_admission_over_200_jogs(
     core_factory: CoreFactory,
 ) -> None:

@@ -82,7 +82,6 @@ def test_doctor_d15_never_fails_the_verdict_by_itself(tmp_path: Path) -> None:
 # -- the self-test result and the diagnostics bundle ----------------------------------------------
 
 
-@pytest.mark.serial
 @pytest.mark.slow
 def test_the_selftest_result_and_the_diagnostics_bundle_carry_the_priority(
     registry_factory: Callable[..., DeviceRegistry],  # noqa: F811
@@ -231,7 +230,6 @@ def start_server(
 
 
 @windows_only
-@pytest.mark.serial
 @pytest.mark.parametrize(
     ("setting", "expected"),
     [(None, ABOVE_NORMAL), ("above_normal", ABOVE_NORMAL), ("high", HIGH), ("normal", NORMAL)],
@@ -257,7 +255,6 @@ def test_a_real_server_and_its_simulator_run_at_the_configured_class(
 
 
 @windows_only
-@pytest.mark.serial
 def test_the_server_never_runs_in_the_real_time_class(
     tmp_path: Path, server_processes: list[ServerProcess]
 ) -> None:

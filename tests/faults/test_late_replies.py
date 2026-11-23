@@ -16,13 +16,9 @@ from __future__ import annotations
 import time
 from typing import Any
 
-import pytest
-
 from tests.conftest import CoreFactory
 from tests.motionrig import enabled_rig
 from tests.support import wait_until
-
-pytestmark = pytest.mark.serial
 
 NOTHING_STOPPED = "No motion was stopped"  # the stable part of the notice after a normal end
 

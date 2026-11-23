@@ -1785,7 +1785,7 @@ def test_release_after_a_failure_closes_the_master_still_held(model: ModelFactor
     assert rig.commands(before) == [CLOSE0]
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: the release returns within its timeout
 def test_release_returns_within_its_timeout_when_the_link_never_answers(tmp_path: Path) -> None:
     gate = threading.Event()
     clock = FakeClock()
@@ -1887,7 +1887,7 @@ def build_manager(
     )
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: the thread stops promptly (a bound in seconds)
 def test_run_on_a_thread_sends_nothing_before_connect_polls_after_and_stops_promptly(
     tmp_path: Path,
 ) -> None:
@@ -1921,7 +1921,7 @@ def test_run_on_a_thread_sends_nothing_before_connect_polls_after_and_stops_prom
     assert time.perf_counter() - start < 0.2
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: the calls return at once (a bound in seconds)
 def test_the_core_facing_calls_return_at_once_while_the_link_is_blocked(tmp_path: Path) -> None:
     gate = threading.Event()
     blocked = threading.Event()

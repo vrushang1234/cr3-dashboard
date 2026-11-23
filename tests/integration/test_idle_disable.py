@@ -166,7 +166,7 @@ def no_retry_until(rigs: list[CoreRig], first_s: list[float], until_s: float) ->
         time.sleep(0.25)
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: the retry no sooner than 30 s after the failure, and by 35 s plus 15
 def test_a_rejected_and_a_timed_out_idle_disable_are_retried_30_s_after_the_failure(
     core_factory: CoreFactory,
 ) -> None:
@@ -202,7 +202,7 @@ def test_a_rejected_and_a_timed_out_idle_disable_are_retried_30_s_after_the_fail
         assert len(idle_notices(rig)) == 1, i  # once per period of absence, however many attempts
 
 
-@pytest.mark.serial
+@pytest.mark.slow
 def test_no_retry_while_a_browser_attends_or_once_the_state_leaves_the_idle_states(
     core_factory: CoreFactory,
 ) -> None:

@@ -536,7 +536,6 @@ def test_r01_the_reply_names_another_command(rig: Rig) -> None:
     assert statuses(rig.result())["R01"] == "FAIL"
 
 
-@pytest.mark.serial
 def test_r01_no_reply_at_all_and_never_a_second_command(rig: Rig) -> None:
     rig.fake.faults.silent_commands = frozenset({"resetrobot"})
     code, text = rig.run()
@@ -675,7 +674,7 @@ def test_ctrl_c_while_waiting_for_the_confirmation_sends_nothing(rig: Rig) -> No
     assert_nothing_sent(rig)
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # d: sends the tool Ctrl+C (SIGINT)
 def test_ctrl_c_during_the_observation_cuts_it_short(rig: Rig) -> None:
     def interrupt() -> None:
         _thread.interrupt_main()
@@ -689,7 +688,7 @@ def test_ctrl_c_during_the_observation_cuts_it_short(rig: Rig) -> None:
     assert document["command"] == "ResetRobot()"
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # d: sends the tool Ctrl+C (SIGINT)
 def test_ctrl_c_with_the_reply_withheld(rig: Rig) -> None:
     rig.fake.faults.silent_commands = frozenset({"resetrobot"})
 

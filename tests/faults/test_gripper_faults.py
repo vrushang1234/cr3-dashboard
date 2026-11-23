@@ -514,7 +514,7 @@ def _servojs(rig: GripperRig, after_ns: int) -> list[ReceivedCommand]:
     ]
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: ResetRobot() within 1.0 s (held 0.9 s) or 1.3 s of the latch
 @pytest.mark.parametrize("reserved", [False, True], ids=["one-connection", "reserved"])
 @pytest.mark.parametrize("held", ["reply_0.9s", "never"])
 @pytest.mark.parametrize("moving", [False, True], ids=["at-rest", "jogging"])
@@ -581,7 +581,7 @@ def test_a_stop_command_behind_a_gripper_exchange(
         stays(lambda: not rig.modbus(t_after), 1.0, "a Modbus command after the failure")
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: the Stop written within 1.3 s
 @pytest.mark.parametrize(
     ("fault", "value"),
     [

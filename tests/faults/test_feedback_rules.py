@@ -35,8 +35,6 @@ from tests.motionrig import (
 )
 from tests.support import wait_until
 
-pytestmark = pytest.mark.serial
-
 PERIOD_MS = 8.0  # the fake robot's packet period
 
 
@@ -154,6 +152,7 @@ def test_repeated_packets_never_let_a_stream_settle(core_factory: CoreFactory) -
 # -- F15 ----------------------------------------------------------------------------------------
 
 
+@pytest.mark.serial  # a: the shutdown inside its 4.0 s total
 def test_a_shutdown_during_a_jog_shows_no_external_control(
     server_factory: ServerFactory, caplog: pytest.LogCaptureFixture
 ) -> None:
