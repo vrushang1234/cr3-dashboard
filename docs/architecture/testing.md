@@ -489,7 +489,7 @@ that is marked `slow`, not `soak`, and is in the gate.
 | S2 | the randomised Stop sequences (`tests/soak/test_stop_random.py`) | 2,000 seeds `full` and 400 seeds `hang`: about 4.5 h | development machine |
 | S3 | the server started and ended 200 times | about 12 min | development machine; 20 cycles on the bench PC in run W2 |
 | S4 | every property test at 20 times its number of examples, not derandomised, with the seed printed | hours; not measured whole | development machine |
-| S5 | a diagnostics export and a timing self-test beside a jog (`tests/soak/test_export_beside_jog.py`; BOARD.md rulings 174, 175 and 177) | 30 rounds of each of five kinds: about 25 min | development machine |
+| S5 | a diagnostics export and a timing self-test beside a jog (`tests/soak/test_export_profile.py`; BOARD.md rulings 174, 175 and 177) | 30 rounds of each of five kinds: about 25 min | development machine |
 
 The lengths are those measured when the harness was proven (BOARD.md ruling 160): S1 runs for its
 8 h by its own clock; S2 took about 4.5 h for its 2,000 seeds plus the 400 of the hang profile;
@@ -674,7 +674,7 @@ One command per profile, so that
 the other: `python -m pytest tests/soak/test_session.py -m soak -n 0` with `SOAK_MINUTES`
 (default 480); `tests/soak/test_start_exit.py` with `SOAK_CYCLES` (default 200);
 `tests/soak/test_stop_random.py` as today (`STOP_RANDOM_N`, `STOP_RANDOM_BASE`,
-`STOP_RANDOM_OUT`); S5 as `python -m pytest tests/soak/test_export_beside_jog.py -m soak -n 0`
+`STOP_RANDOM_OUT`); S5 as `python -m pytest tests/soak/test_export_profile.py -m soak -n 0`
 with `EXPORT_ROUNDS` (default 30); S4 as `SOAK_PROPERTY=1 python -m pytest tests/property -n 0`, read by
 `tests/property/conftest.py`. `SOAK_OUT` names
 the directory of the result (default `data/soak/`). The harness writes `data/soak/soak-<profile>-<UTC time>.json`

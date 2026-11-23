@@ -16,7 +16,7 @@ control clients. Kinds of trial, each judged against the control of the same run
 Only public interfaces are used: HTTP, the control and telemetry sockets, the fake robot's control
 interface (``received`` with ``time_ns``) and files under the data directory. Used by the gate test
 (`tests/integration/test_export_beside_jog.py`) and the soak tool
-(`tests/soak/test_export_beside_jog.py`); both judge with `judge`, so they cannot differ.
+(`tests/soak/test_export_profile.py`); both judge with `judge`, so they cannot differ.
 """
 
 from __future__ import annotations

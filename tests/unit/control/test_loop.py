@@ -1189,8 +1189,14 @@ def test_tick_does_no_file_logging_json_dns_or_blocking_work(
     rig.loop.tick_ring()  # copies are made outside ticks
     calls: list[str] = []
 
-    def forbid(name: str) -> Any:
-        def call(*args: Any, **kwargs: Any) -> Any:  # noqa: ARG001
+    ticking = threading.get_ident()
+
+    def forbid(name: str, real: Any) -> Any:
+        def call(*args: Any, **kwargs: Any) -> Any:
+            # Only the thread that runs the ticks is judged: another thread of the test process
+            # (the harness's own watchers) may sleep or wait whenever it likes.
+            if threading.get_ident() != ticking:
+                return real(*args, **kwargs)
             calls.append(name)
             raise AssertionError(f"{name} called inside tick")
 
@@ -1212,7 +1218,8 @@ def test_tick_does_no_file_logging_json_dns_or_blocking_work(
         (threading.Event, "wait"),
         (threading.Condition, "wait"),
     ]:
-        monkeypatch.setattr(target, attr, forbid(f"{getattr(target, '__name__', target)}.{attr}"))
+        name = f"{getattr(target, '__name__', target)}.{attr}"
+        monkeypatch.setattr(target, attr, forbid(name, getattr(target, attr)))
     root = logging.getLogger()
     monkeypatch.setattr(root, "level", logging.DEBUG)
     # A whole motion, with a fault and its stop, a second motion and an abort.

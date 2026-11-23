@@ -52,10 +52,17 @@ def _on_gc(phase: str, info: dict[str, Any]) -> None:
         _events.append((now_ns, pause_ms, f"garbage collection, generation {info['generation']}"))
 
 
+# The watcher's own sleep, bound when this module is imported: a test that replaces `time.sleep`
+# (to prove that a tick never sleeps, say) must not reach the instrument that watches the tests.
+# One such test did, in a gate run: the watcher raised that test's AssertionError, the test failed
+# for a call its tick never made, and the watcher was dead for the rest of that worker's tests.
+_sleep = time.sleep
+
+
 def _watch() -> None:
     last_ns = time.perf_counter_ns()
     while True:
-        time.sleep(_SLEEP_S)
+        _sleep(_SLEEP_S)
         now_ns = time.perf_counter_ns()
         late_ms = (now_ns - last_ns) / 1e6 - _SLEEP_S * 1e3
         if late_ms > STALL_MS:

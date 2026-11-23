@@ -1,7 +1,7 @@
 """S5, an export and a self-test beside a jog, at full length (BOARD.md rulings 174 and 175), and
 the per-thread stall watcher (ruling 175(c)).
 
-    python -m pytest tests/soak/test_export_beside_jog.py -m soak -n 0 -p no:cacheprovider
+    python -m pytest tests/soak/test_export_profile.py -m soak -n 0 -p no:cacheprovider
 
 ``EXPORT_ROUNDS`` (30) rounds of each of the five kinds (control, export, self-test, self-test and
 export together, handoff), interleaved; ``SOAK_OUT`` names the folder of the result
