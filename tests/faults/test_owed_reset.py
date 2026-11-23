@@ -19,7 +19,8 @@ command is written only while the latch that queued it is still the current one.
 - The owed reset, held on both connections until the sequence is at rest, with the reserved
   connection lost meanwhile, is written once, by the first connection that is free, at rest.
 - A reset written whose reply never came does not hold Clear Stop.
-- Without the `power` grant nothing is queued, so nothing is owed: the latch clears itself.
+- Without the `power` grant nothing is queued and, since ruling 167, nothing is latched, so
+  nothing is owed.
 - A reset of an old latch is never written under a new latch. Since ruling 143(a) (T6.30) it
   cannot still be queued when a new latch is set: Clear Stop is refused while it is queued, and
   the queue holds no Stop job once Clear Stop is accepted; the check at the claim that drops
@@ -319,15 +320,18 @@ def test_a_reset_whose_reply_never_comes_holds_clear_stop_only_until_its_reply_t
     assert len(resets) == 1, [(r.connection_id, ms(r.time_ns - reset.time_ns)) for r in resets]
 
 
-def test_without_power_nothing_is_owed_and_the_latch_clears_itself_at_rest(
+def test_without_power_nothing_is_owed_because_nothing_is_latched(
     core_factory: CoreFactory,
 ) -> None:
-    """Ruling 114(a), (4): without the `power` grant no Stop command is queued, so no reset is
-    owed. A fault latch (the server's own `halt_failed`, the only fault latch a robot without
-    motion can get) starts at the reset rung, sends nothing, and the server clears the latch
-    itself once the arm is at rest, as before. (Clear Stop needs `power` and is refused
-    `phase_locked` whatever is owed; that the core records nothing as owed has no other
-    effect that can be seen from outside.)"""
+    """Ruling 114(a), (4) and ruling 167: without the `power` grant no Stop command is queued, so
+    no reset is owed, and since ruling 167 there is no latch to owe one: the server's own Stop
+    (`halt_failed`, the fault latch of the old test) is accepted with `latched` false and
+    `sent_to_robot` false, sets no latch, runs no sequence, publishes no `stop` event and writes
+    nothing; the server no longer clears anything itself. Clear Stop is refused `phase_locked`
+    whatever is owed.
+
+    Proven by breaking the product: the early return of `RobotCore._stop_locked` for a robot
+    without `power` removed (the latch put back, with its reset rung) fails this test (B200)."""
     granted = ALL_CAPABILITIES - {Capability.POWER}
     rig = build(core_factory, limits=None, granted=granted)
     t0 = time.perf_counter_ns()
@@ -337,15 +341,18 @@ def test_without_power_nothing_is_owed_and_the_latch_clears_itself_at_rest(
         )
     )
     assert result.accepted, result
-    latched = rig.wait_stop_event("latched", t0, timeout_s=2.0)
-    assert (latched.data["cause"], latched.data["phase"]) == ("halt_failed", "reset_robot")
-    cleared = rig.wait_stop_event("cleared", t0, timeout_s=3.0)
-    assert not rig.snap().control.stop.latched
+    assert result.data["latched"] is False, result.data
+    assert result.data["sent_to_robot"] is False, result.data
+
+    def nothing_came() -> bool:
+        stop_state = rig.snap().control.stop
+        return not (stop_state.latched or stop_state.phase or rig.events_of("stop", t0))
+
+    stays(nothing_came, 2.5, "a latch or a Stop event came for a robot without the power grant")
     refused = rig.submit(CommandKind.CLEAR_STOP)
     assert (refused.accepted, refused.code) == (False, "phase_locked"), refused
-    time.sleep(0.2)
     assert not _resets(rig, t0), "a Stop command was written without the power grant"
-    assert ms(cleared.t_ns - latched.t_ns) < 2000.0
+    assert not _queued_stop_jobs(rig.core)
 
 
 def _server_stop(rig: MotionRig) -> Event:
