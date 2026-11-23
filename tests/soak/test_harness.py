@@ -335,3 +335,41 @@ def test_criterion_3_pool_threads_are_bounded_and_same_named_leaks_are_caught() 
     for k, s in enumerate(data["samples"]):
         s["thread_names"] = ["MainThread", "a", "b", *(["leak"] * (k // 5))]
     assert judge(data)[3].status == "FAIL"
+
+
+def test_criterion_7_counts_the_whole_document() -> None:
+    """Ruling 160(d): the page bounds the list of recordings, so no panel is left out of the count.
+    Nodes of the Recording and Self-test panels that grow are nodes of the document: criterion 7
+    fails on them, and its line does not say that anything is left out."""
+    data = copy.deepcopy(good_data())
+    for k, sample in enumerate(data["samples"]):
+        grown = 0 if k == 0 else 4000
+        sample["dom_nodes"] = 5000 + grown
+        sample["dom_panels"] = {
+            "panel-record": 600 + grown // 2,
+            "panel-selftest": 150 + grown // 2,
+            "__all": 3000 + grown // 2,
+        }
+    criterion = judge(data)[7]
+    assert criterion.status == "FAIL", criterion
+    assert "5000 -> 9000" in criterion.measured
+    text = f"{criterion.figure} {criterion.measured}".lower()
+    for word in ("without", "left out", "operator's files", "lists of"):
+        assert word not in text, text
+    assert "whole document" in criterion.figure
+
+
+def test_criterion_7_passes_when_the_whole_document_is_steady() -> None:
+    data = copy.deepcopy(good_data())
+    for sample in data["samples"]:
+        sample["dom_panels"] = {"panel-record": 600, "panel-selftest": 150, "__all": 3000}
+    criterion = judge(data)[7]
+    assert criterion.status == "PASS", criterion
+    assert "5000 -> 5000" in criterion.measured
+
+
+def test_the_harness_no_longer_names_a_panel_to_leave_out_of_the_count() -> None:
+    source = (Path(__file__).resolve().parents[1] / "soakutil.py").read_text(encoding="utf-8")
+    assert "FILE_PANELS" not in source
+    assert "operator's files" not in source
+    assert "lists of the operator" not in source

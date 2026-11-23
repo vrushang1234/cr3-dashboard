@@ -187,7 +187,6 @@ TOO_SHORT = "TOO SHORT"
 # cycle had four more of the second kind than a later idle point (they end after 10 s idle).
 POOL_NAME = re.compile(r"^(asyncio_\d+|AnyIO worker th.*)$")
 ANYIO_BOUND = 40
-FILE_PANELS = ("panel-record", "panel-selftest")
 
 
 def pool_bound() -> int:
@@ -1066,30 +1065,22 @@ def judge_s1(
             )
         )
 
-        # The rule: the nodes of the lists of the operator's own files (``panel-record``, the
-        # recordings, one row for each the run keeps; ``panel-selftest``, the last result) are
-        # left out: they grow with the files criterion 24 reports, not with a leak. The page's
-        # event list is cut at 5,000 events in the store (`frontend/src/live/store.ts`,
-        # ``MAX_EVENTS``) and shows a few rows; it does not grow the document.
-        def kept(sample: dict[str, Any]) -> int | None:
-            panels = sample.get("dom_panels")
-            if not panels or not sample.get("dom_nodes"):
-                return sample.get("dom_nodes")
-            return int(sample["dom_nodes"] - sum(panels.get(k, 0) for k in FILE_PANELS))
-
-        dom_idle = [(kept(s), s["dom_nodes"]) for s in page if s.get("idle") and s.get("dom_nodes")]
+        # The whole document is counted (ruling 160(d): the page bounds the list of recordings at
+        # `RECORDINGS_SHOWN_MAX` rows and a line that counts the rest, `ui.md` 6.10, so the list
+        # cannot grow the document without bound). The page's event list is cut at 5,000 events
+        # in the store (`frontend/src/live/store.ts`, ``MAX_EVENTS``) and shows a few rows.
+        dom_idle = [s["dom_nodes"] for s in page if s.get("idle") and s.get("dom_nodes")]
         if len(dom_idle) < 2:
             out.append(ok(7, "page DOM nodes", "<= 1.10 x the first cycle's", "n/a", None))
         else:
-            ratio = dom_idle[-1][0] / dom_idle[0][0]
+            ratio = dom_idle[-1] / dom_idle[0]
             out.append(
                 ok(
                     7,
-                    "page DOM nodes (without the lists of the operator's files) at the last idle "
-                    "point / the first cycle's",
+                    "page DOM nodes (the whole document) at the last idle point / the first "
+                    "cycle's",
                     f"<= {lim['dom_ratio']}",
-                    f"{ratio:.3f} ({dom_idle[0][0]} -> {dom_idle[-1][0]}; all nodes "
-                    f"{dom_idle[0][1]} -> {dom_idle[-1][1]})",
+                    f"{ratio:.3f} ({dom_idle[0]} -> {dom_idle[-1]})",
                     ratio <= lim["dom_ratio"],
                 )
             )
