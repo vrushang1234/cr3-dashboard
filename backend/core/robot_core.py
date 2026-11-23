@@ -168,6 +168,7 @@ from backend.core.tracker import (
     freshness,
     is_fresh,
     rest_reached,
+    sent_after,
 )
 from backend.robot.alarms import AlarmTable, DescribedAlarm
 from backend.robot.dashboard import (
@@ -893,7 +894,8 @@ class _OutstandingDisable:
     Invariant (BOARD.md ruling 141(a)): a record with no claim (``first_claim_ns`` None) exists
     only while a ``DisableRobot()`` of its latch is queued or claimed; when none is any more, the
     record ends, whatever the write count of the job that left. A record with a claim ends by
-    core.md 7.3: a fresh view received after its first claim shows ``enable_status == 0``;
+    core.md 7.3: a fresh view sent after its first claim (``sent_after``, ruling 179(b)) shows
+    ``enable_status == 0``;
     ``STOP_DISABLE_TIMEOUT_S`` since its last claim; its job dropped unwritten. Every record ends
     when its latch is gone. A disable rung whose job merged into a pending one keeps the record
     there is; it never replaces it.
@@ -3353,7 +3355,14 @@ class RobotCore:
         its exchange ended in any way or it was dropped (not ``answered``: what decides the
         restart from rest and Clear Stop's guard); or after the latch when it has sent none.
         False while the last ``StopDrag()`` is still queued, or claimed with its exchange
-        open."""
+        open.
+
+        After a ``StopDrag()``, "after" means a view the robot SENT after that end
+        (``sent_after``, ruling 179(b)): a packet sampled before the ``StopDrag()`` took effect,
+        received after its reply, still shows drag mode on and would spend a restart on an arm
+        whose drag mode has ended. After the latch, receipt is enough: a latch that sent no
+        ``StopDrag()`` decided so on a view received before it that did not show drag mode on,
+        and every view received later was sent later in the same stream."""
         if not (self._control.stop.latched and self._drag and self._power):
             return False
         view = self._view
@@ -3368,14 +3377,13 @@ class RobotCore:
         issued = self._stop_drag_issued
         if issued is None or issued[0] != latch:
             since = self._latch_ns
-        else:
-            settled = self._stop_drag_settled if answered else self._stop_drag_ended
-            # Ruling 141(d), FS-N2: the last one issued has ended when an end is recorded for it
-            # or a later one, by the order of issue.
-            if settled is None or settled[0] != latch or settled[1] < issued[1]:
-                return False
-            since = settled[2]
-        return since is not None and view.t_rx_ns > since
+            return since is not None and view.t_rx_ns > since
+        settled = self._stop_drag_settled if answered else self._stop_drag_ended
+        # Ruling 141(d), FS-N2: the last one issued has ended when an end is recorded for it or a
+        # later one, by the order of issue.
+        if settled is None or settled[0] != latch or settled[1] < issued[1]:
+            return False
+        return sent_after(view, settled[2])
 
     def _drag_restart_due_locked(self, now_ns: int) -> bool:
         """Clear Stop's guard G2 for drag mode (rulings 134 and 137(i)): under the latched Stop,
@@ -5253,14 +5261,16 @@ class RobotCore:
 
     def _interrupted_command_unsettled_locked(self, now_ns: int) -> bool:
         """Ruling 143(a) (guard G2): the operation's command that was in flight when the current
-        latch was set (``_interrupted``) has not ended, or it has and no view received after its
-        end has come yet. Its exchange always ends (a reply, its reply timeout, a closed
-        connection, never written, or anything raised: ``_run_job``'s ``finally``); the next
-        view received ends the rest. Whether that view is fresh is G2's own check. Ruling
-        145(a): a ``StartDrag()`` written and ended without a reply (``hold_until_ns``) is
-        unsettled until ``now_ns`` reaches that time; time alone ends it. A record whose latch
-        is gone (cleared, or replaced by a new latch's in ``_latch_locked``), or that has been
-        settled, is forgotten."""
+        latch was set (``_interrupted``) has not ended, or it has and no view that the robot SENT
+        after its end has come yet (ruling 179(b), ``sent_after``: receipt after the end is not
+        enough, a packet sent before the command took effect can be received after its reply).
+        Its exchange always ends (a reply, its reply timeout, a closed connection, never
+        written, or anything raised: ``_run_job``'s ``finally``); the first view sent more than
+        the allowances of ``sent_after`` after the end ends the rest. Whether that view is fresh
+        is G2's own check. Ruling 145(a): a ``StartDrag()`` written and ended without a reply
+        (``hold_until_ns``) is unsettled until ``now_ns`` reaches that time; time alone ends it.
+        A record whose latch is gone (cleared, or replaced by a new latch's in
+        ``_latch_locked``), or that has been settled, is forgotten."""
         record = self._interrupted
         if record is None:
             return False
@@ -5273,7 +5283,7 @@ class RobotCore:
         if record.hold_until_ns is not None and now_ns < record.hold_until_ns:
             return True
         view = self._view
-        if view is not None and view.t_rx_ns > ended_ns:
+        if view is not None and sent_after(view, ended_ns):
             self._interrupted = None
             return False
         return True
@@ -5281,11 +5291,12 @@ class RobotCore:
     def _disable_outstanding_locked(self, now_ns: int) -> bool:
         """core.md 7.3 (ruling 127(g)): the Stop sequence's ``DisableRobot()`` of the current
         latch is outstanding, from its queueing until the first of: it is dropped unwritten
-        (``_drop_stop_job_locked``); a fresh view received after its claim shows
-        ``enable_status == 0``; ``STOP_DISABLE_TIMEOUT_S`` has passed since its last claim. A
-        record that has ended, or whose latch is gone, is forgotten. A record with no claim
-        ends as soon as no ``DisableRobot()`` of its latch is queued or claimed (ruling 141(a),
-        the invariant of ``_OutstandingDisable``)."""
+        (``_drop_stop_job_locked``); a fresh view that the robot sent after its first claim
+        (``sent_after``, ruling 179(b)) shows ``enable_status == 0``;
+        ``STOP_DISABLE_TIMEOUT_S`` has passed since its last claim. A record that has ended, or
+        whose latch is gone, is forgotten. A record with no claim ends as soon as no
+        ``DisableRobot()`` of its latch is queued or claimed (ruling 141(a), the invariant of
+        ``_OutstandingDisable``)."""
         record = self._disable_outstanding
         if record is None:
             return False
@@ -5302,7 +5313,7 @@ class RobotCore:
         view = self._view
         if (
             view is not None
-            and view.t_rx_ns > first_ns
+            and sent_after(view, first_ns)
             and view.packet.enable_status == 0
             and self._fresh_locked(view, now_ns)
         ) or now_ns - last_ns >= _STOP_DISABLE_TIMEOUT_NS:
