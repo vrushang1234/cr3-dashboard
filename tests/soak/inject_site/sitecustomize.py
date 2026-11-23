@@ -127,3 +127,22 @@ def _start(spec: str) -> None:
 _SPEC = os.environ.get("SOAK_INJECT", "")
 if _SPEC and _is_server():
     _start(_SPEC)
+
+
+def _start_stall_watch(setting: str) -> None:
+    """``SOAK_STALLS`` (a diagnostic, off by default, `tests/soak/threadstalls.py`): ``1`` writes
+    ``stalls.json`` in the run's work folder, anything else is the file to write."""
+    path = Path(__file__).resolve().parent.parent / "threadstalls.py"
+    spec = importlib.util.spec_from_file_location("_soak_threadstalls", path)
+    if spec is None or spec.loader is None:
+        return
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    folder = os.environ.get("SOAK_INJECT_DIR")
+    target = Path(folder) / "stalls.json" if setting == "1" and folder else Path(setting)
+    module.start(target)
+
+
+_STALLS = os.environ.get("SOAK_STALLS", "")
+if _STALLS and _is_server():
+    _start_stall_watch(_STALLS)

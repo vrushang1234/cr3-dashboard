@@ -1,0 +1,16 @@
+{
+ "id": "B206",
+ "source": "tests/unit/core/test_diagnostics_rows.py::<module>#0",
+ "docstring": "Ruling 175: RobotDiagnosticsRows.materialised leaving out the operations.",
+ "product_file": "backend/core/diagnostics.py",
+ "patch": "--- a/backend/core/diagnostics.py\n+++ b/backend/core/diagnostics.py\n@@ -162,7 +162,7 @@\n             feedback_ring=self.feedback_ring,\n             timing=self.timing,\n             status_bytes=tuple(self.status_bytes),\n-            operations=tuple(self.operations),\n+            operations=(),\n             motion_tail=tuple(self.motion_tail),\n             motion_records=tuple(self.motion_records),\n             motion_health=self.motion_health,\n",
+ "caught_by": [
+  "tests/unit/core/test_diagnostics_rows.py::test_materialised_rows_equal_the_view_on_a_core_with_data_in_every_ring"
+ ],
+ "rule": "diagnostics_view() (the rows made at once) no longer holds the operations ring that diagnostics_rows() hands the export.",
+ "status": "runnable",
+ "rulings": [
+  "174",
+  "175"
+ ]
+}
