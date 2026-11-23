@@ -68,6 +68,18 @@ _PANELS_JS = (
     "return JSON.stringify(r)})()"
 )
 
+# The parts of criterion 7 (ruling 176(a)), in elements: the whole document, the Recording panel,
+# the self-test panel, whether the self-test panel shows a result (`selftest-result` exists) and
+# the rows of the list of recordings (`record-item`; the `recordings-more` line is not a row).
+_PARTS_JS = (
+    "(()=>{const n=e=>e?e.getElementsByTagName('*').length+1:0;"
+    "const q=t=>document.querySelector('[data-testid=\"'+t+'\"]');"
+    "return JSON.stringify({all:document.getElementsByTagName('*').length,"
+    "record:n(q('panel-record')),selftest:n(q('panel-selftest')),"
+    "result:q('selftest-result')!==null,"
+    "rows:document.querySelectorAll('[data-testid=\"record-item\"]').length})})()"
+)
+
 
 class PageProbe:
     def __init__(self, url: str, inject: str = "", size: tuple[int, int] = (1600, 1000)) -> None:
@@ -192,10 +204,20 @@ class PageProbe:
         self.pump(0.05)
         probe = self.call("Runtime.evaluate", {"expression": _PANELS_JS, "returnByValue": True})
         panels = (probe.get("result") or {}).get("value")
+        parts_probe = self.call(
+            "Runtime.evaluate", {"expression": _PARTS_JS, "returnByValue": True}
+        )
+        parts = (parts_probe.get("result") or {}).get("value")
+        parts = json.loads(parts) if isinstance(parts, str) else {}
         return {
             "heap_mb": heap["usedSize"] / (1024.0 * 1024.0),
             "dom_panels": json.loads(panels) if isinstance(panels, str) else None,
             "dom_nodes": dom["nodes"],
+            "dom_all": parts.get("all"),
+            "dom_record": parts.get("record"),
+            "dom_selftest": parts.get("selftest"),
+            "selftest_result": parts.get("result"),
+            "record_rows": parts.get("rows"),
             "console_errors": len(self.console_errors),
             "navigations": self.navigations,
         }
