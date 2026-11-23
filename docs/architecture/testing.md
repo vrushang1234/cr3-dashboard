@@ -575,9 +575,10 @@ criterion failed, else `INCOMPLETE` if any is incomplete or too short, else `PAS
 
 **Criterion 7 and the page's two bounded panels** (rulings 160(d) and 176(a)). Two panels of
 the page grow by design until they reach a bound: the list of recordings fills to its newest 50
-rows and then adds one line that counts the rest (`ui.md` 6.10; measured: 2,269 nodes in the
-document with no recording, 3,216 with 50, 3,220 with 51 or more), and the self-test panel shows
-its latest result once there is one (147 nodes, once). A comparison of the whole document with
+rows and then adds one line that counts the rest (`ui.md` 6.10; measured, in elements, which is
+what the probe counts for the three parts: 1,553 in the document with no recording, 2,101 with
+50, 2,102 with 53, and 1,497 outside the two panels throughout), and the self-test panel shows
+its latest result once there is one (from 10 elements to 96, once). A comparison of the whole document with
 the first cycle would call that growth a leak, so criterion 7 judges the whole document in three
 parts, each against the reference that is right for it: the rest of the document against the
 first cycle; the Recording panel against its bound, and against itself from the idle point at
