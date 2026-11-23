@@ -20,7 +20,7 @@ import io
 import json
 import logging
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any, Final
 
@@ -70,33 +70,32 @@ class MotionRecordStore:
     def path(self) -> Path:
         return self._path
 
-    def read_all(self, *, pace: Callable[[], None] | None = None) -> list[dict[str, Any]]:
-        """Every record on disk, oldest first; a line that is not a JSON object is skipped.
+    def read_all(self) -> list[dict[str, Any]]:
+        """Every record on disk, oldest first; a line that is not a JSON object is skipped."""
+        return list(self.iter_records())
 
-        ``pace``, when given, is called after each line: the diagnostics export's
-        ``InterpreterPacer`` (``backend.core.pacing``), since a full file is about 2000 records.
-        The lines are taken one at a time (decoding and splitting 4 MiB in one call keeps the
-        interpreter for about 4 ms); the records are ASCII JSON, so a line ends only at ``\\n``.
+    def iter_records(self) -> Iterator[dict[str, Any]]:
+        """``read_all`` one record at a time, so that a reader keeps one record alive at once.
+
+        The file is read in one call (which gives the interpreter up) and taken a line at a time
+        (decoding and splitting 4 MiB in one call keeps the interpreter for about 4 ms, T7.12c);
+        the records are ASCII JSON, so a line ends only at ``\\n``.
         """
         try:
             raw = self._path.read_bytes()
         except FileNotFoundError:
-            return []
+            return
         except OSError:
             _log.warning("could not read %s", self._path.name, exc_info=True)
-            return []
-        rows: list[dict[str, Any]] = []
+            return
         for raw_line in io.BytesIO(raw):
-            if pace is not None:
-                pace()
             line = raw_line.decode("utf-8", errors="replace")
             try:
                 row = json.loads(line)
             except ValueError:
                 continue  # a line cut short by a kill
             if isinstance(row, dict):
-                rows.append(row)
-        return rows
+                yield row
 
     def append(self, row: Mapping[str, Any]) -> None:
         """Append one record and flush; trims the file when it is over the bound. Never raises."""

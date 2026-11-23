@@ -14,7 +14,7 @@ from typing import Any, Final, Literal, Protocol
 
 from backend.core.capabilities import Capability, CapabilityStatus
 from backend.core.config import Config, EndEffectorConfig, RobotConfig
-from backend.core.diagnostics import RobotDiagnostics
+from backend.core.diagnostics import RobotDiagnostics, RobotDiagnosticsRows
 from backend.core.events import EventBus
 from backend.core.models import RobotModelSpec
 from backend.core.recording import Recorder
@@ -127,9 +127,12 @@ class RobotUnit(Protocol):
         """The unit's telemetry recorder."""
         ...
 
-    def diagnostics_view(self, *, pace: Callable[[], None] | None = None) -> RobotDiagnostics:
-        """Copies of the diagnostic rings of core.md 12; ``pace``, when given, is called between
-        entries (the export's ``InterpreterPacer``, ``backend.core.pacing``)."""
+    def diagnostics_view(self) -> RobotDiagnostics:
+        """Copies of the diagnostic rings of core.md 12."""
+        ...
+
+    def diagnostics_rows(self) -> RobotDiagnosticsRows:
+        """``diagnostics_view`` with its long fields made a row at a time as they are read."""
         ...
 
     def plan(self, plan_id: str) -> Mapping[str, Any] | None:

@@ -30,7 +30,11 @@ from backend.core.config import (
 from backend.core.errors import ConfigError, CoreError
 from backend.core.logs import configure_logging
 from backend.core.models import ROBOT_MODELS
-from backend.core.platform_support import install_exit_handlers, set_process_priority
+from backend.core.platform_support import (
+    configure_interpreter,
+    install_exit_handlers,
+    set_process_priority,
+)
 from backend.core.sim_process import SimProcess
 from backend.session.instance_lock import InstanceLocks, ServerInfo
 from backend.tools._common import (
@@ -205,8 +209,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         # 3. Logging.
         stop_logging = configure_logging(data_dir, console_level=config.server.console_log_level)
 
-        # Priority class: before any fake robot or robot link starts.
+        # Priority class and the interpreter's switch interval: before any fake robot or robot
+        # link starts (T7.12i).
         set_process_priority(config.server.process_priority)
+        configure_interpreter()
 
         # 4. Fake robots.
         simulated: frozenset[str] = frozenset()

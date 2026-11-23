@@ -29,7 +29,7 @@ import re
 import subprocess
 import traceback
 import zipfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 import backend
 from backend.core.pacing import InterpreterPacer
-from backend.core.platform_support import process_priority
+from backend.core.platform_support import interpreter_settings, process_priority
 from backend.core.points import points_path
 from backend.core.procstat import ProcessSampler
 from backend.core.storage import write_atomic
@@ -50,6 +50,8 @@ __all__ = [
     "DiagnosticsContext",
     "RawPacketRecord",
     "RobotDiagnostics",
+    "RobotDiagnosticsRows",
+    "Rows",
     "export_diagnostics",
 ]
 
@@ -104,6 +106,67 @@ class RobotDiagnostics:
     # master index, the stale indices, the failure counts, whether Connect was pressed in this
     # run, the stored confirmation and the last 100 gripper exchanges with their durations.
     end_effector: Mapping[str, Any] | None = None
+
+
+class Rows:
+    """Rows made one at a time as they are iterated; iterable more than once (T7.12i).
+
+    ``source`` returns what was copied by reference under a lock (or reads a file a line at a
+    time) and ``make`` turns one entry into its plain mapping. The export writes each row and
+    drops it before the next is made, so it keeps no thousands of new mappings alive: such
+    survivors are what the collector traverses, and beside an export that kept them its young
+    collections of 15,000 to 25,000 objects took 2.5 to 6.6 ms each, every one a stall of every
+    thread.
+    """
+
+    __slots__ = ("_make", "_source")
+
+    def __init__(
+        self,
+        source: Callable[[], Iterable[Any]],
+        make: Callable[[Any], Mapping[str, Any]] = dict,
+    ) -> None:
+        self._source = source
+        self._make = make
+
+    def __iter__(self) -> Iterator[Mapping[str, Any]]:
+        make = self._make
+        for item in self._source():
+            yield make(item)
+
+
+@dataclass(frozen=True, slots=True)
+class RobotDiagnosticsRows:
+    """``RobotDiagnostics`` with its long fields as ``Rows``, returned by ``diagnostics_rows()``
+    for the export; ``diagnostics_view()`` is this, materialised."""
+
+    exchanges: Iterable[Mapping[str, Any]]
+    state_history: Iterable[Mapping[str, Any]]
+    feedback_ring: tuple[RawPacketRecord, ...]
+    timing: Mapping[str, Any]
+    status_bytes: Iterable[Mapping[str, Any]] = ()
+    operations: Iterable[Mapping[str, Any]] = ()
+    motion_tail: Iterable[Mapping[str, Any]] = ()
+    motion_records: Iterable[Mapping[str, Any]] = ()
+    motion_health: Mapping[str, Any] | None = None
+    plans: tuple[Mapping[str, Any], ...] = ()
+    end_effector: Mapping[str, Any] | None = None
+
+    def materialised(self) -> RobotDiagnostics:
+        """Every row made now, as tuples."""
+        return RobotDiagnostics(
+            exchanges=tuple(self.exchanges),
+            state_history=tuple(self.state_history),
+            feedback_ring=self.feedback_ring,
+            timing=self.timing,
+            status_bytes=tuple(self.status_bytes),
+            operations=tuple(self.operations),
+            motion_tail=tuple(self.motion_tail),
+            motion_records=tuple(self.motion_records),
+            motion_health=self.motion_health,
+            plans=self.plans,
+            end_effector=self.end_effector,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,16 +294,15 @@ def _latest_selftest(data_dir: Path) -> Any:
 
 
 def _events(registry: DeviceRegistry, start_ns: int, pace: Callable[[], None] = _no_pause) -> str:
-    rows: list[dict[str, Any]] = []
-    after = 0
-    bus = registry.events
-    while True:
-        batch, _ = bus.since(after, limit=_EVENT_PAGE)
-        if not batch:
-            break
-        for event in batch:
-            rows.append(
-                {
+    def rows() -> Iterator[dict[str, Any]]:
+        after = 0
+        bus = registry.events
+        while True:
+            batch, _ = bus.since(after, limit=_EVENT_PAGE)
+            if not batch:
+                return
+            for event in batch:
+                yield {
                     "seq": event.seq,
                     "t_ms": (event.t_ns - start_ns) / _NS_PER_MS,
                     "utc": event.utc.astimezone(UTC).strftime(_UTC_FORMAT),
@@ -250,40 +312,9 @@ def _events(registry: DeviceRegistry, start_ns: int, pace: Callable[[], None] = 
                     "message": event.message,
                     "data": _redact(event.data),
                 }
-            )
-            pace()
-        after = batch[-1].seq
-    text = _jsonl(rows, pace)
-    _release(rows, pace)
-    return text
+            after = batch[-1].seq
 
-
-def _release(items: list[Any], pace: Callable[[], None]) -> None:
-    """Empty ``items`` one entry at a time, with ``pace`` between.
-
-    Freeing a large structure is one call that keeps the interpreter until the last object of it
-    is gone, and no pause can come inside it: a full day's copies of one robot (about 5000
-    motion records and 2000 ticks) took about 3.5 ms at once (T7.12c).
-    """
-    while items:
-        items.pop()
-        pace()
-
-
-def _release_view(holder: dict[str, Any], pace: Callable[[], None]) -> None:
-    """Free the copies ``_robot_members`` read (``holder`` is their only reference) in pieces."""
-    view = holder.pop("diag", None)
-    holder.clear()
-    if view is None:
-        return
-    pieces = [
-        list(value)
-        for value in (getattr(view, field.name) for field in dataclasses.fields(view))
-        if isinstance(value, tuple)
-    ]
-    del view  # the view and its tuples go; their entries are held by ``pieces`` alone now
-    for items in pieces:
-        _release(items, pace)
+    return _jsonl(rows(), pace)
 
 
 def _robot_members(
@@ -293,11 +324,8 @@ def _robot_members(
     context: DiagnosticsContext,
     emit: Callable[[str, Callable[[], str | bytes]], None],
     pace: Callable[[], None] = _no_pause,
-) -> dict[str, Any]:
-    """Add the ``robots/<id>/`` members. Each is collected through ``emit`` on its own.
-
-    Returns what it read (the robot's snapshot and copies), for ``_release_view`` to free.
-    """
+) -> None:
+    """Add the ``robots/<id>/`` members. Each is collected through ``emit`` on its own."""
     prefix = f"robots/{robot_id}/"
     start_ns = context.server_start_ns
     holder: dict[str, Any] = {}
@@ -307,9 +335,9 @@ def _robot_members(
             holder["snap"] = registry.unit(robot_id).snapshot()
         return holder["snap"]
 
-    def diag() -> RobotDiagnostics:
+    def diag() -> RobotDiagnosticsRows:
         if "diag" not in holder:
-            holder["diag"] = registry.unit(robot_id).diagnostics_view(pace=pace)
+            holder["diag"] = registry.unit(robot_id).diagnostics_rows()
         return holder["diag"]
 
     def descriptor() -> str:
@@ -395,7 +423,7 @@ def _robot_members(
     except Exception:  # noqa: BLE001 - the members above already report the failure
         has_motion = False
     if not has_motion:
-        return holder
+        return
 
     def motion_tail() -> str:
         return _jsonl((_relative_ns(row, start_ns) for row in diag().motion_tail), pace)
@@ -414,7 +442,6 @@ def _robot_members(
     emit(prefix + "motion_records.jsonl", motion_records)
     emit(prefix + "motion_health.json", motion_health)
     emit(prefix + "plans.jsonl", plans)
-    return holder
 
 
 def _reset_check_files(data_dir: Path, robot_id: str) -> list[Path]:
@@ -474,7 +501,7 @@ def export_diagnostics(
     optional_log("server.jsonl")
     optional_log("server.jsonl.1")
     for robot_id in robot_ids:
-        _release_view(_robot_members(robot_id, registry, data_dir, context, emit, pace), pace)
+        _robot_members(robot_id, registry, data_dir, context, emit, pace)
 
     git_commit = _git_commit(Path(__file__).resolve().parents[2])
 
@@ -491,6 +518,7 @@ def export_diagnostics(
             "python": platform.python_version(),
             "platform": platform.platform(),
             "process_priority": process_priority(),
+            "interpreter": interpreter_settings(),
         },
         "git_commit": git_commit,
         "ui_build": context.ui_build,
