@@ -119,9 +119,19 @@ class MotionRecordStore:
             _log.warning("could not write a motion record to %s", self._path.name, exc_info=True)
 
     def _trim(self) -> None:
-        """Drop the oldest half of the lines (atomic rewrite)."""
-        lines = self._path.read_bytes().splitlines(keepends=True)
-        kept = lines[len(lines) // 2 :]
-        if kept and not kept[-1].endswith(b"\n"):
-            kept[-1] += b"\n"
-        write_atomic(self._path, b"".join(kept))
+        """Drop the oldest half of the lines (atomic rewrite).
+
+        The cut is found by counting line ends in the bytes, never by splitting the file into
+        lines: splitting 4 MiB into some 2,700 objects and joining them again is one call that
+        kept the interpreter for up to 11 ms (T7.12i, measured on the record writer during a
+        jog of the other robot). The records are ASCII JSON, so a line ends only at ``\\n``.
+        """
+        data = self._path.read_bytes()
+        lines = data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
+        cut = 0
+        for _ in range(lines // 2):
+            cut = data.index(b"\n", cut) + 1
+        kept = data[cut:]
+        if kept and not kept.endswith(b"\n"):
+            kept += b"\n"
+        write_atomic(self._path, kept)
