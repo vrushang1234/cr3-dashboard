@@ -22,10 +22,12 @@ import re
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
+from tests.batchutil import Attach, Batches
 from tests.conftest import CoreFactory, CoreRig
 from tests.gotoutil import fk_pose, ready_goto, run_goto, run_plan, shifted, taught
 from tests.motionutil import START, Heartbeats, wait_motion_over
@@ -33,7 +35,7 @@ from tests.pathutil import REQUIRED, Report, check, reference_drift, run_tool
 from tests.phase2 import snap
 from tests.support import wait_until
 
-pytestmark = pytest.mark.serial
+pytestmark = pytest.mark.serial  # a: a rate: more than 1200 rows in 10.6 s, none dropped
 
 RECORD_S = 10.6  # a little over the 10 s the tool needs
 ROOT = Path(__file__).resolve().parents[2]
@@ -125,8 +127,7 @@ def figures(report: Report) -> tuple[float, float]:
     return float(mm[1]), float(deg[1])
 
 
-@pytest.mark.slow
-def test_a_still_arm_in_drag_mode_passes_drift(core_factory: CoreFactory) -> None:
+def _still_arm_scene(core_factory: CoreFactory) -> None:
     rig = dragging_rig(core_factory)
     path = record(rig)
     report = check(["drift", str(path)])
@@ -146,8 +147,7 @@ def test_a_still_arm_in_drag_mode_passes_drift(core_factory: CoreFactory) -> Non
     assert out.splitlines()[-1] == "Result: PASS", out
 
 
-@pytest.mark.slow
-def test_a_slow_drift_that_moves_the_tool_more_than_the_limit_fails_drift(
+def _slow_drift_scene(
     core_factory: CoreFactory,
 ) -> None:
     rig = dragging_rig(core_factory)
@@ -171,8 +171,7 @@ def test_a_slow_drift_that_moves_the_tool_more_than_the_limit_fails_drift(
     assert out.splitlines()[-1] == "Result: FAIL", out
 
 
-@pytest.mark.slow
-def test_a_drift_below_the_limits_passes_and_the_same_drift_fails_a_tighter_limit(
+def _drift_below_scene(
     core_factory: CoreFactory,
 ) -> None:
     rig = dragging_rig(core_factory)
@@ -189,8 +188,7 @@ def test_a_drift_below_the_limits_passes_and_the_same_drift_fails_a_tighter_limi
     assert tight.result == "FAIL", tight.text
 
 
-@pytest.mark.slow
-def test_a_recording_with_drag_mode_off_is_refused(core_factory: CoreFactory) -> None:
+def _drag_mode_off_scene(core_factory: CoreFactory) -> None:
     rig = dragging_rig(core_factory, drag=False)
     path = record(rig)
     code, out, err = run_tool(["drift", str(path)])
@@ -206,8 +204,7 @@ def test_a_recording_with_drag_mode_off_is_refused(core_factory: CoreFactory) ->
     assert not any(row.startswith("Result:") for row in lines)
 
 
-@pytest.mark.slow
-def test_drag_mode_switched_off_during_the_recording_is_refused_at_the_files_line(
+def _switched_off_scene(
     core_factory: CoreFactory,
 ) -> None:
     rig = dragging_rig(core_factory)
@@ -302,3 +299,56 @@ def test_a_recording_stopped_while_the_arm_moves_is_refused(core_factory: CoreFa
     assert out.splitlines() == [
         "The recording must start before the move and end after it (the arm was moving at its end)."
     ]
+
+
+# M7 6.3 method 1: the five drift recordings above run in two batches, each on its own fake robot
+# and core (`tests/batchutil.py`), started 1.1 s apart: a recording's file is named to the second.
+# The `line` tests above are not batched: each teaches points into the one store of the test's
+# data folder.
+_DRIFT_SCENES: dict[str, Callable[[CoreFactory], None]] = {
+    "still": _still_arm_scene,
+    "slow_drift": _slow_drift_scene,
+    "drift_below": _drift_below_scene,
+    "drag_mode_off": _drag_mode_off_scene,
+    "switched_off": _switched_off_scene,
+}
+DRIFTS = Batches(
+    [["still", "slow_drift", "drift_below"], ["drag_mode_off", "switched_off"]],
+    _DRIFT_SCENES.__getitem__,
+    stagger_s=1.1,
+)
+
+
+@pytest.mark.slow
+def test_a_still_arm_in_drag_mode_passes_drift(
+    core_factory: CoreFactory, report_attachments: Attach
+) -> None:
+    DRIFTS.run("still", core_factory, attach=report_attachments)
+
+
+@pytest.mark.slow
+def test_a_slow_drift_that_moves_the_tool_more_than_the_limit_fails_drift(
+    core_factory: CoreFactory, report_attachments: Attach
+) -> None:
+    DRIFTS.run("slow_drift", core_factory, attach=report_attachments)
+
+
+@pytest.mark.slow
+def test_a_drift_below_the_limits_passes_and_the_same_drift_fails_a_tighter_limit(
+    core_factory: CoreFactory, report_attachments: Attach
+) -> None:
+    DRIFTS.run("drift_below", core_factory, attach=report_attachments)
+
+
+@pytest.mark.slow
+def test_a_recording_with_drag_mode_off_is_refused(
+    core_factory: CoreFactory, report_attachments: Attach
+) -> None:
+    DRIFTS.run("drag_mode_off", core_factory, attach=report_attachments)
+
+
+@pytest.mark.slow
+def test_drag_mode_switched_off_during_the_recording_is_refused_at_the_files_line(
+    core_factory: CoreFactory, report_attachments: Attach
+) -> None:
+    DRIFTS.run("switched_off", core_factory, attach=report_attachments)

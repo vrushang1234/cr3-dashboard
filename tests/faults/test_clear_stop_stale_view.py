@@ -39,11 +39,15 @@ settled by a stale view as often; `StopDrag()` never was.
 
 from __future__ import annotations
 
+import functools
 import statistics
 import time
+from collections.abc import Callable
+from typing import Any
 
 import pytest
 
+from tests.batchutil import Attach, Batches, chunked
 from tests.conftest import CoreFactory, FakeRobotFactory
 from tests.motionrig import FAST
 from tests.stalefeedutil import (
@@ -84,31 +88,9 @@ RESTART_CODE = "stop_sequence_restarted"  # motion.md 12
 QUIET_S = 1.0  # "no restart": a bounded wait by nature, after the sequence is at rest
 
 
-@pytest.mark.serial  # a: Clear Stop accepted within ruling 144's time plus the delay
-@pytest.mark.parametrize("delay", DELAYS, ids=[d.name for d in DELAYS])
-@pytest.mark.parametrize("ignored", [False, True], ids=["stop-drag-obeyed", "stop-drag-ignored"])
-@pytest.mark.parametrize("reserved", [False, True], ids=["one-connection", "reserved"])
-def test_an_interrupted_start_drag_is_settled_only_by_a_view_sent_after_its_end(
+def _start_drag_scene(
     core_factory: CoreFactory, reserved: bool, ignored: bool, delay: Delay
 ) -> None:
-    """Ruling 179(b) on ruling 179(a)'s scene, `test_clear_stop_window.py`'s first test with every
-    feedback packet delivered late, the delay set MID-STREAM (it reads as lag): `StartDrag()`
-    written, its reply and effect held `HELD_S`; Stop pressed at rest; Clear Stop every 2 ms from
-    the latch.
-
-    - Clear Stop is never accepted while the fake arm is in drag mode and enabled (read at once
-      after the acceptance, in the polling thread);
-    - the view that let it through was sent after the `StartDrag()` exchange's end and after
-      the effect (where the latch's `StopDrag()` follows the reply on the one connection and is
-      obeyed, this is the only check that can fail: drag mode is on for under a millisecond);
-    - every refusal is `stop_in_progress`;
-    - Clear Stop IS accepted, within ruling 144's time plus the delay plus `ALLOWANCE_S` of the
-      latch;
-    - for 1.5 s after, the arm is never in drag mode without a latch.
-
-    Proven by breaking the product: the comparison of ruling 143(a) put back in
-    `_interrupted_command_unsettled_locked` (`view.t_rx_ns > ended_ns` for `sent_after`) made
-    every variant fail at 12 ms (catalogue)."""
     rig, case = start_drag_case(core_factory, reserved=reserved, ignored=ignored, delay=delay)
     seen = case.describe()
     accepted = case.accepted
@@ -125,25 +107,7 @@ def test_an_interrupted_start_drag_is_settled_only_by_a_view_sent_after_its_end(
     assert not rig.fake.snapshot().dragging, seen
 
 
-@pytest.mark.serial  # a: Clear Stop within 0.25 s of the end plus the delay
-@pytest.mark.parametrize("delay", DELAYS, ids=[d.name for d in DELAYS])
-@pytest.mark.parametrize("item", INTERRUPTED, ids=[c.op for c in INTERRUPTED])
-def test_another_interrupted_command_is_settled_only_by_a_view_sent_after_its_end(
-    core_factory: CoreFactory, item: Interrupted, delay: Delay
-) -> None:
-    """Ruling 179(b) for the other commands of `test_clear_stop_window.py`'s `INTERRUPTED`
-    (`EnableRobot()`, `PowerOn()`, `ClearError()`, the `StopDrag()` of an operator's
-    `drag_stop`), each written and its reply held `HELD_S`, Stop pressed, Clear Stop every 2 ms,
-    the delay set MID-STREAM: Clear Stop is accepted, within `OTHER_BOUND_S` plus the delay of
-    the end; every refusal is `stop_in_progress`; the view that let it through was sent after the
-    end; the arm ends as the command leaves it, and the latch is clear.
-
-    Measured before the fix (20 runs each at no delay, 4 and 12 ms): `EnableRobot()`, `PowerOn()`
-    and `ClearError()` were settled by a view sent before the end in 20 of 20 runs at 12 ms (19,
-    20 and 20 of 20 at 4 ms; 1, 2 and 0 at none), Clear Stop accepted 2.6 to 9.4 ms after the
-    end, with no other consequence seen: the arm ended as specified every time. `StopDrag()`
-    never was: a view sent before its end shows drag mode on with the arm enabled, which refuses
-    Clear Stop by itself (guard G2, ruling 137(i)); accepted 11 to 39 ms after the end."""
+def _other_scene(core_factory: CoreFactory, item: Interrupted, delay: Delay) -> None:
     rig, case = other_case(core_factory, item, delay)
     seen = case.describe()
     accepted = case.accepted
@@ -263,3 +227,77 @@ def test_the_known_limit_a_delay_constant_from_the_first_packet_is_not_seen(
     assert case.settled_by_a_view_sent_after_the_end(), (
         f"settled by a view sent before the end: {seen}"
     )
+
+
+# M7 6.3 method 1: the scenes of the two tests above run four at a time, each on its own fake
+# robot and core (`tests/batchutil.py`); each test reads its own scene's outcome.
+_DELAY = {d.name: d for d in DELAYS}
+_ITEM = {c.op: c for c in INTERRUPTED}
+_START_DRAG_KEYS = [(r, i, d.name) for r in (False, True) for i in (False, True) for d in DELAYS]
+_OTHER_KEYS = [(c.op, d.name) for c in INTERRUPTED for d in DELAYS]
+
+
+def _scene(key: Any) -> Callable[..., None]:
+    if len(key) == 3:
+        reserved, ignored, delay = key
+        return functools.partial(
+            _start_drag_scene, reserved=reserved, ignored=ignored, delay=_DELAY[delay]
+        )
+    return functools.partial(_other_scene, item=_ITEM[key[0]], delay=_DELAY[key[1]])
+
+
+SCENES = Batches(chunked(_START_DRAG_KEYS) + chunked(_OTHER_KEYS), _scene)
+
+
+@pytest.mark.serial  # a: Clear Stop accepted within ruling 144's time plus the delay
+@pytest.mark.parametrize("delay", DELAYS, ids=[d.name for d in DELAYS])
+@pytest.mark.parametrize("ignored", [False, True], ids=["stop-drag-obeyed", "stop-drag-ignored"])
+@pytest.mark.parametrize("reserved", [False, True], ids=["one-connection", "reserved"])
+def test_an_interrupted_start_drag_is_settled_only_by_a_view_sent_after_its_end(
+    core_factory: CoreFactory,
+    reserved: bool,
+    ignored: bool,
+    delay: Delay,
+    report_attachments: Attach,
+) -> None:
+    """Ruling 179(b) on ruling 179(a)'s scene, `test_clear_stop_window.py`'s first test with every
+    feedback packet delivered late, the delay set MID-STREAM (it reads as lag): `StartDrag()`
+    written, its reply and effect held `HELD_S`; Stop pressed at rest; Clear Stop every 2 ms from
+    the latch.
+
+    - Clear Stop is never accepted while the fake arm is in drag mode and enabled (read at once
+      after the acceptance, in the polling thread);
+    - the view that let it through was sent after the `StartDrag()` exchange's end and after
+      the effect (where the latch's `StopDrag()` follows the reply on the one connection and is
+      obeyed, this is the only check that can fail: drag mode is on for under a millisecond);
+    - every refusal is `stop_in_progress`;
+    - Clear Stop IS accepted, within ruling 144's time plus the delay plus `ALLOWANCE_S` of the
+      latch;
+    - for 1.5 s after, the arm is never in drag mode without a latch.
+
+    Proven by breaking the product: the comparison of ruling 143(a) put back in
+    `_interrupted_command_unsettled_locked` (`view.t_rx_ns > ended_ns` for `sent_after`) made
+    every variant fail at 12 ms (catalogue)."""
+    SCENES.run((reserved, ignored, delay.name), core_factory, attach=report_attachments)
+
+
+@pytest.mark.serial  # a: Clear Stop within 0.25 s of the end plus the delay
+@pytest.mark.parametrize("delay", DELAYS, ids=[d.name for d in DELAYS])
+@pytest.mark.parametrize("item", INTERRUPTED, ids=[c.op for c in INTERRUPTED])
+def test_another_interrupted_command_is_settled_only_by_a_view_sent_after_its_end(
+    core_factory: CoreFactory, item: Interrupted, delay: Delay, report_attachments: Attach
+) -> None:
+    """Ruling 179(b) for the other commands of `test_clear_stop_window.py`'s `INTERRUPTED`
+    (`EnableRobot()`, `PowerOn()`, `ClearError()`, the `StopDrag()` of an operator's
+    `drag_stop`), each written and its reply held `HELD_S`, Stop pressed, Clear Stop every 2 ms,
+    the delay set MID-STREAM: Clear Stop is accepted, within `OTHER_BOUND_S` plus the delay of
+    the end; every refusal is `stop_in_progress`; the view that let it through was sent after the
+    end; the arm ends as the command leaves it, and the latch is clear.
+
+    Measured before the fix (20 runs each at no delay, 4 and 12 ms): `EnableRobot()`, `PowerOn()`
+    and `ClearError()` were settled by a view sent before the end in 20 of 20 runs at 12 ms (19,
+    20 and 20 of 20 at 4 ms; 1, 2 and 0 at none), Clear Stop accepted 2.6 to 9.4 ms after the
+    end, with no other consequence seen: the arm ended as specified every time. `StopDrag()`
+    never was: a view sent before its end shows drag mode on with the arm enabled, which refuses
+    Clear Stop by itself (guard G2, ruling 137(i)); accepted 11 to 39 ms after the end."""
+    SCENES.run((item.op, delay.name), core_factory, attach=report_attachments)
