@@ -29,6 +29,7 @@ from backend.core.storage import write_atomic
 __all__ = ["MAX_BYTES", "MotionRecordStore", "motion_records_path", "record_key", "storable"]
 
 MAX_BYTES: Final[int] = 4 * 1024 * 1024
+_COUNT_PIECE: Final[int] = 64 * 1024  # bytes counted in one call when the file is trimmed
 _SIM_DIR: Final = "sim"
 
 _log = logging.getLogger("cr3.core.motion_records")
@@ -121,17 +122,24 @@ class MotionRecordStore:
     def _trim(self) -> None:
         """Drop the oldest half of the lines (atomic rewrite).
 
-        The cut is found by counting line ends in the bytes, never by splitting the file into
-        lines: splitting 4 MiB into some 2,700 objects and joining them again is one call that
-        kept the interpreter for up to 11 ms (T7.12i, measured on the record writer during a
-        jog of the other robot). The records are ASCII JSON, so a line ends only at ``\\n``.
+        No call here works on the whole 4 MiB at once, because no other thread can run during
+        such a call (T7.12i, measured on the record writer during the other robot's jog): the
+        file was split into some 2,700 line objects and joined again (up to 11 ms), and even
+        counting its line ends in one call takes 4 ms. The line ends are counted in pieces of
+        ``_COUNT_PIECE`` bytes, the cut is found line by line, and the kept part is written from
+        a view of the bytes read, not a copy. The records are ASCII JSON, so a line ends only at
+        ``\\n``.
         """
         data = self._path.read_bytes()
-        lines = data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
+        lines = sum(
+            data.count(b"\n", start, start + _COUNT_PIECE)
+            for start in range(0, len(data), _COUNT_PIECE)
+        )
+        torn = bool(data) and not data.endswith(b"\n")
+        if torn:
+            lines += 1
         cut = 0
         for _ in range(lines // 2):
             cut = data.index(b"\n", cut) + 1
-        kept = data[cut:]
-        if kept and not kept.endswith(b"\n"):
-            kept += b"\n"
-        write_atomic(self._path, kept)
+        kept = memoryview(data)[cut:]
+        write_atomic(self._path, bytes(kept) + b"\n" if torn and len(kept) else kept)

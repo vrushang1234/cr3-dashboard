@@ -29,7 +29,7 @@ def _utc_stamp(moment: datetime | None = None) -> str:
     return (moment or datetime.now(UTC)).strftime(_STAMP_FORMAT)
 
 
-def write_atomic(path: Path, data: bytes) -> None:
+def write_atomic(path: Path, data: bytes | memoryview) -> None:
     """Write ``data`` so that no partial file ever appears under ``path``.
 
     Temporary file in the same directory, flush, fsync, ``os.replace``. A ``PermissionError``
