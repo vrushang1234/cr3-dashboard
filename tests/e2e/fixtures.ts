@@ -11,6 +11,7 @@ import {
   portIsFree,
   sliceFor,
 } from './ports.ts';
+import { FrameCapture, setCurrentCapture, wrapBrowser } from './framecapture.ts';
 import { removeFolder, spawnTree, stopTree } from './processes.ts';
 import { slow } from './slow.ts';
 import {
@@ -383,9 +384,38 @@ export interface Options {
 
 export interface Fixtures {
   server: SimServer;
+  frameCapture: FrameCapture;
 }
 
 export const test = base.extend<Fixtures & Options>({
+  // Ruling 154(a): every test's pages, sockets, frames and stalls are recorded, and the record is
+  // attached to the report of a test that did not end as expected (`framecapture.ts`).
+  frameCapture: [
+    async ({}, use, testInfo) => {
+      const capture = new FrameCapture();
+      setCurrentCapture(capture);
+      try {
+        await use(capture);
+      } finally {
+        setCurrentCapture(null);
+        await capture.readOpenPages();
+        await capture.attachIfFailed(testInfo);
+      }
+    },
+    { auto: true },
+  ],
+  context: async ({ context, frameCapture }, use) => {
+    await frameCapture.watchContext(context);
+    await use(context);
+    await frameCapture.readOpenPages();
+  },
+  browser: [
+    async ({ browser }, use) => {
+      wrapBrowser(browser);
+      await use(browser);
+    },
+    { scope: 'worker' },
+  ],
   serverConfig: ['config.yaml', { option: true }],
   server: async ({ serverConfig }, use, testInfo) => {
     const dataDir = mkdtempSync(join(tmpdir(), 'cr3-e2e-data-'));
