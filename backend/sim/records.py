@@ -9,7 +9,13 @@ from typing import Literal
 
 from backend.sim.kinematics import EulerConvention
 
-__all__ = ["FakeRobotConfig", "FakeRobotSnapshot", "PortName", "ReceivedCommand"]
+__all__ = [
+    "FakeRobotConfig",
+    "FakeRobotSnapshot",
+    "FeedbackSample",
+    "PortName",
+    "ReceivedCommand",
+]
 
 PortName = Literal["dashboard", "motion", "feedback"]
 
@@ -50,6 +56,26 @@ class FakeRobotConfig:
     gripper_init_direction: int = 0  # register 769: 0 initialises toward open, 1 toward closed
     gripper_slave_id: int = 1  # the Modbus slave id the gripper answers to
     gripper_initialised: bool = False  # its state at start
+
+
+@dataclass(frozen=True)
+class FeedbackSample:
+    """One feedback tick as the fake robot sampled and released it (`FakeRobot.feedback_samples`).
+
+    The packet of tick `tick` carries `timestamp_ms` and the state read at `sampled_ns`; it was
+    released for writing to every open feedback connection at `released_ns` (None: not yet, it
+    is still held by `feedback_delay_s` or `feedback_pause_s`). Times are the fake robot's own
+    `time.perf_counter_ns()`, as in `ReceivedCommand.time_ns`. With `feedback_repeat` the bytes
+    written are a copy of an older packet; the sample still describes the tick's own reading."""
+
+    tick: int  # 0, 1, 2 ... since start()
+    timestamp_ms: int  # the controller timestamp the tick computed
+    sampled_ns: int  # when the state was read, under the state lock
+    released_ns: int | None  # when the packet was handed to the connections
+    dragging: bool  # the state at `sampled_ns`, as the packet's flags show it
+    enabled: bool
+    powered: bool
+    alarm: bool  # any controller or servo alarm (`error_status` 1)
 
 
 @dataclass(frozen=True)

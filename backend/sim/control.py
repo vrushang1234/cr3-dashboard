@@ -240,6 +240,8 @@ def handle_request(robot: FakeRobot, op: str, args: Mapping[str, Any]) -> Any:
         robot.set_demo_motion(_flag(args.get("enabled"), "enabled"))
     elif op == "received":
         return _received(robot)
+    elif op == "feedback_samples":
+        return [dataclasses.asdict(sample) for sample in robot.feedback_samples()]
     elif op == "clear_received":
         robot.clear_received()
     else:

@@ -11,6 +11,7 @@ from backend.sim.kinematics import ArmModel, Pose
 from backend.sim.records import (
     FakeRobotConfig,
     FakeRobotSnapshot,
+    FeedbackSample,
     PortName,
     ReceivedCommand,
 )
@@ -139,6 +140,11 @@ class FakeRobot:
     def received(self) -> tuple[ReceivedCommand, ...]:
         """Every command since start() or clear_received()."""
         return self._server.received()
+
+    def feedback_samples(self) -> tuple[FeedbackSample, ...]:
+        """The newest feedback ticks (at most 1024), oldest first: when each packet's state was
+        read and when it was released to the connections (`FeedbackSample`)."""
+        return self._server.feedback_samples()
 
     def clear_received(self) -> None:
         self._server.clear_received()

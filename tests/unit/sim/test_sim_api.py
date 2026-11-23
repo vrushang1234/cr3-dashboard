@@ -25,6 +25,7 @@ def test_exported_names() -> None:
         "FakeRobotConfig",
         "FakeRobotSnapshot",
         "Faults",
+        "FeedbackSample",
         "IkFailureMode",
         "MultiClientPolicy",
         "PortName",
@@ -168,7 +169,7 @@ def parameters(function: object) -> list[tuple[str, str]]:
 
 def test_fake_robot_methods_and_signatures() -> None:
     assert parameters(FakeRobot.__init__) == [("config", "POSITIONAL_OR_KEYWORD")]
-    for name in ("start", "stop", "snapshot", "received", "clear_received"):
+    for name in ("start", "stop", "snapshot", "received", "clear_received", "feedback_samples"):
         assert parameters(getattr(FakeRobot, name)) == []
     for name in ("host", "dashboard_port", "motion_port", "feedback_port", "faults"):
         assert isinstance(getattr(FakeRobot, name), property)
