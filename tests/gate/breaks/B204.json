@@ -1,0 +1,16 @@
+{
+ "id": "B204",
+ "source": "tests/integration/test_export_beside_jog.py::<module>#0",
+ "docstring": "Rulings 174 and 175: the interpreter's switch interval back at CPython's 5 ms (one line of platform_support.py).",
+ "product_file": "backend/core/platform_support.py",
+ "patch": "--- a/backend/core/platform_support.py\n+++ b/backend/core/platform_support.py\n@@ -225,7 +225,7 @@\n # with 1,690 switches a second. Not measured on Windows yet: there CPython's wait for the\n # interpreter takes whole milliseconds (read from its source), so a value below 1 ms should mean\n # \"hand over at the next opportunity\"; the bench run measures it.\n-SWITCH_INTERVAL_S: Final = 0.0005\n+SWITCH_INTERVAL_S: Final = 0.005\n \n \n def configure_interpreter(*, switch_interval_s: float = SWITCH_INTERVAL_S) -> dict[str, Any]:\n",
+ "caught_by": [
+  "tests/integration/test_export_beside_jog.py::test_an_export_and_a_self_test_beside_a_jog_do_not_disturb_it"
+ ],
+ "rule": "The server hands the interpreter over only every 5 ms again, so an export or a self-test beside a jog delays motion ticks: ServoJ intervals above 35 ms, backlog events, failed self-test checks and a publication gap above 30 ms.",
+ "status": "runnable",
+ "rulings": [
+  "174",
+  "175"
+ ]
+}
