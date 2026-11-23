@@ -489,6 +489,7 @@ that is marked `slow`, not `soak`, and is in the gate.
 | S2 | the randomised Stop sequences (`tests/soak/test_stop_random.py`) | 2,000 seeds `full` and 400 seeds `hang`: about 4.5 h | development machine |
 | S3 | the server started and ended 200 times | about 12 min | development machine; 20 cycles on the bench PC in run W2 |
 | S4 | every property test at 20 times its number of examples, not derandomised, with the seed printed | hours; not measured whole | development machine |
+| S5 | a diagnostics export and a timing self-test beside a jog (`tests/soak/test_export_beside_jog.py`; BOARD.md rulings 174, 175 and 177) | 30 rounds of each of five kinds: about 25 min | development machine |
 
 The lengths are those measured when the harness was proven (BOARD.md ruling 160): S1 runs for its
 8 h by its own clock; S2 took about 4.5 h for its 2,000 seeds plus the 400 of the hang profile;
@@ -635,6 +636,37 @@ With `SOAK_PROPERTY=1` every property test runs 20 times its
 own number of examples, not derandomised, with the seed printed. Pass: no failure. A failing example is
 a finding and is pinned as an ordinary test with its fix (ruling 113).
 
+### 8.5a S5, an export and a self-test beside a jog
+
+The rig (`tests/exportrig.py`): the server as a child process with `--sim`, two fake robots, a
+data directory seeded with a full day of logs, motion records and recordings, both robots jogging
+and recording. Five kinds of trial, interleaved, `EXPORT_ROUNDS` (default 30) of each: control (a
+jog alone); an export during the jog; a self-test of 10 s during the jog; both started together;
+handoff (the other robot's jog ends and its record makes the store trim a motion-record file just
+under 4 MiB inside the first robot's jog). Every figure is compared with the same run's control,
+never with an absolute count:
+
+| # | Figure | Limit |
+|---|---|---|
+| 1 | increase of `backlog_events` in any trial | 0 |
+| 2 | `ServoJ` arrival intervals above 35 ms, per kind | at most the control's count plus 0.1 % of that kind's intervals |
+| 3 | the longest interval | at most 45 ms |
+| 4 | a self-test beside an export | fails no check other than `tick_late_fraction` |
+| 5 | `publish_gap_max_ms` of every self-test | at most 30 ms |
+| 6 | the trials ran as planned | no error, every action done |
+| 7 | the manifest's `environment.interpreter.switch_interval_s` | 0.0005 |
+
+A self-test of 10 s has about 335 ticks, so a single tick that wakes more than 5 ms late fails
+its `tick_late_fraction` (limit 0.001) by the run's length alone; the 60 s run of the gate has
+room for one. Such failures are therefore reported with their fractions and not judged here
+(ruling 177(b)); what an export does to the motion loop itself is criteria 1 to 3.
+
+The same rig at one round of four kinds is a gate test (`tests/integration/test_export_beside_jog.py`,
+`serial`, about 40 s), proven by putting the switch interval back to 5 ms. The per-thread stall
+watcher (`tests/soak/threadstalls.py`, `SOAK_STALLS=1`, Linux only) reports the longest stall
+charged to each thread of the server during any soak; it is off by default because it changes
+what is measured, it sets no limit and it fails nothing (ruling 175(c)).
+
 ### 8.6 How a run is started and how its result is recorded
 
 One command per profile, so that
@@ -642,7 +674,8 @@ One command per profile, so that
 the other: `python -m pytest tests/soak/test_session.py -m soak -n 0` with `SOAK_MINUTES`
 (default 480); `tests/soak/test_start_exit.py` with `SOAK_CYCLES` (default 200);
 `tests/soak/test_stop_random.py` as today (`STOP_RANDOM_N`, `STOP_RANDOM_BASE`,
-`STOP_RANDOM_OUT`); S4 as `SOAK_PROPERTY=1 python -m pytest tests/property -n 0`, read by
+`STOP_RANDOM_OUT`); S5 as `python -m pytest tests/soak/test_export_beside_jog.py -m soak -n 0`
+with `EXPORT_ROUNDS` (default 30); S4 as `SOAK_PROPERTY=1 python -m pytest tests/property -n 0`, read by
 `tests/property/conftest.py`. `SOAK_OUT` names
 the directory of the result (default `data/soak/`). The harness writes `data/soak/soak-<profile>-<UTC time>.json`
 (`format_version` 1) and a `.txt` beside it:

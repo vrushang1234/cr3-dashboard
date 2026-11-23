@@ -34,6 +34,9 @@ def test_materialised_rows_equal_the_view_on_a_core_with_data_in_every_ring(
 ) -> None:
     rig = enabled_rig(core_factory)
     rig.jog_works()  # a jog: motion records, the tick ring
+    # The jog's motion has ended, but the arm is still settling: a plan run before the core reads
+    # it at rest is refused `not_at_rest` (2 of 8 runs).
+    rig.wait_core_at_rest()
     plan_id = rig.plan_step()  # a plan
     motion_id, result = rig.run_plan(plan_id)
     assert result.accepted, result
