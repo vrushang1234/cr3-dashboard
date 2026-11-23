@@ -17,7 +17,17 @@ Contents: 1 conventions · 2 errors · 3 not available yet · 4 routes · 5 mode
 ## 1. Conventions
 
 - REST base path `/api/v1`. WebSockets at `/ws/telemetry` and `/ws/control`. Everything else is
-  the built UI.
+  the built UI. The application serves no schema document of its own (`/openapi.json`, `/docs`
+  and `/redoc` are `404 not_found`); the tool of section 10 builds the document itself (BOARD.md
+  ruling 187(g)).
+- **A request body is at most 64 KiB** (65,536 bytes), and so is a WebSocket frame from a client.
+  A longer body is answered `422 invalid_request` (`path` `body`, `problem` `too_large`) without
+  being parsed, after the checks of `session.md` 1; a longer frame closes the socket with 4400.
+  `POST /stop` is the exception: its body is never read, whatever its length (ruling 187(d)).
+- **A route that takes no body accepts no body or `{}`** and answers anything else with
+  `422 invalid_request`: `clear-stop`, `power-on`, `disable`, `clear-errors`,
+  `external-control/acknowledge`, `alarms/refresh`, `recordings/stop`, `drag/stop`,
+  `end-effector/connect` and every `DELETE`. `POST /stop` is the exception again (ruling 187(c)).
 - Bodies are JSON, UTF-8. WebSocket frames are text frames holding one JSON object with a `type`.
 - **Every route and message names a robot id**, in the path or as `robot_id`. The exceptions are
   server-wide: health, bootstrap, diagnostics, self-test, config, and **Stop, which needs none and
@@ -85,7 +95,7 @@ same codes.
 | `not_found` | 404 | no such route, recording, point, plan or file | |
 | `unknown_robot` | 404 | no robot with that id | |
 | `not_implemented` | 501 | section 3 | `phase` |
-| `shutting_down` | 503 | the server is stopping. From the shutdown's first act every unit refuses every command with it except `stop`, `motion_stop` and the sequence's own (`session.md` 10.1, BOARD.md ruling 129(a)); a request that races the shutdown may be answered `not_lock_holder` instead, because the shutdown closes the tabs (ruling 133(b)) | |
+| `shutting_down` | 503 | the server is stopping. From the shutdown's first act every unit refuses every command with it except `stop`, `motion_stop` and the sequence's own (`session.md` 10.1, BOARD.md ruling 129(a)); a request that races the shutdown may be answered `not_lock_holder` instead, because the shutdown closes the tabs (ruling 133(b)). The units that start something that lasts refuse with it too: a recording, a self-test and a diagnostics file are not started once the shutdown has begun, also by a request that had passed the web layer before it (ruling 187(b)) | |
 | `not_lock_holder` | 403 | `session.md` 5 | `holder_client_id`, `holder_label` |
 | `lock_held`, `halt_failed` | 409 | `session.md` 5. Since M6 a `take_over` while the robot is in drag mode (on every robot, whatever its grant) is answered `state_refused` with the message "drag mode is on: end it in the tab that has control, or press Stop" where `power` and `drag` are both implemented and unlocked, and "drag mode is on: turn it off at the robot" on every other robot (BOARD.md rulings 117(b) and 167(c); the rule is `session.md` 5) | `holder_client_id` |
 | `phase_locked` | 403 | the capability is not unlocked on this robot | `capability`, `passed`, `needs_passed` |
@@ -204,12 +214,18 @@ Notes:
   an operation and answer `202 OperationAccepted`. Both check the phase lock before the body
   (above).
 - `PUT .../config/*` stores the value in `config.yaml` (`core.md` 2.4); it takes effect at the
-  next server start, and the response says so.
+  next server start, and the response says so. It needs the control lock (so `power`) and no
+  further capability: the joint limits and the payload are set before the phases that use them,
+  and nothing is sent to the robot (BOARD.md ruling 187(i)).
 - Recording, diagnostics, self-test and alarm refresh change nothing on the robot and need no lock.
 - `POST /stop` is accepted in every state, from any client, with or without a lock, and is
-  **never refused** for a robot's capability, phase lock, state or lock, nor while the server
-  shuts down: only checks 1 to 3 of `session.md` 1 (host and origin, token, build id) can refuse
-  it, as they refuse every request. It is answered
+  **never refused** for a robot's capability, phase lock, state or lock: only checks 1 to 3 of
+  `session.md` 1 (host and origin, token, build id) can refuse it, as they refuse every request.
+  **While the server shuts down** a Stop that had reached the server before the shutdown began is
+  carried out and answered; after that the server no longer listens, so a new request cannot be
+  made at all (the connection is refused), and the shutdown itself halts and disables every robot
+  (`session.md` 10.1). The page then says that the server cannot be reached and names the physical
+  E-stop (`ui.md`; BOARD.md ruling 187(a)). It is answered
   after the latch is set on every robot whose `power` is available, not after the arms have
   stopped; a robot without `power` is listed in the answer, not latched and sent nothing
   (section 5.4; BOARD.md ruling 167, which amends ruling 20 so far: ruling 20's "the latch is set
@@ -701,9 +717,10 @@ class GripperForce(BaseModel):
 
 | Close code | Meaning | What the client does |
 |---:|---|---|
-| 1001 | the server is shutting down | show "server stopped"; retry with back-off |
+| 1001 | the server is shutting down (the server closes every socket with `bye` and 1001 before it asks the web server to stop, `session.md` 10.1 step 1) | show "server stopped"; retry with back-off |
+| 1012 | the web server closed the socket itself while stopping (a close the server's own 1001 did not reach first) | as 1001 |
 | 4400 | malformed frame | a defect; reconnect |
-| 4401 | no `hello` in time, or a wrong token | reload the page (the server was restarted) |
+| 4401 | no `hello` in time, or a `hello` whose token is missing, not a string or wrong (the token is judged before the rest of the message) | reload the page (the server was restarted) |
 | 4408 | the client was too slow to take its messages | reconnect and resume |
 | 4409 | build mismatch (section 9) | show the reload message; do not reconnect |
 | 4410 | replaced by a newer connection with the same `client_id` | draw a new `client_id`, reconnect |
@@ -1075,7 +1092,10 @@ A mismatch page is final for that tab: no retry, no partial operation.
 ## 11. Simulator routes
 
 Registered only when the server runs with `--sim`; otherwise `404 not_found`. They exist for the
-browser tests and for walking through a robot checklist against the fake robot.
+browser tests and for walking through a robot checklist against the fake robot. **They need the
+token and no control lock:** any tab of a `--sim` server may change the fake robot while another
+tab holds control, which is what the Simulator panel and a second person at a rehearsal do
+(BOARD.md ruling 187(j)).
 
 | Method and path | Body | Success |
 |---|---|---|

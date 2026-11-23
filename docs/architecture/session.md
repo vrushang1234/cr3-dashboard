@@ -67,6 +67,8 @@ memory and is compared with `hmac.compare_digest`.
 - REST: header `X-CR3-Token`. Missing: `401 token_missing`. Wrong: `401 token_invalid`.
 - WebSocket: the handshake passes the Host and Origin barriers, then the first client message must
   be `hello` carrying the token, within 2.0 s; otherwise the server closes with 4401 (`api.md` 6.1).
+  A `hello` whose token is missing or not a string is closed with 4401 too, not as a malformed
+  frame: the token is judged first.
   The token is never put in a URL.
 - A tab left open across a server restart holds the old token; it is told to reload
   (`api.md` 9) and never retries a command by itself.
@@ -85,6 +87,12 @@ Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'
 `frame-ancestors 'none'` and `X-Frame-Options` stop another page from framing the dashboard and
 steering the operator's clicks. Files under `/assets/` have hashed names and are served with
 `Cache-Control: public, max-age=31536000, immutable`; everything else static with `no-cache`.
+
+**The page is served by one branch only.** `index.html` is sent with the token put in, the policy
+above and `no-store`, for the paths `/` and `/index.html` and for no other spelling: a path with
+more than one leading slash, or any other path that would reach the file through the static files,
+is `404 not_found`, so the page never leaves the server without its headers (BOARD.md ruling
+187(g)).
 
 The barriers are pure functions of the request's method, path and headers (signatures in
 `docs/tasks/M2-phase1-server.md`), applied by one middleware in `backend/api` that no route can
@@ -135,7 +143,9 @@ says so at Phase 0.
 
 - A **client** is one browser tab (later: one script). It chooses a `client_id`, a UUID version 4
   kept in the tab's `sessionStorage`, and sends it in each WebSocket `hello` and in the header
-  `X-CR3-Client` of every REST request. The server's label for it is `tab-` plus the id's first
+  `X-CR3-Client` of every REST request. The server takes any id of 1 to 64 characters out of
+  letters, digits, `-` and `_`; another is refused (`422 invalid_request` for the header, 4400 for
+  a `hello`), BOARD.md ruling 187(h). The server's label for it is `tab-` plus the id's first
   four characters.
 - A client has at most one telemetry and one control connection. A new connection with a
   `client_id` that already has one of that kind replaces it: the older one is closed with 4410. A
@@ -228,7 +238,7 @@ Redeeming compares each of these with the present. The token is void, and the re
 | `expired` | older than its lifetime: confirmations 30 s, plans 60 s (*provisional*) |
 | `used` | already redeemed |
 | `other_client` | redeemed by a client other than the one it was issued to (so a take-over voids it) |
-| `other_action` | the action or the parameters differ |
+| `other_action` | the robot, the action or the parameters differ |
 | `session_reset` | the robot's `session_epoch` has changed (link lost, alarm, disable, external control) |
 | `arm_moved` | any joint differs from the bound angles by more than the tolerance: 0.5 deg for confirmations, 0.1 deg for plans (*provisional*) |
 | `tool_changed` | a plan's active tool (index or frame values) is no longer the one recorded when the plan was made; checked by the core at `motion_start`, after its own `arm_moved` check. The frame values are compared within `FRAME_TOL` (`motion.md` 2), not bit for bit (BOARD.md ruling 134(f)) |
@@ -370,7 +380,7 @@ mode did not end (below); it too ends at the deadline of the whole sequence.
 
 | Step | Budget | From |
 |---|---:|---|
-| 1. Refuse new commands (`503 shutting_down`), in the web layer AND in every unit (below); publish a `server` event `stopping`; ask the web server to stop | — | M2; rulings 129(a), 133(b) |
+| 1. Refuse new commands (`503 shutting_down`), in the web layer AND in every unit (below); publish a `server` event `stopping`; close every WebSocket with `bye` and 1001; then ask the web server to stop | — | M2; rulings 129(a), 133(b), 187(f) |
 | 2. Per robot, in parallel: `halt` (planned stop of any motion). A motion that has not ended within the budget gets Stop latched as a fault with cause `halt_failed` (the stream is aborted and `ResetRobot()` is sent at once, `motion.md` 12) | 1.5 s | M5 |
 | 3. Per robot whose snapshot shows `drag_ours`: `drag_stop` with origin `shutdown` (`StopDrag()`), and wait for `drag_status == 0`. Started together with step 2 (a robot is streaming or in drag mode, never both). A robot whose drag mode is still on at the end of the budget gets `stop` with cause `drag_stop_failed`, origin `server` (`gripper.md` 11.4) | 0.5 s | M6 |
 | 4. Per robot, when steps 2 and 3 have both ended: **look again for drag mode that is ours** at that moment (a robot that has it gets step 3 and its treatment; rulings 129(a) and 133(b)); then, if the state now allows `auto_disable`, submit it with origin `shutdown` and wait for `enable_status == 0`. A refusal of `busy` or `stop_in_progress` is tried again every 20 ms; for a robot whose halt overran step 2, or whose drag mode did not end in step 3, a refusal of `state_refused` is tried again too | 1.5 s | M4 |
