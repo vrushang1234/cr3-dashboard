@@ -39,6 +39,13 @@ Contents: 1 rules · 2 configuration · 3 registry, drivers, capabilities · 4 p
 - **Garbage collector.** The server calls `gc.freeze()` once, after start-up has finished and
   before the first client is served. It never disables collection. A `gc.callbacks` hook measures
   every collection; the longest pause per generation is a health counter (section 13).
+- **Interpreter.** Every thread of the server shares one interpreter with the motion threads. The
+  server sets the switch interval to 0.5 ms at start (`platform_support.configure_interpreter`,
+  beside the priority class), logs it once and reports it in the diagnostics manifest
+  (`environment.interpreter`). Work on any thread may then be ordinary Python of any length, but
+  no single call may work on a whole file, ring or large structure at once, and no task keeps
+  thousands of new objects alive: such a call, or the collector traversing such objects, stops
+  every thread (BOARD.md 174 and 175). Nothing paces such work by hand.
 - All threads are named `cr3-<role>-<robot id>` and are daemon threads; `stop()` still joins each
   one with a timeout.
 
@@ -1265,13 +1272,16 @@ unstated ones is `"unspecified"`.
 
 One zip per export, for the whole server, written to
 `data/diagnostics/dashboard-<YYYYMMDD>T<HHMMSS>Z.zip` exactly as the preflight writes its own
-(temporary name, `os.replace`, `ZIP_DEFLATED`). It is built on a worker thread. Each member is
+(temporary name, `os.replace`, `ZIP_DEFLATED`). It is built on a worker thread. Its members are
+made one row at a time from references copied under the rings' lock (`diagnostics_rows`), and
+every row is written and dropped before the next is made. The logs and the motion records are read
+a line at a time, and a log line without `client_id` is copied unchanged. Each member is
 collected independently: a member that fails is listed in `manifest.json` under `errors` and its
 traceback goes to `internal_error.txt`; the others are still written.
 
 | Member | Content |
 |---|---|
-| `manifest.json` | `format_version` 1; `tool` `{"name": "cr3-dashboard server", "version"}`; `created_utc`; `instance_id`; `environment` `{"python", "platform"}`; `git_commit` or null; `ui_build` (the served `build-info.json`) or null; `sim`; `note` (the operator's text or null); `robots` (ids); `members`; `errors` |
+| `manifest.json` | `format_version` 1; `tool` `{"name": "cr3-dashboard server", "version"}`; `created_utc`; `instance_id`; `environment` `{"python", "platform", "interpreter"}` (`interpreter` is `{"switch_interval_s"}`, section 1); `git_commit` or null; `ui_build` (the served `build-info.json`) or null; `sim`; `note` (the operator's text or null); `robots` (ids); `members`; `errors` |
 | `config.json` | the validated configuration as JSON, as in use (with simulator addresses if `--sim`) |
 | `phase_lock.json` | the phase-lock file as read, or null |
 | `events.jsonl` | every event in the ring, one `Event` (`api.md`) per line |
@@ -1334,7 +1344,9 @@ A run lasts `duration_s` (default and gate value 60; 10–600). One runs at a ti
 
 - **Tick probe:** one thread per robot ticks every 30 ms. Each tick reads the robot's snapshot,
   evaluates `is_fresh`, and formats six joint values with `format_number`.
-- **Feedback probe:** the reader's statistics over the run.
+- **Feedback probe:** the reader's statistics over the run. `publish_gap_max_ms` covers the run's
+  own publications: from the newest plot sample when the run starts to the newest one at or before
+  its end.
 - **Recording:** if the robot has no active recording the run starts one labelled `selftest` and
   deletes it afterwards unless the run failed.
 - **Web-layer probes**, measured by `backend/api` and handed to the run when it ends: event-loop

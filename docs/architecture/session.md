@@ -349,6 +349,13 @@ Closing the browser by itself only ends motion (section 5, 6).
 
 ## 10. Start, exit, and keeping the PC awake
 
+### 10.0 Start
+
+Before any fake robot or robot link starts, the server sets the process priority class
+(`server.process_priority`, Windows) and the interpreter's switch interval (0.5 ms, every system;
+`core.md` 1), and logs each once. `doctor` has no line for the switch interval, because it cannot
+be read from another process; the diagnostics export reports it (`core.md` 12).
+
 ### 10.1 Shutdown sequence
 
 Requested by any of: Ctrl+C; `SIGTERM`; on Windows the console events for close, break, log-off and

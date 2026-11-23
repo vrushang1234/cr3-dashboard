@@ -852,10 +852,10 @@ PROSE_NUMBERS: dict[tuple[str, str], str] = {
         "deg/s",
     ): "the slowest joint's speed at 100 % with the default 200 mm reach: derived by the motion model, not stored",  # noqa: E501
     ("300", "mm/s"): "1.2 times the default tool cap of 250 mm/s: arithmetic on two constants",
-    # "1 millisecond" (ruling 124(f): the Stop delay measured with the reserved Stop connection) was
-    # listed here as a measured figure. Since T7.12c the product has a constant of that value for
-    # another thing (`pacing.SLICE_NS`), so the rule accepts the number by value and the entry,
-    # which must name numbers that are NOT constants, had to go. The figure is still a measurement.
+    (
+        "1",
+        "millisecond",
+    ): "a figure measured in a test (ruling 124(f): 1 ms with the reserved Stop connection), not a constant",  # noqa: E501
     (
         "1.3",
         "seconds",

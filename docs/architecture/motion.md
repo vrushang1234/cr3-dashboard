@@ -1297,7 +1297,10 @@ The queue-command fallback (`MovL`, `RelMovLUser`, `RelMovLTool`) is **not built
   value (every `*_ns` is blanked). Records are appended by a thread of their own, never by the
   motion loop. When the file does not end with a newline (a kill cut the last line short), the
   next record starts on a new line, so a torn last line costs one record and not two; a line that
-  is not a JSON object is skipped when the file is read.
+  is not a JSON object is skipped when the file is read. Copying the tick ring holds its lock only
+  for three flat copies of its storage; the rows are made from the copies afterwards, one at a
+  time. The records file is trimmed without any call over the whole file (`core.md` 1,
+  "Interpreter").
 - **Motion health:** loop interval statistics since start (count, late fraction, maximum, skips);
   `servoj_replies` (`none_seen` or `seen`); the calibration in use and its source; the verifier's
   status and counts; kinematics call statistics; `ik_failure_raises_alarm` count; and
