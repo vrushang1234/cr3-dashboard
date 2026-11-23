@@ -379,6 +379,31 @@ Known limit: a delay that is constant from the first packet of a connection cann
 clock offset and is not detected. Freshness is a function of the view and the clock
 (`is_fresh(view, now_ns)`), so every user of a snapshot evaluates it at its own time of use.
 
+**Sent after** (BOARD.md rulings 179(b) and 181; `tracker.sent_after(view, t_ns)`). A view's
+packet was sent by the robot after a host time *t* when `t_rx_ns - lag` (its `timestamp_ms` put
+on the host clock with the window's least offset, `timestamp_ms + base`) is later than *t* by
+more than `EFFECT_ALLOWANCE_MS` plus `LEAST_DELAY_ALLOWANCE_MS`:
+
+| Constant | Value | Stands for |
+|---|---|---|
+| `EFFECT_ALLOWANCE_MS` | 8.0 | how long after answering a command the controller's feedback may still show the state before it: one nominal feedback period. Not measured on the robot (follow-up F21); the fake robot applies a command before it answers |
+| `LEAST_DELAY_ALLOWANCE_MS` | 2.0 | the stream's least delay, from the robot's send to the reader's stamp, which cannot be told from the clock offset. About 0.1 ms on the bench's direct link; measured on the fake robot: -0.4 to +0.5 ms |
+
+Receipt after *t* is not enough: a packet is older than its receipt, and all packets of a cycle
+share one receive time. `t_rx_ns - lag` is never later than the receipt and exceeds the moment
+the robot sent the packet by exactly the least delay over the window, so a delay seen as lag, of
+any size, and the shared receive time of a cycle do not move it. With an empty window (the first
+packet of a connection, after a clock step) the lag is 0 and the time is the receipt. Every
+clause of the core that asks whether a view shows the robot AFTER a command of the dashboard's
+uses this one function (section 7.3: guard G2's row 6, the outstanding `DisableRobot()`, drag
+mode seen on after a `StopDrag()` of the latch); none compares a receive time with a command's
+time. **Known limit, the same as freshness has:** a delay that is constant over the whole window
+is taken as clock offset. Up to 2 ms it is covered by the allowance; beyond that the margin
+shrinks by the excess, and a constant delay of 20 ms defeats it (measured on the fake robot: a
+stale view settles the command in every run). The protocol has no round trip on the feedback
+port that could close this; whether the dashboard port's can is a question of the final review
+(ruling 181(c)).
+
 **At rest.** The reader keeps `rest_since_ns`: the receive time of the oldest packet since which
 every packet had `max(|qd_actual_deg_s|) <= 0.5` **and** no joint angle has changed by more than
 0.05 deg over the last 200 ms (BOARD.md ruling 4: the reported speeds alone are not trusted). The
@@ -859,7 +884,7 @@ other origin (BOARD.md ruling 114(b)).
 | Guard | Condition | Refusal code |
 |---|---|---|
 | G1 | the dashboard link is up | `dashboard_down` |
-| G2 | the latch is set (`not_latched`); the stop sequence has reached `AT_REST`, no `ResetRobot()` of the current fault latch is still owed, no `STOP` job of the current latch is queued or claimed with its exchange not ended, the command of an operation that was in flight when the latch came has ended and a view newer than its end has been received (ruling 143(a)), a `StartDrag()` that the latch interrupted and that was written and not answered is at least 3.0 s old (rulings 145(a) and 146), no `DisableRobot()` of the sequence is outstanding, no restart of the sequence is due or running, and the newest fresh view does not show drag mode on with the arm enabled while the dashboard has not given up for the latch (`stop_in_progress`; `motion.md` 12, rulings 114(a), 127, 134(b) and 137(i)); feedback fresh (`feedback_not_fresh`). The table after the guards says what ends each of these refusals | as shown |
+| G2 | the latch is set (`not_latched`); the stop sequence has reached `AT_REST`, no `ResetRobot()` of the current fault latch is still owed, no `STOP` job of the current latch is queued or claimed with its exchange not ended, the command of an operation that was in flight when the latch came has ended and a view that the robot sent after its end (section 4.3, `sent_after`) has been received (rulings 143(a) and 179(b)), a `StartDrag()` that the latch interrupted and that was written and not answered is at least 3.0 s old (rulings 145(a) and 146), no `DisableRobot()` of the sequence is outstanding, no restart of the sequence is due or running, and the newest fresh view does not show drag mode on with the arm enabled while the dashboard has not given up for the latch (`stop_in_progress`; `motion.md` 12, rulings 114(a), 127, 134(b) and 137(i)); feedback fresh (`feedback_not_fresh`). The table after the guards says what ends each of these refusals | as shown |
 | G3 | a valid confirmation token for exactly this action (`confirmation_void`); arm at rest and no stream (`not_at_rest`); under a latched Stop also: the stop sequence has reached `AT_REST`, no `DisableRobot()` of the sequence is outstanding and no restart is due (`stop_in_progress`; ruling 141(c): an Enable must not undo the disable rung) | as shown |
 | G4 | in `ERR` and `EXT`: `enable_status == 1` (`state_refused`) and at rest (`not_at_rest`); in `LATCH`: the stop sequence has reached `AT_REST` (`stop_in_progress`); in every state: no `DisableRobot()` of the sequence is outstanding (`stop_in_progress`; rulings 127 and 141(d)) | as shown |
 | G5 | `external_latched` | `not_external` |
@@ -919,7 +944,7 @@ None can last for ever: the last column is why.
 | 3 | a `ResetRobot()` of the current fault latch is still owed | 114(a) | its exchange ends: a reply, its reply timeout, or its one re-write after a close ended or was closed too; or it ends as not allowed (ruling 141(e)) | 2.0 s after it could be written |
 | 4 | a `STOP` job of the current latch is queued | 143(a) | it is claimed (the claim does not look at the phase), or dropped (its latch gone; a main reconnect at rest; going back at rest). It stays queued only while both connections are down, and then row 9 refuses anyway | while no connection is up |
 | 5 | a `STOP` job of the current latch is claimed and its exchange has not ended | 127(f) | the exchange ends in any way; the claim is released on every way out (section 4.4) | its reply timeout, 2.0 s (plus one tick period of fence for a reset) |
-| 6 | the command of an operation that was in flight when the latch came (written, its exchange not ended; a command checked before the latch and written after it counts) has not ended; and after its end until one fresh view newer than that end has been received | 143(a), 144 | the exchange ends on every way out (a reply, its reply timeout, a close, never written); the newer view is the next feedback packet. Queries and gripper writes are not included: no Stop action follows them that an early Clear Stop could skip, and the latch number refuses every later write of their procedure (section 4.4) | a `PowerOn()` never answered: 15 s plus the reconnect |
+| 6 | the command of an operation that was in flight when the latch came (written, its exchange not ended; a command checked before the latch and written after it counts) has not ended; and after its end until one fresh view that the robot sent after that end (section 4.3, `sent_after`) has been received | 143(a), 144, 179, 181 | the exchange ends on every way out (a reply, its reply timeout, a close, never written); the view is the first packet whose controller time is more than 10 ms past the end: in ordinary conditions it is received within about 18 ms of the end (10 ms, one feedback period, the read; measured 10.7 to 18.3 ms); a delay seen as lag adds itself; a reconnect or a clock step empties the window, and its first packet counts from its receipt. Queries and gripper writes are not included: no Stop action follows them that an early Clear Stop could skip, and the latch number refuses every later write of their procedure (section 4.4) | a `PowerOn()` never answered: 15 s plus the reconnect |
 | 7 | that command was a `StartDrag()` whose exchange ended in any way other than a reply (a close, a reply timeout, anything raised) after it had been written, and less than the drag-start operation's own confirmation time (3.0 s, the constant the operation uses, imported and not copied) has passed since it was written | 145(a), 146 | the time. A `StartDrag()` that was answered, or never written, holds nothing. The write time is taken in the state-lock section that lets the command be written; the hold is set in the exchange's `finally`, only when the worker's outcome is neither a reply nor "never written" | 3.0 s from the write |
 | 8 | a `DisableRobot()` of the sequence is outstanding (the record below) | 127(g), 141(a) | the record ends (below) | 1.5 s after its last claim |
 | 9 | feedback is not fresh (`feedback_not_fresh`); after 0.1 to 0.25 s of silence the feedback link is declared down, the state is `DISCONNECTED` and the table answers `state_refused` (ruling 143) | M4 | fresh feedback | while the link is down |
@@ -936,9 +961,13 @@ restart deal with it; one that still comes on later is drag mode not ours (`grip
 external control, and the page says to press Stop). Only `StartDrag()` is held this way: it is
 the one command whose late effect leaves the arm compliant; a late `EnableRobot()` or `PowerOn()`
 leaves an arm that holds. With nothing in flight Clear Stop is accepted as before, one supervisor
-cycle after rest (measured 19 to 23 ms after the latch), with no added delay. Whether the real
-controller shows the drag flag in the first packet after it answers `StartDrag()` is a robot-day
-question; if it shows it later, the window that remains is that delay.
+cycle after rest (measured 19 to 23 ms after the latch), with no added delay. As first built
+row 6 ended with the first view RECEIVED after the end (ruling 179): a packet sampled before the
+command took effect and received just after its reply ended it, and Clear Stop was accepted 2.2
+ms after the `StartDrag()` exchange ended with the arm in drag mode (once in a serial pass; on
+the fake robot with feedback delayed by one period or more, in every run). `EFFECT_ALLOWANCE_MS`
+(8 ms) allows for a controller that shows the drag flag up to one cycle after answering; F21
+measures the real delay, and beyond the allowance the window that remains is the excess.
 
 **An outstanding `DisableRobot()` of the Stop sequence (BOARD.md rulings 127(g), 141(a), 141(d)
 and 142(c)).** The core does not send a second `DisableRobot()` while its own first one is on its
@@ -948,7 +977,7 @@ way or has not had time to show its effect. It knows from one record, kept under
 |---|---|
 | Is set | when a disable rung of the current latch issues its `DisableRobot()` (the `STOP` job is queued). **A rung whose job merges into one already pending keeps the existing record** and does not replace it (ruling 141(a)) |
 | Holds | the latch number and, once a job of it has been claimed, the times of its first and its last claim |
-| Ends, with a claim | at the first of: a fresh view received after the first claim shows `enable_status == 0`; `STOP_DISABLE_TIMEOUT_S` (1.5 s) has passed since the last claim |
+| Ends, with a claim | at the first of: a fresh view that the robot sent after the first claim (section 4.3, `sent_after`) shows `enable_status == 0`; `STOP_DISABLE_TIMEOUT_S` (1.5 s) has passed since the last claim |
 | Ends, without a claim | **a record with no claim exists only while a `DisableRobot()` of its latch is queued or claimed**: when the last such job is dropped, whatever its write count (never written, or written once on a connection that then closed), the record ends. The code has two places that end it so; they are two copies of one rule and both stay (ruling 145(b)) |
 | Ends, always | when its latch is cleared or replaced |
 | Is read by | `disable` and `auto_disable` **in every state**, not only under the latch (ruling 141(d): an operator's Disable in `ERROR` or `EXTERNAL_CONTROL` sent a second one inside the 1.5 s); `clear_stop` (G2); `enable` and `power_on` under the latch (G3) |

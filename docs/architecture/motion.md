@@ -774,13 +774,16 @@ by the main one (BOARD.md ruling 127).
   new latch" can no longer be reached (ruling 145(c)).
 - **Clear Stop also waits for what the latch interrupted** (BOARD.md rulings 143(a), 144, 145(a)
   and 146): the command of an operation that was in flight when the latch came must have ended and
-  a fresh view newer than its end must have been received; and a `StartDrag()` that was written
+  a fresh view that the robot sent after its end (`core.md` 4.3, `sent_after`; rulings 179 and
+  181) must have been received; and a `StartDrag()` that was written
   and not answered holds Clear Stop until 3.0 s after its write. The complete list of what refuses
   Clear Stop, with what ends each refusal and the longest each can last, is the table of
   `core.md` 7.3. Measured on the fake robot, Clear Stop pressed every 2 ms from the latch with a
   `StartDrag()` in flight: accepted only after that exchange had ended, a newer view had come and
   drag mode was off (0.50 s where `StopDrag()` is obeyed, 3.05 s where it is ignored and the
-  sequence disables the arm); with the `StartDrag()` closed unanswered 50 ms after the latch:
+  sequence disables the arm; with the view judged by when it was sent, ruling 181: 0.515 s with
+  one connection and 0.534 s with the reserved one where it is obeyed, 3.07 s and 3.05 s where
+  it is ignored); with the `StartDrag()` closed unanswered 50 ms after the latch:
   accepted at 3.000 s from the write, drag mode on only under the latch (0.50 to 0.51 s) and ended
   by the restart; with nothing in flight: 19 to 23 ms after the latch, as before the rulings.
 - **Only the server gives a `stop` a cause** (BOARD.md ruling 114(b)). A `stop` command carries a
@@ -868,7 +871,11 @@ dropped), or the latch sent none: at rest no rung waits behind anything. While a
 the latch is still queued or its exchange open, neither is done. Clear Stop is refused
 `stop_in_progress` whenever the newest fresh view shows drag mode on with the arm enabled,
 whatever the state of that `StopDrag()`, until the dashboard has given up for the latch (ruling
-137(i)). Whether one `StopDrag()` was issued before or after another ended is decided by the
+137(i)). Drag mode seen on after a `StopDrag()` of the latch means on a view the robot sent
+after that `StopDrag()`'s end (`core.md` 4.3, `sent_after`; ruling 181): a packet sampled before
+it took effect must not spend a restart. After a latch that sent none, a view received after the
+latch is enough: the latch decided on a view received before it, and every view received later
+was sampled later. Whether one `StopDrag()` was issued before or after another ended is decided by the
 jobs' order of issue, never by two clocks read at different moments: with clocks, a restart could
 be spent while its new `StopDrag()` was still queued (BOARD.md rulings 141(d) and 142(c)).
 At rest the sequence is started again from its first rung under

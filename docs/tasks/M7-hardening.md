@@ -1241,7 +1241,7 @@ today's runbook does not answer the question: 22 rows.
 | B48 | Does the E-stop cut the gripper's power; does a held object stay held | ruling 131(f) | — | **no check**; proposed in 13.6 (1), owner O5 |
 | B49 | Does `DisableRobot()` end drag mode | rulings 126(c), 131(f) | — | **no check**: Disable is refused in drag mode and no check sends it then |
 | B50 | Does `StartDrag()` need an enabled arm | ruling 131(f); M6 17 (9) | — | **no check**: the dashboard sends it only to an enabled arm |
-| B51 | Does the drag flag show in the first packet after `StartDrag()` is answered, or later | ruling 143(a) | the recording and the diagnostics of P4.10 | **partly**: add to P4.10's sheet the time from the reply to the first row with `drag_status` 1 |
+| B51 | Does the drag flag show in the first packet after `StartDrag()` is answered, or later (decides `EFFECT_ALLOWANCE_MS`, `core.md` 4.3; the same for `StopDrag()`) | rulings 143(a) and 181 | the recording and the diagnostics of P4.10 | **partly**: add to P4.10's sheet the time from the reply to the first row with `drag_status` 1 |
 | B52 | Does Chrome on the bench PC pass the click that activates the window to the page | ruling 138(a) | P3.9; P4.7 | — |
 | B53 | What the real gripper does with a write of several registers, and at addresses the dashboard never uses | ruling 120(e) | — | **no check**, by design: the dashboard never does either |
 | B54 | Do a Modbus master, the gripper's initialisation and its grip survive a reconnect, Disable, the exit and a restart | ruling 117(e); M6 17 (1), (4) | P4.15, P4.20, P4.21 | — |

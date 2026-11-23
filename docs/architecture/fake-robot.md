@@ -498,7 +498,7 @@ Order of evaluation for one command: record it; `tcp_mode`; `silent_commands`;
 | `feedback_bad_size_every` | `None` (`int | None`) | on each connection, every k-th packet has `message_size` 1441 |
 | `feedback_multi_client` | `MultiClientPolicy.ALLOW` | as for the dashboard |
 | `feedback_pause_s` | `0.0` | when set above 0, packets stop being sent for this long from the next tick; the packets of the pause are then sent at once, in one write (a backlog), and the attribute returns to 0.0 |
-| `feedback_delay_s` | `0.0` | every packet is sent this long after its tick, in order; the ticks keep their schedule and the controller timestamps are unchanged |
+| `feedback_delay_s` | `0.0` | every packet is sent this long after its state was read (its tick), in order; the ticks keep their schedule; the packet's content and its controller timestamp are those of the moment the state was read: a feedback latency (BOARD.md rulings 179 and 181). At 0 every packet is sent as soon as it is built. Set before a client connects it is constant from the first packet, which a client cannot tell from a clock offset; set while a client reads the stream it is seen as lag |
 | `feedback_first_packet_hold_s` | `0.0` | each feedback connection's first write is held until that long after its accept; the packets of the time between are sent with it |
 | `feedback_timestamp_frozen` | `False` | every packet carries the `timestamp_ms` the last packet before the fault carried |
 | `feedback_timestamp_jump_ms` | `0` | one-shot: from the next packet on, the controller's timestamps run this many ms ahead for the rest of the instance's life (the packets still arrive on time; only their own clock has a gap); the attribute then returns to 0 |
