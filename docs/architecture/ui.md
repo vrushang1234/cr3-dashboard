@@ -1219,8 +1219,14 @@ The other words of the page are constants of the four `text.ts` files and of the
 are quoted where this document uses them. The helper `stateWords` gives a state's name with
 spaces for underscores, and "in drag mode" for `drag`.
 
-The tests named above compare the page's keys with copies of the server's lists that the test
-files keep, not with the server's own lists (12, F7).
+The frontend's tests named above compare the page's keys with copies of the server's lists that
+the test files keep. `tests/unit/test_page_words.py` compares nine of the tables with the
+server's own lists, in both directions (ruling 176(b)): `STOP_PHASE_WORDS`, `MOTION_FAULT_WORDS`,
+`STOP_CAUSE_WORDS`, `EXTERNAL_REASON_WORDS`, `END_REASON_WORDS`, `VOID_REASON_WORDS`,
+`GRIPPER_COMMS_WORDS`, `HOME_FAILED_WORDS` and `GRASP_WORDS`. `CODE_WORDS` is compared as far as
+the server has a list: every code a guard of an operation command or a failure can carry has
+words, and every key of the page is a code of the server. No table is keyed by a notice's code:
+a notice carries the server's own text.
 
 Each test file of the words also checks that no table calls anything a safety function (4.2).
 
@@ -1557,6 +1563,7 @@ architect removes a row when its finding is closed.
 | F5 | a void step plan read a sentence of its own | ruling 152(d), built by ruling 162(a) (6.4, 7.6) |
 | F6 | a comment in the hold-to-run controller described the stall limit wrongly | ruling 152(d): the comment is corrected (`frontend/src/hold/holdToRun.ts`) |
 | F8 | nothing but the Log and the E-stop instruction told of the robot that is not selected | ruling 152(e), built by ruling 162(a): the line `robot-other-state`; tests E56 (6.1, 8) |
+| F7 | `test_page_words.py` of M6 section 13.2 did not exist | rulings 152(h) and 176(b): `tests/unit/test_page_words.py` (7.1) |
 | F9 | the force box's words were never shown | ruling 152(f), built by ruling 162(a): `gripper-force-hint`; test E66 (6.7) |
 | F10 | the four Points dialogs were disabled by a latched Stop | ruling 152(b), built by ruling 162(a) (4.7, 6.6) |
 | F11 | Enable could not be confirmed under a latched Stop | ruling 152(a), built by ruling 162(a); test E61 (4.7) |
@@ -1566,7 +1573,6 @@ architect removes a row when its finding is closed.
 
 | # | Where | As built | What stands |
 |---|---|---|---|
-| F7 | `tests/unit/` | `test_page_words.py` of M6 section 13.2 does not exist; the keys of the word tables are compared with copies kept in the frontend's test files | M6 section 13.2 and ruling 152(h): the keys equal the server's own lists (7.1). Owed by T7.16 |
 | F13 | `frontend/src/app/App.tsx`, `frontend/src/shell/StopButton.tsx`, `frontend/src/panels/points/text.ts` (`DRAG_FOREIGN`), the server's Stop and its drag message | the Stop region shows the button when any robot has `power` IMPLEMENTED, the caption is always "all robots", the Stop status and the E-stop instruction are drawn for every robot with `power` implemented, and `drag-foreign` always says "Press Stop to turn drag mode off." | ruling 167: 4.1, 6.2, 6.6 and 8 as written here. Being built by T7.12g and tested by T7.16d; the row is removed when they are merged |
 | F14 | `tests/e2e/` | the exact order of ruling 163(b) (Stop focused first, the pointer down on a jog button or on Hold to run with the focus still on Stop, one Space) is not yet a browser test; SK1 and SK2 move the focus to Stop after the press | ruling 163(b): T7.16c proves it, or it is a finding against the page (4.3) |
 | F15 | `frontend/src/panels/points/` | at 1280 by 720 with a latched Stop the banner's row moves the list of points down so that its centre is below the window (764 px); without the banner it has 8 px to spare | undecided (ruling 164(c)): for the final review of the page (T7.18), whether the list's height follows the room that is left so that the panel fits in both states (2.4) |

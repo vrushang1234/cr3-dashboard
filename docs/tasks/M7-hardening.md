@@ -386,7 +386,7 @@ client and back; the control socket closed during a jog; the page reloaded.
 | 4 | Open file descriptors (Windows: handles) at idle points: largest of the last hour minus largest of the first hour | at most 2 (Windows: at most 20) |
 | 5 | Sockets at every idle point: the server's count, and each fake robot's open connections per port | equal to the first cycle's |
 | 6 | Page: JavaScript heap after a forced collection, slope from 0.5 h to 8 h | at most 1.0 MB per hour, and last minus first at most 10 MB |
-| 7 | Page: DOM nodes at the last idle point | at most 1.10 times the first cycle's |
+| 7 | Page: DOM nodes at the last idle point, the whole document in three parts: (a) everything outside the Recording panel (`panel-record`) and the self-test panel (`panel-selftest`); (b) the Recording panel; (c) the self-test panel | (a) at most 1.10 times the first cycle's; (b) never more than 50 rows in the list at any idle point, and from the first idle point with 50 rows on, at most 1.10 times that point's count; (c) at most 1.10 times its count at the first idle point after its first result |
 | 8 | Page: console errors; reloads the run did not ask for | 0; 0 |
 | 9 | `ServoJ` arrival intervals at each fake robot, per hour: median | 30.0 ms within 0.5 ms |
 | 10 | the same: share above 35 ms; largest | at most 0.001; at most 45.0 ms |

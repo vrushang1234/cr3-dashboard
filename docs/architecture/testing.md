@@ -543,7 +543,7 @@ client and back; the control socket closed during a jog; the page reloaded.
 | 4 | Open file descriptors (Windows: handles) at idle points: largest of the last hour minus largest of the first hour | at most 2 (Windows: at most 20) |
 | 5 | Sockets at every idle point: the server's count, and each fake robot's open connections per port | equal to the first cycle's |
 | 6 | Page: JavaScript heap after a forced collection, slope from 0.5 h to 8 h | at most 1.0 MB per hour, and last minus first at most 10 MB |
-| 7 | Page: DOM nodes at the last idle point | at most 1.10 times the first cycle's |
+| 7 | Page: DOM nodes at the last idle point, the whole document in three parts: (a) everything outside the Recording panel (`panel-record`) and the self-test panel (`panel-selftest`); (b) the Recording panel; (c) the self-test panel | (a) at most 1.10 times the first cycle's; (b) never more than 50 rows in the list at any idle point, and from the first idle point with 50 rows on, at most 1.10 times that point's count; (c) at most 1.10 times its count at the first idle point after its first result |
 | 8 | Page: console errors; reloads the run did not ask for | 0; 0 |
 | 9 | `ServoJ` arrival intervals at each fake robot, per hour: median | 30.0 ms within 0.5 ms |
 | 10 | the same: share above 35 ms; largest | at most 0.001; at most 45.0 ms |
@@ -573,13 +573,18 @@ the warm-up; for the hourly figures (criteria 4 and 11), two hours of run with h
 for the share of late intervals (criterion 10), 1,000 intervals. A run's verdict is `FAIL` if any
 criterion failed, else `INCOMPLETE` if any is incomplete or too short, else `PASS`.
 
-**Criterion 7 and the page's own lists** (ruling 160(d)). The list of recordings on the page grew
-by a row per recording (55 to 110 nodes in 22 minutes), so until the list was bounded the harness
-left the Recording panel (`panel-record`) and the self-test's result panel (`panel-selftest`) out
-of criterion 7's count of DOM nodes, and said so in the criterion's line. The list is bounded now
-(`ui.md` 6.10: the newest 50 and one line for the rest; ruling 162(a)), so criterion 7 counts
-the whole document again once the tester has changed the harness to do so; until that change
-is made the harness still leaves those two panels out, and its line still says so.
+**Criterion 7 and the page's two bounded panels** (rulings 160(d) and 176(a)). Two panels of
+the page grow by design until they reach a bound: the list of recordings fills to its newest 50
+rows and then adds one line that counts the rest (`ui.md` 6.10; measured: 2,269 nodes in the
+document with no recording, 3,216 with 50, 3,220 with 51 or more), and the self-test panel shows
+its latest result once there is one (147 nodes, once). A comparison of the whole document with
+the first cycle would call that growth a leak, so criterion 7 judges the whole document in three
+parts, each against the reference that is right for it: the rest of the document against the
+first cycle; the Recording panel against its bound, and against itself from the idle point at
+which the list is full; the self-test panel against itself from its first result. A part whose
+reference point the run never reached is judged by what can be judged (the list's bound of 50
+rows holds at every length); it is not `TOO SHORT`. No part of the document is left out of the
+count, and the criterion's line gives the three figures.
 
 Criteria 9 to 12 read the arrival time that the fake robot's `received` reply gives each
 command (`time_ns`, `fake-robot.md` 1; BOARD.md ruling 160(a)), so nothing is polled through the
