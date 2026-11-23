@@ -157,3 +157,39 @@ def test_the_control_interface_sets_the_latency_and_reads_the_record(
     }
     handle_request(robot, "reset_faults", {})
     assert robot.faults.feedback_delay_s == 0.0
+
+
+JITTER_S = 0.030
+
+
+def test_a_jitter_delays_each_packet_by_its_own_draw_and_keeps_the_order(
+    fake_robot_factory: FakeRobotFactory,
+) -> None:
+    """`feedback_jitter_s`: each packet waits a time drawn from 0 to `JITTER_S` after its state
+    was read (on top of `feedback_delay_s`, here 0), and never overtakes an earlier packet: the
+    packets arrive in tick order, each held between 0 and `JITTER_S` (give or take the tick
+    thread's wake-up), the holds spread over that range."""
+    robot = fake_robot_factory(FakeRobotConfig())
+    assert robot.faults.feedback_jitter_s == 0.0
+    data = bytearray()
+    with connect(robot.host, robot.feedback_port) as sock:
+        handle_request(robot, "set_fault", {"name": "feedback_jitter_s", "value": JITTER_S})
+        _packets(sock, time.perf_counter() + 0.1, data)  # what was in flight at the change
+        got = _packets(sock, time.perf_counter() + 1.0, data)
+    samples = _by_stamp(robot)
+    stamps = [stamp for _, stamp, _ in got]
+    assert len(stamps) >= 100
+    assert [b - a for a, b in itertools.pairwise(stamps)] == [8] * (len(stamps) - 1)
+    released = [samples[stamp].released_ns or 0 for stamp in stamps]
+    assert all(released)
+    assert released == sorted(released)
+    held_ms = [
+        (r - samples[stamp].sampled_ns) / 1e6 for r, stamp in zip(released, stamps, strict=True)
+    ]
+    assert min(held_ms) >= -0.05, held_ms
+    assert max(held_ms) <= JITTER_S * 1e3 + 8.0, held_ms
+    assert min(held_ms) < 10.0, held_ms
+    assert max(held_ms) > 20.0, held_ms
+    assert statistics.pstdev(held_ms) > 3.0, held_ms
+    handle_request(robot, "reset_faults", {})
+    assert robot.faults.feedback_jitter_s == 0.0

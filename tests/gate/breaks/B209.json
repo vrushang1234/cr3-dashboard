@@ -1,0 +1,17 @@
+{
+ "id": "B209",
+ "source": "tests/faults/test_clear_stop_stale_view.py::test_a_stop_in_drag_mode_is_not_restarted_by_a_view_sent_before_its_stop_drag_took_effect#0",
+ "docstring": "Proven by breaking the product: the receipt comparison put back in `_drag_on_under_stop_locked` (`view.t_rx_ns > settled[2]` for `sent_after`) made it fail (catalogue).",
+ "product_file": "backend/core/robot_core.py",
+ "patch": "--- a/backend/core/robot_core.py\n+++ b/backend/core/robot_core.py\n@@ -3383,7 +3383,7 @@\n         # later one, by the order of issue.\n         if settled is None or settled[0] != latch or settled[1] < issued[1]:\n             return False\n-        return sent_after(view, settled[2])\n+        return view.t_rx_ns > settled[2]\n \n     def _drag_restart_due_locked(self, now_ns: int) -> bool:\n         \"\"\"Clear Stop's guard G2 for drag mode (rulings 134 and 137(i)): under the latched Stop,\n",
+ "caught_by": [
+  "tests/faults/test_clear_stop_stale_view.py::test_a_stop_in_drag_mode_is_not_restarted_by_a_view_sent_before_its_stop_drag_took_effect[12ms]",
+  "tests/faults/test_clear_stop_stale_view.py::test_a_stop_in_drag_mode_is_not_restarted_by_a_view_sent_before_its_stop_drag_took_effect[30ms]"
+ ],
+ "rule": "Drag mode is taken as on after the latch's StopDrag() was settled on a view received after its end though sent before it took effect: the sequence is restarted for nothing (ruling 179(b)).",
+ "status": "runnable",
+ "rulings": [
+  "134(b)",
+  "179(b)"
+ ]
+}

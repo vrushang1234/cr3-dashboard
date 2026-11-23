@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import math
 import os
+import random
 import select
 import socket
 import struct
@@ -47,6 +48,8 @@ _NOT_TCP_MODE_BODY = "not tcp mode or system is starting"
 
 # a silence of the feedback stream at least this long (s) is listed in the snapshot
 _SILENCE_RECORD_S = 0.1
+# the seed of the draws of `feedback_jitter_s`: every instance draws the same sequence
+_JITTER_SEED = 179
 # how many feedback ticks `feedback_samples()` keeps (about 8 s at the default period)
 _SAMPLE_RECORD = 1024
 
@@ -184,6 +187,7 @@ class RobotServer:
         self._servo_last_due_s = 0.0
         self._feedback_silences: deque[tuple[int, float, int, str]] = deque(maxlen=64)
         self._samples: deque[_Sample] = deque(maxlen=_SAMPLE_RECORD)  # under `_lock`
+        self._jitter = random.Random(_JITTER_SEED)  # the tick thread's only
         self._started = False
         self._clock_start_ms = 0
         self._frozen_timestamp_ms: int | None = None
@@ -708,11 +712,14 @@ class RobotServer:
                 faults = self._faults
                 if pause_until is None and faults.feedback_pause_s > 0.0:
                     pause_until = now + faults.feedback_pause_s
-                # `feedback_delay_s` counts from the moment the packet's state was read
+                # `feedback_delay_s` (and `feedback_jitter_s`) count from the moment the
+                # packet's state was read; a packet never overtakes an earlier one
+                delay_s = max(0.0, faults.feedback_delay_s)
+                jitter_s = faults.feedback_jitter_s
+                if jitter_s > 0.0:
+                    delay_s += self._jitter.uniform(0.0, jitter_s)
                 sampled_s = sample.sampled_ns / 1e9
-                due = max(
-                    sampled_s + max(0.0, faults.feedback_delay_s), last_due, pause_until or 0.0
-                )
+                due = max(sampled_s + delay_s, last_due, pause_until or 0.0)
                 pending.append((due, packet, sample))
                 last_due = due
             batch: list[bytes] = []

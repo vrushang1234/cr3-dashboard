@@ -1,0 +1,17 @@
+{
+ "id": "B210",
+ "source": "tests/unit/core/test_sent_after.py::<module>#0",
+ "docstring": "Proven by breaking the product: `sent_after`'s margin set to 0 made the margin and the lag tests fail (catalogue).",
+ "product_file": "backend/core/tracker.py",
+ "patch": "--- a/backend/core/tracker.py\n+++ b/backend/core/tracker.py\n@@ -99,9 +99,7 @@\n _RATE_WINDOW_NS: Final[int] = 1 * _NS_PER_S  # packet_rate_hz: valid packets in the last 1.0 s\n _FRESH_MAX_AGE_NS: Final[int] = round(FRESH_MAX_AGE_MS * _NS_PER_MS)\n _REST_TIME_NS: Final[int] = round(REST_TIME_MS * _NS_PER_MS)\n-_SENT_AFTER_MARGIN_NS: Final[int] = round(\n-    (EFFECT_ALLOWANCE_MS + LEAST_DELAY_ALLOWANCE_MS) * _NS_PER_MS\n-)\n+_SENT_AFTER_MARGIN_NS: Final[int] = 0\n \n \n @dataclass(frozen=True, slots=True)\n",
+ "caught_by": [
+  "tests/unit/core/test_sent_after.py::test_the_margin_is_exactly_10_ms_and_equal_is_not_after",
+  "tests/unit/core/test_sent_after.py::test_a_late_packet_received_9_ms_after_t_is_not_sent_after_t_whatever_its_lag"
+ ],
+ "rule": "sent_after counts a packet as sent after t as soon as its controller time is later than t, with no allowance for the controller's own delay in showing a command's effect.",
+ "status": "runnable",
+ "rulings": [
+  "179(b)",
+  "179(c)"
+ ]
+}

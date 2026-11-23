@@ -24,7 +24,7 @@ from typing import Any
 
 from backend.core.snapshot import FeedbackView
 from backend.core.state_machine import CommandKind, RobotState
-from backend.sim import FakeRobotConfig, FeedbackSample
+from backend.sim import FakeRobot, FakeRobotConfig, FeedbackSample
 from tests.conftest import CoreFactory
 from tests.dragutil import DragRig, drag_rig
 from tests.stopcarryutil import sleep_until_ns
@@ -165,11 +165,15 @@ def drag(
     reserved: bool = False,
     fake_config: FakeRobotConfig | None = None,
     enable: bool = True,
+    fake: FakeRobot | None = None,
 ) -> DragRig:
     """A drag rig (enabled unless `enable` is false); with `reserved`, the reserved Stop
-    connection up and polled (as `test_clear_stop_window.py` builds it)."""
+    connection up and polled (as `test_clear_stop_window.py` builds it). `fake`: a fake robot
+    already started, for a fault that must be in place before the core connects."""
     extra = {"reserve_stop_connection": True} if reserved else None
     kwargs: dict[str, Any] = {} if fake_config is None else {"fake_config": fake_config}
+    if fake is not None:
+        kwargs["fake"] = fake
     rig = drag_rig(core_factory, robot_extra=extra, enable=enable, **kwargs)
     if reserved:
         wait_until(
@@ -186,11 +190,39 @@ def drag(
     return rig
 
 
-def set_latency(rig: DragRig, latency_s: float) -> None:
-    """Deliver every feedback packet `latency_s` after it was sampled, and wait until the core
-    has a fresh view of a packet sampled after the change (the stream's own gap of `latency_s`
-    at the change is over)."""
+# Before a delay is set mid-stream the core has received at least this many packets at the
+# true offset (0.4 s of feedback), so that the tracker's 30 s window holds the true offset and
+# the delay reads as lag (core.md 4.3).
+MID_STREAM_PACKETS = 50
+
+
+@dataclass(frozen=True)
+class Delay:
+    """A feedback delay of the fake robot: every packet `delay_s` after it was sampled, plus a
+    draw from 0 to `jitter_s` (`feedback_delay_s`, `feedback_jitter_s`), order kept."""
+
+    name: str
+    delay_s: float
+    jitter_s: float = 0.0
+
+    @property
+    def most_s(self) -> float:
+        return self.delay_s + self.jitter_s
+
+
+def set_latency(rig: DragRig, latency_s: float, jitter_s: float = 0.0) -> None:
+    """MID-STREAM: once the core has received `MID_STREAM_PACKETS` packets at the true offset,
+    deliver every feedback packet `latency_s` (plus a draw from 0 to `jitter_s`) after it was
+    sampled, and wait until the core has a view of a packet sampled after the change (the
+    stream's own gap at the change is over). The delay then reads as lag."""
+
+    def received() -> bool:
+        view = rig.snap().feedback
+        return view is not None and view.packet_seq >= MID_STREAM_PACKETS
+
+    wait_until(received, 3.0, f"{MID_STREAM_PACKETS} packets at the true offset")
     rig.fake.faults.feedback_delay_s = latency_s
+    rig.fake.faults.feedback_jitter_s = jitter_s
     set_ns = time.perf_counter_ns()
 
     def caught_up() -> bool:
@@ -394,20 +426,33 @@ def interrupted_case(
 
 
 def start_drag_case(
-    core_factory: CoreFactory, *, reserved: bool, ignored: bool, latency_s: float
+    core_factory: CoreFactory,
+    *,
+    reserved: bool,
+    ignored: bool,
+    delay: Delay,
+    fake_before_connect: FakeRobot | None = None,
 ) -> tuple[DragRig, Case]:
-    """Ruling 179(a)'s scene under a feedback latency: `StartDrag()` held `HELD_S`, Stop, Clear
-    Stop every 2 ms (`test_clear_stop_window.py`'s first test, with `feedback_delay_s`)."""
-    rig = drag(core_factory, reserved=reserved)
+    """Ruling 179(a)'s scene under a feedback delay: `StartDrag()` held `HELD_S`, Stop, Clear
+    Stop every 2 ms (`test_clear_stop_window.py`'s first test, with `feedback_delay_s`). The delay
+    is set mid-stream (`set_latency`); or, with `fake_before_connect` (a fake robot made with
+    `FAST`, not yet connected to), on that fake before the core connects, so that it is constant
+    from the first packet (core.md 4.3's known limit)."""
+    fake = fake_before_connect
+    if fake is not None:
+        fake.faults.feedback_delay_s = delay.delay_s
+        fake.faults.feedback_jitter_s = delay.jitter_s
+    rig = drag(core_factory, reserved=reserved, fake=fake)
     rig.fake.faults.stop_drag_ignored = ignored
     rig.wait_core_at_rest()
-    set_latency(rig, latency_s)
+    if fake is None:
+        set_latency(rig, delay.delay_s, delay.jitter_s)
     rig.wait_core_at_rest()
     case = interrupted_case(
         rig,
         CommandKind.DRAG_START,
         "startdrag",
-        latency_s * 1e3,
+        delay.most_s * 1e3,
         effect_of(CommandKind.DRAG_START),
         7.0,
     )
@@ -480,19 +525,17 @@ def effect_of(kind: CommandKind) -> Callable[[FeedbackSample], bool] | None:
     return None
 
 
-def other_case(
-    core_factory: CoreFactory, item: Interrupted, latency_s: float
-) -> tuple[DragRig, Case]:
+def other_case(core_factory: CoreFactory, item: Interrupted, delay: Delay) -> tuple[DragRig, Case]:
     """`item`'s command in flight at the latch, under a feedback latency of `latency_s`
     (`test_clear_stop_window.py`'s test of the other operation commands, with the latency)."""
     rig = interrupted_rig(core_factory, item.kind)
-    set_latency(rig, latency_s)
+    set_latency(rig, delay.delay_s, delay.jitter_s)
     rig.wait_core_at_rest()
     case = interrupted_case(
         rig,
         item.kind,
         item.command,
-        latency_s * 1e3,
+        delay.most_s * 1e3,
         effect_of(item.kind),
         4.0,
         watch_drag=item.kind is CommandKind.DRAG_STOP,
