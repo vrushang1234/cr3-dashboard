@@ -60,12 +60,8 @@ WHY: dict[str, str] = {
     "readme": "T7.1, T7.2: the README's index",
     "refs": "a section reference that does not resolve",
 }
-# Known today: T7.16g (BOARD.md ruling 179) gave the fake robot the record `feedback_samples()` and
-# its control operation, and the fault `feedback_jitter_s`; fake-robot.md 2 and 6 name them when
-# it is brought in step.
-KNOWN: dict[str, frozenset[str]] = {
-    "fake": frozenset({"control op feedback_samples", "fault feedback_jitter_s"})
-}
+# No finding is known today: the architecture documents agree with the product on every rule here.
+KNOWN: dict[str, frozenset[str]] = {}
 EXCEPTION_WHY: dict[str, str] = {}
 EXCEPTIONS: dict[str, dict[str, str]] = {}
 

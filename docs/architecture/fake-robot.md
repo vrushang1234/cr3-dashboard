@@ -70,13 +70,15 @@ hexadecimal digits), `set_joints` (`joints_deg`), `set_joint_speeds` (`speeds_de
 `release_estop`, `set_queue` (`running`, `paused`), `set_listening` (`port`, `listening`),
 `drop_connections` (`port`), `set_fault` (`name`, `value`: any attribute of `Faults`; the value is
 checked against the type of its default, a set or dictionary is given as an array or an object,
-bytes as Latin-1 strings), `reset_faults`, `demo_motion` (`enabled`), `received` and
-`clear_received`. `drop_connection` (one connection) is in-process only.
+bytes as Latin-1 strings), `reset_faults`, `demo_motion` (`enabled`), `received`,
+`feedback_samples` and `clear_received`. `drop_connection` (one connection) is in-process only.
 
 Each entry of the `received` reply has five fields: `port` (`"dashboard"` or `"motion"`),
 `connection_id`, `text`, `name`, and `time_ns`, the fake robot's own `perf_counter_ns()` at the
 moment the command was complete (`ReceivedCommand.time_ns`). `time_ns` is a reading of that
 process's clock: only differences between two entries mean anything (BOARD.md ruling 160(a)).
+Each entry of the `feedback_samples` reply has the eight fields of `FeedbackSample` (section 2);
+its `sampled_ns` and `released_ns` are readings of the same clock as `time_ns`.
 
 ## 2. Control API (in-process)
 
@@ -150,6 +152,18 @@ class ReceivedCommand:
 
 
 @dataclass(frozen=True)
+class FeedbackSample:       # one feedback tick, as it was read and as it was sent
+    tick: int               # 0, 1, 2 ... since start()
+    timestamp_ms: int       # the controller timestamp the tick's packet carries
+    sampled_ns: int         # time.perf_counter_ns() when the tick read the state
+    released_ns: int | None # when the packet was handed to the connections; None: still held
+    dragging: bool          # the state read at sampled_ns, as the packet's flags show it
+    enabled: bool
+    powered: bool
+    alarm: bool             # any controller or servo alarm (error_status 1)
+
+
+@dataclass(frozen=True)
 class FakeRobotSnapshot:
     joints_deg: tuple[float, float, float, float, float, float]
     joint_speeds_deg_s: tuple[float, float, float, float, float, float]
@@ -219,6 +233,7 @@ class FakeRobot:
     def snapshot(self) -> FakeRobotSnapshot: ...
     def received(self) -> tuple[ReceivedCommand, ...]: ...   # every command since start() or clear_received()
     def clear_received(self) -> None: ...
+    def feedback_samples(self) -> tuple[FeedbackSample, ...]: ...   # the last 1024 feedback ticks, oldest first
 
     # connections
     def set_listening(self, port: PortName, listening: bool) -> None: ...  # False: connections are refused
@@ -284,6 +299,14 @@ Semantics of the setters:
   at most 64. A silence runs from the accept (or the previous write) to the write that ended it,
   or to the close of the connection by the fake robot, all on the fake robot's own
   `perf_counter`. `connection` is the connection's number as in `connections_total`.
+- **`feedback_samples()`**: one entry for each of the last 1024 feedback ticks (about 8 s at the
+  default period), oldest first. An entry says what the tick read and when: its packet carries
+  `timestamp_ms` and the state read at `sampled_ns`, and it was handed to every open feedback
+  connection at `released_ns` (`None` while `feedback_delay_s`, `feedback_jitter_s` or
+  `feedback_pause_s` still holds it). The packets of one write share one `released_ns`. With
+  `feedback_repeat` the bytes written are a copy of an older packet; the entry still describes the
+  tick's own reading. A test uses it to say which state the robot had already shown when the
+  server acted (BOARD.md rulings 179 and 181). `clear_received()` does not clear it.
 - **`snapshot()` never touches a socket under the state lock.** The state lock is the one the
   feedback tick thread needs every 8 ms, so a snapshot that stalled in a system call under it
   would freeze the simulated arm and its feedback. The look for connections whose client has
@@ -499,6 +522,7 @@ Order of evaluation for one command: record it; `tcp_mode`; `silent_commands`;
 | `feedback_multi_client` | `MultiClientPolicy.ALLOW` | as for the dashboard |
 | `feedback_pause_s` | `0.0` | when set above 0, packets stop being sent for this long from the next tick; the packets of the pause are then sent at once, in one write (a backlog), and the attribute returns to 0.0 |
 | `feedback_delay_s` | `0.0` | every packet is sent this long after its state was read (its tick), in order; the ticks keep their schedule; the packet's content and its controller timestamp are those of the moment the state was read: a feedback latency (BOARD.md rulings 179 and 181). At 0 every packet is sent as soon as it is built. Set before a client connects it is constant from the first packet, which a client cannot tell from a clock offset; set while a client reads the stream it is seen as lag |
+| `feedback_jitter_s` | `0.0` | each packet also waits a time drawn uniformly from 0 to this after its state was read, on top of `feedback_delay_s`; a packet never overtakes an earlier one (it is sent no sooner than the one before it). The draws come from a generator with a fixed seed, so every instance draws the same sequence |
 | `feedback_first_packet_hold_s` | `0.0` | each feedback connection's first write is held until that long after its accept; the packets of the time between are sent with it |
 | `feedback_timestamp_frozen` | `False` | every packet carries the `timestamp_ms` the last packet before the fault carried |
 | `feedback_timestamp_jump_ms` | `0` | one-shot: from the next packet on, the controller's timestamps run this many ms ahead for the rest of the instance's life (the packets still arrive on time; only their own clock has a gap); the attribute then returns to 0 |
