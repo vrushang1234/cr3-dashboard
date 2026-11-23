@@ -7,7 +7,7 @@
   "cpus": 28,
   "parallel_workers": 2
  },
- "note": "ONE run per pass, not the median of three; taken on a SHARED machine: other agents' browsers and test runs ran during parts of both passes (load average 1 to 16, per chunk in the state files); parallel pass with 2 workers (the gate's default is 8) in chunks of 40 files (each a pytest process); serial pass in chunks of 12 files. Durations are inflated where the load was high. Rerun on a quiet machine: python -m tests.gate.baseline --runs 3 --chunk-files 0 T7.16f: two ids corrected without a new run (timings are the baseline's): one renamed, one removed (BOARD.md ruling 167 / commit b40b697).",
+ "note": "ONE run per pass, not the median of three; taken on a SHARED machine: other agents' browsers and test runs ran during parts of both passes (load average 1 to 16, per chunk in the state files); parallel pass with 2 workers (the gate's default is 8) in chunks of 40 files (each a pytest process); serial pass in chunks of 12 files. Durations are inflated where the load was high. Rerun on a quiet machine: python -m tests.gate.baseline --runs 3 --chunk-files 0 T7.16f: two ids corrected without a new run (timings are the baseline's): one renamed, one removed (BOARD.md ruling 167 / commit b40b697). T7.16h: two more ids renamed (the two serial tests of ruling 179(d) rewritten to ruling 167), timings kept.",
  "passes": {
   "serial": {
    "runs": 1,
@@ -782,7 +782,7 @@
     "tests/faults/test_motion_fault_latch.py::test_a_fault_latch_resets_at_once_and_the_freed_arm_stays_where_it_is[alarm]": 3.525,
     "tests/faults/test_motion_fault_latch.py::test_a_fault_latch_resets_at_once_and_the_freed_arm_stays_where_it_is[frozen_follower]": 3.466,
     "tests/faults/test_motion_fault_latch.py::test_a_fault_latch_resets_at_once_and_the_freed_arm_stays_where_it_is[not_settled]": 4.362,
-    "tests/faults/test_motion_fault_latch.py::test_without_the_power_grant_the_stop_sequence_sends_nothing": 3.389,
+    "tests/faults/test_motion_fault_latch.py::test_without_the_power_grant_stop_latches_nothing_and_sends_nothing": 3.389,
     "tests/faults/test_motion_faults.py::test_a_fault_during_the_planned_stop[alarm]": 3.269,
     "tests/faults/test_motion_faults.py::test_a_fault_during_the_planned_stop[dashboard_link_dropped]": 3.597,
     "tests/faults/test_motion_faults.py::test_a_fault_during_the_planned_stop[disabled_from_outside]": 3.334,
@@ -872,7 +872,7 @@
     "tests/faults/test_owed_reset.py::test_clear_stop_is_refused_until_the_fault_latchs_reset_has_reached_the_robot[servoj_rejected-reserved_slow]": 4.738,
     "tests/faults/test_owed_reset.py::test_the_claim_drops_a_stop_job_whose_latch_is_gone": 0.01,
     "tests/faults/test_owed_reset.py::test_the_owed_reset_is_written_once_by_the_first_connection_free_at_rest": 4.633,
-    "tests/faults/test_owed_reset.py::test_without_power_nothing_is_owed_and_the_latch_clears_itself_at_rest": 0.469,
+    "tests/faults/test_owed_reset.py::test_without_power_nothing_is_owed_because_nothing_is_latched": 0.469,
     "tests/faults/test_shutdown_commands.py::test_a_drag_start_whose_body_is_held_back_across_the_shutdown_request_is_refused[web-server-still-serving]": 1.546,
     "tests/faults/test_shutdown_commands.py::test_a_drag_start_whose_body_is_held_back_across_the_shutdown_request_is_refused[web-server-stopping]": 0.842,
     "tests/faults/test_shutdown_commands.py::test_a_gripper_write_queued_before_the_shutdown_is_never_written": 3.323,
