@@ -531,3 +531,66 @@ def test_row17_checker_allows_public_names_and_other_packages() -> None:
         "x = robot_core.RobotCore.__init__\n"
     )
     assert not private_core_names(source)
+
+
+# ------------------------------------- row 18: `.http_client()` only in the header of a `with`
+# A `rig.http_client()` kept in a variable and never closed leaves a socket open to the end of the
+# session, and the serial pass ended in error on it (BOARD.md ruling 183(a), T7.16i).
+
+
+def http_client_outside_with(source: str) -> list[tuple[int, str]]:
+    """A call of an attribute named `http_client` that is not the context expression of a `with`."""
+    tree = ast.parse(source)
+    allowed = {
+        id(item.context_expr)
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.With, ast.AsyncWith))
+        for item in node.items
+    }
+    lines = source.splitlines()
+    return [
+        (node.lineno, lines[node.lineno - 1].strip())
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "http_client"
+        and id(node) not in allowed
+    ]
+
+
+HTTP_CLIENT_PINNED: dict[str, tuple[int, str]] = {}
+HTTP_CLIENT_FINDINGS: dict[str, tuple[int, str]] = {}
+
+
+def test_row18_places_are_pinned_or_findings() -> None:
+    found = scan(("tests",), http_client_outside_with)
+    assert_pinned_or_finding(found, HTTP_CLIENT_PINNED, HTTP_CLIENT_FINDINGS)
+
+
+@pytest.mark.xfail(
+    bool(HTTP_CLIENT_FINDINGS), strict=True, reason="findings: see HTTP_CLIENT_FINDINGS"
+)
+def test_row18_has_no_http_client_call_outside_a_with() -> None:
+    assert_no_findings(scan(("tests",), http_client_outside_with), HTTP_CLIENT_PINNED)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "client = rig.http_client()\n",
+        "with open(p) as f, make(rig.http_client()):\n    pass\n",
+        "with rig.http_client().get(url) as r:\n    pass\n",
+        "x = [rig.http_client()]\n",
+    ],
+)
+def test_row18_checker_finds_each_form(source: str) -> None:
+    assert http_client_outside_with(source), source
+
+
+def test_row18_checker_allows_the_with_header() -> None:
+    source = (
+        "with rig.http_client() as client:\n    pass\n"
+        "with a(), rig.http_client() as c:\n    pass\n"
+        "async def f():\n    async with rig.http_client() as c:\n        pass\n"
+    )
+    assert not http_client_outside_with(source)

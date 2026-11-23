@@ -2,6 +2,7 @@ import { expect, openLive, test, watch, type SimServer } from './fixtures.ts';
 import { enableArm, stateOf } from './helpers2.ts';
 import { stopCalledSafety } from './helpers.ts';
 import { dialogButton, shot } from './phase4-helpers.ts';
+import { pressStill } from './motion-helpers.ts';
 import { slow } from './slow.ts';
 import type { Page } from '@playwright/test';
 
@@ -129,10 +130,10 @@ test('K2 Home with its confirmation, Open, Close, the slider, the force; an obje
   const box = (await slider.boundingBox())!;
   const y = box.y + box.height / 2;
   const at = (f: number): number => box.x + 8 + (box.width - 16) * f;
-  await page.mouse.move(at(0.05), y);
   const movesBefore = seen.writes().filter((w) => /end-effector\/move/.test(w)).length;
+  // The wait for a still box is before t0: the held time is measured from the press.
+  await pressStill(page, slider, 'the gripper slider', (b) => ({ x: b.x + 8 + (b.width - 16) * 0.05, y: b.y + b.height / 2 }));
   const t0 = performance.now();
-  await page.mouse.down();
   for (let i = 0; i <= 20; i += 1) {
     await page.mouse.move(at(0.05 + (0.6 * i) / 20), y);
     await page.waitForTimeout(40);

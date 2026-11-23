@@ -1,6 +1,6 @@
 import { expect, openLive, test, watch, type SimServer, type Watch } from './fixtures.ts';
 import { enableArm, settleControl, stateOf } from './helpers2.ts';
-import { atRest, joints, motionSent, press, release } from './motion-helpers.ts';
+import { atRest, joints, motionSent, press, pressStill, release, type Box } from './motion-helpers.ts';
 import { POSE_A, dialogButton, distance, names, placeArm, pressButton, savePoint, twoPointsAndEnable } from './phase4-helpers.ts';
 import { slow } from './slow.ts';
 import type { BrowserContext, Locator, Page } from '@playwright/test';
@@ -40,10 +40,7 @@ async function setFocus(page: Page, value: boolean): Promise<void> {
 async function realClick(page: Page, target: Locator): Promise<void> {
   await target.scrollIntoViewIfNeeded();
   await expect(target).toBeEnabled();
-  const box = await target.boundingBox();
-  if (box === null) throw new Error('the control has no box');
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await page.mouse.down();
+  await pressStill(page, target, 'the control');
   await page.mouse.up();
 }
 
@@ -168,11 +165,12 @@ test('F1 with no focus every control that changes the robot takes the press and 
   const slider = speed.locator('input');
   await slider.scrollIntoViewIfNeeded();
   const fractionBefore = await speed.getAttribute('data-fraction');
-  const box = await slider.boundingBox();
-  if (box === null) throw new Error('the slider has no box');
   const drag = async (): Promise<void> => {
-    await page.mouse.move(box.x + box.width * 0.2, box.y + box.height / 2);
-    await page.mouse.down();
+    let box!: Box;
+    await pressStill(page, slider, 'the speed slider', (b) => {
+      box = b;
+      return { x: b.x + b.width * 0.2, y: b.y + b.height / 2 };
+    });
     await page.mouse.move(box.x + box.width * 0.9, box.y + box.height / 2, { steps: 5 });
     await page.mouse.up();
   };

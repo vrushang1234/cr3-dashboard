@@ -1,6 +1,6 @@
 import { expect, openLive, type SimServer } from './fixtures.ts';
 import { enableArm, settleControl } from './helpers2.ts';
-import { atRest } from './motion-helpers.ts';
+import { atRest, pressStill } from './motion-helpers.ts';
 import { slow } from './slow.ts';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -74,10 +74,7 @@ export async function pressButton(page: Page, testId: string): Promise<void> {
   const button = page.getByTestId(testId);
   await button.scrollIntoViewIfNeeded();
   await expect(button).toBeEnabled();
-  const box = await button.boundingBox();
-  if (box === null) throw new Error(`${testId} has no box`);
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await page.mouse.down();
+  await pressStill(page, button, testId);
 }
 
 /** Largest joint difference between the arm and a pose. */
