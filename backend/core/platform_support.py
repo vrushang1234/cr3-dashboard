@@ -217,8 +217,15 @@ class KeepAwake:
 # with the motion threads, and a thread that keeps it is made to hand it over only after the
 # switch interval (CPython's default is 5 ms), each time another thread asks. A motion tick asks
 # several times (waking from its sleep, coming back from a socket call), so any stretch of Python
-# work anywhere in the server lengthened a tick by up to that much each time.
-SWITCH_INTERVAL_S: Final = 0.001
+# work anywhere in the server lengthened a tick by up to that much each time. Measured on a full
+# day's data, two robots jogging and recording, 30 rounds each: a diagnostics export alone gave
+# 143 ServoJ intervals above 35 ms in 6,839 at 5 ms, 5 in 6,914 at 1 ms and none in 6,889 at
+# 0.5 ms, at the same cost (the server's CPU 27 to 28 % of one core each time; 1,373 voluntary
+# context switches a second at 0.5 ms against 1,309 at 5 ms). 0.2 ms measured the same as 0.5 ms
+# with 1,690 switches a second. Not measured on Windows yet: there CPython's wait for the
+# interpreter takes whole milliseconds (read from its source), so a value below 1 ms should mean
+# "hand over at the next opportunity"; the bench run measures it.
+SWITCH_INTERVAL_S: Final = 0.0005
 
 
 def configure_interpreter(*, switch_interval_s: float = SWITCH_INTERVAL_S) -> dict[str, Any]:
