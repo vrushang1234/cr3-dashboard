@@ -44,17 +44,18 @@ TWELVE = {
 def test_the_selftest_figures_without_a_page(server_factory: ServerFactory, probe: Probe) -> None:
     rig = server_factory(robots=1)
     # a real socket: the run's driver task lives on the server's own event loop
-    client = rig.http_client()
-    started = client.post(f"{BASE}/selftest", json={"duration_s": DURATION_S})
-    assert started.status_code == 202, started.text
-    deadline = time.perf_counter() + DURATION_S + 40
-    latest = None
-    while time.perf_counter() < deadline:
-        status = client.get(f"{BASE}/selftest").json()
-        if not status["running"] and status["latest"] is not None:
-            latest = status["latest"]
-            break
-        time.sleep(0.5)
+    # closed here: left open, its connection was found unclosed at the end of the serial pass
+    with rig.http_client() as client:
+        started = client.post(f"{BASE}/selftest", json={"duration_s": DURATION_S})
+        assert started.status_code == 202, started.text
+        deadline = time.perf_counter() + DURATION_S + 40
+        latest = None
+        while time.perf_counter() < deadline:
+            status = client.get(f"{BASE}/selftest").json()
+            if not status["running"] and status["latest"] is not None:
+                latest = status["latest"]
+                break
+            time.sleep(0.5)
     assert latest is not None, "the self-test did not finish"
     checks = {c["name"]: c for c in latest["checks"]}
     for name, check in checks.items():
