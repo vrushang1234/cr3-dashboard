@@ -229,10 +229,22 @@ def test_the_known_limit_a_delay_constant_from_the_first_packet_is_not_seen(
     )
 
 
-# M7 6.3 method 1: the scenes of the two tests above run four at a time, each on its own fake
-# robot and core (`tests/batchutil.py`); each test reads its own scene's outcome.
+# M7 6.3 method 1: the scenes of the two tests above at the delays of 4 and 12 ms run four at a
+# time, each on its own fake robot and core (`tests/batchutil.py`); each test reads its own scene's
+# outcome. The scenes at 30 ms, 45 ms and 0 to 30 ms of jitter run alone: their feedback is within
+# 20 ms or less of the freshness rule's 50 ms of lag (F3), a margin below the method's 50 ms (one
+# batched scene at 45 ms got `feedback_not_fresh` with a stall of 45.5 ms in its batch).
 _DELAY = {d.name: d for d in DELAYS}
 _ITEM = {c.op: c for c in INTERRUPTED}
+_BATCHED_DELAYS = ("4ms", "12ms")
+
+
+def _groups(keys: list[Any]) -> list[list[Any]]:
+    """The keys at the batched delays in fours; every other key alone."""
+    alone = [[k] for k in keys if k[-1] not in _BATCHED_DELAYS]
+    return chunked([k for k in keys if k[-1] in _BATCHED_DELAYS]) + alone
+
+
 _START_DRAG_KEYS = [(r, i, d.name) for r in (False, True) for i in (False, True) for d in DELAYS]
 _OTHER_KEYS = [(c.op, d.name) for c in INTERRUPTED for d in DELAYS]
 
@@ -246,7 +258,7 @@ def _scene(key: Any) -> Callable[..., None]:
     return functools.partial(_other_scene, item=_ITEM[key[0]], delay=_DELAY[key[1]])
 
 
-SCENES = Batches(chunked(_START_DRAG_KEYS) + chunked(_OTHER_KEYS), _scene)
+SCENES = Batches(_groups(_START_DRAG_KEYS) + _groups(_OTHER_KEYS), _scene)
 
 
 @pytest.mark.serial  # a: Clear Stop accepted within ruling 144's time plus the delay
