@@ -1,6 +1,6 @@
 import { expect, openLive, test, type SimServer } from './fixtures.ts';
 import { enableArm, settleControl, simSwitch, stateOf } from './helpers2.ts';
-import { atRest, joints, maxSpeed, press, release } from './motion-helpers.ts';
+import { atRest, joints, maxSpeed, press, pressStill, release } from './motion-helpers.ts';
 import { POSE_A, POSE_B, dialogButton, pointRow, savePoint } from './phase4-helpers.ts';
 import { slow } from './slow.ts';
 import type { Page } from '@playwright/test';
@@ -243,10 +243,7 @@ test('E60 two tabs, each in control of one robot, both jogging: both arms move, 
       cr3b: (await server.snapshot('cr3b')).joints_deg,
     };
     await press(page, 'jog-j1-plus');
-    const box = await second.getByTestId('jog-j1-minus').boundingBox();
-    if (box === null) throw new Error('no jog button in tab 2');
-    await second.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    await second.mouse.down();
+    await pressStill(second, second.getByTestId('jog-j1-minus'), 'jog-j1-minus (tab 2)');
     await expect.poll(async () => speedOf(server, 'cr3')).toBeGreaterThan(1);
     await expect.poll(async () => speedOf(server, 'cr3b')).toBeGreaterThan(1);
     await page.waitForTimeout(1500);

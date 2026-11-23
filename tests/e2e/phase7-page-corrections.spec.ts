@@ -1,6 +1,7 @@
 import { expect, openLive, test, watch, type SimServer } from './fixtures.ts';
 import { enableArm, layoutSettled, settleControl, stateOf } from './helpers2.ts';
 import { POSE_A, names, placeArm } from './phase4-helpers.ts';
+import { pressStill } from './motion-helpers.ts';
 import { slow } from './slow.ts';
 import type { BrowserContext, Locator, Page } from '@playwright/test';
 
@@ -45,10 +46,7 @@ async function setFocus(page: Page, value: boolean): Promise<void> {
 /** A real mouse press and release on the centre of a control that is on the screen. */
 async function realPress(page: Page, target: Locator): Promise<void> {
   await target.scrollIntoViewIfNeeded();
-  const box = await target.boundingBox();
-  if (box === null) throw new Error('the control has no box');
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await page.mouse.down();
+  await pressStill(page, target, 'the control');
   await page.mouse.up();
 }
 

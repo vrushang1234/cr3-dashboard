@@ -1,6 +1,6 @@
 import { expect, openLive, test, watch } from './fixtures.ts';
 import { enableArm, stateOf } from './helpers2.ts';
-import { JOG_BUTTONS, atRest, changed, joints, motionSent } from './motion-helpers.ts';
+import { JOG_BUTTONS, atRest, changed, joints, motionSent, pressStill } from './motion-helpers.ts';
 import {
   POSE_A,
   dialogButton,
@@ -97,9 +97,7 @@ test('D1 drag mode on: confirmation, page state, disabled controls, the hand mov
   await page.getByTestId('panel-jog').scrollIntoViewIfNeeded();
   await expect(page.getByTestId('jog-j1-plus')).toBeEnabled();
   const before = await joints(server);
-  const box = (await page.getByTestId('jog-j1-plus').boundingBox())!;
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await page.mouse.down();
+  await pressStill(page, page.getByTestId('jog-j1-plus'), 'jog-j1-plus');
   await expect
     .poll(async () => ((await joints(server))[0] as number) - (before[0] as number), { timeout: slow(5_000) })
     .toBeGreaterThan(0.3);

@@ -1,5 +1,5 @@
 import { expect, openLive, type SimServer, type Watch } from './fixtures.ts';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { enableArm, stateOf } from './helpers2.ts';
 import { slow } from './slow.ts';
 
@@ -59,16 +59,88 @@ export async function readyToMove(
   await expect(page.getByTestId('jog-j1-plus')).toBeEnabled();
 }
 
+/**
+ * How long a control's box must have been unchanged before it is pressed, in milliseconds. The
+ * Points panel refreshes its view at most 5 times a second (`usePointsView`), so a hint there can
+ * come or go up to 200 ms after the rest of the page has changed, and move what is below it
+ * (BOARD.md ruling 183). 250 ms is one refresh period and a margin.
+ */
+export const STILL_BOX_MS = 250;
+
+export interface Box {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+function sameBox(a: Box, b: Box): boolean {
+  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+}
+
+function describeBox(b: Box): string {
+  return `x=${String(b.x)} y=${String(b.y)} w=${String(b.width)} h=${String(b.height)}`;
+}
+
+/**
+ * Press (and hold) a control with the real mouse, only once its box has stood still for
+ * `STILL_BOX_MS`; the wait is before the press, so a time measured from the press is unchanged.
+ * The pointer goes to the centre of the box (or to `at(box)`). After the press the box is read
+ * again with the pointer in place, before the press: if the pointer is not inside it, this throws (no retry).
+ * The caller waits for the control to be enabled, if it must be.
+ */
+export async function pressStill(
+  page: Page,
+  target: Locator,
+  name: string,
+  at?: (box: Box) => { x: number; y: number },
+): Promise<void> {
+  await target.scrollIntoViewIfNeeded();
+  let box: Box | null = null;
+  let sinceMs = 0;
+  const deadline = performance.now() + slow(15_000);
+  for (;;) {
+    const now = await target.boundingBox();
+    if (now === null) throw new Error(`${name} has no box`);
+    if (box === null || !sameBox(box, now)) {
+      box = now;
+      sinceMs = performance.now();
+    } else if (performance.now() - sinceMs >= STILL_BOX_MS) break;
+    if (performance.now() > deadline) {
+      throw new Error(`${name} did not stand still for ${String(STILL_BOX_MS)} ms in 15 s (last box ${describeBox(now)})`);
+    }
+    await page.waitForTimeout(25);
+  }
+  const point = at === undefined ? { x: box.x + box.width / 2, y: box.y + box.height / 2 } : at(box);
+  await page.mouse.move(point.x, point.y);
+  // The box is read again with the pointer in place and BEFORE the press. It cannot be read after
+  // it: the press itself starts a motion, the page then shows the Points hint and the button moves
+  // by itself (measured: 20 to 27 px, in 8 of 9 presses of the first version, which all pressed
+  // the right button), so a check after the press fails a press that worked.
+  const after = await target.boundingBox();
+  const inside =
+    after !== null &&
+    point.x >= after.x &&
+    point.x <= after.x + after.width &&
+    point.y >= after.y &&
+    point.y <= after.y + after.height;
+  if (!inside) {
+    throw new Error(
+      `${name}: the pointer at (${String(point.x)}, ${String(point.y)}) is outside the control's box read just before the press ` +
+        `(${after === null ? 'no box' : describeBox(after)}); the box measured before was ${describeBox(box)}: ` +
+        'the control moved between measuring and pressing (BOARD.md ruling 183)',
+    );
+  }
+  await page.mouse.down();
+}
+
 /** Press and hold a button with the real mouse (a trusted pointer press); waits until it is enabled. */
 export async function press(page: Page, testId: string, requireEnabled = true): Promise<void> {
   const button = page.getByTestId(testId);
   await button.scrollIntoViewIfNeeded();
   // A person presses a button that is enabled; a disabled one would take no press at all.
   if (requireEnabled) await expect(button).toBeEnabled();
-  const box = await button.boundingBox();
-  if (box === null) throw new Error(`${testId} has no box`);
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await page.mouse.down();
+  await pressStill(page, button, testId);
 }
 
 export async function release(page: Page): Promise<void> {
