@@ -40,10 +40,12 @@ from backend.robot.feedback import FeedbackPacket
 
 __all__ = [
     "BACKLOG",
+    "EFFECT_ALLOWANCE_MS",
     "FRESH_MAX_AGE_MS",
     "FRESH_MAX_LAG_MS",
     "FROZEN_CLOCK",
     "LAG_WINDOW_S",
+    "LEAST_DELAY_ALLOWANCE_MS",
     "NO_SAMPLE",
     "REST_ANGLE_DEG",
     "REST_SPEED_DEG_S",
@@ -56,6 +58,7 @@ __all__ = [
     "freshness",
     "is_fresh",
     "rest_reached",
+    "sent_after",
 ]
 
 type StaleRule = Literal["silent", "frozen_clock", "backlog", "no_sample"]
@@ -73,6 +76,21 @@ REST_SPEED_DEG_S: Final = 0.5
 REST_ANGLE_DEG: Final = 0.05
 REST_TIME_MS: Final = 200.0
 
+EFFECT_ALLOWANCE_MS: Final = 8.0
+"""How long after the robot has answered a command its feedback may still show the state from
+before that command (BOARD.md ruling 179; ``sent_after``). Not known for the real controller
+(follow-up F21 measures it: the time from the reply to ``StartDrag()`` and ``StopDrag()`` to the
+first packet with the new ``drag_status``); the fake robot carries a command out before it
+answers. One nominal feedback period (8 ms): a controller that applies a command at its next
+cycle after answering shows it in the packet after next at the latest."""
+
+LEAST_DELAY_ALLOWANCE_MS: Final = 2.0
+"""The most the feedback stream's least delay is taken to be: the least time, over the tracker's
+30 s window, from the robot sending a packet to the reader stamping its receipt (``sent_after``).
+On the bench's direct link a 1440-byte packet takes about 0.1 ms on the wire and the reader is
+woken at once. A delay that has been constant for the whole window cannot be told from the
+clock offset (core.md 4.3, known limit); this allowance covers it up to this size."""
+
 _NS_PER_MS: Final[int] = 1_000_000
 _NS_PER_S: Final[int] = 1_000_000_000
 _LAG_WINDOW_NS: Final[int] = round(LAG_WINDOW_S * _NS_PER_S)
@@ -81,6 +99,9 @@ _LAG_MAX_WINDOW_NS: Final[int] = 10 * _NS_PER_S  # lag_ms_max_10s
 _RATE_WINDOW_NS: Final[int] = 1 * _NS_PER_S  # packet_rate_hz: valid packets in the last 1.0 s
 _FRESH_MAX_AGE_NS: Final[int] = round(FRESH_MAX_AGE_MS * _NS_PER_MS)
 _REST_TIME_NS: Final[int] = round(REST_TIME_MS * _NS_PER_MS)
+_SENT_AFTER_MARGIN_NS: Final[int] = round(
+    (EFFECT_ALLOWANCE_MS + LEAST_DELAY_ALLOWANCE_MS) * _NS_PER_MS
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -341,6 +362,26 @@ def is_fresh(view: FeedbackView | None, now_ns: int) -> bool:
     """F1 and F2 and F3 of core.md 4.3; ``None`` is never fresh. The same rules as
     ``freshness``, without building its record."""
     return _failed_rule(view, now_ns) is None
+
+
+def sent_after(view: FeedbackView, t_ns: int) -> bool:
+    """The robot sent the packet of ``view`` late enough after ``t_ns`` (``perf_counter_ns``) to
+    show the effect of a command answered at ``t_ns`` (BOARD.md ruling 179(b)): receipt after
+    ``t_ns`` is not enough, because a packet's content is older than its receipt (it was in
+    transit, and every packet of a read cycle shares the cycle's receive time).
+
+    The packet's controller timestamp is put on the host clock with the window's least offset:
+    ``t_rx_ns - lag``, which is ``timestamp_ms + base``. That is never later than the receipt,
+    and later than the moment the robot sent the packet by the stream's least delay over the
+    window (``base`` is the clock offset plus that delay); a delay seen as lag, of any size, and
+    a packet that shared its cycle's receive time do not move it. True when that time
+    is later than ``t_ns`` by more than ``EFFECT_ALLOWANCE_MS`` plus
+    ``LEAST_DELAY_ALLOWANCE_MS``. It holds once the robot's clock has run that far past
+    ``t_ns`` and a packet arrives; with an empty window (the first packet of a connection, or
+    after a clock step) the lag is 0 and the time is the receipt itself.
+    """
+    sent_by_ns = view.t_rx_ns - round(view.lag_ms * _NS_PER_MS)
+    return sent_by_ns - t_ns > _SENT_AFTER_MARGIN_NS
 
 
 def rest_reached(rest_since_ns: int | None, now_ns: int) -> bool:
