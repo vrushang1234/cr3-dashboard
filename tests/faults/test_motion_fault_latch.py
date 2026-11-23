@@ -11,8 +11,8 @@ core against the fake robot.
 - The escalation from a fault latch, timed from the latch: `DisableRobot()` 1.0 s after it when
   the arm ignores the reset, the E-stop instruction 2.5 s after it when the arm ignores the
   disable too.
-- Without the `power` grant no stream can run, so no fault latch can arise; the Stop sequence of
-  a latch that can arise (the operator's) passes the reset and disable rungs and sends nothing.
+- Without the `power` grant no stream can run and, since ruling 167, there is no Stop latch: a Stop
+  on an arm moved from elsewhere latches nothing, runs no sequence and sends nothing.
 
 The operator's Stop during a jog (planned stop first, no `ResetRobot()`) is in
 `test_motion_stop.py`; every injected stream fault checks its latch in `tests/faultcases.py`.
@@ -27,6 +27,7 @@ import pytest
 
 from backend.core.capabilities import ALL_CAPABILITIES, Capability
 from backend.core.snapshot import StopPhase
+from backend.core.state_machine import CommandKind
 from backend.sim import FakeRobotConfig
 from tests.conftest import CoreFactory
 from tests.motionrig import (
@@ -199,13 +200,20 @@ def test_a_fault_latch_escalates_on_schedule_from_the_latch(
     assert rig.snap().control.stop.latched
 
 
-def test_without_the_power_grant_the_stop_sequence_sends_nothing(
+def test_without_the_power_grant_stop_latches_nothing_and_sends_nothing(
     core_factory: CoreFactory,
 ) -> None:
-    """Ruling 76: "without the `power` grant nothing is sent". Without `power` the motion thread
-    does not exist (ruling 66), so no stream runs and no fault latch can arise: a jog is refused.
-    The latch that can arise, the operator's Stop on an arm moved from elsewhere, passes the reset
-    and disable rungs on schedule and sends no command (only the queries of monitoring)."""
+    """Rulings 76 and 167 (`core.md` 3.1 and 7.3, `motion.md` 12): "without the `power` grant
+    nothing is sent". Without `power` the motion thread does not exist (ruling 66), so a jog is
+    refused, and since ruling 167 the robot has no Stop latch: a Stop on an arm moved from elsewhere
+    is accepted with `latched` false and `sent_to_robot` false, sets no latch, runs no sequence (no
+    rung, so no `ResetRobot()`, no `DisableRobot()`, no E-stop instruction), publishes no `stop`
+    event and sends no command (only the queries of monitoring); Clear Stop is refused
+    `phase_locked` (the capability's reason, never `not_latched`).
+
+    Proven by breaking the product: the early return of `RobotCore._stop_locked` for a robot
+    without `power` removed (the latch put back) fails this test, as it fails the cases of
+    `test_stop_without_power.py` (B200)."""
     config = FakeRobotConfig(time_scale=20.0, initial_enabled=True)
     rig = build(core_factory, granted=ALL_CAPABILITIES - {Capability.POWER}, fake_config=config)
     t0 = time.perf_counter_ns()
@@ -214,26 +222,30 @@ def test_without_the_power_grant_the_stop_sequence_sends_nothing(
     rig.fake.set_joint_speeds([0.0, 2.0, 0.0, 0.0, 0.0, 0.0])
     time.sleep(0.3)
     t_stop = time.perf_counter_ns()
-    assert rig.stop().accepted
-    latched = rig.wait_stop_event("latched", t_stop, timeout_s=1.0)
-    assert latched.data["phase"] == "planned_stop", latched.data
-    reset_rung = rig.wait_stop_event("escalated", t_stop, "reset_robot", 3.0)
-    assert abs(ms(reset_rung.t_ns - latched.t_ns) / 1000 - STOP_PLANNED_TIMEOUT_S) <= (
-        RUNG_TOLERANCE_S
-    )
-    disable_rung = rig.wait_stop_event("escalated", t_stop, "disable_robot", 3.0)
-    expected_s = STOP_PLANNED_TIMEOUT_S + STOP_RESET_TIMEOUT_S
-    assert abs(ms(disable_rung.t_ns - latched.t_ns) / 1000 - expected_s) <= RUNG_TOLERANCE_S
+    stop = rig.stop()
+    assert stop.accepted, stop
+    assert stop.data["latched"] is False, stop.data
+    assert stop.data["sent_to_robot"] is False, stop.data
+
+    def nothing_came() -> bool:
+        stop_state = rig.snap().control.stop
+        no_command = {r.name for r in rig.dashboard_received(t0)} <= QUERIES
+        return not (stop_state.latched or stop_state.phase or rig.events_of("stop", t_stop)) and (
+            no_command
+        )
+
+    # past the E-stop rung of the old sequence (4.0 s from its latch): nothing of it comes
     stays(
-        lambda: {r.name for r in rig.dashboard_received(t0)} <= QUERIES,
-        0.3,
-        "a command was sent without the power grant",
+        nothing_came,
+        STOP_PLANNED_TIMEOUT_S + STOP_RESET_TIMEOUT_S + 1.6,
+        "a latch, a Stop event or a command came for a robot without the power grant",
     )
+    refused = rig.submit(CommandKind.CLEAR_STOP)
+    assert (refused.accepted, refused.code) == (False, "phase_locked"), refused
     rig.fake.set_joint_speeds([0.0] * 6)
     rig.wait_fake_at_rest()
-    rig.wait_stop_event("at_rest", t_stop, timeout_s=4.0)
     names = {r.name for r in rig.dashboard_received(t0)}
     assert names <= QUERIES, names
     assert rig.fake.snapshot().servoj_total == 0
     assert not rig.events_of("motion", t0)
-    wait_until(lambda: not rig.snap().control.stop.latched, 2.0, "the latch cleared at rest")
+    assert not rig.events_of("stop", t0)
