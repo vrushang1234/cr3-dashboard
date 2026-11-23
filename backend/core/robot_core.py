@@ -59,11 +59,11 @@ import threading
 import time
 import uuid
 from collections import deque
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from enum import IntEnum
-from itertools import islice
+from itertools import chain, islice
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final, Literal
@@ -104,7 +104,7 @@ from backend.core.capabilities import (
     capability_statuses,
 )
 from backend.core.config import Config, RobotConfig
-from backend.core.diagnostics import RawPacketRecord, RobotDiagnostics
+from backend.core.diagnostics import RawPacketRecord, RobotDiagnostics, RobotDiagnosticsRows, Rows
 from backend.core.drag import (
     DRAG_END_REASONS,
     DRAG_SPEED_LIMIT_FACTOR,
@@ -473,17 +473,8 @@ def _now_ns() -> int:
     return time.perf_counter_ns()
 
 
-def _no_pace() -> None:
-    return None
-
-
-def _paced[T](pace: Callable[[], None], items: Iterable[T]) -> tuple[T, ...]:
-    """``tuple(items)`` with ``pace()`` called after each item (``diagnostics_view``)."""
-    out: list[T] = []
-    for item in items:
-        out.append(item)
-        pace()
-    return tuple(out)
+def _exchange_json(record: ExchangeRecord) -> Mapping[str, Any]:
+    return record.to_json()
 
 
 _STALE_KEYS: Final = ("rule", "age_ms", "lag_ms", "controller_dt_ms")
@@ -2472,14 +2463,18 @@ class RobotCore:
         """The unit's recorder; safe to use from any thread."""
         return self._recorder
 
-    def diagnostics_view(self, *, pace: Callable[[], None] | None = None) -> RobotDiagnostics:
-        """Copies of the rings of core.md 12, JSON-ready; ``_ns`` values are raw perf_counter_ns.
+    def diagnostics_view(self) -> RobotDiagnostics:
+        """Copies of the rings of core.md 12, JSON-ready; ``_ns`` values are raw perf_counter_ns."""
+        return self.diagnostics_rows().materialised()
+
+    def diagnostics_rows(self) -> RobotDiagnosticsRows:
+        """``diagnostics_view`` with its long fields made a row at a time as they are read.
 
         The rings lock is held only to copy the rings' references (the feedback reader takes it
-        every cycle); their entries are immutable, so they are turned into plain values after it
-        is released. ``pace`` (the export's ``InterpreterPacer``) is called between entries.
+        every cycle); their entries are immutable, so each is turned into a plain mapping only
+        when the export reaches it, and dropped once written (T7.12i). The motion records on
+        disk are read a line at a time the same way.
         """
-        step = pace if pace is not None else _no_pace
         with self._rings_lock:
             exchange_ring = tuple(self._exchange_ring)
             history_ring = tuple(self._history_ring)
@@ -2487,52 +2482,43 @@ class RobotCore:
             status_ring = tuple(self._status_ring)
             operation_ring = tuple(self._operation_ring)
             record_ring = tuple(self._motion_records)
-        exchanges = _paced(step, (record.to_json() for record in exchange_ring))
-        history = _paced(step, (dict(row) for row in history_ring))
-        status_bytes = tuple(dict(row) for row in status_ring)
-        operations = _paced(step, (dict(row) for row in operation_ring))
-        records = _paced(step, (dict(row) for row in record_ring))
-        if self._record_store is not None:
+        store = self._record_store
+        records: Rows
+        if store is None:
+            records = Rows(lambda: record_ring)
+        else:
             # On disk plus anything newer in memory, no duplicates; memory's copy wins (it keeps
             # this run's raw *_ns values, which the exporter makes relative).
-            kept = {record_key(row) for row in records}
-            records = (
-                *(
-                    row
-                    for row in self._record_store.read_all(pace=step)
-                    if record_key(row) not in kept
-                ),
-                *records,
+            kept = {record_key(row) for row in record_ring}
+            records = Rows(
+                lambda: chain(
+                    (row for row in store.iter_records() if record_key(row) not in kept),
+                    record_ring,
+                )
             )
-        end_effector = self._end_effector_diagnostics()
+        common: dict[str, Any] = {
+            "exchanges": Rows(lambda: exchange_ring, _exchange_json),
+            "state_history": Rows(lambda: history_ring),
+            "feedback_ring": raw,
+            "timing": self._timing_json(),
+            "status_bytes": Rows(lambda: status_ring),
+            "operations": Rows(lambda: operation_ring),
+            "end_effector": self._end_effector_diagnostics(),
+        }
         loop = self._loop
         if loop is None:
-            return RobotDiagnostics(
-                exchanges=exchanges,
-                state_history=history,
-                feedback_ring=raw,
-                timing=self._timing_json(),
-                status_bytes=status_bytes,
-                operations=operations,
-                end_effector=end_effector,
-            )
-        kept = self._plans.records()
-        plans = [record.to_diagnostics() for record in kept]
+            return RobotDiagnosticsRows(**common)
+        kept_plans = self._plans.records()
+        plans = [record.to_diagnostics() for record in kept_plans]
         refused = self._plans.last_refused
-        if refused is not None and all(record.plan_id != refused.plan_id for record in kept):
+        if refused is not None and all(r.plan_id != refused.plan_id for r in kept_plans):
             plans.append(refused.to_diagnostics())
-        return RobotDiagnostics(
-            exchanges=exchanges,
-            state_history=history,
-            feedback_ring=raw,
-            timing=self._timing_json(),
-            status_bytes=status_bytes,
-            operations=operations,
-            motion_tail=loop.tick_ring(pace=step),
+        return RobotDiagnosticsRows(
+            **common,
+            motion_tail=loop.tick_rows(),
             motion_records=records,
             motion_health=self._motion_health(loop),
             plans=tuple(plans),
-            end_effector=end_effector,
         )
 
     def _end_effector_diagnostics(self) -> Mapping[str, Any] | None:

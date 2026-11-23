@@ -7,6 +7,7 @@ It also holds every ``ctypes`` and ``/proc`` read of the server's own process fi
 from __future__ import annotations
 
 import ctypes
+import gc
 import logging
 import os
 import signal
@@ -28,12 +29,15 @@ __all__ = [
     "CTRL_SHUTDOWN_EVENT",
     "NOT_APPLICABLE",
     "PRIORITY_SETTINGS",
+    "SWITCH_INTERVAL_S",
     "UNKNOWN",
     "FileLock",
     "KeepAwake",
+    "configure_interpreter",
     "console_handler",
     "install_exit_handlers",
     "install_release_handlers",
+    "interpreter_settings",
     "open_fd_count",
     "proc_status_figures",
     "process_priority",
@@ -205,6 +209,43 @@ class KeepAwake:
                     break
                 self._cond.wait()  # woken by set() and close(); no timeout, nothing is paced
         _set_execution_state(kernel32, _ES_CONTINUOUS)
+
+
+# ---------------------------------------------------------------------- the interpreter
+
+# T7.12i (BOARD.md rulings 160(c) and 174(b)): every thread of the server shares one interpreter
+# with the motion threads, and a thread that keeps it is made to hand it over only after the
+# switch interval (CPython's default is 5 ms), each time another thread asks. A motion tick asks
+# several times (waking from its sleep, coming back from a socket call), so any stretch of Python
+# work anywhere in the server lengthened a tick by up to that much each time. Measured on a full
+# day's data, two robots jogging and recording, 30 rounds each: a diagnostics export alone gave
+# 143 ServoJ intervals above 35 ms in 6,839 at 5 ms, 5 in 6,914 at 1 ms and none in 6,889 at
+# 0.5 ms, at the same cost (the server's CPU 27 to 28 % of one core each time; 1,373 voluntary
+# context switches a second at 0.5 ms against 1,309 at 5 ms). 0.2 ms measured the same as 0.5 ms
+# with 1,690 switches a second. Not measured on Windows yet: there CPython's wait for the
+# interpreter takes whole milliseconds (read from its source), so a value below 1 ms should mean
+# "hand over at the next opportunity"; the bench run measures it.
+SWITCH_INTERVAL_S: Final = 0.0005
+
+
+def configure_interpreter(*, switch_interval_s: float = SWITCH_INTERVAL_S) -> dict[str, Any]:
+    """Set the interpreter's process-wide timing at start, on every system; return what is in
+    force (``interpreter_settings``). Logged once, like the priority class."""
+    sys.setswitchinterval(switch_interval_s)
+    settings = interpreter_settings()
+    _log.info(
+        "The interpreter hands over to a waiting thread after %.2f ms (switch interval).",
+        settings["switch_interval_s"] * 1000.0,
+    )
+    return settings
+
+
+def interpreter_settings() -> dict[str, Any]:
+    """The interpreter's settings in force: the switch interval and the collector's thresholds."""
+    return {
+        "switch_interval_s": sys.getswitchinterval(),
+        "gc_thresholds": list(gc.get_threshold()),
+    }
 
 
 # ---------------------------------------------------------------------- process priority

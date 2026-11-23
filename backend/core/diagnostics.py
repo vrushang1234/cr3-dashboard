@@ -6,12 +6,15 @@ its traceback goes to ``internal_error.txt``, and the other members are still wr
 built in memory and written with the atomic write of ``backend.core.storage``, so it appears only
 under its final name.
 
-The export is Python work of a second and more on a full day's logs and motion records, and it
-shares the interpreter with the control threads. So it is done in pieces: an ``InterpreterPacer``
-(``backend.core.pacing``) is called between lines, rows and events and gives the interpreter back
-for a moment after each millisecond of work (BOARD.md ruling 160(c), T7.12c). A log line without
-``client_id`` in it is copied as it is: the server wrote it in the form a redaction would write it
-again.
+The export is Python work of about half a second on a full day's logs and motion records, on a
+thread that shares the interpreter with the control threads (BOARD.md rulings 160(c) and 174,
+T7.12c and T7.12i). What keeps it from delaying them is the server's switch interval
+(``platform_support.configure_interpreter``), with three rules here: no single call works on a
+whole file or ring at once (the logs and the motion records are taken a line at a time), no lock
+another thread takes is held while rows are made (``diagnostics_rows``), and the rows are made,
+written and dropped one at a time, so that the export leaves no thousands of objects alive for
+the collector to traverse. A log line without ``client_id`` in it is copied as it is: the server
+wrote it in the form a redaction would write it again.
 
 Client ids are secrets (BOARD.md, rulings after the Phase 1 and 2 review, ruling 5): every key
 ending in ``client_id`` in the events, the operations, the state snapshot and the server log is
@@ -29,15 +32,14 @@ import re
 import subprocess
 import traceback
 import zipfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 import backend
-from backend.core.pacing import InterpreterPacer
-from backend.core.platform_support import process_priority
+from backend.core.platform_support import interpreter_settings, process_priority
 from backend.core.points import points_path
 from backend.core.procstat import ProcessSampler
 from backend.core.storage import write_atomic
@@ -50,6 +52,8 @@ __all__ = [
     "DiagnosticsContext",
     "RawPacketRecord",
     "RobotDiagnostics",
+    "RobotDiagnosticsRows",
+    "Rows",
     "export_diagnostics",
 ]
 
@@ -106,6 +110,67 @@ class RobotDiagnostics:
     end_effector: Mapping[str, Any] | None = None
 
 
+class Rows:
+    """Rows made one at a time as they are iterated; iterable more than once (T7.12i).
+
+    ``source`` returns what was copied by reference under a lock (or reads a file a line at a
+    time) and ``make`` turns one entry into its plain mapping. The export writes each row and
+    drops it before the next is made, so it keeps no thousands of new mappings alive: such
+    survivors are what the collector traverses, and beside an export that kept them its young
+    collections of 15,000 to 25,000 objects took 2.5 to 6.6 ms each, every one a stall of every
+    thread.
+    """
+
+    __slots__ = ("_make", "_source")
+
+    def __init__(
+        self,
+        source: Callable[[], Iterable[Any]],
+        make: Callable[[Any], Mapping[str, Any]] = dict,
+    ) -> None:
+        self._source = source
+        self._make = make
+
+    def __iter__(self) -> Iterator[Mapping[str, Any]]:
+        make = self._make
+        for item in self._source():
+            yield make(item)
+
+
+@dataclass(frozen=True, slots=True)
+class RobotDiagnosticsRows:
+    """``RobotDiagnostics`` with its long fields as ``Rows``, returned by ``diagnostics_rows()``
+    for the export; ``diagnostics_view()`` is this, materialised."""
+
+    exchanges: Iterable[Mapping[str, Any]]
+    state_history: Iterable[Mapping[str, Any]]
+    feedback_ring: tuple[RawPacketRecord, ...]
+    timing: Mapping[str, Any]
+    status_bytes: Iterable[Mapping[str, Any]] = ()
+    operations: Iterable[Mapping[str, Any]] = ()
+    motion_tail: Iterable[Mapping[str, Any]] = ()
+    motion_records: Iterable[Mapping[str, Any]] = ()
+    motion_health: Mapping[str, Any] | None = None
+    plans: tuple[Mapping[str, Any], ...] = ()
+    end_effector: Mapping[str, Any] | None = None
+
+    def materialised(self) -> RobotDiagnostics:
+        """Every row made now, as tuples."""
+        return RobotDiagnostics(
+            exchanges=tuple(self.exchanges),
+            state_history=tuple(self.state_history),
+            feedback_ring=self.feedback_ring,
+            timing=self.timing,
+            status_bytes=tuple(self.status_bytes),
+            operations=tuple(self.operations),
+            motion_tail=tuple(self.motion_tail),
+            motion_records=tuple(self.motion_records),
+            motion_health=self.motion_health,
+            plans=self.plans,
+            end_effector=self.end_effector,
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class DiagnosticsContext:
     """What only the web layer knows, handed in as plain values (core.md 12)."""
@@ -144,17 +209,9 @@ def _dumps(value: Any, *, indent: int | None = 1) -> str:
     return json.dumps(value, ensure_ascii=True, default=_plain, indent=indent)
 
 
-def _no_pause() -> None:
-    return None
-
-
-def _jsonl(rows: Any, pace: Callable[[], None] = _no_pause) -> str:
-    """One line per row; ``pace`` is called after each."""
-    parts: list[str] = []
-    for row in rows:
-        parts.append(_dumps(row, indent=None) + "\n")
-        pace()
-    return "".join(parts)
+def _jsonl(rows: Any) -> str:
+    """One line per row; each row is made, written and dropped before the next."""
+    return "".join(_dumps(row, indent=None) + "\n" for row in rows)
 
 
 def _redact(value: Any) -> Any:
@@ -172,7 +229,7 @@ def _redact(value: Any) -> Any:
     return value
 
 
-def _redact_log(data: bytes, pace: Callable[[], None] = _no_pause) -> bytes:
+def _redact_log(data: bytes) -> bytes:
     """A JSON-lines log with ``_redact`` applied to each line; a line that is not JSON is kept.
 
     A line without ``client_id`` in it has no key to blank, and the server wrote it in the form
@@ -182,7 +239,6 @@ def _redact_log(data: bytes, pace: Callable[[], None] = _no_pause) -> bytes:
     """
     lines: list[bytes] = []
     for line in io.BytesIO(data):
-        pace()
         if _CLIENT_ID not in line:
             lines.append(line)
             continue
@@ -230,17 +286,16 @@ def _latest_selftest(data_dir: Path) -> Any:
     return _read_json(files[-1]) if files else None
 
 
-def _events(registry: DeviceRegistry, start_ns: int, pace: Callable[[], None] = _no_pause) -> str:
-    rows: list[dict[str, Any]] = []
-    after = 0
-    bus = registry.events
-    while True:
-        batch, _ = bus.since(after, limit=_EVENT_PAGE)
-        if not batch:
-            break
-        for event in batch:
-            rows.append(
-                {
+def _events(registry: DeviceRegistry, start_ns: int) -> str:
+    def rows() -> Iterator[dict[str, Any]]:
+        after = 0
+        bus = registry.events
+        while True:
+            batch, _ = bus.since(after, limit=_EVENT_PAGE)
+            if not batch:
+                return
+            for event in batch:
+                yield {
                     "seq": event.seq,
                     "t_ms": (event.t_ns - start_ns) / _NS_PER_MS,
                     "utc": event.utc.astimezone(UTC).strftime(_UTC_FORMAT),
@@ -250,40 +305,9 @@ def _events(registry: DeviceRegistry, start_ns: int, pace: Callable[[], None] = 
                     "message": event.message,
                     "data": _redact(event.data),
                 }
-            )
-            pace()
-        after = batch[-1].seq
-    text = _jsonl(rows, pace)
-    _release(rows, pace)
-    return text
+            after = batch[-1].seq
 
-
-def _release(items: list[Any], pace: Callable[[], None]) -> None:
-    """Empty ``items`` one entry at a time, with ``pace`` between.
-
-    Freeing a large structure is one call that keeps the interpreter until the last object of it
-    is gone, and no pause can come inside it: a full day's copies of one robot (about 5000
-    motion records and 2000 ticks) took about 3.5 ms at once (T7.12c).
-    """
-    while items:
-        items.pop()
-        pace()
-
-
-def _release_view(holder: dict[str, Any], pace: Callable[[], None]) -> None:
-    """Free the copies ``_robot_members`` read (``holder`` is their only reference) in pieces."""
-    view = holder.pop("diag", None)
-    holder.clear()
-    if view is None:
-        return
-    pieces = [
-        list(value)
-        for value in (getattr(view, field.name) for field in dataclasses.fields(view))
-        if isinstance(value, tuple)
-    ]
-    del view  # the view and its tuples go; their entries are held by ``pieces`` alone now
-    for items in pieces:
-        _release(items, pace)
+    return _jsonl(rows())
 
 
 def _robot_members(
@@ -292,12 +316,8 @@ def _robot_members(
     data_dir: Path,
     context: DiagnosticsContext,
     emit: Callable[[str, Callable[[], str | bytes]], None],
-    pace: Callable[[], None] = _no_pause,
-) -> dict[str, Any]:
-    """Add the ``robots/<id>/`` members. Each is collected through ``emit`` on its own.
-
-    Returns what it read (the robot's snapshot and copies), for ``_release_view`` to free.
-    """
+) -> None:
+    """Add the ``robots/<id>/`` members. Each is collected through ``emit`` on its own."""
     prefix = f"robots/{robot_id}/"
     start_ns = context.server_start_ns
     holder: dict[str, Any] = {}
@@ -307,9 +327,9 @@ def _robot_members(
             holder["snap"] = registry.unit(robot_id).snapshot()
         return holder["snap"]
 
-    def diag() -> RobotDiagnostics:
+    def diag() -> RobotDiagnosticsRows:
         if "diag" not in holder:
-            holder["diag"] = registry.unit(robot_id).diagnostics_view(pace=pace)
+            holder["diag"] = registry.unit(robot_id).diagnostics_rows()
         return holder["diag"]
 
     def descriptor() -> str:
@@ -325,10 +345,10 @@ def _robot_members(
         return _dumps(state)
 
     def exchanges() -> str:
-        return _jsonl((_relative_ns(row, start_ns) for row in diag().exchanges), pace)
+        return _jsonl(_relative_ns(row, start_ns) for row in diag().exchanges)
 
     def history() -> str:
-        return _jsonl((_relative_ns(row, start_ns) for row in diag().state_history), pace)
+        return _jsonl(_relative_ns(row, start_ns) for row in diag().state_history)
 
     def tail_bin() -> bytes:
         return b"".join(record.data for record in diag().feedback_ring)
@@ -353,14 +373,13 @@ def _robot_members(
         metas = []
         for path in sorted(directory.glob("*.meta.json")):
             metas.append(_read_json(path))
-            pace()
         return _dumps(metas)
 
     def status_bytes() -> str:
-        return _jsonl((_relative_ns(row, start_ns) for row in diag().status_bytes), pace)
+        return _jsonl(_relative_ns(row, start_ns) for row in diag().status_bytes)
 
     def operations() -> str:
-        return _jsonl((_redact(_relative_ns(row, start_ns)) for row in diag().operations), pace)
+        return _jsonl(_redact(_relative_ns(row, start_ns)) for row in diag().operations)
 
     emit(prefix + "descriptor.json", descriptor)
     emit(prefix + "snapshot.json", snapshot_json)
@@ -395,26 +414,25 @@ def _robot_members(
     except Exception:  # noqa: BLE001 - the members above already report the failure
         has_motion = False
     if not has_motion:
-        return holder
+        return
 
     def motion_tail() -> str:
-        return _jsonl((_relative_ns(row, start_ns) for row in diag().motion_tail), pace)
+        return _jsonl(_relative_ns(row, start_ns) for row in diag().motion_tail)
 
     def motion_records() -> str:
         rows = diag().motion_records
-        return _jsonl((_redact(_relative_ns(row, start_ns)) for row in rows), pace)
+        return _jsonl(_redact(_relative_ns(row, start_ns)) for row in rows)
 
     def motion_health() -> str:
         return _dumps(_redact(diag().motion_health))
 
     def plans() -> str:
-        return _jsonl((_redact(_relative_ns(row, start_ns)) for row in diag().plans), pace)
+        return _jsonl(_redact(_relative_ns(row, start_ns)) for row in diag().plans)
 
     emit(prefix + "motion_tail.jsonl", motion_tail)
     emit(prefix + "motion_records.jsonl", motion_records)
     emit(prefix + "motion_health.json", motion_health)
     emit(prefix + "plans.jsonl", plans)
-    return holder
 
 
 def _reset_check_files(data_dir: Path, robot_id: str) -> list[Path]:
@@ -450,7 +468,6 @@ def export_diagnostics(
     contents: dict[str, str | bytes] = {}
     errors: list[dict[str, str]] = []
     tracebacks: list[str] = []
-    pace = InterpreterPacer()
 
     def emit(name: str, produce: Callable[[], str | bytes]) -> None:
         try:
@@ -462,19 +479,19 @@ def export_diagnostics(
     def optional_log(name: str) -> None:
         path = data_dir / "logs" / name
         if path.is_file():
-            emit(f"logs/{name}", lambda: _redact_log(path.read_bytes(), pace))
+            emit(f"logs/{name}", lambda: _redact_log(path.read_bytes()))
 
     robot_ids = tuple(registry.robot_ids)
     emit("config.json", lambda: _dumps(context.config))
     emit("phase_lock.json", lambda: _dumps(_phase_lock(data_dir)))
-    emit("events.jsonl", lambda: _events(registry, start_ns, pace))
+    emit("events.jsonl", lambda: _events(registry, start_ns))
     emit("selftest.json", lambda: _dumps(_latest_selftest(data_dir)))
     emit("server/process.json", lambda: _dumps(_process_figures(context), indent=None))
     emit("points.json", lambda: _points_copy(data_dir, sim=context.sim))
     optional_log("server.jsonl")
     optional_log("server.jsonl.1")
     for robot_id in robot_ids:
-        _release_view(_robot_members(robot_id, registry, data_dir, context, emit, pace), pace)
+        _robot_members(robot_id, registry, data_dir, context, emit)
 
     git_commit = _git_commit(Path(__file__).resolve().parents[2])
 
@@ -491,6 +508,7 @@ def export_diagnostics(
             "python": platform.python_version(),
             "platform": platform.platform(),
             "process_priority": process_priority(),
+            "interpreter": interpreter_settings(),
         },
         "git_commit": git_commit,
         "ui_build": context.ui_build,

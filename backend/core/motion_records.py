@@ -20,7 +20,7 @@ import io
 import json
 import logging
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any, Final
 
@@ -29,6 +29,7 @@ from backend.core.storage import write_atomic
 __all__ = ["MAX_BYTES", "MotionRecordStore", "motion_records_path", "record_key", "storable"]
 
 MAX_BYTES: Final[int] = 4 * 1024 * 1024
+_COUNT_PIECE: Final[int] = 64 * 1024  # bytes counted in one call when the file is trimmed
 _SIM_DIR: Final = "sim"
 
 _log = logging.getLogger("cr3.core.motion_records")
@@ -70,33 +71,32 @@ class MotionRecordStore:
     def path(self) -> Path:
         return self._path
 
-    def read_all(self, *, pace: Callable[[], None] | None = None) -> list[dict[str, Any]]:
-        """Every record on disk, oldest first; a line that is not a JSON object is skipped.
+    def read_all(self) -> list[dict[str, Any]]:
+        """Every record on disk, oldest first; a line that is not a JSON object is skipped."""
+        return list(self.iter_records())
 
-        ``pace``, when given, is called after each line: the diagnostics export's
-        ``InterpreterPacer`` (``backend.core.pacing``), since a full file is about 2000 records.
-        The lines are taken one at a time (decoding and splitting 4 MiB in one call keeps the
-        interpreter for about 4 ms); the records are ASCII JSON, so a line ends only at ``\\n``.
+    def iter_records(self) -> Iterator[dict[str, Any]]:
+        """``read_all`` one record at a time, so that a reader keeps one record alive at once.
+
+        The file is read in one call (which gives the interpreter up) and taken a line at a time
+        (decoding and splitting 4 MiB in one call keeps the interpreter for about 4 ms, T7.12c);
+        the records are ASCII JSON, so a line ends only at ``\\n``.
         """
         try:
             raw = self._path.read_bytes()
         except FileNotFoundError:
-            return []
+            return
         except OSError:
             _log.warning("could not read %s", self._path.name, exc_info=True)
-            return []
-        rows: list[dict[str, Any]] = []
+            return
         for raw_line in io.BytesIO(raw):
-            if pace is not None:
-                pace()
             line = raw_line.decode("utf-8", errors="replace")
             try:
                 row = json.loads(line)
             except ValueError:
                 continue  # a line cut short by a kill
             if isinstance(row, dict):
-                rows.append(row)
-        return rows
+                yield row
 
     def append(self, row: Mapping[str, Any]) -> None:
         """Append one record and flush; trims the file when it is over the bound. Never raises."""
@@ -120,9 +120,26 @@ class MotionRecordStore:
             _log.warning("could not write a motion record to %s", self._path.name, exc_info=True)
 
     def _trim(self) -> None:
-        """Drop the oldest half of the lines (atomic rewrite)."""
-        lines = self._path.read_bytes().splitlines(keepends=True)
-        kept = lines[len(lines) // 2 :]
-        if kept and not kept[-1].endswith(b"\n"):
-            kept[-1] += b"\n"
-        write_atomic(self._path, b"".join(kept))
+        """Drop the oldest half of the lines (atomic rewrite).
+
+        No call here works on the whole 4 MiB at once, because no other thread can run during
+        such a call (T7.12i, measured on the record writer during the other robot's jog): the
+        file was split into some 2,700 line objects and joined again (up to 11 ms), and even
+        counting its line ends in one call takes 4 ms. The line ends are counted in pieces of
+        ``_COUNT_PIECE`` bytes, the cut is found line by line, and the kept part is written from
+        a view of the bytes read, not a copy. The records are ASCII JSON, so a line ends only at
+        ``\\n``.
+        """
+        data = self._path.read_bytes()
+        lines = sum(
+            data.count(b"\n", start, start + _COUNT_PIECE)
+            for start in range(0, len(data), _COUNT_PIECE)
+        )
+        torn = bool(data) and not data.endswith(b"\n")
+        if torn:
+            lines += 1
+        cut = 0
+        for _ in range(lines // 2):
+            cut = data.index(b"\n", cut) + 1
+        kept = memoryview(data)[cut:]
+        write_atomic(self._path, bytes(kept) + b"\n" if torn and len(kept) else kept)

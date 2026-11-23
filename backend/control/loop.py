@@ -39,7 +39,7 @@ import math
 import threading
 import time
 from array import array
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
 
@@ -628,9 +628,14 @@ class MotionLoop:
         send of every stream (BOARD.md ruling 112(c))."""
         return self._streams_total
 
-    def tick_ring(self, *, pace: Callable[[], None] | None = None) -> tuple[Mapping[str, Any], ...]:
+    def tick_ring(self) -> tuple[Mapping[str, Any], ...]:
         """A copy of the last ``TICK_RING_SIZE`` ticks with a stream active (motion.md 18)."""
-        return self._ring.rows(pace)
+        return tuple(self._ring.snapshot())
+
+    def tick_rows(self) -> Iterable[Mapping[str, Any]]:
+        """``tick_ring`` taken now, its rows made one at a time as they are iterated (T7.12i:
+        the diagnostics export writes and drops each before the next is made)."""
+        return self._ring.snapshot()
 
     def statistics(self) -> Mapping[str, Any]:
         """Loop interval statistics since start, and the ``ServoJ`` counters (motion.md 18)."""
@@ -1494,47 +1499,64 @@ class _TickRing:
             if self._count < self._size:
                 self._count += 1
 
-    def rows(self, pace: Callable[[], None] | None = None) -> tuple[Mapping[str, Any], ...]:
-        """The rows, oldest first. The lock is held only for three flat copies of the storage
-        (the motion thread waits for it at its next ``append``: copying row by row under it held
-        that thread for 2 to 3 ms, measured in T7.12c); the rows are made after it is released,
-        with ``pace`` (the diagnostics export's ``InterpreterPacer``) called after each."""
+    def snapshot(self) -> _TickRows:
+        """The rows as they are now, oldest first. The lock is held only for three flat copies
+        of the storage (the motion thread waits for it at its next ``append``: copying row by row
+        under it held that thread for 2 to 3 ms, measured in T7.12c); the rows are made from the
+        copies, after it is released, as they are iterated."""
         with self._lock:
             count = self._count
             first = (self._next - count) % self._size
-            all_refs = self._refs[:]
-            all_floats = self._floats[:]
-            all_flags = bytes(self._flags)
-        rows: list[Mapping[str, Any]] = []
-        for k in range(count):
-            s = (first + k) % self._size
-            ref = all_refs[s * _RING_REFS : (s + 1) * _RING_REFS]
-            num = tuple(all_floats[s * _RING_FLOATS : (s + 1) * _RING_FLOATS])
-            flag = all_flags[s]
-            rows.append(
-                {
-                    "tick": ref[0],
-                    "due_ns": ref[1],
-                    "woke_ns": ref[2],
-                    "send_ns": ref[3],
-                    "motion_id": ref[4],
-                    "state": ref[5],
-                    "s": num[0],
-                    "v": num[1],
-                    "generated_deg": num[3:9] if flag & _RING_HAS_GENERATED else None,
-                    "sent_deg": num[9:15] if flag & _RING_HAS_SENT else None,
-                    "measured_deg": ref[6],
-                    "packet_seq": ref[7],
-                    "fresh": ref[8],
-                    "tracking_error_deg": num[15:21] if flag & _RING_HAS_TRACKING else None,
-                    "tool_speed_mm_s": num[2] if flag & _RING_HAS_TOOL_SPEED else None,
-                    "clamped": ref[9],
-                    "skipped": ref[10],
-                }
-            )
-            if pace is not None:
-                pace()
-        return tuple(rows)
+            refs = self._refs[:]
+            floats = self._floats[:]
+            flags = bytes(self._flags)
+        return _TickRows(first, count, self._size, refs, floats, flags)
+
+
+class _TickRows:
+    """The tick ring's rows from flat copies, made one at a time; iterable more than once."""
+
+    __slots__ = ("_count", "_first", "_flags", "_floats", "_refs", "_size")
+
+    def __init__(
+        self, first: int, count: int, size: int, refs: list[Any], floats: array[float], flags: bytes
+    ) -> None:
+        self._first = first
+        self._count = count
+        self._size = size
+        self._refs = refs
+        self._floats = floats
+        self._flags = flags
+
+    def __len__(self) -> int:
+        return self._count
+
+    def __iter__(self) -> Iterator[Mapping[str, Any]]:
+        refs_all, floats_all, flags_all = self._refs, self._floats, self._flags
+        for k in range(self._count):
+            s = (self._first + k) % self._size
+            ref = refs_all[s * _RING_REFS : (s + 1) * _RING_REFS]
+            num = tuple(floats_all[s * _RING_FLOATS : (s + 1) * _RING_FLOATS])
+            flag = flags_all[s]
+            yield {
+                "tick": ref[0],
+                "due_ns": ref[1],
+                "woke_ns": ref[2],
+                "send_ns": ref[3],
+                "motion_id": ref[4],
+                "state": ref[5],
+                "s": num[0],
+                "v": num[1],
+                "generated_deg": num[3:9] if flag & _RING_HAS_GENERATED else None,
+                "sent_deg": num[9:15] if flag & _RING_HAS_SENT else None,
+                "measured_deg": ref[6],
+                "packet_seq": ref[7],
+                "fresh": ref[8],
+                "tracking_error_deg": num[15:21] if flag & _RING_HAS_TRACKING else None,
+                "tool_speed_mm_s": num[2] if flag & _RING_HAS_TOOL_SPEED else None,
+                "clamped": ref[9],
+                "skipped": ref[10],
+            }
 
 
 def _safe_record(stream: _Stream) -> dict[str, Any]:
