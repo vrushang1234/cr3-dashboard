@@ -15,7 +15,9 @@ time throughout: the serial pass (BOARD.md ruling 82).
 
 M6 13.1 adds no case of reaching inside the core (ruling 112(d)), so "an exception in one
 robot's step" is not provoked here; the black-box neighbour is tested instead: one robot that
-answers nothing at all does not keep another from its steps 3, 4 and 5.
+answers nothing at all does not keep another from its steps 3, 4 and 5. One test only watches
+the manager read its facts (`FactsReads`, T7.16j), passing them through unchanged, so that its
+scene reaches the rule it proves.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ from pathlib import Path
 
 import pytest
 
+from backend.core.end_effector import EndEffectorFacts
 from backend.core.state_machine import RobotState
 from backend.session.phase_lock import PhaseRecord, write_phase_lock
 from backend.sim import FakeRobot
@@ -105,6 +108,39 @@ def latches(rig: DragRig, exit_: Exit) -> list[tuple[str, str, float]]:
         for e in rig.latches(exit_.t_request_ns)
         if e.robot_id == rig.robot_id  # one event bus for every robot of the server
     ]
+
+
+class FactsReads:
+    """The end-effector manager's `facts` callable wrapped, passed through unchanged, so that the
+    test can see the manager read the core's facts with the dashboard link up.
+
+    Why it reaches inside (T7.16j; the allowance of ruling 112(d) as T6.18 C2 and the T6.25 tests
+    brief extended it to this callable, as `test_gripper.py` and `test_gripper_stop_window.py`
+    use it): every gripper exchange carries the dashboard connection number of the manager's last
+    read of the facts and is refused `unsent` when that is no longer the present one (ruling
+    130(a)). The manager's thread starts with the core's links, so its first read can come before
+    the dashboard connection is made (connection number 0); with Connect gripper never pressed it
+    then sleeps 1.0 s (`_IDLE_WAKE_S`) and nothing public wakes it without a Modbus command. A
+    shutdown inside that second finds the manager's numbers older than the link. Measured on the
+    broken product of B056 (T7.16j): every miss had the release's `ModbusClose(0)` refused for
+    its connection number (numbers 0, present 1), every catch had numbers 1."""
+
+    def __init__(self, rig: DragRig) -> None:
+        manager = rig.core._ee_manager  # T7.16j: see the docstring
+        assert manager is not None, "the robot has no end-effector manager"
+        self._inner = manager._facts
+        self.link_up_reads = 0
+        manager._facts = self
+
+    def __call__(self) -> EndEffectorFacts:
+        facts: EndEffectorFacts = self._inner()
+        if facts.link_up:
+            self.link_up_reads += 1
+        return facts
+
+    def wait_link_up(self, timeout_s: float = 3.0) -> None:
+        """Until the manager has read the facts with the link up (its idle wake is 1.0 s)."""
+        wait_until(lambda: self.link_up_reads > 0, timeout_s, "the manager's read with the link up")
 
 
 def start_drag_of_ours(server: ServerRig, rig: DragRig) -> None:
@@ -457,11 +493,19 @@ def test_a_gripper_that_was_never_connected_receives_no_modbus_command_ever(
     """Ruling 117(a): configured, granted, the arm enabled and disabled at exit, Connect gripper
     never pressed: not one Modbus command of any kind in the whole run, the exit included.
 
+    The shutdown is requested only once the manager has read the core's facts with the dashboard
+    link up (`FactsReads`, see there for why): before that read, any close the release would
+    send is refused unsent by the connection number of ruling 130(a), so the scene would not
+    reach the rule it proves.
+
     Proven by breaking the product: the manager's release closing index 0 when it holds none
-    (`self._pending_close or 0`) made it fail (`ModbusClose(0)` at exit)."""
+    (`self._pending_close or 0`) made it fail (`ModbusClose(0)` at exit). T7.16j: before the wait
+    for that read the break was missed in about one run of four (the close refused `unsent` on
+    the connection number of the manager's only read, made before the link was up)."""
     server = server_factory(robots=1, serve=False, robot_extra={**LIMITS, **GRIPPER})
     (rig,) = robot_rigs(server)
     rig.enable()
+    FactsReads(rig).wait_link_up()
     exit_ = shut_down(server)
     note(f"gripper never connected: exit {exit_.total_s:.3f} s; {timeline(rig.fake, exit_)}")
     assert modbus(rig.fake, 0) == [], [r.text for r in modbus(rig.fake, 0)]

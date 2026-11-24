@@ -99,6 +99,11 @@ CLEAR_STOP_BOUND_S = 8.0
 GIVEN_UP_CLEAR_S = 0.2  # after the give-up notice Clear Stop is accepted at once
 REPLY_TIMEOUT_S = 2.0  # the reply timeout of StopDrag() (motion.md 12, T)
 HELD_STOP_DRAG_S = 1.0  # a StopDrag() whose reply the fake holds
+# T7.16j: the reply of every StopDrag() held so that the latch's ends after StartDrag()'s (held
+# START_DRAG_HELD_S) and after the first view sent 10 ms after that end, on either connection
+# set-up (on the reserved one the latch's is written at the latch, on one connection after
+# StartDrag()'s reply)
+STOP_DRAG_HELD_S = 0.6
 
 
 # -- helpers --------------------------------------------------------------------------------------
@@ -889,10 +894,14 @@ def test_while_the_latchs_stop_drag_is_queued_or_open_drag_mode_on_at_rest_gets_
 
 
 @pytest.mark.serial  # a: Clear Stop every 2 ms, polled from within 0.05 s of the latch
-@pytest.mark.parametrize("ignored", [False, True], ids=["stop-drag-obeyed", "stop-drag-ignored"])
+@pytest.mark.parametrize(
+    ("ignored", "stop_drag_held"),
+    [(False, False), (True, False), (True, True)],
+    ids=["stop-drag-obeyed", "stop-drag-ignored", "stop-drag-ignored-reply-held"],
+)
 @pytest.mark.parametrize("reserved", [False, True], ids=["one-connection", "reserved"])
 def test_clear_stop_every_2_ms_is_never_accepted_while_the_newest_view_shows_drag_mode_on(
-    core_factory: CoreFactory, reserved: bool, ignored: bool
+    core_factory: CoreFactory, reserved: bool, ignored: bool, stop_drag_held: bool
 ) -> None:
     """Ruling 137(i): the case of `test_start_drag_in_flight_at_stop_restarts_the_sequence_under_
     the_same_latch` (the one that let Clear Stop through 8 runs in 40 before the correction), in
@@ -901,6 +910,22 @@ def test_clear_stop_every_2_ms_is_never_accepted_while_the_newest_view_shows_dra
     it off or the arm disabled (a try counts when the newest view showed it both just before and
     just after the submit); every refusal is `stop_in_progress`; Clear Stop is accepted within
     7 s of the latch, with drag mode off.
+
+    In those four the drag guard is the only guard that holds Clear Stop back for a window that
+    may be empty (T7.16j, measured on the broken product of B024 with every G2 guard recorded at
+    every try): the restart is due from the first view that shows drag mode on (about 505 ms
+    after the latch), the guard of ruling 143(a) lifts at the first view sent more than 10 ms
+    after `StartDrag()`'s end (about 513 ms), and the supervisor's cycle (20 ms) restarts the
+    sequence, which refuses `stop_in_progress` by itself, before that lift in about one run of
+    two with the reserved connection and one of ten with one connection. So two more variants,
+    `stop-drag-ignored-reply-held`, hold the reply of every `StopDrag()` `STOP_DRAG_HELD_S`, so
+    that the latch's own ends after `StartDrag()` has ended and been settled: from that end on
+    drag mode is on, the sequence at rest and no other guard holds, and the restart is not yet
+    due, for at least the allowance of ruling 179(b) (10 ms: no view the robot sent before then
+    counts as showing drag mode on after that `StopDrag()`). Each asserts that it reached that
+    window: a try refused there with the newest view showing drag mode on, between that end
+    (`arrival + STOP_DRAG_HELD_S`, never later than the true end) and the restart's
+    `StopDrag()`.
 
     The polling starts at the latch. Before ruling 143(a) it had to start at the first view that
     showed drag mode on: polled from the latch, Clear Stop was accepted 3 to 15 ms after it in
@@ -912,9 +937,13 @@ def test_clear_stop_every_2_ms_is_never_accepted_while_the_newest_view_shows_dra
 
     Proven by breaking the product: Clear Stop's drag guard removed (`_drag_restart_due_locked`
     not consulted for `clear_stop`) made it fail (accepted with the newest view showing drag
-    mode on, between the view and the supervisor's restart)."""
+    mode on, between the view and the supervisor's restart). T7.16j: before the two variants
+    with the reply held, the whole test passed on that break in 2 runs of 75; with them, each of
+    the two fails on it in 50 runs of 50."""
     rig = _rig(core_factory, reserved=reserved)
     rig.fake.faults.reply_delay_by_command = {"startdrag": START_DRAG_HELD_S}
+    if stop_drag_held:
+        rig.fake.faults.reply_delay_by_command["stopdrag"] = STOP_DRAG_HELD_S
     rig.fake.faults.stop_drag_ignored = ignored
     rig.wait_core_at_rest()
     t0 = time.perf_counter_ns()
@@ -942,6 +971,17 @@ def test_clear_stop_every_2_ms_is_never_accepted_while_the_newest_view_shows_dra
     if reserved or ignored:
         # Drag mode comes on after the latch's StopDrag() was answered: the guard was exercised.
         assert poller.refused_while_on() > 0, seen
+    if stop_drag_held:
+        # The window where only the drag guard holds Clear Stop was reached (see the docstring).
+        stop_drags = [r for r in _stop_commands(rig, t0) if r.name == "stopdrag"]
+        assert len(stop_drags) >= 2, seen  # the latch's and the restart's
+        ended_ns = stop_drags[0].time_ns + int(STOP_DRAG_HELD_S * 1e9)
+        alone = [
+            t
+            for t in poller.tries
+            if ended_ns < t.t_ns < stop_drags[1].time_ns and t.on_before and t.on_after
+        ]
+        assert alone, seen
     assert not rig.fake.snapshot().dragging, seen
     whats = [e.data.get("what") for e in rig.stop_events(t0) if e.t_ns < accepted.t_ns]
     assert whats.count("latched") == 1, whats
