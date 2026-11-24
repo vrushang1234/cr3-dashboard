@@ -53,6 +53,7 @@ import pytest
 import uvicorn
 
 from backend.api.app import create_app
+from backend.api.middleware import WS_MAX_FRAME_BYTES
 from backend.api.runtime import RuntimeOptions, ServerRuntime
 from backend.core.calibration import write_calibration
 from backend.core.capabilities import Capability
@@ -215,7 +216,13 @@ def _build_server(
         listener.close()
         return rig
     server = uvicorn.Server(
-        uvicorn.Config(rig.app, log_level="warning", lifespan="off", ws_ping_interval=None)
+        uvicorn.Config(
+            rig.app,
+            log_level="warning",
+            lifespan="off",
+            ws_ping_interval=None,
+            ws_max_size=WS_MAX_FRAME_BYTES,
+        )
     )
     thread = threading.Thread(
         target=server.run, kwargs={"sockets": [listener]}, name="test-uvicorn", daemon=True

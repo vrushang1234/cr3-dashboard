@@ -38,6 +38,7 @@ from typing import Any
 import uvicorn
 
 from backend.api.app import create_app
+from backend.api.middleware import WS_MAX_FRAME_BYTES
 from backend.api.runtime import RuntimeOptions, ServerRuntime
 from backend.sim import FakeRobot, FakeRobotConfig
 from backend.sim.records import ReceivedCommand
@@ -131,7 +132,13 @@ def build_two_robots(
     app = create_app(runtime)
     rig = ServerRig(runtime, app, port, fakes, data_dir, robot_ids=list(ROBOTS))
     server = uvicorn.Server(
-        uvicorn.Config(app, log_level="warning", lifespan="off", ws_ping_interval=None)
+        uvicorn.Config(
+            app,
+            log_level="warning",
+            lifespan="off",
+            ws_ping_interval=None,
+            ws_max_size=WS_MAX_FRAME_BYTES,
+        )
     )
     thread = threading.Thread(
         target=server.run, kwargs={"sockets": [listener]}, name="test-uvicorn", daemon=True

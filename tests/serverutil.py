@@ -14,6 +14,7 @@ import httpx
 import uvicorn
 
 from backend.api.app import create_app
+from backend.api.middleware import WS_MAX_FRAME_BYTES
 from backend.api.runtime import RuntimeOptions, ServerRuntime
 from backend.sim import FakeRobot, FakeRobotConfig
 from tests.coreutil import config_document, make_config, robot_entry
@@ -145,6 +146,7 @@ def build_server(
                 log_level="warning",
                 lifespan="on" if web_shutdown else "off",
                 ws_ping_interval=None,
+                ws_max_size=WS_MAX_FRAME_BYTES,
             )
         )
         if web_shutdown:

@@ -6,11 +6,14 @@ real server process with its goodbyes read from the sockets.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import logging
 import re
 import socket
 import time
 import uuid
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -192,3 +195,45 @@ def read_until_closed(
         except ConnectionClosed:
             return messages, client.closed_code
     raise AssertionError("the server did not close the connection")
+
+
+# -- the server's log ----------------------------------------------------------------------------
+
+
+class _Collect(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__(logging.DEBUG)
+        self.records: list[logging.LogRecord] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+
+@contextlib.contextmanager
+def server_log() -> Iterator[list[logging.LogRecord]]:
+    """Every record that a server of this process (in a thread) logs while the block runs, from
+    the product's loggers and the web server's: attach it after the rig is built (building one
+    configures the web server's loggers). A record is a line of the log: `levelno`, `getMessage()`
+    and `exc_info` (a traceback)."""
+    handler = _Collect()
+    loggers = [logging.getLogger(n) for n in ("", "uvicorn", "uvicorn.error", "uvicorn.access")]
+    saved = [(lg, lg.level) for lg in loggers]
+    for lg in loggers:
+        lg.addHandler(handler)
+        if lg is logging.getLogger():  # INFO lines of `cr3.api` reach the handler through the root
+            lg.setLevel(min(lg.level or logging.INFO, logging.INFO))
+    try:
+        yield handler.records
+    finally:
+        for lg, level in saved:
+            lg.removeHandler(handler)
+            lg.setLevel(level)
+
+
+def errors_in(records: list[logging.LogRecord]) -> list[str]:
+    """The lines at ERROR or above, as text (with `exc_info` marked)."""
+    return [
+        f"{r.levelname} {r.name}: {r.getMessage()}{' [traceback]' if r.exc_info else ''}"
+        for r in records
+        if r.levelno >= logging.ERROR
+    ]

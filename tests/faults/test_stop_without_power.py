@@ -43,6 +43,7 @@ import pytest
 import uvicorn
 
 from backend.api.app import create_app
+from backend.api.middleware import WS_MAX_FRAME_BYTES
 from backend.api.runtime import RuntimeOptions, ServerRuntime
 from backend.session.phase_lock import PhaseRecord, write_phase_lock
 from backend.sim import FakeRobot
@@ -222,7 +223,13 @@ def build(folder: Path, robots: Sequence[Robot]) -> Server:
     ids = [r.robot_id for r in robots]
     rig = ServerRig(runtime, create_app(runtime), port, list(fakes.values()), data_dir, ids)
     server = uvicorn.Server(
-        uvicorn.Config(rig.app, log_level="warning", lifespan="off", ws_ping_interval=None)
+        uvicorn.Config(
+            rig.app,
+            log_level="warning",
+            lifespan="off",
+            ws_ping_interval=None,
+            ws_max_size=WS_MAX_FRAME_BYTES,
+        )
     )
     thread = threading.Thread(
         target=server.run, kwargs={"sockets": [listener]}, name="test-uvicorn", daemon=True

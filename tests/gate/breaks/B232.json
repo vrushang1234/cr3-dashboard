@@ -1,0 +1,16 @@
+{
+ "id": "B232",
+ "source": "tests/integration/test_api_round2.py::test_a_connection_dropped_while_its_body_is_read_gives_one_info_line_and_no_error#0",
+ "docstring": "Proven by breaking the product: A client that drops its connection while its body is read is no longer caught: the request ends with a line at ERROR and a traceback.",
+ "product_file": "backend/api/middleware.py",
+ "patch": "--- a/backend/api/middleware.py\n+++ b/backend/api/middleware.py\n@@ -257,9 +257,6 @@\n             else:\n                 bounded = _BoundedReceive(receive, headers.get(\"content-length\"))\n                 await self._app(scope, bounded, send_guarded)\n-        except ClientDisconnect:\n-            # The client went away while its body was read: nothing to answer (ruling 191(d)).\n-            _log.info(\"client disconnected while its request body was read: %s %s\", method, path)\n         except Exception:\n             _log.exception(\"unexpected error while serving %s %s\", method, path)\n             if started:\n",
+ "caught_by": [
+  "tests/integration/test_api_round2.py::test_a_connection_dropped_while_its_body_is_read_gives_one_info_line_and_no_error"
+ ],
+ "rule": "A client that drops its connection while its body is read is no longer caught: the request ends with a line at ERROR and a traceback.",
+ "status": "runnable",
+ "rulings": [
+  "191"
+ ],
+ "note": "T7.19e (BOARD.md rulings 191 and 192)."
+}
