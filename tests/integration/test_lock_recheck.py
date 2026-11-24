@@ -25,7 +25,8 @@ from `_motion_start` waits until the test has moved the lock. The release and ex
 not exist for `motion_start`: they would arrive on the same connection, whose messages are
 handled one after the other.
 
-Cost (measured, before the seven routes without a body were added): about 25 s on `-n 2` (seventeen servers), plus 6 s serial (the expiry case
+Cost (measured; 25 tests, 42 s on `-n 4` with the seven routes without a body, ruling 189(a)):
+about 21 servers on `-n 2`, plus 6 s serial (the expiry case
 waits out the 5 s grace once, for all routes together).
 """
 

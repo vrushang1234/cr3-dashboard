@@ -87,6 +87,7 @@ def build_server(
     robot_extra: dict[str, Any] | None = None,
     wait_links: bool = True,
     document_extra: dict[str, Any] | None = None,
+    ui_dir: Path | None = None,
 ) -> ServerRig:
     """Start fake robots, a runtime on them and (with `serve`) a real uvicorn server."""
     fakes = [FakeRobot(fake_config) for _ in range(robots)]
@@ -124,7 +125,7 @@ def build_server(
         port=port,
         simulated=frozenset(ids) if simulated else frozenset(),
         sim_processes={},
-        ui_dir=None,
+        ui_dir=ui_dir,
     )
     runtime = ServerRuntime(options)
     runtime.start()
