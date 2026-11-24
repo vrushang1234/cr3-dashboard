@@ -8,6 +8,7 @@ import pytest
 
 from backend.sim import FakeRobot, FakeRobotConfig
 from tests.conftest import FakeRobotFactory
+from tests.portutil import free_ports
 from tests.support import connect, connect_refused, exchange, wait_until
 
 
@@ -104,12 +105,7 @@ def test_start_and_stop_50_times_in_a_row() -> None:
 
 
 def test_configured_ports_are_used(fake_robot_factory: FakeRobotFactory) -> None:
-    probe = [socket.socket() for _ in range(3)]
-    for sock in probe:
-        sock.bind(("127.0.0.1", 0))
-    wanted = [s.getsockname()[1] for s in probe]
-    for sock in probe:
-        sock.close()
+    wanted = free_ports(3)
     robot = fake_robot_factory(
         FakeRobotConfig(dashboard_port=wanted[0], motion_port=wanted[1], feedback_port=wanted[2])
     )

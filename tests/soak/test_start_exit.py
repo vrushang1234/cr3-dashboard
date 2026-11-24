@@ -38,7 +38,7 @@ from typing import Any
 import pytest
 
 from tests.soak.session import Client, StepFailed
-from tests.soakutil import PYTHON, Criterion, Result, ServerProcess, Sim, default_ui_dir
+from tests.soakutil import PYTHON, Criterion, Result, ServerProcess, Sim, ui_dir_for
 
 SCENES = ("nothing", "jog", "drag", "gripper")
 ENDS = ("sigint", "sigterm")
@@ -98,11 +98,27 @@ def stray_pids() -> set[int]:
 def one_cycle(
     index: int, work: Path, scene: str, end: str, ui: Path | None, inject: str = ""
 ) -> dict[str, Any]:
+    """One start, scene and exit. Whatever raises out of it, the server it started is gone."""
     known = stray_pids()
     server = ServerProcess(work / f"c{index}", ui_dir=ui, robots=("cr3",), inject=inject)
     record: dict[str, Any] = {"cycle": index, "scene": scene, "end": end, "problems": []}
     problems: list[str] = record["problems"]
-    record["listen_s"] = round(server.start(), 3)
+    record["listen_s"] = round(server.start(), 3)  # a failed start leaves nothing
+    try:
+        return _cycle_after_start(server, record, problems, known, scene, end)
+    except BaseException:
+        server.abort()
+        raise
+
+
+def _cycle_after_start(
+    server: ServerProcess,
+    record: dict[str, Any],
+    problems: list[str],
+    known: set[int],
+    scene: str,
+    end: str,
+) -> dict[str, Any]:
     if record["listen_s"] > LISTEN_LIMIT_S:
         problems.append(f"listened after {record['listen_s']} s")
     client = Client(server, "s3")
@@ -184,7 +200,7 @@ def run_s3(cycles: int, out_dir: Path, work: Path, inject: str = "") -> Result:
     result = Result(
         "S3", {"cycles": cycles, "scenes": SCENES, "ends": ENDS, "inject": inject}, out_dir
     )
-    ui = default_ui_dir()
+    ui = ui_dir_for(page=False, scratch=work)  # S3 never drives the page: a stub build
     records: list[dict[str, Any]] = []
     for index in range(cycles):
         scene, end = SCENES[index % len(SCENES)], ENDS[(index // len(SCENES)) % len(ENDS)]

@@ -46,7 +46,7 @@ from tests.motionrig import GUARD_CEILING_DEG, GUARD_LAG_S, GUARD_MARGIN_DEG, LI
 from tests.motionrig import parse_servoj as servoj_targets
 from tests.serverutil import BASE
 from tests.support import wait_until
-from tests.unit.tools.test_ui_build import write_build
+from tests.uibuildutil import write_build
 from tests.wsutil import WsClient, control
 
 pytestmark = pytest.mark.serial  # d: kills the server process

@@ -14,7 +14,7 @@ import pytest
 from backend.tools import _common, start
 from tests.childproc import hold_instance
 from tests.coreutil import config_document, write_config
-from tests.unit.tools.test_ui_build import write_build
+from tests.uibuildutil import write_build
 
 REAL_ROOT = Path(_common.REPOSITORY_ROOT)
 

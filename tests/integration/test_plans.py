@@ -260,14 +260,30 @@ def test_a_step_beyond_reach_is_refused_no_solution(
     rig.fake.clear_received()
     plan = make_plan(rig, frame="base", axis="z", direction=1, step=10.0)
     assert plan["status"] == "refused"
-    assert plan["refusal"]["code"] == "no_solution"
-    assert plan["refusal"]["sample_index"] is not None
-    assert plan["refusal"]["pose"] is not None
+    code = plan["refusal"]["code"]
+    if mode is IkFailureMode.ERROR_ONLY:
+        assert code == "no_solution"
+    else:
+        # Ruling 201: the reply `-1` and alarm 17 are raised together, and whichever of the
+        # planning thread and the feedback thread's session reset takes the state lock first names
+        # the refusal. `cancelled` is accepted only with the robot in error and alarm 17 shown.
+        assert code in ("no_solution", "cancelled"), code
+        if code == "cancelled":
+            wait_for_state(rig, RobotState.ERROR, 5.0)
+            wait_until(
+                lambda: any(a.info.alarm_id == 17 for a in snap(rig).alarms.described),
+                5.0,
+                "alarm 17 shown",
+            )
     assert plan["refusal"]["message"]
-    calls = [r for r in rig.fake.received() if r.name == "inversesolution"]
-    # the self-check of the present pose, then exactly one failing InverseSolution (sample 1)
-    assert plan["refusal"]["sample_index"] == 1
-    assert len(calls) == 2
+    assert not [r for r in rig.fake.received() if r.port == "motion"], "nothing on the motion port"
+    if code == "no_solution":
+        assert plan["refusal"]["sample_index"] is not None
+        assert plan["refusal"]["pose"] is not None
+        calls = [r for r in rig.fake.received() if r.name == "inversesolution"]
+        # the self-check of the present pose, then exactly one failing InverseSolution (sample 1)
+        assert plan["refusal"]["sample_index"] == 1
+        assert len(calls) == 2
     if mode is IkFailureMode.ERROR_AND_ALARM:
         wait_for_state(rig, RobotState.ERROR, 5.0)
 

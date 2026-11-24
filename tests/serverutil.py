@@ -72,12 +72,6 @@ class ServerRig:
         return httpx.Client(base_url=self.http_base, headers=self.headers(), timeout=10.0)
 
 
-def free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return int(probe.getsockname()[1])
-
-
 def build_server(
     tmp_path: Path,
     *,

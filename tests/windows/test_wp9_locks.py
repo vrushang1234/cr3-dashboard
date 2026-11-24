@@ -36,7 +36,7 @@ from tests.childproc import Child, hold_instance
 from tests.coreutil import config_document, robot_entry, write_config
 from tests.gate.breaks import copy_checkout
 from tests.integration.test_server_process import ServerProcess
-from tests.serverutil import free_port
+from tests.portutil import free_port
 from tests.windows.benchutil import REPO_ROOT
 from tests.windows.probeutil import Probe
 

@@ -36,7 +36,7 @@ from tests.integration.test_server_process import (
 )
 from tests.serverutil import BASE, ServerRig, request
 from tests.support import wait_until
-from tests.unit.tools.test_ui_build import write_build
+from tests.uibuildutil import write_build
 from tests.wsutil import control
 
 WINDOWS = os.name == "nt"

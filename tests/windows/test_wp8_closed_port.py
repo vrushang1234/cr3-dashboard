@@ -24,7 +24,7 @@ import pytest
 from backend.core.snapshot import link_message
 from backend.sim import FakeRobotConfig
 from tests.conftest import CoreFactory, FakeRobotFactory
-from tests.serverutil import free_port
+from tests.portutil import free_port
 from tests.support import wait_until
 from tests.windows.probeutil import Probe
 

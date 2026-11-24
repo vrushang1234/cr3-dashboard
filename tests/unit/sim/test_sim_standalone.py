@@ -2,29 +2,18 @@
 
 import json
 import signal
-import socket
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+from tests.portutil import free_ports
 from tests.support import check_reported_pid, connect, exchange, read_packets
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 pytestmark = pytest.mark.serial  # d: stops the simulator process with SIGINT
-
-
-def free_ports(count: int) -> list[int]:
-    socks = [socket.socket() for _ in range(count)]
-    try:
-        for sock in socks:
-            sock.bind(("127.0.0.1", 0))
-        return [sock.getsockname()[1] for sock in socks]
-    finally:
-        for sock in socks:
-            sock.close()
 
 
 def test_standalone_prints_one_json_line_and_serves() -> None:

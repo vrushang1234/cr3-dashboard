@@ -1,5 +1,5 @@
 """The conventions of `CLAUDE.md` that can be read from the source, as tests (`M7-hardening.md`
-11.1, T7.4). Rows 3, 4 and 17 are here; rows 1 and 2 are in `test_time_sources.py` and
+11.1, T7.4). Rows 3, 4, 17, 18, 19 and 20 are here; rows 1 and 2 are in `test_time_sources.py` and
 `test_timed_waits.py`; rows 5 to 16 are in `test_windows_static.py`.
 
 Every row has the same shape:
@@ -586,3 +586,151 @@ def test_row19_checker_allows_the_setting_and_other_configs() -> None:
         "e = Config(app)\n"
     )
     assert not uvicorn_config_without_ws_max_size(source)
+
+
+# --------------- row 20: no port is picked by binding port 0 and closing the socket again
+# `bind(("127.0.0.1", 0))`, read the number, `close()`: in the time before the child binds it any
+# other test process can be handed the same number (ruling 199(c)). A port that another process
+# is to bind, or that must stay closed, comes from `tests/portutil.py` (`free_port`).
+#
+# The rule, exact enough to leave the listeners that are kept alone: in one function (or the
+# module), a socket `v` is bound to port 0 (`v.bind((host, 0))`) and is closed there (`v.close()`
+# or `with ... as v`), and is neither listened on (`v.listen(...)`: a blocker or a server that
+# holds the port while it is used) nor handed on (returned, yielded, stored in an attribute, a
+# subscript or a list). `tests/portutil.py` itself is the one place that binds and releases.
+
+PORTUTIL = "tests/portutil.py"
+
+
+def _binds_port_0(call: ast.Call) -> str | None:
+    """The receiver's text if `call` is `<v>.bind((<host>, 0))`."""
+    func = call.func
+    if not (isinstance(func, ast.Attribute) and func.attr == "bind" and len(call.args) == 1):
+        return None
+    address = call.args[0]
+    if not (isinstance(address, ast.Tuple) and len(address.elts) == 2):
+        return None
+    port = address.elts[1]
+    if isinstance(port, ast.Constant) and port.value == 0:
+        return ast.unparse(func.value)
+    return None
+
+
+def _is_or_holds(value: ast.expr, key: str) -> bool:
+    """`value` is the socket itself or a tuple or list that holds it (not `key.getsockname()`)."""
+    if ast.unparse(value) == key:
+        return True
+    if isinstance(value, (ast.Tuple, ast.List)):
+        return any(_is_or_holds(e, key) for e in value.elts)
+    return False
+
+
+def _handed_on(scope: ast.AST, key: str) -> bool:
+    for node in ast.walk(scope):
+        if (
+            isinstance(node, (ast.Return, ast.Yield, ast.YieldFrom))
+            and node.value is not None
+            and _is_or_holds(node.value, key)
+        ):
+            return True
+        if (
+            isinstance(node, ast.Assign)
+            and ast.unparse(node.value) == key
+            and any(isinstance(t, (ast.Attribute, ast.Subscript)) for t in node.targets)
+        ):
+            return True
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in ("append", "add", "enter_context", "callback")
+            and any(ast.unparse(a) == key for a in node.args)
+        ):
+            return True
+    return False
+
+
+def port_picked_then_closed(source: str) -> list[tuple[int, str]]:
+    tree = ast.parse(source)
+    lines = source.splitlines()
+    scopes: list[ast.AST] = [
+        n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+    ]
+    scopes.append(tree)
+    found: dict[int, str] = {}
+    for scope in scopes:
+        for node in ast.walk(scope):
+            if not isinstance(node, ast.Call):
+                continue
+            key = _binds_port_0(node)
+            if key is None or ("." in key.replace("self.", "", 1) and key.startswith("self.")):
+                continue
+            if key.startswith("self."):
+                continue  # stored on an object that lives on
+            closed = any(
+                (
+                    isinstance(n, ast.Call)
+                    and isinstance(n.func, ast.Attribute)
+                    and n.func.attr == "close"
+                    and ast.unparse(n.func.value) == key
+                )
+                or (
+                    isinstance(n, (ast.With, ast.AsyncWith))
+                    and any(
+                        i.optional_vars is not None and ast.unparse(i.optional_vars) == key
+                        for i in n.items
+                    )
+                )
+                for n in ast.walk(scope)
+            )
+            listened = any(
+                isinstance(n, ast.Call)
+                and isinstance(n.func, ast.Attribute)
+                and n.func.attr == "listen"
+                and ast.unparse(n.func.value) == key
+                for n in ast.walk(scope)
+            )
+            if closed and not listened and not _handed_on(scope, key):
+                found[node.lineno] = lines[node.lineno - 1].strip()
+    return sorted(found.items())
+
+
+def _row20_scan() -> Counter[str]:
+    found = scan(("tests",), port_picked_then_closed)
+    return Counter({p: n for p, n in found.items() if not p.startswith(PORTUTIL)})
+
+
+PORT_PICK_PINNED: dict[str, tuple[int, str]] = {}
+PORT_PICK_FINDINGS: dict[str, tuple[int, str]] = {}
+
+
+def test_row20_places_are_pinned_or_findings() -> None:
+    assert_pinned_or_finding(_row20_scan(), PORT_PICK_PINNED, PORT_PICK_FINDINGS)
+
+
+@pytest.mark.xfail(bool(PORT_PICK_FINDINGS), strict=True, reason="findings: see PORT_PICK_FINDINGS")
+def test_row20_no_port_is_picked_by_bind_and_close() -> None:
+    assert_no_findings(_row20_scan(), PORT_PICK_PINNED)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'def f():\n    with socket.socket() as probe:\n        probe.bind(("127.0.0.1", 0))\n        return probe.getsockname()[1]\n',
+        'def f():\n    s = socket.socket()\n    s.bind(("127.0.0.1", 0))\n    port = s.getsockname()[1]\n    s.close()\n    return port\n',
+        'def f():\n    s = socket.socket()\n    try:\n        s.bind(("", 0))\n        return s.getsockname()[1]\n    finally:\n        s.close()\n',
+        'probe = socket.socket()\nprobe.bind(("127.0.0.1", 0))\nprobe.close()\n',
+    ],
+)
+def test_row20_checker_finds_each_form(source: str) -> None:
+    assert port_picked_then_closed(source), source
+
+
+def test_row20_checker_leaves_the_kept_listeners_alone() -> None:
+    source = (
+        'def blocker():\n    b = socket.socket()\n    b.bind(("127.0.0.1", 0))\n    b.listen(1)\n'
+        "    try:\n        use(b.getsockname()[1])\n    finally:\n        b.close()\n"
+        'def listener():\n    s = socket.socket()\n    s.bind(("127.0.0.1", 0))\n    return s\n'
+        'class Peer:\n    def __init__(self):\n        self.sock = socket.socket()\n        self.sock.bind(("127.0.0.1", 0))\n'
+        'def fixture(request):\n    s = socket.socket()\n    s.bind(("127.0.0.1", 0))\n    request.addfinalizer(s.close)\n    return 1\n'
+    )
+    assert not port_picked_then_closed(source)
