@@ -21,6 +21,7 @@ import errno
 import logging
 import pathlib
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -74,6 +75,7 @@ class Plan:
         self.csv_unlink_fails = False
         self.meta_unlink_fails = False
         self.csv_create_exists = False
+        self.csv_recreate_fails = False
         self.handles: list[Handle] = []
 
 
@@ -88,6 +90,8 @@ def plan(monkeypatch: pytest.MonkeyPatch) -> Plan:
             if plan.csv_create_exists:
                 self.write_text("someone else's file\n", encoding="utf-8")
                 raise FileExistsError(errno.EEXIST, "File exists", str(self))
+            if plan.csv_recreate_fails and plan.handles:
+                raise PermissionError(errno.EACCES, "permission denied", str(self))
             handle = Handle(real_open(self, mode, *args, **kwargs), plan)
             plan.handles.append(handle)
             return handle
@@ -339,3 +343,134 @@ def test_the_double_fault_leaves_a_lone_csv_and_a_warning_the_known_remainder(
     assert any(r.levelno == logging.WARNING and lone in r.getMessage() for r in caplog.records)
     nothing_is_left_running(recorder, plan)
     assert fresh(config, tmp_path).list() == ()
+
+
+# -- the session is published after the writer thread has started (ruling 195) -----------------
+
+
+@pytest.mark.parametrize("outcome", ["fails", "starts"])
+def test_the_session_is_published_only_after_its_writer_thread_has_started(
+    recorder: Recorder,
+    config: Config,
+    plan: Plan,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
+) -> None:
+    """The writer thread's start is held; while it is held `active()` is `None`, and after it
+    fails nothing is active, listed or on disk.
+
+    Proven by breaking the product: `self._session = session` moved back before `thread.start()`
+    (B236) shows the session as active while the thread's start is held.
+    """
+    real_start = threading.Thread.start
+    entered = threading.Event()
+    release = threading.Event()
+    injected = RuntimeError("can't start new thread")
+
+    def start(self: threading.Thread) -> None:
+        if not self.name.startswith("cr3-recorder-"):
+            real_start(self)
+            return
+        entered.set()
+        deadline = time.perf_counter() + 20.0
+        while not release.is_set():
+            assert time.perf_counter() < deadline, "the held thread start was never released"
+            time.sleep(0.001)
+        if outcome == "fails":
+            raise injected
+        real_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", start)
+    result: list[Any] = []
+
+    def run() -> None:
+        try:
+            result.append(recorder.start())
+        except BaseException as exc:  # noqa: BLE001 - the test reads it
+            result.append(exc)
+
+    starter = threading.Thread(target=run, name="starter", daemon=True)
+    starter.start()
+    assert entered.wait(6.0), "the start did not reach the writer thread's start"
+    try:
+        assert recorder.active() is None, "the session is shown as active before its thread runs"
+        # `list()` reads the meta files of the folder, and this start's meta file is on disk
+        # already: it shows the session while the thread's start is held (reported, not asserted)
+    finally:
+        release.set()
+        starter.join(6.0)
+    assert not starter.is_alive()
+    if outcome == "fails":
+        assert result == [injected]
+        assert recorder.active() is None
+        assert recorder.list() == ()
+        assert names_in(tmp_path) == []
+        assert fresh(config, tmp_path).list() == ()
+        nothing_is_left_running(recorder, plan)
+    else:
+        assert len(result) == 1
+        assert not isinstance(result[0], BaseException), result[0]
+        assert recorder.active() is not None
+        recorder.close()
+
+
+# -- the remainders that are known and pinned (ruling 195, 193(a)) ------------------------------
+
+
+@pytest.mark.parametrize("failed_before_the_meta", ["header-write", "meta-write"])
+def test_a_start_that_failed_before_its_meta_and_whose_csv_cannot_be_removed_leaves_a_lone_csv(
+    recorder: Recorder,
+    config: Config,
+    plan: Plan,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failed_before_the_meta: str,
+) -> None:
+    """Pinned remainder: no meta file is written by the discard. A lone CSV stays, with one
+    warning, and nothing lists it."""
+    if failed_before_the_meta == "header-write":
+        plan.write_fails = True
+    else:
+
+        def write_atomic(*_args: Any, **_kwargs: Any) -> None:
+            raise StorageError("could not write the meta file", tmp_path / "x.meta.json")
+
+        monkeypatch.setattr(recording, "write_atomic", write_atomic)
+    plan.csv_unlink_fails = True
+    with caplog.at_level(logging.WARNING), pytest.raises(StorageError):
+        recorder.start()
+    (lone,) = names_in(tmp_path)
+    assert lone.endswith(".csv"), "no meta file is written"
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1, [r.getMessage() for r in warnings]
+    assert lone in warnings[0].getMessage()
+    nothing_is_left_running(recorder, plan)
+    assert fresh(config, tmp_path).list() == ()
+
+
+def test_a_meta_that_cannot_be_removed_and_a_csv_that_cannot_be_made_again_leaves_a_lone_meta(
+    recorder: Recorder,
+    config: Config,
+    plan: Plan,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pinned remainder: a lone meta file stays; a fresh recorder lists it as `interrupted`
+    with 0 bytes, and it is deleted like any other recording."""
+    plan.meta_unlink_fails = True
+    plan.csv_recreate_fails = True
+    refuse_after_the_meta(recorder, monkeypatch)
+    with pytest.raises(RecordingError) as raised:
+        recorder.start()
+    assert raised.value.code == "shutting_down"
+    (lone,) = names_in(tmp_path)
+    assert lone.endswith(".meta.json")
+    nothing_is_left_running(recorder, plan)
+    (listed,) = fresh(config, tmp_path).list()
+    assert listed.status == "interrupted"
+    assert listed.size_bytes == 0
+    plan.meta_unlink_fails = False
+    fresh(config, tmp_path).delete(listed.name)
+    assert names_in(tmp_path) == []

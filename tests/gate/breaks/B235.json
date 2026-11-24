@@ -3,7 +3,7 @@
  "source": "tests/faults/test_recorder_start_failures.py::test_a_refused_start_whose_csv_cannot_be_removed_leaves_a_recording_listed_as_interrupted#0",
  "docstring": "Proven by breaking the product: The discard removes the meta file although the CSV could not be removed: a CSV that nothing lists stays.",
  "product_file": "backend/core/recording.py",
- "patch": "--- a/backend/core/recording.py\n+++ b/backend/core/recording.py\n@@ -556,11 +556,7 @@\n             _log.warning(\n                 \"Could not remove %s of a recording start that failed: %s\", session.csv_path, exc\n             )\n-            if not session.meta_path.exists():\n-                try:\n-                    self._write_meta(session, status=\"recording\", stop_reason=None, stopped=None)\n-                except StorageError:\n-                    _log.warning(\"Could not list %s either.\", session.csv_path.name)\n+            session.meta_path.unlink(missing_ok=True)\n             return\n         try:\n             session.meta_path.unlink(missing_ok=True)\n",
+ "patch": "--- a/backend/core/recording.py\n+++ b/backend/core/recording.py\n@@ -558,6 +558,7 @@\n             _log.warning(\n                 \"Could not remove %s of a recording start that failed: %s\", session.csv_path, exc\n             )\n+            session.meta_path.unlink(missing_ok=True)\n             return\n         try:\n             session.meta_path.unlink(missing_ok=True)\n",
  "caught_by": [
   "tests/faults/test_recorder_start_failures.py::test_a_refused_start_whose_csv_cannot_be_removed_leaves_a_recording_listed_as_interrupted"
  ],
