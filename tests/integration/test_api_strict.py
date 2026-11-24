@@ -237,21 +237,17 @@ def test_a_hello_of_the_wrong_type_is_refused(server_factory: ServerFactory, nam
     for field_path, what, text, body in cases(name):
         client = open_ws(rig, path)
         try:
-            client.send_raw(body)
+            # the sample's token is the server's own, so that the token is not what is refused
+            client.send_raw(body.replace('"token": "t"', json.dumps({"token": rig.token})[1:-1]))
             if text in ("NaN", "Infinity", "-Infinity"):
                 assert client.wait_closed(4.0) == 4400, (dotted(field_path), what)
                 continue
             kind, code = refusal_of(client)
-            # `type` is what says it is a hello: with another one the first message is not a hello
-            allowed = [("error", "bad_message"), ("closed", 4400)]
-            if field_path == ("type",):
-                allowed.append(("closed", 4401))
-            assert (kind, code) in allowed, (
-                dotted(field_path),
-                what,
-                kind,
-                code,
-            )
+            # The token is judged before the form of the message (ruling 189(f), 187(e)): a hello
+            # whose token is missing or not a string, and a first message that is not a hello,
+            # close 4401; any other wrong type is a malformed hello, 4400.
+            expected = 4401 if field_path in (("token",), ("type",)) else 4400
+            assert (kind, code) == ("closed", expected), (dotted(field_path), what, kind, code)
             # whatever the answer, the client was not welcomed
             assert not any(m["type"] == "welcome" for m in client.backlog)
         finally:

@@ -1,0 +1,17 @@
+{
+ "id": "B226",
+ "source": "tests/faults/test_api_shutdown_corrections.py::test_a_request_in_flight_when_the_shutdown_begins_is_refused_shutting_down#0",
+ "docstring": "Proven by breaking the product: The diagnostics export does not look at stopping: one requested in flight is written during the shutdown.",
+ "product_file": "backend/api/routes_ops.py",
+ "patch": "--- a/backend/api/routes_ops.py\n+++ b/backend/api/routes_ops.py\n@@ -180,8 +180,6 @@\n     def export() -> models.StoredFile:\n         # No diagnostics file is started once the shutdown has begun, also for a request that\n         # passed the web layer before it (BOARD.md ruling 187(b)).\n-        if runtime.stopping:\n-            raise ApiError(\"shutting_down\")\n         path = export_diagnostics(\n             runtime.registry,\n             data_dir=runtime.options.data_dir,\n",
+ "caught_by": [
+  "tests/faults/test_api_shutdown_corrections.py::test_a_request_in_flight_when_the_shutdown_begins_is_refused_shutting_down"
+ ],
+ "rule": "The diagnostics export does not look at stopping: one requested in flight is written during the shutdown.",
+ "status": "runnable",
+ "rulings": [
+  "187",
+  "189"
+ ],
+ "note": "T7.19c (BOARD.md rulings 187 and 189)."
+}

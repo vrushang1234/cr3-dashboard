@@ -1,0 +1,16 @@
+{
+ "id": "B227",
+ "source": "tests/faults/test_api_shutdown_corrections.py::test_the_halt_and_disable_do_not_wait_for_the_goodbyes#0",
+ "docstring": "Proven by breaking the product: The shutdown thread waits for the goodbyes before it halts and disables the robots.",
+ "product_file": "backend/api/app.py",
+ "patch": "--- a/backend/api/app.py\n+++ b/backend/api/app.py\n@@ -206,7 +206,7 @@\n             after()\n             return\n         try:\n-            asyncio.run_coroutine_threadsafe(self._close_sockets_then(after), loop)\n+            asyncio.run_coroutine_threadsafe(self._close_sockets_then(after), loop).result()\n         except RuntimeError:  # the loop closed in between\n             after()\n \n",
+ "caught_by": [
+  "tests/faults/test_api_shutdown_corrections.py::test_the_halt_and_disable_do_not_wait_for_the_goodbyes"
+ ],
+ "rule": "The shutdown thread waits for the goodbyes before it halts and disables the robots.",
+ "status": "runnable",
+ "rulings": [
+  "187"
+ ],
+ "note": "T7.19c (BOARD.md rulings 187 and 189)."
+}

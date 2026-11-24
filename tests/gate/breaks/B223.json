@@ -1,0 +1,17 @@
+{
+ "id": "B223",
+ "source": "tests/integration/test_lock_recheck.py::test_a_body_that_arrives_after_a_take_over_is_refused_and_nothing_happens#0",
+ "docstring": "Proven by breaking the product: DELETE points does not check the control lock again after its body.",
+ "product_file": "backend/api/routes_points.py",
+ "patch": "--- a/backend/api/routes_points.py\n+++ b/backend/api/routes_points.py\n@@ -242,7 +242,6 @@\n     ctx = context_of(request)\n     check_capability(ctx, request, robot_id, \"points\", GOTO_PHASE)\n     await read_no_body(request, robot_id=robot_id)\n-    require_lock(request, robot_id)  # again, after the body (ruling 129(c))\n     point_id = str(request.path_params[\"point_id\"])\n     store = ctx.point_store(robot_id)  # storage_error when the file is unusable (ruling 129(e))\n     try:\n",
+ "caught_by": [
+  "tests/integration/test_lock_recheck.py::test_a_body_that_arrives_after_a_take_over_is_refused_and_nothing_happens"
+ ],
+ "rule": "DELETE points does not check the control lock again after its body.",
+ "status": "runnable",
+ "rulings": [
+  "129",
+  "189"
+ ],
+ "note": "T7.19c (BOARD.md rulings 187 and 189)."
+}

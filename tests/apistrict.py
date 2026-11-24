@@ -23,7 +23,6 @@ SAMPLES: dict[str, dict[str, Any]] = {
     "PayloadInfo": {"mass_kg": 0.5, "center_mm": [0.0, 0.0, 10.0]},
     "StartRecording": {"label": "run1"},
     "SelfTestRequest": {"duration_s": 30.0},
-    "StopRequest": {"reason": "because"},
     "ConfirmationRequest": {"action": "enable"},
     "Confirmed": {"confirm_token": "token"},
     "SpeedRequest": {"fraction": 0.5},

@@ -1,0 +1,17 @@
+{
+ "id": "B225",
+ "source": "tests/faults/test_api_shutdown_corrections.py::test_a_request_in_flight_when_the_shutdown_begins_is_refused_shutting_down#0",
+ "docstring": "Proven by breaking the product: The self-test is not told at shutdown's first act to refuse starts: a self-test requested in flight is started.",
+ "product_file": "backend/api/runtime.py",
+ "patch": "--- a/backend/api/runtime.py\n+++ b/backend/api/runtime.py\n@@ -376,7 +376,7 @@\n         # Nor does a self-test start from now on (each unit's recorder was told just above; a\n         # diagnostics export looks at `stopping`): ruling 187(b).\n         try:\n-            self.selftest.refuse_starts()\n+            pass\n         except Exception:  # noqa: BLE001 - the sequence goes on whatever fails\n             _log.exception(\"the self-test could not be told to refuse starts\")\n         # Then say so; every WebSocket gets `bye` and 1001, then the web server is asked to stop\n",
+ "caught_by": [
+  "tests/faults/test_api_shutdown_corrections.py::test_a_request_in_flight_when_the_shutdown_begins_is_refused_shutting_down"
+ ],
+ "rule": "The self-test is not told at shutdown's first act to refuse starts: a self-test requested in flight is started.",
+ "status": "runnable",
+ "rulings": [
+  "187",
+  "189"
+ ],
+ "note": "T7.19c (BOARD.md rulings 187 and 189)."
+}

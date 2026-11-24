@@ -1,0 +1,18 @@
+{
+ "id": "B216",
+ "source": "tests/faults/test_stop_never_refused.py::<module>#0",
+ "docstring": "Proven by breaking the product: The web layer no longer lets POST /stop through while the server shuts down: it is refused 503 shutting_down.",
+ "product_file": "backend/api/middleware.py",
+ "patch": "--- a/backend/api/middleware.py\n+++ b/backend/api/middleware.py\n@@ -206,7 +206,6 @@\n             if (\n                 method.upper() in _MUTATING\n                 and self._runtime.stopping\n-                and not (method.upper() == \"POST\" and path == _STOP_PATH)\n             ):\n                 return ApiError(\"shutting_down\")\n         return None\n",
+ "caught_by": [
+  "tests/faults/test_stop_never_refused.py::test_stop_that_reaches_the_server_while_it_shuts_down_is_carried_out",
+  "tests/integration/test_api_walk.py::test_while_the_server_shuts_down_every_changing_route_is_refused_but_stop"
+ ],
+ "rule": "The web layer no longer lets POST /stop through while the server shuts down: it is refused 503 shutting_down.",
+ "status": "runnable",
+ "rulings": [
+  "187",
+  "189"
+ ],
+ "note": "T7.19c (BOARD.md rulings 187 and 189)."
+}

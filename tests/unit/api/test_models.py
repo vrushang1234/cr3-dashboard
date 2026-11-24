@@ -25,7 +25,6 @@ REQUESTS: list[tuple[str, dict[str, Any]]] = [
     ("StartRecording", {"label": "run_1"}),
     ("DiagnosticsRequest", {"note": "x"}),
     ("SelfTestRequest", {"duration_s": 60}),
-    ("StopRequest", {"reason": "x"}),
     ("ConfirmationRequest", {"action": "enable"}),
     ("Confirmed", {"confirm_token": "t"}),
     ("SpeedRequest", {"fraction": 0.5}),
@@ -64,10 +63,8 @@ def test_default_start_recording_has_no_label() -> None:
 def test_note_and_reason_lengths() -> None:
     ok(models.DiagnosticsRequest, note="n" * 500)
     bad(models.DiagnosticsRequest, note="n" * 501)
-    ok(models.StopRequest, reason="r" * 200)
-    bad(models.StopRequest, reason="r" * 201)
     assert models.DiagnosticsRequest().note is None
-    assert models.StopRequest().reason is None
+    assert not hasattr(models, "StopRequest")  # POST /stop takes no body (ruling 189(b))
 
 
 @pytest.mark.parametrize("value", [10, 10.0, 60, 600])
