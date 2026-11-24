@@ -420,6 +420,10 @@ Evaluated on every tick with a stream active and at admission (`gate_ready`, gua
   sent on this tick, with the guard measured against the last fresh position, so the target stays
   within the guard window of the last position known to be true; the stream is aborted on the
   next tick (section 4).
+- **Order of judgement:** R1 to R8, then R10, then R9. Freshness is the only soft row and is
+  judged last, so a view that is stale and also fails a hard row is a hard failure: when the
+  last view shows drag mode and is stale, the stream is aborted with `drag` and no `ServoJ` is
+  sent on that tick (BOARD.md ruling 202; invariant I12).
 - At admission all of R1 to R10 must hold; otherwise `not_ready`.
 - R10 is independent of R5: the vendor documents give mode 6 for drag mode but do not say what the
   mode reads while a hand moves the arm, so the gate also reads the drag flag itself
