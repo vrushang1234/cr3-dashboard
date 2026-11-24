@@ -33,8 +33,9 @@ Stop skips 6 to 8: it is accepted from any client that passes 1 to 3.
 before the request body is awaited, and a tab can lose control while its body is in flight
 (shown: Connect gripper accepted from a tab that had lost the lock). Every changing route checks
 the lock again after the body has been read and immediately before it submits, with no await
-between that check and the submit; `motion_start` does the same after its last await. Fourteen
-routes and `motion_start` do so.
+between that check and the submit; `motion_start` does the same after its last await. All
+twenty-one routes that need the lock and `motion_start` do so: a route without a body reads it
+too, to refuse one (`api.md` 1; BOARD.md ruling 189(a)).
 
 **The phase lock is checked before the body is read** on the gripper routes and on the drag
 routes (BOARD.md rulings 126(a) and 129(h)): in order, the robot, the control lock, the
@@ -68,7 +69,8 @@ memory and is compared with `hmac.compare_digest`.
 - WebSocket: the handshake passes the Host and Origin barriers, then the first client message must
   be `hello` carrying the token, within 2.0 s; otherwise the server closes with 4401 (`api.md` 6.1).
   A `hello` whose token is missing or not a string is closed with 4401 too, not as a malformed
-  frame: the token is judged first.
+  frame: the token is judged first (missing or `null`: `token_missing`; any other value that is
+  not the token: `token_invalid`), then the message's form (4400), then the build id (4409).
   The token is never put in a URL.
 - A tab left open across a server restart holds the old token; it is told to reload
   (`api.md` 9) and never retries a command by itself.
@@ -144,8 +146,9 @@ says so at Phase 0.
 - A **client** is one browser tab (later: one script). It chooses a `client_id`, a UUID version 4
   kept in the tab's `sessionStorage`, and sends it in each WebSocket `hello` and in the header
   `X-CR3-Client` of every REST request. The server takes any id of 1 to 64 characters out of
-  letters, digits, `-` and `_`; another is refused (`422 invalid_request` for the header, 4400 for
-  a `hello`), BOARD.md ruling 187(h). The server's label for it is `tab-` plus the id's first
+  ASCII letters, digits, `-` and `_`; another is refused (`422 invalid_request` for the header, 4400 for
+  a `hello`), BOARD.md ruling 187(h). `POST /stop` is the exception: a malformed id there is
+  read as no client and never refuses the Stop. The server's label for it is `tab-` plus the id's first
   four characters.
 - A client has at most one telemetry and one control connection. A new connection with a
   `client_id` that already has one of that kind replaces it: the older one is closed with 4410. A
@@ -380,7 +383,7 @@ mode did not end (below); it too ends at the deadline of the whole sequence.
 
 | Step | Budget | From |
 |---|---:|---|
-| 1. Refuse new commands (`503 shutting_down`), in the web layer AND in every unit (below); publish a `server` event `stopping`; close every WebSocket with `bye` and 1001; then ask the web server to stop | — | M2; rulings 129(a), 133(b), 187(f) |
+| 1. Refuse new commands (`503 shutting_down`), in the web layer AND in every unit (below); publish a `server` event `stopping`; close every WebSocket with `bye` and 1001 and wait at most 1.0 s for the goodbyes (the halt and disable of step 2 do not wait for this); then ask the web server to stop | — | M2; rulings 129(a), 133(b), 187(f) |
 | 2. Per robot, in parallel: `halt` (planned stop of any motion). A motion that has not ended within the budget gets Stop latched as a fault with cause `halt_failed` (the stream is aborted and `ResetRobot()` is sent at once, `motion.md` 12) | 1.5 s | M5 |
 | 3. Per robot whose snapshot shows `drag_ours`: `drag_stop` with origin `shutdown` (`StopDrag()`), and wait for `drag_status == 0`. Started together with step 2 (a robot is streaming or in drag mode, never both). A robot whose drag mode is still on at the end of the budget gets `stop` with cause `drag_stop_failed`, origin `server` (`gripper.md` 11.4) | 0.5 s | M6 |
 | 4. Per robot, when steps 2 and 3 have both ended: **look again for drag mode that is ours** at that moment (a robot that has it gets step 3 and its treatment; rulings 129(a) and 133(b)); then, if the state now allows `auto_disable`, submit it with origin `shutdown` and wait for `enable_status == 0`. A refusal of `busy` or `stop_in_progress` is tried again every 20 ms; for a robot whose halt overran step 2, or whose drag mode did not end in step 3, a refusal of `state_refused` is tried again too | 1.5 s | M4 |

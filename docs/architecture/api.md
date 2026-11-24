@@ -22,7 +22,9 @@ Contents: 1 conventions · 2 errors · 3 not available yet · 4 routes · 5 mode
   ruling 187(g)).
 - **A request body is at most 64 KiB** (65,536 bytes), and so is a WebSocket frame from a client.
   A longer body is answered `422 invalid_request` (`path` `body`, `problem` `too_large`) without
-  being parsed, after the checks of `session.md` 1; a longer frame closes the socket with 4400.
+  being parsed, where the route reads its body, so after the robot, lock and phase checks of
+  `session.md` 1 (a body no route reads is not judged); a longer frame closes the socket with
+  4400 and the `bye` text "A frame was longer than 64 KiB.".
   `POST /stop` is the exception: its body is never read, whatever its length (ruling 187(d)).
 - **A route that takes no body accepts no body or `{}`** and answers anything else with
   `422 invalid_request`: `clear-stop`, `power-on`, `disable`, `clear-errors`,
@@ -54,8 +56,8 @@ Contents: 1 conventions · 2 errors · 3 not available yet · 4 routes · 5 mode
     115(f) and 116(e)). A frame that contains `NaN` or `Infinity`, or a number too large for a
     float (`1e400`), is not JSON at all and closes the socket with 4400 (`bad_message`), as any
     other frame that is not a JSON object does.
-  - `POST /stop` validates nothing in its body: the latch is set whatever the body holds (on each
-    robot that can have one, section 5.4).
+  - `POST /stop` takes no body and reads none: the latch is set whatever is sent with it (on each
+    robot that can have one, section 5.4). Nothing is logged from a body (BOARD.md ruling 189(b)).
 
   Clients ignore unknown fields in responses and unknown message `type`s and event `kinds` (the
   version handshake, section 9, makes that a formality).
@@ -146,7 +148,7 @@ and its outcome follows as events and state; it does not mean the robot has done
 | 1 | `GET /selftest` | | | `200 SelfTestStatus` |
 | 1 | `POST /selftest` | | `SelfTestRequest` | `202 SelfTestStatus` |
 | 1 | `GET /config` | | | `200 ConfigView` |
-| 2 | `POST /stop` | | `StopRequest` | `200 StopResponse` |
+| 2 | `POST /stop` | | | `200 StopResponse` |
 | 2 | `POST /robots/{id}/clear-stop` | yes | | `202 Accepted` |
 | 2 | `POST /robots/{id}/confirmations` | yes | `ConfirmationRequest` | `201 Confirmation` |
 | 2 | `POST /robots/{id}/power-on` | yes | | `202 OperationAccepted` |
@@ -565,9 +567,6 @@ class ConfigView(BaseModel):
 ### 5.4 Phase 2 requests and results
 
 ```python
-class StopRequest(BaseModel):
-    reason: str | None = None         # free text for the log, at most 200 characters
-
 class StopRobotResult(BaseModel):
     robot_id: str
     latched: bool                     # true exactly when the robot's `power` is available (table below)
