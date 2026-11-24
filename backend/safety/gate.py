@@ -1,7 +1,9 @@
 """The readiness gate (motion.md 7).
 
-Evaluated on every tick with a stream active and at admission. The rows, in order; the first
-failing row is the verdict:
+Evaluated on every tick with a stream active and at admission. The rows are judged R1 to R8,
+then R10, then R9: the verdict is the first failing hard row, else the soft row. Freshness (R9)
+is the only soft row and is judged last, so a stale view that also fails a hard row (``drag``
+included) is a hard failure and no ``ServoJ`` is sent on that tick (I12; BOARD.md ruling 202(a)):
 
 | #  | Condition                                                 | Failure          | Class      |
 |----|-----------------------------------------------------------|------------------|------------|
@@ -89,10 +91,13 @@ class GateInputs:
 
 @dataclass(frozen=True, slots=True)
 class GateVerdict:
-    """``ready`` with no failure, or the first failing row's name and whether it is hard."""
+    """``ready`` with no failure, or the failing row's name and whether it is hard.
+
+    The failing row is the first failing hard row (R1 to R8, then R10), else the soft row R9.
+    """
 
     ready: bool
-    failure: str | None  # the name in motion.md 7, first failing row
+    failure: str | None  # the name in motion.md 7: first failing hard row, else the soft row
     hard: bool
 
 
@@ -109,7 +114,9 @@ def _fail(name: str) -> GateVerdict:
 
 
 def check_gate(inputs: GateInputs, *, starting: bool) -> GateVerdict:
-    """The first failing row of motion.md 7, or ready.
+    """The first failing hard row of motion.md 7, else the soft row, or ready.
+
+    Judged R1 to R8, then R10, then R9 (freshness, the only soft row, last).
 
     ``starting``: the evaluation is for admission or a stream's first tick, where R8 applies.
     During a stream R8 is skipped (a Stop ends the stream through its own path).
@@ -130,8 +137,8 @@ def check_gate(inputs: GateInputs, *, starting: bool) -> GateVerdict:
         return _fail("motion_link")
     if starting is not False and inputs.stop_latched is not False:
         return _fail("latched")
-    if inputs.fresh is not True:
-        return _fail("stale_feedback")
     if not _is(inputs.drag_status, 0):
         return _fail("drag")
+    if inputs.fresh is not True:
+        return _fail("stale_feedback")
     return _READY
