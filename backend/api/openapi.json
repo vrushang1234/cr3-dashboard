@@ -6257,26 +6257,6 @@
         "title": "StopInfo",
         "type": "object"
       },
-      "StopRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "reason": {
-            "anyOf": [
-              {
-                "maxLength": 200,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Reason"
-          }
-        },
-        "title": "StopRequest",
-        "type": "object"
-      },
       "StopResponse": {
         "properties": {
           "robots": {
@@ -9143,16 +9123,6 @@
             "$ref": "#/components/parameters/CR3Build"
           }
         ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/StopRequest"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
           "200": {
             "content": {

@@ -238,6 +238,18 @@ describe('close codes and reconnecting', () => {
     expect(h.store.getConnection().phase).toBe('live');
   });
 
+  it('1012 is treated exactly as 1001: server_stopped, retry, recovery clears it', async () => {
+    const h = setup();
+    await goLive(h);
+    h.tel().serverClose(1012);
+    expect(h.store.getConnection().refusal).toEqual({ kind: 'server_stopped' });
+    await vi.advanceTimersByTimeAsync(500);
+    h.tel().open();
+    h.tel().receive(telemetryWelcome({ events_reset: false }));
+    expect(h.store.getConnection().refusal).toBeNull();
+    expect(h.store.getConnection().phase).toBe('live');
+  });
+
   it('retries with delays 0.5, 1, 2, 2 s and reports reconnecting', async () => {
     const h = setup();
     await goLive(h);
