@@ -127,7 +127,7 @@ def test_an_applied_calibration_reaches_the_robots_view_and_the_health_record(
     assert statuses[Capability.STEP].available
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: the stop begins 0.230 to 0.290 s after the last heartbeat
 def test_the_calibrated_heartbeat_timeout_is_the_one_the_loops_watchdog_uses(
     core_factory: CoreFactory, tmp_path: Path
 ) -> None:

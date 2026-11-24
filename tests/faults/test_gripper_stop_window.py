@@ -60,8 +60,6 @@ from tests.gripperutil import (
 from tests.motionutil import START
 from tests.support import wait_until
 
-pytestmark = pytest.mark.serial
-
 QUIET_S = 3.0  # "nothing is written then and for 3 s after"
 HELD_S = 1.0  # a GetErrorID() reply the fake holds: the main dashboard connection is busy
 
@@ -159,6 +157,7 @@ def gates() -> Iterator[list[FactsGate]]:
 # -- ruling 134(a): a write queued before Stop is not written after Clear Stop --------------------
 
 
+@pytest.mark.serial  # a: Stop and Clear Stop inside the 1.0 s of a held reply
 def test_a_write_queued_behind_a_held_reply_is_not_written_after_stop_and_clear_stop(
     rigs: GripperRigs,
 ) -> None:
@@ -435,6 +434,7 @@ def test_a_waiting_move_is_discarded_when_the_shutdown_begins(rigs: GripperRigs)
     assert written(rig, t0) == [(259, 300)], written(rig, t0)
 
 
+@pytest.mark.serial  # a: the first act inside the 1.0 s of a held reply
 def test_a_write_queued_before_the_shutdowns_first_act_is_never_written(rigs: GripperRigs) -> None:
     """Ruling 137(a) (RR-A-M1): the gripper connected and homed, holding an object; the main
     dashboard connection held by a `GetErrorID()` whose reply the fake holds 1.0 s; a move to
@@ -510,6 +510,7 @@ def test_a_home_not_yet_written_ends_not_started_at_a_motion_and_at_the_shutdown
     no_write_for(rig, t0, "of the home")
 
 
+@pytest.mark.serial  # a: no read within 0.05 s before the jog's end
 def test_a_home_whose_write_went_out_ends_homed_after_a_two_second_jog(rigs: GripperRigs) -> None:
     """Ruling 134(d) and (f), gripper.md 7: the home's write of register 256 out (reply held
     0.1 s), a 2 s jog admitted before its first read: the home is followed by reads after the

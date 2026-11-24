@@ -47,8 +47,6 @@ from tests.motionrig import (
 from tests.stopcarryutil import hold_both
 from tests.support import wait_until
 
-pytestmark = pytest.mark.serial
-
 RUNS = 50
 # The fake robot stamps an arrival when its connection thread has read it; the reset and the
 # ServoJ are read by two threads of one Python process, and a thread that is ready can wait up to
@@ -125,6 +123,7 @@ def _one_run(rig: MotionRig, n: int, rng: random.Random) -> dict[str, float]:
     return {"gap_ms": gap_s * 1000, "latch_to_reset_ms": ms(reset.time_ns - latched.t_ns)}
 
 
+@pytest.mark.serial  # a: the reset at least one tick (0.03 s) after the last ServoJ
 def test_the_reset_is_fenced_after_the_last_servoj_over_many_runs(
     core_factory: CoreFactory,
 ) -> None:
@@ -152,6 +151,7 @@ def test_the_reset_is_fenced_after_the_last_servoj_over_many_runs(
 SLOW_S = 1.8  # below the 2.0 s reply timeout, so both connections stay up
 
 
+@pytest.mark.serial  # a: the reset within 0.05 s of the exchange's end
 def test_a_reset_held_behind_a_slow_exchange_holds_clear_stop_until_it_is_written(
     core_factory: CoreFactory,
 ) -> None:
@@ -215,6 +215,7 @@ def test_a_reset_held_behind_a_slow_exchange_holds_clear_stop_until_it_is_writte
     assert not rig.snap().control.stop.latched
 
 
+@pytest.mark.serial  # a: DisableRobot() within 0.1 s of its time
 def test_a_reset_unanswered_on_the_reserved_connection_is_not_written_again(
     core_factory: CoreFactory,
 ) -> None:

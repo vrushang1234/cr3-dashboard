@@ -42,7 +42,7 @@ from tests.stopcarryutil import DRIFT, make_rig, prepare, reserved_conn
 from tests.stoprandutil import run_and_check
 from tests.support import wait_until
 
-pytestmark = pytest.mark.serial
+pytestmark = pytest.mark.serial  # a: Clear Stop accepted within ACCEPT_BOUND_S, the heal within 5 s
 
 ACCEPT_BOUND_S = 0.5  # the task's bound from the link coming up
 LINK_UP_WAIT_S = 15.0  # the reconnect back-off after several failed attempts

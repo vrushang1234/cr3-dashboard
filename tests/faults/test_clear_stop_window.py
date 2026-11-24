@@ -66,8 +66,6 @@ from tests.motionrig import reserved_stop_rig, stays
 from tests.stopcarryutil import ARRIVAL_TOL_S, DRIFT, STILL, hold_both, sleep_until_ns
 from tests.support import wait_until
 
-pytestmark = pytest.mark.serial
-
 POLL_S = 0.002  # Clear Stop every 2 ms from the latch
 HELD_S = 0.5  # the reply (and the effect) of the command in flight at the latch, held by the fake
 NO_DRAG_AFTER_S = 1.5  # "never in drag mode without a latch", watched after Clear Stop
@@ -378,6 +376,7 @@ class TakeGate:
 # -- a StartDrag() in flight at the latch ------------------------------------------------------
 
 
+@pytest.mark.serial  # a: StopDrag() within RESERVED_AT_ONCE_S of the latch
 @pytest.mark.parametrize("ignored", [False, True], ids=["stop-drag-obeyed", "stop-drag-ignored"])
 @pytest.mark.parametrize("reserved", [False, True], ids=["one-connection", "reserved"])
 def test_a_start_drag_in_flight_holds_clear_stop_until_its_end_and_a_newer_view(
@@ -542,6 +541,7 @@ def test_an_operation_command_in_flight_holds_clear_stop_until_its_end_and_a_new
 # -- the window of ruling 130(f): taken before the latch, checked after it ---------------------
 
 
+@pytest.mark.serial  # a: Clear Stop accepted within 0.060 s of the latch
 @pytest.mark.parametrize("reserved", [False, True], ids=["one-connection", "reserved"])
 def test_a_command_taken_before_the_latch_and_checked_after_it_is_never_written(
     core_factory: CoreFactory, reserved: bool
@@ -692,6 +692,7 @@ def _silent_case(rig: DragRig, kind: CommandKind, command: str, timeout_s: float
     assert not rig.fake.snapshot().dragging
 
 
+@pytest.mark.serial  # a: accepted within RECONNECT_BOUND_S of the timeout
 @pytest.mark.parametrize(("kind", "command"), SILENT, ids=[c for _, c in SILENT])
 def test_an_in_flight_command_never_answered_holds_clear_stop_until_its_timeout_and_reconnect(
     core_factory: CoreFactory, kind: CommandKind, command: str
@@ -781,6 +782,7 @@ def _closed_case(rig: DragRig, reserved: bool) -> tuple[int, dict[str, Any]]:
     return latched.t_ns, seen
 
 
+@pytest.mark.serial  # a: held 3.0 s from the write within its tolerances
 @pytest.mark.parametrize("reserved", [False, True], ids=["one-connection", "reserved"])
 def test_a_start_drag_whose_connection_closes_holds_clear_stop_for_the_drag_start_time(
     core_factory: CoreFactory, reserved: bool
@@ -798,6 +800,7 @@ def test_a_start_drag_whose_connection_closes_holds_clear_stop_for_the_drag_star
     _closed_case(_drag(core_factory, reserved=reserved), reserved)
 
 
+@pytest.mark.serial  # a: held 3.0 s from the write within its tolerances
 def test_a_start_drag_carried_out_after_its_connection_closed_leaves_no_drag_mode_unlatched(
     core_factory: CoreFactory,
 ) -> None:
@@ -814,6 +817,7 @@ def test_a_start_drag_carried_out_after_its_connection_closed_leaves_no_drag_mod
     _never_in_drag_without_latch(rig, latched_ns, seen, 1.0)
 
 
+@pytest.mark.serial  # a: Clear Stop accepted within RECONNECT_BOUND_S plus 1 s of the link up
 @pytest.mark.parametrize("job", ["stop-drag-dropped", "owed-reset-claimed"])
 def test_the_link_down_just_after_the_latch_with_a_stop_job_queued(
     core_factory: CoreFactory, job: str
@@ -885,6 +889,7 @@ def test_the_link_down_just_after_the_latch_with_a_stop_job_queued(
 # -- a STOP job queued, not claimed ------------------------------------------------------------
 
 
+@pytest.mark.serial  # a: Clear Stop accepted within 0.1 s of the reset's answer
 def test_a_stop_job_queued_behind_two_held_exchanges_holds_clear_stop_until_claimed_and_answered(
     core_factory: CoreFactory,
 ) -> None:
@@ -937,6 +942,7 @@ def test_a_stop_job_queued_behind_two_held_exchanges_holds_clear_stop_until_clai
 # -- nothing in flight, nothing queued ----------------------------------------------------------
 
 
+@pytest.mark.serial  # a: Clear Stop accepted within 0.060 s of the latch
 def test_with_nothing_in_flight_clear_stop_from_the_latch_costs_nothing(
     core_factory: CoreFactory,
 ) -> None:
@@ -970,6 +976,7 @@ def test_with_nothing_in_flight_clear_stop_from_the_latch_costs_nothing(
 # -- not included: a query, a gripper write ------------------------------------------------------
 
 
+@pytest.mark.serial  # a: Clear Stop accepted within 0.060 s of the latch
 def test_a_query_in_flight_at_the_latch_does_not_hold_clear_stop(core_factory: CoreFactory) -> None:
     """Ruling 144, not included: a `GetErrorID()` of Refresh alarms (a query, no operation)
     written and its reply held `HELD_S`; Stop at rest: Clear Stop every 2 ms from the latch is
@@ -988,6 +995,7 @@ def test_a_query_in_flight_at_the_latch_does_not_hold_clear_stop(core_factory: C
     assert accepted.done_ns < query.time_ns + int(HELD_S * 1e9), f"after the query's end: {seen}"
 
 
+@pytest.mark.serial  # a: Clear Stop accepted within 0.060 s of the latch
 def test_a_gripper_write_in_flight_at_the_latch_does_not_hold_clear_stop_nor_write_again(
     grigs: GripperRigs,
 ) -> None:

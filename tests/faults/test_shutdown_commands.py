@@ -70,8 +70,6 @@ from tests.shutdownutil import (
 from tests.support import wait_until
 from tests.wsmotion import enable_robot, server_extra, server_fake
 
-pytestmark = pytest.mark.serial
-
 # What an operator command refused at shutdown must not have caused, on any robot.
 FORBIDDEN = frozenset({"startdrag", "enablerobot", "modbuscreate", "setholdregs", "poweron"})
 OPERATOR = ("drag_start", "enable", "gripper_connect", "gripper_move", "jog_start", "save_point")
@@ -135,6 +133,7 @@ def on_fake(rig: DragRig, received: str, then: Callable[[], None]) -> threading.
     return thread
 
 
+@pytest.mark.serial  # a: every arm disabled inside the exit's total
 @pytest.mark.parametrize("instant", INSTANTS)
 def test_every_operator_command_is_refused_shutting_down_and_nothing_is_sent(
     server_factory: ServerFactory, instant: str
@@ -196,6 +195,7 @@ def test_every_operator_command_is_refused_shutting_down_and_nothing_is_sent(
     assert exit_.total_s <= DRAG_FAILED_EXIT_S, (instant, exit_.total_s)
 
 
+@pytest.mark.serial  # a: the exit inside its total
 def test_step_4_looks_again_and_leaves_drag_mode_that_became_ours_after_step_3(
     server_factory: ServerFactory,
 ) -> None:
@@ -266,6 +266,7 @@ GRIPPER_HELD_S = 0.9
 REPLY_AFTER_REQUEST_S = 0.6
 
 
+@pytest.mark.serial  # a: the close within 0.005 s of the held reply's end
 def test_a_gripper_write_queued_before_the_shutdown_is_never_written(
     server_factory: ServerFactory,
 ) -> None:
@@ -341,6 +342,7 @@ HEARTBEAT_TIMEOUT_S = 0.300  # motion.md 2
 SETTLED_BY_S = 1.5  # the motion's end event comes after its planned stop has settled
 
 
+@pytest.mark.serial  # a: the jog ends between the heartbeat timeout and SETTLED_BY_S
 @pytest.mark.parametrize("tab", ["sends-motion-stop", "sends-nothing"])
 def test_a_jog_running_at_the_shutdowns_first_act_ends_by_its_stop_or_its_lost_heartbeat(
     core_factory: CoreFactory, tab: str

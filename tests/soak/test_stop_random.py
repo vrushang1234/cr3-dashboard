@@ -46,7 +46,7 @@ N = int(os.environ.get("STOP_RANDOM_N", "20"))
 BASE = int(os.environ.get("STOP_RANDOM_BASE", "1000"))
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: Clear Stop within 5 s of the heal; a reset a tick after the last ServoJ
 @pytest.mark.parametrize("seed", GATE_FULL)
 def test_stop_random_gate(core_factory: CoreFactory, seed: int) -> None:
     run_and_check(core_factory, seed, "full")

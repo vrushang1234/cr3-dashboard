@@ -38,7 +38,7 @@ from tests.motionrig import (
 )
 from tests.support import wait_until
 
-pytestmark = pytest.mark.serial
+pytestmark = pytest.mark.serial  # a: the rungs within 0.1 s of their times
 
 SLACK_MS = 2.0  # the reset is written by another thread than the one that publishes the event
 LOGGER = "cr3.core.robot_core"

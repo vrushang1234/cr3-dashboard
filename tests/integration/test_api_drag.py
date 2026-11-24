@@ -624,7 +624,6 @@ def test_drag_stop_takes_no_body_or_an_empty_object_and_refuses_any_other_with_4
     assert commands(rig) == ["startdrag", "stopdrag"]
 
 
-@pytest.mark.serial
 @pytest.mark.slow
 def test_a_drag_confirmation_expires_after_30_s(server_factory: Any, clients: Clients) -> None:
     rig = drag_server(server_factory)

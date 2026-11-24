@@ -227,7 +227,7 @@ def test_a_request_during_shutdown_gets_503_shutting_down_and_stop_is_exempt(
 # -- a restarted server finds the arm unclaimed (T4.9 criterion 6), real processes ----------------
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # d: kills the server process
 def test_a_restarted_server_finds_the_arm_enabled_unclaimed_and_needs_enable_again(
     tmp_path: Path,
     fake_robot_factory: Any,

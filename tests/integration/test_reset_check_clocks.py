@@ -81,7 +81,7 @@ def test_the_result_file_has_both_longest_gaps(rig: Rig) -> None:
     json.dumps(document)
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # d: sends the tool Ctrl+C (SIGINT)
 def test_ctrl_c_while_waiting_for_a_delayed_reply_still_writes_one_result_file(rig: Rig) -> None:
     rig.fake.faults.reply_delay_by_command = {"resetrobot": 2.0}
 
@@ -96,7 +96,7 @@ def test_ctrl_c_while_waiting_for_a_delayed_reply_still_writes_one_result_file(r
     assert "R01" in statuses(document)
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # d: sends the tool Ctrl+C (SIGINT)
 def test_ctrl_c_during_the_final_geterrorid_still_writes_one_result_file(rig: Rig) -> None:
     baseline = {"count": 0}
 

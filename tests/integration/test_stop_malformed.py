@@ -113,7 +113,7 @@ MALFORMED_OWNER_STOPS = {
 }
 
 
-@pytest.mark.serial  # measures the time from the stop to the notice
+@pytest.mark.serial  # a: the motion stopping within STOP_BOUND_S
 def test_a_well_formed_stop_ends_the_motion_within_the_bound(
     jog_server: tuple[ServerRig, Tab],
 ) -> None:
@@ -134,7 +134,7 @@ def test_a_well_formed_stop_ends_the_motion_within_the_bound(
     assert _bad_messages(tab) == []
 
 
-@pytest.mark.serial  # measures the time from the stop to the notice
+@pytest.mark.serial  # a: the motion stopping within STOP_BOUND_S
 @pytest.mark.parametrize(
     "fields", list(MALFORMED_OWNER_STOPS.values()), ids=list(MALFORMED_OWNER_STOPS)
 )

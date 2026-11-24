@@ -28,8 +28,6 @@ from tests.conftest import FakeRobotFactory
 from tests.windows.benchutil import REPO_ROOT, ServerBench, fake_config
 from tests.windows.probeutil import Probe
 
-pytestmark = pytest.mark.serial  # b: starts a real server and reports what it wrote
-
 CASES = {
     "blank_and_non_ascii": "dätä dir é",
     "path_over_200_characters": "/".join(["a" * 40] * 5),

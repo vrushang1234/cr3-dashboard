@@ -16,15 +16,17 @@ Every test measures real time (the one-tick bound), so the file runs in the seri
 from __future__ import annotations
 
 import dataclasses
+import functools
 import itertools
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 import pytest
 
 from backend.core.state_machine import CommandKind
 from tests import faultcases
+from tests.batchutil import Attach, Batches, chunked
 from tests.conftest import CoreFactory
 from tests.faultcases import (
     ALARM,
@@ -55,8 +57,6 @@ from tests.motionrig import (
     ms,
     parse_servoj,
 )
-
-pytestmark = pytest.mark.serial
 
 MID_JOG = [
     FROZEN,
@@ -96,13 +96,11 @@ def test_each_event_that_ends_a_stream_expects_one_exact_cause() -> None:
     }
 
 
-@pytest.mark.parametrize("case", MID_JOG, ids=str)
-def test_a_fault_mid_jog(core_factory: CoreFactory, case: FaultCase) -> None:
+def _mid_jog_scene(core_factory: CoreFactory, case: FaultCase) -> None:
     run_case(enabled_rig(core_factory), case, "mid_jog")
 
 
-@pytest.mark.parametrize("case", MID_STEP, ids=str)
-def test_a_fault_mid_step(core_factory: CoreFactory, case: FaultCase) -> None:
+def _mid_step_scene(core_factory: CoreFactory, case: FaultCase) -> None:
     run_case(enabled_rig(core_factory), case, "mid_step")
 
 
@@ -119,6 +117,7 @@ def step_record(rig: MotionRig, after_ns: int) -> Mapping[str, Any]:
     )
 
 
+@pytest.mark.serial  # a: no ServoJ a tick (0.05 s) after the event; rungs within 0.1 s
 def test_a_frozen_follower_early_in_a_long_step_is_faulted_before_the_profile_ends(
     core_factory: CoreFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -145,6 +144,7 @@ LATE_FROZEN = dataclasses.replace(
 )
 
 
+@pytest.mark.serial  # a: no ServoJ a tick (0.05 s) after the event; rungs within 0.1 s
 def test_a_frozen_follower_late_in_a_short_step_is_stalled_after_the_last_sample(
     core_factory: CoreFactory,
 ) -> None:
@@ -183,16 +183,15 @@ def test_a_frozen_follower_late_in_a_short_step_is_stalled_after_the_last_sample
     assert problems == [], f"ruling 125(e): {problems}"
 
 
-@pytest.mark.parametrize("case", FIRST_TICK, ids=str)
-def test_a_fault_on_the_first_tick(core_factory: CoreFactory, case: FaultCase) -> None:
+def _first_tick_scene(core_factory: CoreFactory, case: FaultCase) -> None:
     run_case(enabled_rig(core_factory), case, "first_tick")
 
 
-@pytest.mark.parametrize("case", STOPPING, ids=str)
-def test_a_fault_during_the_planned_stop(core_factory: CoreFactory, case: FaultCase) -> None:
+def _stopping_scene(core_factory: CoreFactory, case: FaultCase) -> None:
     run_case(enabled_rig(core_factory), case, "stopping")
 
 
+@pytest.mark.serial  # a: the stop begins 300 to 360 ms after the newest heartbeat
 def test_heartbeats_that_stop_end_the_jog_after_the_timeout_with_no_latch(
     core_factory: CoreFactory,
 ) -> None:
@@ -252,3 +251,57 @@ def test_a_step_needs_no_heartbeat_and_arrives(core_factory: CoreFactory) -> Non
     record = rig.record(motion_id)
     assert record["fault"] is None
     assert record["ended_ns"] - record["started_ns"] > 3 * HEARTBEAT_TIMEOUT_S * 1e9
+
+
+# M7 6.3 method 1: the cases of the four tests above run four at a time, each on its own fake
+# robot and core (`tests/batchutil.py`); each test reads its own case's outcome. The frozen
+# follower early in a long step is not among them: it changes `faultcases`' module values.
+_PHASES: dict[str, tuple[Callable[..., None], list[FaultCase]]] = {
+    "mid_jog": (_mid_jog_scene, MID_JOG),
+    "mid_step": (_mid_step_scene, MID_STEP),
+    "first_tick": (_first_tick_scene, FIRST_TICK),
+    "stopping": (_stopping_scene, STOPPING),
+}
+
+
+def _scene(key: Any) -> Callable[..., None]:
+    scene, cases = _PHASES[key[0]]
+    return functools.partial(scene, case=next(c for c in cases if str(c) == key[1]))
+
+
+CASES = Batches(
+    [g for phase, (_, cases) in _PHASES.items() for g in chunked([(phase, str(c)) for c in cases])],
+    _scene,
+)
+
+
+@pytest.mark.serial  # a: no ServoJ a tick (0.05 s) after the event; rungs within 0.1 s
+@pytest.mark.parametrize("case", MID_JOG, ids=str)
+def test_a_fault_mid_jog(
+    core_factory: CoreFactory, case: FaultCase, report_attachments: Attach
+) -> None:
+    CASES.run(("mid_jog", str(case)), core_factory, attach=report_attachments)
+
+
+@pytest.mark.serial  # a: no ServoJ a tick (0.05 s) after the event; rungs within 0.1 s
+@pytest.mark.parametrize("case", MID_STEP, ids=str)
+def test_a_fault_mid_step(
+    core_factory: CoreFactory, case: FaultCase, report_attachments: Attach
+) -> None:
+    CASES.run(("mid_step", str(case)), core_factory, attach=report_attachments)
+
+
+@pytest.mark.serial  # a: no ServoJ a tick (0.05 s) after the event; rungs within 0.1 s
+@pytest.mark.parametrize("case", FIRST_TICK, ids=str)
+def test_a_fault_on_the_first_tick(
+    core_factory: CoreFactory, case: FaultCase, report_attachments: Attach
+) -> None:
+    CASES.run(("first_tick", str(case)), core_factory, attach=report_attachments)
+
+
+@pytest.mark.serial  # a: no ServoJ a tick (0.05 s) after the event; rungs within 0.1 s
+@pytest.mark.parametrize("case", STOPPING, ids=str)
+def test_a_fault_during_the_planned_stop(
+    core_factory: CoreFactory, case: FaultCase, report_attachments: Attach
+) -> None:
+    CASES.run(("stopping", str(case)), core_factory, attach=report_attachments)

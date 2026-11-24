@@ -70,8 +70,6 @@ from tests.motionrig import (
 from tests.stopcarryutil import Held, hold_both, sleep_until_ns
 from tests.support import wait_until
 
-pytestmark = pytest.mark.serial
-
 SLOW_S = 1.8  # below the 2.0 s reply timeout, so the connection with the slow exchange stays up
 DRIFT = [3.0, 0.0, 0.0, 0.0, 0.0, 0.0]  # the arm moved by something other than a stream of ours
 REFUSALS_BEFORE_UNDO = 5
@@ -231,6 +229,7 @@ def test_clear_stop_is_refused_until_the_fault_latchs_reset_has_reached_the_robo
         rig.fake.set_listening("dashboard", True)
 
 
+@pytest.mark.serial  # a: the reset within -5 to 100 ms of the connection coming free
 def test_the_owed_reset_is_written_once_by_the_first_connection_free_at_rest(
     core_factory: CoreFactory,
 ) -> None:
@@ -272,6 +271,7 @@ def test_the_owed_reset_is_written_once_by_the_first_connection_free_at_rest(
 REPLY_TIMEOUT_S = 2.0  # the dashboard client's wait for a reply
 
 
+@pytest.mark.serial  # a: Clear Stop accepted 2.0 +- 0.3 s after the reset
 def test_a_reset_whose_reply_never_comes_holds_clear_stop_only_until_its_reply_timeout(
     core_factory: CoreFactory,
 ) -> None:
@@ -374,6 +374,7 @@ def _queued_stop_jobs(core: RobotCore) -> list[str]:
     return [j.command for j in core.job_queue.pending() if j.job_class is JobClass.STOP]
 
 
+@pytest.mark.serial  # a: the reset written within 0.05 s of the first free connection
 def test_an_old_latchs_reset_cannot_still_be_queued_when_a_new_latch_is_set(
     core_factory: CoreFactory,
 ) -> None:
@@ -585,6 +586,7 @@ def _reconnect(rig: MotionRig, dropped: set[int]) -> None:
     time.sleep(0.5)  # a Stop command kept through the reconnect would have been written by now
 
 
+@pytest.mark.serial  # a: Clear Stop accepted within 1.0 s of the reconnect
 def test_an_operator_stops_reset_and_disable_are_still_dropped_once_at_rest(
     core_factory: CoreFactory,
 ) -> None:
@@ -620,6 +622,7 @@ def test_an_operator_stops_reset_and_disable_are_still_dropped_once_at_rest(
         fake.set_listening("dashboard", True)
 
 
+@pytest.mark.serial  # a: Clear Stop accepted within 1.0 s of the reconnect
 def test_a_fault_latchs_disable_is_dropped_at_rest_and_its_reset_written(
     core_factory: CoreFactory,
 ) -> None:
@@ -666,6 +669,7 @@ RESTART_CODE = "stop_sequence_restarted"
 STOP_COMMANDS = ("stopdrag", "resetrobot", "disablerobot")
 
 
+@pytest.mark.serial  # a: Clear Stop accepted within 1.0 s of the reconnect
 def test_a_restart_under_a_fault_latch_whose_reset_is_owed_writes_that_reset_first(
     core_factory: CoreFactory,
 ) -> None:

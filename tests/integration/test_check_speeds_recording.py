@@ -16,7 +16,7 @@ from tests.motionutil import motion_rig, run_jog, set_speed
 from tests.speedutil import Report, check
 from tests.support import wait_until
 
-pytestmark = pytest.mark.serial
+pytestmark = pytest.mark.serial  # a: the delay within 100 ms; a rate: over 300 rows, none dropped
 
 
 def record(rig: CoreRig, action) -> Path:  # type: ignore[no-untyped-def]

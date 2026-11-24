@@ -16,12 +16,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
 from tests.windows.benchutil import REPO_ROOT
 from tests.windows.probeutil import Probe
-
-pytestmark = pytest.mark.serial  # b: runs many processes and reports the result
 
 
 def tool_modules() -> list[str]:

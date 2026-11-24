@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gc
+import itertools
 import os
 import threading
 import time
@@ -183,6 +184,8 @@ CoreFactory = Callable[..., CoreRig]
 def core_factory(tmp_path: Path, fake_robot_factory: FakeRobotFactory) -> Iterator[CoreFactory]:
     """Build a `RobotCore` on a fake robot (a new one unless given); every core is stopped."""
     rigs: list[CoreRig] = []
+    folders = itertools.count()
+    folders_lock = threading.Lock()  # the scenarios of a batch build rigs from several threads
 
     def make(
         fake: FakeRobot | None = None,
@@ -200,7 +203,8 @@ def core_factory(tmp_path: Path, fake_robot_factory: FakeRobotFactory) -> Iterat
         server_instance_id: str | None = None,
     ) -> CoreRig:
         fake = fake if fake is not None else fake_robot_factory(fake_config)
-        folder = tmp_path / f"cfg{len(rigs)}"
+        with folders_lock:
+            folder = tmp_path / f"cfg{next(folders)}"
         entry = robot_entry(
             robot_id,
             "127.0.0.1",

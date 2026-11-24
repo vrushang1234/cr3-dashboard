@@ -27,8 +27,6 @@ from tests.conftest import CoreFactory
 from tests.motionrig import MotionRig, enabled_rig
 from tests.support import wait_until
 
-pytestmark = pytest.mark.serial
-
 MALFORMED = b"this is not a reply;"
 
 

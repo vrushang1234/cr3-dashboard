@@ -381,7 +381,7 @@ def _write_reset(core: RobotCore, job_class: str) -> int:
 JOB_CLASSES = ["stop", "command"]
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: the wait one tick period (0.03 s) after the last ServoJ
 @pytest.mark.parametrize("job_class", JOB_CLASSES)
 def test_the_reset_waits_one_tick_period_after_the_last_servoj(
     core_factory: CoreFactory, monkeypatch: pytest.MonkeyPatch, job_class: str
@@ -406,7 +406,7 @@ def test_the_reset_waits_one_tick_period_after_the_last_servoj(
     assert client.count() == 1
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: the reset at once (a bound in ms)
 @pytest.mark.parametrize("job_class", JOB_CLASSES)
 @pytest.mark.parametrize("last_servoj", ["never", "older_than_a_tick"])
 def test_the_reset_goes_at_once_when_no_servoj_was_written_within_a_tick(
@@ -432,7 +432,7 @@ def test_the_reset_goes_at_once_when_no_servoj_was_written_within_a_tick(
     assert sink.fenced
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: the wait at most one tick period
 @pytest.mark.parametrize("job_class", JOB_CLASSES)
 def test_the_wait_is_bounded_while_the_motion_thread_keeps_sending(
     core_factory: CoreFactory, monkeypatch: pytest.MonkeyPatch, job_class: str
@@ -475,7 +475,7 @@ def test_the_wait_is_bounded_while_the_motion_thread_keeps_sending(
     assert all(w.end_ns <= written_ns for w in client.writes)
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: the wait one tick period after the write
 @pytest.mark.parametrize("job_class", JOB_CLASSES)
 def test_a_servoj_being_written_when_the_reset_comes_is_waited_for(
     core_factory: CoreFactory, monkeypatch: pytest.MonkeyPatch, job_class: str

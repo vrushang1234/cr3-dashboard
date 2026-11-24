@@ -17,8 +17,13 @@ pass.
 
 from __future__ import annotations
 
+import functools
+from collections.abc import Callable
+from typing import Any
+
 import pytest
 
+from tests.batchutil import Attach, Batches, chunked
 from tests.conftest import CoreFactory
 from tests.faultcases import (
     FEEDBACK_DELAYED,
@@ -31,7 +36,7 @@ from tests.faultcases import (
 )
 from tests.motionrig import enabled_rig
 
-pytestmark = pytest.mark.serial
+pytestmark = pytest.mark.serial  # a: no ServoJ a tick (0.05 s) after the event
 
 MID_JOG = [
     FEEDBACK_SILENT,
@@ -44,18 +49,52 @@ MID_STEP = [FEEDBACK_SILENT, FEEDBACK_TIMESTAMP_FROZEN, FEEDBACK_DROPPED]
 STOPPING = [FEEDBACK_SILENT, FEEDBACK_DROPPED]
 
 
-@pytest.mark.parametrize("case", MID_JOG, ids=str)
-def test_a_feedback_fault_mid_jog(core_factory: CoreFactory, case: FaultCase) -> None:
+def _mid_jog_scene(core_factory: CoreFactory, case: FaultCase) -> None:
     run_case(enabled_rig(core_factory), case, "mid_jog")
 
 
-@pytest.mark.parametrize("case", MID_STEP, ids=str)
-def test_a_feedback_fault_mid_step(core_factory: CoreFactory, case: FaultCase) -> None:
+def _mid_step_scene(core_factory: CoreFactory, case: FaultCase) -> None:
     run_case(enabled_rig(core_factory), case, "mid_step")
+
+
+def _stopping_scene(core_factory: CoreFactory, case: FaultCase) -> None:
+    run_case(enabled_rig(core_factory), case, "stopping")
+
+
+# M7 6.3 method 1: the cases run four at a time, each on its own fake robot and core
+# (`tests/batchutil.py`); each test reads its own case's outcome.
+_PHASES: dict[str, tuple[Callable[..., None], list[FaultCase]]] = {
+    "mid_jog": (_mid_jog_scene, MID_JOG),
+    "mid_step": (_mid_step_scene, MID_STEP),
+    "stopping": (_stopping_scene, STOPPING),
+}
+_KEYS = [(phase, str(c)) for phase, (_, cases) in _PHASES.items() for c in cases]
+
+
+def _scene(key: Any) -> Callable[..., None]:
+    scene, cases = _PHASES[key[0]]
+    return functools.partial(scene, case=next(c for c in cases if str(c) == key[1]))
+
+
+CASES = Batches(chunked(_KEYS), _scene)
+
+
+@pytest.mark.parametrize("case", MID_JOG, ids=str)
+def test_a_feedback_fault_mid_jog(
+    core_factory: CoreFactory, case: FaultCase, report_attachments: Attach
+) -> None:
+    CASES.run(("mid_jog", str(case)), core_factory, attach=report_attachments)
+
+
+@pytest.mark.parametrize("case", MID_STEP, ids=str)
+def test_a_feedback_fault_mid_step(
+    core_factory: CoreFactory, case: FaultCase, report_attachments: Attach
+) -> None:
+    CASES.run(("mid_step", str(case)), core_factory, attach=report_attachments)
 
 
 @pytest.mark.parametrize("case", STOPPING, ids=str)
 def test_a_feedback_fault_during_the_planned_stop(
-    core_factory: CoreFactory, case: FaultCase
+    core_factory: CoreFactory, case: FaultCase, report_attachments: Attach
 ) -> None:
-    run_case(enabled_rig(core_factory), case, "stopping")
+    CASES.run(("stopping", str(case)), core_factory, attach=report_attachments)

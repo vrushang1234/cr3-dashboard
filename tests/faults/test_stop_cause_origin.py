@@ -83,7 +83,6 @@ def test_the_servers_own_stop_with_a_cause_is_a_fault_latch(core_factory: CoreFa
     rig.wait_dashboard("resetrobot", t0, 1.0)
 
 
-@pytest.mark.serial
 def test_a_client_cause_during_a_jog_gives_the_planned_stop_first(
     core_factory: CoreFactory,
 ) -> None:
@@ -128,7 +127,6 @@ def _resets(server: ServerRig, after_ns: int) -> list[Any]:
     ]
 
 
-@pytest.mark.serial
 def test_no_client_door_carries_a_cause_into_a_stop(
     server_factory: ServerFactory, tabs: list[Tab]
 ) -> None:

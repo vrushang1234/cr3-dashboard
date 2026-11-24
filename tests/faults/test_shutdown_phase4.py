@@ -66,7 +66,7 @@ from tests.shutdownutil import (
 from tests.stopcarryutil import STOP_CLASS, connection_kinds, reserved_violations
 from tests.support import wait_until
 
-pytestmark = pytest.mark.serial
+pytestmark = pytest.mark.serial  # a: the exit inside the 4.0 s total, each step inside its budget
 
 AT_ONCE_S = 0.1  # "at once": the shutdown thread's first pass plus one job on the dashboard
 TIMES: list[str] = []  # measured times, printed with -s by the last test of the module

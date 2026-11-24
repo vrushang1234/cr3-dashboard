@@ -26,8 +26,6 @@ from tests.wsutil import control
 REPO_ROOT = Path(__file__).resolve().parents[2]
 POSIX = os.name == "posix"
 
-pytestmark = pytest.mark.serial
-
 
 class ServerProcess:
     """`python -m backend.api` as a child process with a temporary data directory."""
@@ -202,6 +200,7 @@ def test_an_invalid_configuration_exits_4(tmp_path: Path, processes: list[Server
     assert "Traceback" not in process.output()
 
 
+@pytest.mark.serial  # d: signals the server process (SIGINT, SIGTERM)
 @pytest.mark.skipif(not POSIX, reason="SIGINT and SIGTERM are the POSIX exit paths")
 @pytest.mark.parametrize("which", ["interrupt", "terminate"])
 def test_sigint_and_sigterm_end_the_server_within_4_s_and_leave_nothing_behind(
@@ -249,6 +248,7 @@ class RealRobotRig:
         write_phase_lock(data, [PhaseRecord("r0", "127.0.0.1", passed, ())])
 
 
+@pytest.mark.serial  # d: signals the server process (SIGINT, SIGTERM)
 def test_a_stopped_server_disables_an_enabled_arm_on_sigint_and_sigterm(
     tmp_path: Path, fake_robot_factory: Any, processes: list[ServerProcess]
 ) -> None:
@@ -281,6 +281,7 @@ def test_a_stopped_server_disables_an_enabled_arm_on_sigint_and_sigterm(
     assert results["terminate"][1] >= 1
 
 
+@pytest.mark.serial  # d: signals the server process (SIGINT)
 def test_an_arm_in_error_gets_no_disable_on_exit(
     tmp_path: Path, fake_robot_factory: Any, processes: list[ServerProcess]
 ) -> None:
@@ -301,6 +302,7 @@ def test_an_arm_in_error_gets_no_disable_on_exit(
     assert "disablerobot" not in [r.name for r in fake.received()]
 
 
+@pytest.mark.serial  # d: signals the server process (SIGINT)
 def test_a_robot_that_never_answers_does_not_hold_the_exit_beyond_4_5_s(
     tmp_path: Path, fake_robot_factory: Any, processes: list[ServerProcess]
 ) -> None:
@@ -319,6 +321,7 @@ def test_a_robot_that_never_answers_does_not_hold_the_exit_beyond_4_5_s(
     assert time.perf_counter() - started <= 4.5
 
 
+@pytest.mark.serial  # d: kills the server process
 def test_a_killed_server_leaves_the_arm_enabled_and_is_the_known_limit(
     tmp_path: Path, fake_robot_factory: Any, processes: list[ServerProcess]
 ) -> None:
@@ -360,6 +363,7 @@ def enable_through_the_api(rig: ServerRig) -> None:
         client.close()
 
 
+@pytest.mark.serial  # a: the shutdown within 4.0 s
 def test_the_shutdown_sequence_disables_a_session_enabled_arm_within_4_s(
     server_factory: Any,
 ) -> None:
@@ -387,6 +391,7 @@ def test_the_shutdown_sequence_sends_no_disable_from_error(server_factory: Any) 
     assert "disablerobot" not in [r.name for r in rig.fakes[0].received()]
 
 
+@pytest.mark.serial  # a: the shutdown within 4.5 s
 def test_a_robot_that_never_answers_the_disable_does_not_hold_the_shutdown(
     server_factory: Any,
 ) -> None:

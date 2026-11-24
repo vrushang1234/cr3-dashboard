@@ -40,7 +40,7 @@ from tests.support import wait_until
 # -- criterion 3: the watchdog ---------------------------------------------------------------------
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: the stop begins 0.300 to 0.360 s after the last heartbeat
 def test_heartbeats_stopped_begin_the_stop_300_to_360_ms_after_the_last_effective_time(
     core_factory: CoreFactory,
 ) -> None:

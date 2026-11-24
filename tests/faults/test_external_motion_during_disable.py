@@ -26,7 +26,7 @@ from backend.core.state_machine import CommandKind, RobotState
 from tests.conftest import CoreFactory
 from tests.motionrig import SETTLE_TIMEOUT_S, SLACK_S, SUPERVISOR_S, enabled_rig, ms
 
-pytestmark = pytest.mark.serial
+pytestmark = pytest.mark.serial  # a: the motion reported within REPORT_TOL_S of the window's end
 
 DRIFT = [3.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 IDLE_STATES = frozenset(

@@ -445,7 +445,7 @@ def fill_until_closed(
     raise AssertionError("the send buffer never filled")
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: no send takes 5 ms
 @pytest.mark.parametrize("magnitude", [1.0, 123456.789, 1e9, 1e15])
 def test_full_buffer_rule_partial_commands_and_no_waiting(
     small_peer: Peer, magnitude: float
@@ -481,7 +481,6 @@ def test_full_buffer_rule_partial_commands_and_no_waiting(
     assert str(error).isascii()
 
 
-@pytest.mark.serial
 def test_the_partial_command_case_is_reached_on_some_length() -> None:
     """Document that the sweep above can hit a partial send: at least report which it saw."""
     seen: list[bool] = []
@@ -503,7 +502,7 @@ def test_the_partial_command_case_is_reached_on_some_length() -> None:
     assert seen
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: no drain takes 5 ms
 def test_send_and_drain_do_not_wait_when_the_peer_never_reads(small_peer: Peer) -> None:
     client = small_peer.client()
     command = servoj_command(J)
@@ -520,7 +519,7 @@ def test_send_and_drain_do_not_wait_when_the_peer_never_reads(small_peer: Peer) 
 # -- drain (acceptance 4, ruling 34) ------------------------------------------------------------
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: no drain takes 5 ms
 def test_drain_with_nothing_waiting_returns_at_once(client: MotionClient) -> None:
     worst = 0.0
     for _ in range(300):
@@ -532,7 +531,7 @@ def test_drain_with_nothing_waiting_returns_at_once(client: MotionClient) -> Non
     assert client.is_connected is True
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: the drain under 5 ms
 def test_drain_with_an_unfinished_frame_returns_at_once(peer: Peer, client: MotionClient) -> None:
     push(peer, b"0,{},ServoJ(1,2")
     started = time.perf_counter()
@@ -694,7 +693,7 @@ def test_a_long_unfinished_frame_under_the_limit_is_kept(peer: Peer, client: Mot
     assert reply.error_id == 0
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: one drain under 0.2 s
 def test_one_drain_reads_a_bounded_amount(peer: Peer, client: MotionClient) -> None:
     frame = b"0,{},A;"
     assert peer.conn is not None
@@ -817,7 +816,7 @@ def run_stream(
     return replies, worst
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: a rate: 1000 sends at 30 ms
 @pytest.mark.parametrize("mode", [ServoJReply.NONE, ServoJReply.OK])
 def test_1000_sends_at_30_ms_against_the_fake_robot(
     enabled_robot: FakeRobot, mode: ServoJReply
@@ -918,7 +917,7 @@ def test_the_fake_robot_dropping_the_connection_is_noticed(enabled_robot: FakeRo
         client.send(servoj_command(DEFAULT_JOINTS_DEG))
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: the close without a wait (a bound in ms)
 def test_a_robot_that_stops_reading_closes_the_link_without_any_wait(
     enabled_robot: FakeRobot,
 ) -> None:

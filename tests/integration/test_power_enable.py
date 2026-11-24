@@ -176,7 +176,6 @@ def test_disable_is_refused_when_the_arm_is_not_at_rest(rigs: list[CoreRig]) -> 
 # -- criterion 3: power on -----------------------------------------------------------------------
 
 
-@pytest.mark.serial
 @pytest.mark.parametrize("reply", ["at_once", "delayed"])
 def test_power_on_passes_through_powering_on_to_disabled(
     core_factory: CoreFactory, reply: str
@@ -333,7 +332,6 @@ def reach(rig: CoreRig, state: RobotState) -> None:
     wait_no_operation(rig, 8.0)
 
 
-@pytest.mark.serial
 @pytest.mark.parametrize(
     "state",
     [

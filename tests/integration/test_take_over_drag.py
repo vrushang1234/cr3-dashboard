@@ -407,7 +407,7 @@ def _unattended_notice(watcher: Any) -> dict[str, Any]:
     return event
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: StopDrag() within LOCK_FREE_BOUND_S of the release
 def test_the_holder_releasing_the_lock_in_drag_mode_ends_drag_mode_at_once(
     server_factory: Any, clients: Clients
 ) -> None:
@@ -434,7 +434,7 @@ def test_the_holder_releasing_the_lock_in_drag_mode_ends_drag_mode_at_once(
     take_over_after_drag_mode(other)
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: drag mode kept for the 5 s grace, ended after it
 def test_the_holder_tab_closed_in_drag_mode_keeps_drag_mode_through_the_grace_then_ends_it(
     server_factory: Any, clients: Clients
 ) -> None:

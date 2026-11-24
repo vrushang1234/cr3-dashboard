@@ -53,7 +53,6 @@ def _start_delay(rig: DragRig, seconds: float) -> None:
 # -- criterion 6: a link dropped in drag mode -----------------------------------------------------
 
 
-@pytest.mark.serial
 @pytest.mark.parametrize("port", ["dashboard", "feedback"])
 def test_a_link_dropped_in_drag_mode_and_back_ends_drag_mode_by_the_session_rule(
     core_factory: CoreFactory, port: str
@@ -149,7 +148,7 @@ def test_stop_in_drag_mode_sends_stop_drag_on_the_reserved_connection(
     rig.wait_stop_event("at_rest", t0)
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: ResetRobot() and DisableRobot() each within 0.1 s of its time
 def test_stop_in_drag_mode_whose_stop_drag_is_ignored_escalates_on_the_ordinary_schedule(
     core_factory: CoreFactory,
 ) -> None:
@@ -191,7 +190,7 @@ def test_stop_in_drag_mode_whose_stop_drag_is_ignored_escalates_on_the_ordinary_
     rig.wait_state(RobotState.DISABLED)
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: fails at 3 s +- 0.15 s, the rungs within 0.1 s
 def test_a_drag_stop_from_the_toggle_that_is_ignored_latches_after_three_s_and_escalates(
     core_factory: CoreFactory,
 ) -> None:

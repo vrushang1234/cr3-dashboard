@@ -271,7 +271,7 @@ def test_a_small_ring_overwrites_its_oldest() -> None:
 # ------------------------------------------------------------------ the cost of a sample
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: a sample under 5 ms at the median
 @needs_linux
 def test_a_sample_costs_little(record_property: pytest.RecordProperty) -> None:
     """The specification says under 1 ms per sample; the bound asserted is generous (5 ms of the
@@ -304,7 +304,7 @@ def run_in_thread(sampler: ProcessSampler) -> tuple[threading.Thread, threading.
     return thread, stop
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: one sample in 1.2 s, none before it is due
 def test_the_thread_takes_a_sample_at_once_and_then_does_no_work_until_due() -> None:
     sampler = new_sampler(interval_s=60.0)
     thread, stop = run_in_thread(sampler)
@@ -317,7 +317,7 @@ def test_the_thread_takes_a_sample_at_once_and_then_does_no_work_until_due() -> 
     assert taken == 1, "one sample at the start, none while none is due"
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: a rate: the samples of an absolute schedule over 2 s
 def test_the_thread_keeps_an_absolute_schedule() -> None:
     """Samples are due at start + n * interval: after 2.0 s at 0.25 s that is 9 samples (the one
     at the start and 8 more), not the fewer a drifting sleep-then-work loop would give."""
@@ -335,7 +335,7 @@ def test_the_thread_keeps_an_absolute_schedule() -> None:
     assert expected - 1 <= taken <= expected, (taken, expected)
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: the thread ends within 0.40 s of the flag
 def test_the_thread_ends_soon_after_the_flag_is_set() -> None:
     """`development.md`: slices of at most 0.25 s, so the flag is seen within 0.25 s (plus 0.15 s
     of wake-up and scheduling)."""
@@ -364,7 +364,7 @@ def test_the_thread_uses_time_sleep_not_a_timed_wait() -> None:
     assert "monotonic" not in (REPO_ROOT / "backend/core/procstat.py").read_text(encoding="utf-8")
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: the shutdown within 0.5 s of its usual time, under 4.3 s
 def test_a_hanging_read_does_not_delay_the_shutdown(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

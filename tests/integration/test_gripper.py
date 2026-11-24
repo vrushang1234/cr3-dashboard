@@ -104,7 +104,6 @@ def cleanup() -> list[str]:
 # -- criterion 11: nothing reaches the gripper before Connect gripper -----------------------------
 
 
-@pytest.mark.serial
 def test_nothing_reaches_the_gripper_before_connect_gripper(rigs: GripperRigs) -> None:
     """Ruling 117(a), criterion 11: through a start with the arm powered off, Power on, Enable, a
     jog, a Cartesian step, drag mode on and off, Disable, three reconnects of the dashboard link,
@@ -384,7 +383,7 @@ def test_link_lost_during_a_connect_ends_not_connected_and_nothing_follows(
     assert rig.modbus_texts(t0)[0] == "ModbusCreate(127.0.0.1,60000,1,1)"
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: connect_timeout 9.9 to 10.5 s after the Connect
 def test_a_connect_held_up_by_a_stop_sequence_ends_connect_timeout(rigs: GripperRigs) -> None:
     """Criterion 12: Stop pressed just after the Connect was accepted, the disabled arm drifting
     (`set_joint_speeds`) so that the sequence never reaches `at_rest`: the Connect ends `failed`
@@ -963,7 +962,7 @@ def _polls_resume(rig: GripperRig, after_ns: int, within_s: float) -> float:
     return (poll.time_ns - after_ns) / 1e9
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: polls resume within 1 s of the jog's end
 def test_no_modbus_exchange_during_a_five_second_jog(rigs: GripperRigs) -> None:
     """Criterion 4: with the gripper connected and polling, during a 5 s jog the fake robot
     receives no Modbus command from the jog's admission until the stream has ended; polls resume
@@ -985,7 +984,7 @@ def test_no_modbus_exchange_during_a_five_second_jog(rigs: GripperRigs) -> None:
     assert resumed_s <= 1.0, resumed_s
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: polls resume within 1 s of the go-to's end
 def test_no_modbus_exchange_during_a_go_to(rigs: GripperRigs) -> None:
     """Criterion 4 for a go-to (a stream of the same loop, M6 section 8.1): a joint go-to of
     several seconds with the gripper connected; no Modbus command arrives while it streams, and
@@ -1040,7 +1039,7 @@ def _modbus_started_from(
     return started, described
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: polls resume within 1 s of at rest; Clear Stop at 1.5 s
 def test_no_modbus_exchange_during_a_stop_sequence_held_open(rigs: GripperRigs) -> None:
     """Criterion 4: a fault Stop during a jog (a `stop` built by the server, with a cause: the
     stream is fenced at once), the sequence held open by `follower_ignores_stop_hold` (the arm

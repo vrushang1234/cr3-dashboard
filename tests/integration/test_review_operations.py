@@ -344,7 +344,7 @@ def test_when_the_fake_closes_the_reserved_connection_stop_still_reaches_the_rob
     assert {r.connection_id for r in rig.fake.received() if r.name == "resetrobot"} == {main}
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: written again within 0.1 s
 def test_a_stop_step_that_fails_in_flight_on_the_reserved_connection_is_sent_again_on_main(
     core_factory: CoreFactory,
 ) -> None:

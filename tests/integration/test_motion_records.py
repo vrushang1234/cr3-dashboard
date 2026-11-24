@@ -280,7 +280,7 @@ def test_the_store_blanks_client_ids_and_raw_times_and_skips_a_cut_line(tmp_path
 # -- T5.10 criterion 13: the ServoJ text, the cadence and the reply setting ------------------------
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: no ServoJ gap over 45 ms or under 15 ms
 def test_servoj_cadence_in_a_long_jog_has_no_gap_over_45_ms_and_none_under_15_ms(
     core_factory: CoreFactory,
 ) -> None:

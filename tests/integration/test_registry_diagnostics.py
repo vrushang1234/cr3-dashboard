@@ -609,7 +609,6 @@ def run_selftest(
     return test, test.finish(web)
 
 
-@pytest.mark.serial
 @pytest.mark.slow
 def test_a_ten_second_run_gives_every_check_a_value_and_cleans_up(
     registry_factory: Callable[..., DeviceRegistry], tmp_path: Path

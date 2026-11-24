@@ -872,7 +872,7 @@ def test_every_bad_move_and_force_body_is_422_and_writes_nothing(
     assert (writes_to(rig), snap(rig).gripper_writes_total) == before
 
 
-@pytest.mark.serial
+@pytest.mark.serial  # a: a rate: at most five writes for 20 moves in 1 s
 def test_a_burst_of_twenty_moves_in_a_second_writes_few_times_and_ends_at_the_last_value(
     maker: Maker, tabs: list[Tab]
 ) -> None:

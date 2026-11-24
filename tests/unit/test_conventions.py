@@ -305,80 +305,9 @@ def serial_without_reason(source: str) -> list[tuple[int, str]]:
     return found
 
 
-# `M7-hardening.md` 6.2: T7.13 moves the unjustified `serial` tests to the parallel pass and writes
-# the letter beside the rest. Until then every marker is a finding; counted per file.
-SERIAL_WHY = "finding: no reason letter beside the marker (6.2); T7.13 moves or letters it"
-SERIAL_FINDINGS: dict[str, tuple[int, str]] = {
-    "tests/faults/test_clear_stop_window.py": (1, SERIAL_WHY),
-    "tests/faults/test_drag_faults.py": (3, SERIAL_WHY),
-    "tests/faults/test_drag_under_stop.py": (11, SERIAL_WHY),
-    "tests/faults/test_external_motion_during_disable.py": (1, SERIAL_WHY),
-    "tests/faults/test_feedback_during_motion.py": (1, SERIAL_WHY),
-    "tests/faults/test_feedback_rules.py": (1, SERIAL_WHY),
-    "tests/faults/test_first_send_discard.py": (1, SERIAL_WHY),
-    "tests/faults/test_gripper_faults.py": (2, SERIAL_WHY),
-    "tests/faults/test_gripper_stop_window.py": (1, SERIAL_WHY),
-    "tests/faults/test_late_reader.py": (5, SERIAL_WHY),
-    "tests/faults/test_late_replies.py": (1, SERIAL_WHY),
-    "tests/faults/test_loop_watch.py": (1, SERIAL_WHY),
-    "tests/faults/test_motion_fault_latch.py": (1, SERIAL_WHY),
-    "tests/faults/test_motion_faults.py": (1, SERIAL_WHY),
-    "tests/faults/test_motion_fence.py": (1, SERIAL_WHY),
-    "tests/faults/test_motion_reconcile.py": (1, SERIAL_WHY),
-    "tests/faults/test_motion_stop.py": (1, SERIAL_WHY),
-    "tests/faults/test_motion_stop_faults.py": (1, SERIAL_WHY),
-    "tests/faults/test_owed_reset.py": (1, SERIAL_WHY),
-    "tests/faults/test_shutdown_commands.py": (1, SERIAL_WHY),
-    "tests/faults/test_shutdown_phase4.py": (1, SERIAL_WHY),
-    "tests/faults/test_stop_carrying.py": (1, SERIAL_WHY),
-    "tests/faults/test_stop_cause_origin.py": (2, SERIAL_WHY),
-    "tests/faults/test_stop_guards.py": (1, SERIAL_WHY),
-    "tests/faults/test_stop_hang.py": (1, SERIAL_WHY),
-    "tests/faults/test_supervisor_guard.py": (1, SERIAL_WHY),
-    "tests/faults/test_suspend_during_jog.py": (1, SERIAL_WHY),
-    "tests/integration/test_api_drag.py": (1, SERIAL_WHY),
-    "tests/integration/test_api_end_effector.py": (1, SERIAL_WHY),
-    "tests/integration/test_calibration_core.py": (1, SERIAL_WHY),
-    "tests/integration/test_characterise_run.py": (1, SERIAL_WHY),
-    "tests/integration/test_check_path_recording.py": (1, SERIAL_WHY),
-    "tests/integration/test_check_speeds_recording.py": (1, SERIAL_WHY),
-    "tests/integration/test_core_feedback.py": (1, SERIAL_WHY),
-    "tests/integration/test_core_monitor.py": (1, SERIAL_WHY),
-    "tests/integration/test_drag_mode.py": (3, SERIAL_WHY),
-    "tests/integration/test_goto.py": (6, SERIAL_WHY),
-    "tests/integration/test_gripper.py": (5, SERIAL_WHY),
-    "tests/integration/test_idle_disable.py": (2, SERIAL_WHY),
-    "tests/integration/test_jog_control.py": (1, SERIAL_WHY),
-    "tests/integration/test_kill_server.py": (1, SERIAL_WHY),
-    "tests/integration/test_lock_recheck.py": (1, SERIAL_WHY),
-    "tests/integration/test_motion_records.py": (1, SERIAL_WHY),
-    "tests/integration/test_power_enable.py": (2, SERIAL_WHY),
-    "tests/integration/test_priority_reported.py": (3, SERIAL_WHY),
-    "tests/integration/test_recording.py": (1, SERIAL_WHY),
-    "tests/integration/test_registry_diagnostics.py": (1, SERIAL_WHY),
-    "tests/integration/test_reset_check.py": (3, SERIAL_WHY),
-    "tests/integration/test_reset_check_clocks.py": (2, SERIAL_WHY),
-    "tests/integration/test_review_exit.py": (1, SERIAL_WHY),
-    "tests/integration/test_review_operations.py": (1, SERIAL_WHY),
-    "tests/integration/test_server_process.py": (1, SERIAL_WHY),
-    "tests/integration/test_stop_malformed.py": (2, SERIAL_WHY),
-    "tests/integration/test_suspend_server_tool.py": (9, SERIAL_WHY),
-    "tests/integration/test_take_over_drag.py": (2, SERIAL_WHY),
-    "tests/integration/test_ws_lock.py": (1, SERIAL_WHY),
-    "tests/integration/test_ws_motion_timing.py": (1, SERIAL_WHY),
-    "tests/integration/test_ws_telemetry.py": (1, SERIAL_WHY),
-    "tests/soak/test_stop_random.py": (1, SERIAL_WHY),
-    "tests/unit/control/test_loop.py": (1, SERIAL_WHY),
-    "tests/unit/control/test_ticker.py": (1, SERIAL_WHY),
-    "tests/unit/core/test_end_effector.py": (3, SERIAL_WHY),
-    "tests/unit/core/test_motion_sink.py": (4, SERIAL_WHY),
-    "tests/unit/core/test_procstat.py": (5, SERIAL_WHY),
-    "tests/unit/core/test_tracker.py": (1, SERIAL_WHY),
-    "tests/unit/robot/test_motion_client.py": (8, SERIAL_WHY),
-    "tests/unit/sim/test_sim_feedback.py": (2, SERIAL_WHY),
-    "tests/unit/sim/test_sim_standalone.py": (1, SERIAL_WHY),
-    "tests/unit/tools/test_check_speeds.py": (1, SERIAL_WHY),
-}
+# `M7-hardening.md` 6.2: every `serial` marker carries its reason letter (T7.13 wrote them and moved
+# the tests no reason holds for to the parallel pass). A new marker without one is a finding.
+SERIAL_FINDINGS: dict[str, tuple[int, str]] = {}
 
 
 def private_core_names(source: str) -> list[tuple[int, str]]:
@@ -469,7 +398,6 @@ def test_row17_serial_markers_each_carry_a_reason_letter() -> None:
     assert found == Counter({p: n for p, (n, _) in SERIAL_FINDINGS.items()}), lines_of(found)
 
 
-@pytest.mark.xfail(bool(SERIAL_FINDINGS), strict=True, reason="findings: see SERIAL_FINDINGS")
 def test_row17_has_no_serial_marker_without_a_reason() -> None:
     assert not scan(("tests",), serial_without_reason, key="file")
 
