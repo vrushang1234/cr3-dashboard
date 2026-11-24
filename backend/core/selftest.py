@@ -345,16 +345,20 @@ class SelfTest:
         self._dir = Path(data_dir) / "selftest"
         self._lock = threading.Lock()
         self._run: _Run | None = None
-        self._refusing_starts = False  # set at the shutdown's first act, under the lock
+        # Set at the shutdown's first act without taking `_lock` (ruling 191(b)); read by `start`.
+        self._refusing_starts = threading.Event()
         self._latest: SelfTestResult | None = self._load_latest()
 
     # ------------------------------------------------------------------ public
 
     def refuse_starts(self) -> None:
-        """From the return of this call ``start`` refuses with ``shutting_down`` (BOARD.md ruling
-        187(b)); set under the lock ``start`` takes to begin a run."""
-        with self._lock:
-            self._refusing_starts = True
+        """From the return of this call ``start`` refuses with ``shutting_down`` (BOARD.md rulings
+        187(b) and 191(b)). The flag is set without waiting for any lock. ``start`` reads it under
+        its lock in the same block that publishes the run, with nothing between, so a run is
+        either published before this call or refused. A run published before it goes on: the
+        recordings it has started are stopped by the shutdown's step 6, and those it has yet to
+        start are refused by each robot's recorder, which was told first."""
+        self._refusing_starts.set()
 
     def start(self, duration_s: float = GATE_DURATION_S) -> str:
         """Begin a run and return its id; ``selftest_running`` if one is already running,
@@ -365,7 +369,7 @@ class SelfTest:
                 f"The self-test lasts {MIN_DURATION_S:.0f} to {MAX_DURATION_S:.0f} seconds.",
             )
         with self._lock:
-            if self._refusing_starts:
+            if self._refusing_starts.is_set():
                 raise SelfTestError("shutting_down", "The dashboard server is stopping.")
             if self._run is not None:
                 raise SelfTestError("selftest_running", "A self-test is already running.")

@@ -252,7 +252,8 @@ class Recorder:
         self._events = events
         self._lock = threading.Lock()
         self._session: _Session | None = None
-        self._refusing_starts = False  # set at the shutdown's first act, under the lock
+        # Set at the shutdown's first act without taking `_lock` (ruling 191(b)); read by `start`.
+        self._refusing_starts = threading.Event()
         self._mark_interrupted()
 
     # ------------------------------------------------------------------ reader thread
@@ -272,11 +273,13 @@ class Recorder:
     # ------------------------------------------------------------------ control
 
     def refuse_starts(self) -> None:
-        """From the return of this call ``start`` refuses with ``shutting_down`` (BOARD.md ruling
-        187(b)). Set under the lock ``start`` holds, so a recording is either started before it,
-        and is then stopped by ``close`` at the shutdown's step 6, or not started at all."""
-        with self._lock:
-            self._refusing_starts = True
+        """From the return of this call no recording is published by ``start``, which refuses
+        with ``shutting_down`` (BOARD.md rulings 187(b) and 191(b)). The flag is set without
+        waiting for ``_lock``, which ``start`` holds over its disk writes. ``start`` reads it under
+        that lock when it begins and again just before it publishes the session, so a recording
+        is either published before this call, and is then stopped by ``close`` at the shutdown's
+        step 6 (``close`` takes the same lock), or not started at all and its files removed."""
+        self._refusing_starts.set()
 
     def start(self, *, label: str | None = None) -> RecordingInfo:
         """Start a recording; raises ``RecordingError`` (``already_recording``, ``disk_low``,
@@ -286,7 +289,7 @@ class Recorder:
                 "invalid_request", "A label may use letters, digits, - and _ (1 to 32 characters)."
             )
         with self._lock:
-            if self._refusing_starts:
+            if self._refusing_starts.is_set():
                 raise RecordingError("shutting_down", "The dashboard server is stopping.")
             if self._session is not None:
                 raise RecordingError("already_recording", "A recording is already running.")
@@ -311,6 +314,10 @@ class Recorder:
                     with contextlib.suppress(OSError):
                         session.handle.close()
                 raise StorageError(f"could not create {csv_path.name}: {exc}", csv_path) from exc
+            if self._refusing_starts.is_set():
+                # The shutdown began while the files were made: never publish (ruling 191(b)).
+                self._discard_unpublished(session)
+                raise RecordingError("shutting_down", "The dashboard server is stopping.")
             thread = threading.Thread(
                 target=self._writer_main,
                 args=(session,),
@@ -522,6 +529,20 @@ class Recorder:
 
     def _free_mib(self) -> float:
         return shutil.disk_usage(self._dir).free / _MIB
+
+    def _discard_unpublished(self, session: _Session) -> None:
+        """Close and remove the two files of a start refused after it made them. Under ``_lock``;
+        a file that cannot be removed is logged (it is then listed as ``interrupted`` at the next
+        start-up, never as ``recording``)."""
+        if session.handle is not None:
+            with contextlib.suppress(OSError):
+                session.handle.close()
+            session.handle = None
+        for path in (session.csv_path, session.meta_path):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as exc:
+                _log.warning("Could not remove %s of a refused recording start: %s", path, exc)
 
     def _free_name(self, started: datetime, label: str | None) -> tuple[str, Path]:
         moment = started

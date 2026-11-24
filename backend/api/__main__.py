@@ -19,6 +19,7 @@ import uvicorn
 
 from backend import __version__
 from backend.api.app import WebContext, create_app
+from backend.api.middleware import WS_MAX_FRAME_BYTES
 from backend.api.runtime import RuntimeOptions, ServerRuntime
 from backend.core.config import (
     AddressConfig,
@@ -254,6 +255,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 lifespan="on",
                 server_header=False,
                 ws_per_message_deflate=False,
+                ws_max_size=WS_MAX_FRAME_BYTES,  # ruling 191(c); the test rigs import it too
                 timeout_graceful_shutdown=2,
             )
         )
