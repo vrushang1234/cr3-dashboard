@@ -2665,14 +2665,6 @@ export interface components {
             /** Phase */
             phase: ("planned_stop" | "reset_robot" | "disable_robot" | "estop_required" | "at_rest") | null;
         };
-        /** StopRequest */
-        StopRequest: {
-            /**
-             * Reason
-             * @default null
-             */
-            reason: string | null;
-        };
         /** StopResponse */
         StopResponse: {
             /** Robots */
@@ -4748,11 +4740,7 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["StopRequest"];
-            };
-        };
+        requestBody?: never;
         responses: {
             /** @description Success. */
             200: {
