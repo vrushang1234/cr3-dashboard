@@ -724,7 +724,7 @@ class GripperForce(BaseModel):
 |---:|---|---|
 | 1001 | the server is shutting down (the server closes every socket with `bye` and 1001 before it asks the web server to stop, `session.md` 10.1 step 1) | show "server stopped"; retry with back-off |
 | 1012 | the web server closed the socket itself while stopping (a close the server's own 1001 did not reach first) | as 1001 |
-| 1009 | the web server refused a frame longer than 128 KiB before the application saw it (a frame between 64 KiB and that closes 4400) | a defect; reconnect |
+| 1009 | the web server refused a frame longer than 128 KiB before the application saw it (a frame between 64 KiB and that closes 4400); a client still sending a much longer frame may see the connection reset before it reads the close | a defect; reconnect |
 | 4400 | malformed frame | a defect; reconnect |
 | 4401 | no `hello` in time, or a `hello` whose token is missing, not a string or wrong (the token is judged before the rest of the message) | reload the page (the server was restarted) |
 | 4408 | the client was too slow to take its messages | reconnect and resume |
