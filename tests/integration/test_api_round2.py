@@ -202,17 +202,32 @@ def test_a_frame_longer_than_64_kib_closes_4400_up_to_128_kib_and_1009_beyond(
     frame of 131,073 bytes or 16 MiB to the application, which closes 4400, not 1009.
     """
     rig: Any = process_rig
-    if not after_hello:
-        client = open_ws(rig, socket_path)
-    elif socket_path == "/ws/telemetry":
-        client, _welcome = telemetry(rig)
+
+    def attempt() -> tuple[int | None, list[str]]:
+        if not after_hello:
+            client = open_ws(rig, socket_path)
+        elif socket_path == "/ws/telemetry":
+            client, _welcome = telemetry(rig)
+        else:
+            client, _welcome, _states = control(rig)
+        try:
+            return send_and_read_close(client, frame_of(size, "ping"))
+        finally:
+            client.close()
+
+    # A server that closes while 16 MiB of the frame are still arriving may reset the connection
+    # before the client has read the close frame (no code is then seen: not a close code at all,
+    # and never 4400 or a `bye`). Such an attempt is made again, and 1009 must be seen.
+    attempts = 8 if size > 1_000_000 else 1
+    for _ in range(attempts):
+        got, byes = attempt()
+        if got == code:
+            break
+        assert got is None, (size, got, byes)
+        assert attempts > 1, "a close that was not seen is excused for the 16 MiB frame only"
+        assert byes == [], byes
     else:
-        client, _welcome, _states = control(rig)
-    try:
-        got, byes = send_and_read_close(client, frame_of(size, "ping"))
-    finally:
-        client.close()
-    assert got == code, (size, got, byes)
+        raise AssertionError(f"no close {code} in {attempts} attempts")
     if code == 4400:
         assert byes == ["bad_message"], byes
     else:
