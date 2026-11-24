@@ -740,13 +740,13 @@ def child_env(inject: str = "", inject_dir: Path | None = None) -> dict[str, str
 
 
 def default_ui_dir() -> Path | None:
-    """A built UI: ``CR3_SOAK_UI_DIR``, else ``frontend/dist`` of this checkout or of the shared
+    """A built UI: ``CR3_SOAK_UI_DIR`` (and no other when it is set), else ``frontend/dist`` of this checkout or of the shared
     one (the first with an ``index.html``). Only a run that drives the page needs it: see
     `ui_dir_for`."""
-    candidates = []
-    if os.environ.get("CR3_SOAK_UI_DIR"):
-        candidates.append(Path(os.environ["CR3_SOAK_UI_DIR"]))
-    candidates += [REPO_ROOT / "frontend" / "dist"]
+    if os.environ.get("CR3_SOAK_UI_DIR"):  # named explicitly: this folder or none
+        named = Path(os.environ["CR3_SOAK_UI_DIR"])
+        return named if (named / "index.html").is_file() else None
+    candidates = [REPO_ROOT / "frontend" / "dist"]
     for parent in REPO_ROOT.parents:
         candidates.append(parent / "frontend" / "dist")
     for folder in candidates:

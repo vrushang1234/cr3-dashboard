@@ -616,12 +616,21 @@ def _binds_port_0(call: ast.Call) -> str | None:
     return None
 
 
+def _is_or_holds(value: ast.expr, key: str) -> bool:
+    """`value` is the socket itself or a tuple or list that holds it (not `key.getsockname()`)."""
+    if ast.unparse(value) == key:
+        return True
+    if isinstance(value, (ast.Tuple, ast.List)):
+        return any(_is_or_holds(e, key) for e in value.elts)
+    return False
+
+
 def _handed_on(scope: ast.AST, key: str) -> bool:
     for node in ast.walk(scope):
         if (
             isinstance(node, (ast.Return, ast.Yield, ast.YieldFrom))
             and node.value is not None
-            and any(ast.unparse(n) == key for n in ast.walk(node.value))
+            and _is_or_holds(node.value, key)
         ):
             return True
         if (
