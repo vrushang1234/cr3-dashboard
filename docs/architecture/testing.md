@@ -197,8 +197,8 @@ specification agreeing.
 112(d)): a hidden "test fault" in the server was rejected for the same reason a tool
 (`reset_check`) was chosen over it. A test that believes it needs one stops and reports it.
 
-**Reaching inside the core: three allowances and one extension, for named tests only** (BOARD.md
-rulings 112(d) and 139). Three things cannot be reached from outside, and for these, and only
+**Reaching inside the core: three allowances and two extensions, for named tests only** (BOARD.md
+rulings 112(d), 139 and 198). Three things cannot be reached from outside, and for these, and only
 these, a test may use an underscore name of `backend.core`:
 
 | # | What cannot be reached from outside | How the test reaches it | Ruling |
@@ -207,6 +207,7 @@ these, a test may use an underscore name of `backend.core`:
 | 2 | an exception in the supervisor's cycle not holding back the Stop escalation | a core method replaced by one that raises | 89 (A7), 112(d) |
 | 3 | the reconciliation of the core's record of a motion with the loop | a core method replaced by one that hides the stream | 89 (A8), 112(d) |
 | 4 | a Stop latched just after the dashboard worker has taken a job from the queue and before it writes it | a wrapper that holds the dashboard worker at that one point | 139 (the allowance of 112(d), extended to that one wrapper) |
+| 5 | the moment the gripper's manager reads its facts (an idle manager reads them once a second and nothing public shows the read) | a wrapper around the manager's reader of the facts that passes them through unchanged and counts or holds a read | 198 (as used since T6.18 and T6.25 in the gripper tests) |
 
 Each such test says in its docstring why it reaches inside. The list of test files that may do so
 is pinned in `tests/unit/test_conventions.py`, which fails any other test that imports an
