@@ -35,7 +35,7 @@ ROUTES: list[tuple[int, str, str, int, str | None, bool]] = [
     (1, "GET", "/selftest", 200, None, False),
     (1, "POST", "/selftest", 202, "SelfTestRequest", False),
     (1, "GET", "/config", 200, None, False),
-    (2, "POST", "/stop", 200, "StopRequest", False),
+    (2, "POST", "/stop", 200, None, False),
     (2, "POST", "/robots/{id}/clear-stop", 202, None, True),
     (2, "POST", "/robots/{id}/confirmations", 201, "ConfirmationRequest", True),
     (2, "POST", "/robots/{id}/power-on", 202, None, True),
@@ -248,7 +248,6 @@ def test_request_models_reject_unknown_fields(document: dict[str, Any]) -> None:
         "StartRecording",
         "DiagnosticsRequest",
         "SelfTestRequest",
-        "StopRequest",
         "SpeedRequest",
         "Confirmed",
     ):
