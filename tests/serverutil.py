@@ -88,8 +88,14 @@ def build_server(
     wait_links: bool = True,
     document_extra: dict[str, Any] | None = None,
     ui_dir: Path | None = None,
+    web_shutdown: bool = False,
 ) -> ServerRig:
-    """Start fake robots, a runtime on them and (with `serve`) a real uvicorn server."""
+    """Start fake robots, a runtime on them and (with `serve`) a real uvicorn server.
+
+    With `web_shutdown` the server runs its lifespan and the runtime's step 1 closes the
+    WebSockets with `bye` and 1001 before it asks uvicorn to stop, as `backend/api/__main__.py`
+    wires it (`session.md` 10.1, ruling 187(f)); without it a shutdown of the runtime leaves the
+    web server running, as the older tests expect."""
     fakes = [FakeRobot(fake_config) for _ in range(robots)]
     for fake in fakes:
         fake.start()
@@ -134,8 +140,19 @@ def build_server(
     if serve:
         sock = listener
         server = uvicorn.Server(
-            uvicorn.Config(app, log_level="warning", lifespan="off", ws_ping_interval=None)
+            uvicorn.Config(
+                app,
+                log_level="warning",
+                lifespan="on" if web_shutdown else "off",
+                ws_ping_interval=None,
+            )
         )
+        if web_shutdown:
+            runtime.add_stop_listener(
+                lambda: app.state.web.close_sockets_then(
+                    lambda: setattr(server, "should_exit", True)
+                )
+            )
         thread = threading.Thread(
             target=server.run, kwargs={"sockets": [sock]}, name="test-uvicorn", daemon=True
         )

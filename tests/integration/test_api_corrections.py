@@ -158,10 +158,9 @@ def test_a_frame_of_64_kib_is_read_and_one_byte_more_closes_4400(
         client, _welcome = telemetry(rig)
         reply = "subscribe"
 
-        def message(n: int, size: int) -> str:
-            return json.dumps({"type": "subscribe", "robots": ["r0"], "plots": False}) + " " * (
-                size - len(json.dumps({"type": "subscribe", "robots": ["r0"], "plots": False}))
-            )
+        def message(_n: int, size: int) -> str:
+            text = json.dumps({"type": "subscribe", "robots": ["r0"], "plots": False})
+            return text + " " * (size - len(text))
     else:
         client, _welcome, _states = control(rig)
         reply = "pong"
@@ -192,7 +191,8 @@ def test_the_cap_of_a_frame_counts_bytes_not_characters(
     server_factory: ServerFactory, tmp_path: Path
 ) -> None:
     """A frame of 65,536 bytes that holds fewer characters is read (it is a message with an
-    unknown field, so it is answered `bad_message` and the socket stays open); one byte over closes."""
+    unknown field, so it is answered `bad_message` and the socket stays open); one byte over
+    closes."""
     rig = walk_server(server_factory, tmp_path)
     head = '{"type": "ping", "n": 1, "t_ms": 1000000.0, "x": "'
     tail = '"}'
@@ -340,7 +340,7 @@ def test_the_form_of_the_client_id_on_the_header(
 ) -> None:
     """A malformed `X-CR3-Client` is `422 invalid_request` naming the header, on a lock route and
     on the one other route that reads it; a form that passes is let through (here: to the lock,
-    which a tab that holds nothing does not pass). Sent as bytes, so non-ASCII reaches the server."""
+    which a tab that holds nothing does not pass). Sent as bytes, so non-ASCII reaches it."""
     rig = walk_server(server_factory, tmp_path)
     a = clients.tab(rig)
     wait_until(a.holds, 4.0, "A holds the lock")
@@ -395,7 +395,8 @@ def test_the_page_is_served_with_the_token_the_policy_and_no_store(
     response = raw_get(rig, target)
     assert response.status == 200
     found = TOKEN_META.search(response.text)
-    assert found is not None and found.group(1) == rig.token
+    assert found is not None
+    assert found.group(1) == rig.token
     assert "__CR3_SESSION_TOKEN__" not in response.text
     assert response.headers["cache-control"] == "no-store"
     policy = response.headers["content-security-policy"]

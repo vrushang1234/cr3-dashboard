@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from websockets.exceptions import ConnectionClosed
+
 from backend.api.schema import API_PREFIX, ROUTES, Route, schema_sha256
 from tests.heldbody import RawResponse
 from tests.serverutil import ServerRig
@@ -174,3 +176,19 @@ def error_code(response: Any) -> str | None:
         return None
     error = body.get("error") if isinstance(body, dict) else None
     return error.get("code") if isinstance(error, dict) else None
+
+
+def read_until_closed(
+    client: Any, timeout_s: float = 8.0
+) -> tuple[list[dict[str, Any]], int | None]:
+    """Every message the socket delivers until the server closes it, and the close code."""
+    messages: list[dict[str, Any]] = []
+    deadline = time.perf_counter() + timeout_s
+    while time.perf_counter() < deadline:
+        try:
+            messages.append(client.recv(max(0.01, deadline - time.perf_counter())))
+        except TimeoutError:
+            continue
+        except ConnectionClosed:
+            return messages, client.closed_code
+    raise AssertionError("the server did not close the connection")
