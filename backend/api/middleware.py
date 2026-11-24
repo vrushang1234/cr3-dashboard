@@ -8,9 +8,12 @@ of it, and both WebSocket endpoints pass through it before ``accept``.
 It also bounds every request body to ``MAX_BODY_BYTES`` (``api.md`` 1, BOARD.md ruling 187(d)):
 the body a route reads comes through a counting ``receive``, and the read that would pass the
 bound fails with ``422 invalid_request`` (``body``, ``too_large``) before anything is parsed. The
-bound therefore applies where the route reads its body, after the route's own checks. ``POST
-/stop`` is given the server's ``receive`` unwrapped: nothing about its body can refuse or delay it,
-and it never reads it.
+bound therefore applies where the route reads its body, after the route's own checks. Only
+requests to ``/api/`` get the counting ``receive``; a static file's request is given the server's
+own, so a body no route reads is never judged (ruling 191(a)). ``POST /stop`` is given the
+server's ``receive`` unwrapped too: nothing about its body can refuse or delay it, and it never
+reads it. A client that drops its connection while its body is read ends the request quietly,
+with one line at INFO (ruling 191(d)).
 """
 
 import logging
@@ -22,6 +25,7 @@ from fastapi.exceptions import RequestValidationError
 from pydantic import JsonValue
 from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.requests import ClientDisconnect
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -34,6 +38,7 @@ if TYPE_CHECKING:
 __all__ = [
     "INDEX_PATHS",
     "MAX_BODY_BYTES",
+    "WS_MAX_FRAME_BYTES",
     "ApiError",
     "BodyTooLarge",
     "GuardMiddleware",
@@ -51,6 +56,10 @@ _STOP_PATH: Final = "/api/v1/stop"
 _ONCE_ONLY: Final = ("host", "origin", "sec-fetch-site")
 MAX_BODY_BYTES: Final = 65_536
 """The longest request body, and the longest client WebSocket frame (``api.md`` 1)."""
+WS_MAX_FRAME_BYTES: Final = 131_072
+"""The longest WebSocket frame the web server takes at all (uvicorn's ``ws_max_size``); a longer
+one is closed 1009 before the application sees it, one between ``MAX_BODY_BYTES`` and this is
+closed 4400 by the application (``api.md`` 1, BOARD.md ruling 191(c))."""
 
 _MESSAGES: Final[Mapping[str, str]] = {
     "bad_host": "The Host header is not the address of this server.",
@@ -239,12 +248,18 @@ class GuardMiddleware:
         try:
             if error is not None:
                 await error_response(error)(scope, receive, send_guarded)
-            elif method.upper() == "POST" and path == _STOP_PATH:
-                # Stop: the server's own receive, unbounded and never read (ruling 187(d)).
+            elif (method.upper() == "POST" and path == _STOP_PATH) or not path.startswith(
+                _API_PREFIX
+            ):
+                # Stop: the server's own receive, unbounded and never read (ruling 187(d)). A
+                # static file: its body is read by no route, so not judged (ruling 191(a)).
                 await self._app(scope, receive, send_guarded)
             else:
                 bounded = _BoundedReceive(receive, headers.get("content-length"))
                 await self._app(scope, bounded, send_guarded)
+        except ClientDisconnect:
+            # The client went away while its body was read: nothing to answer (ruling 191(d)).
+            _log.info("client disconnected while its request body was read: %s %s", method, path)
         except Exception:
             _log.exception("unexpected error while serving %s %s", method, path)
             if started:
