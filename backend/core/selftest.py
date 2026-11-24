@@ -345,18 +345,28 @@ class SelfTest:
         self._dir = Path(data_dir) / "selftest"
         self._lock = threading.Lock()
         self._run: _Run | None = None
+        self._refusing_starts = False  # set at the shutdown's first act, under the lock
         self._latest: SelfTestResult | None = self._load_latest()
 
     # ------------------------------------------------------------------ public
 
+    def refuse_starts(self) -> None:
+        """From the return of this call ``start`` refuses with ``shutting_down`` (BOARD.md ruling
+        187(b)); set under the lock ``start`` takes to begin a run."""
+        with self._lock:
+            self._refusing_starts = True
+
     def start(self, duration_s: float = GATE_DURATION_S) -> str:
-        """Begin a run and return its id; ``selftest_running`` if one is already running."""
+        """Begin a run and return its id; ``selftest_running`` if one is already running,
+        ``shutting_down`` once the shutdown has begun."""
         if not MIN_DURATION_S <= duration_s <= MAX_DURATION_S:
             raise SelfTestError(
                 "invalid_request",
                 f"The self-test lasts {MIN_DURATION_S:.0f} to {MAX_DURATION_S:.0f} seconds.",
             )
         with self._lock:
+            if self._refusing_starts:
+                raise SelfTestError("shutting_down", "The dashboard server is stopping.")
             if self._run is not None:
                 raise SelfTestError("selftest_running", "A self-test is already running.")
             started = datetime.now(UTC)

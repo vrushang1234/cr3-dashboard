@@ -19,11 +19,16 @@ def new_token() -> str:
     return secrets.token_urlsafe(32)
 
 
-def token_matches(expected: str, offered: str | None) -> bool:
-    """Constant-time comparison; a missing token never matches."""
-    if offered is None:
+def token_matches(expected: str, offered: object) -> bool:
+    """Constant-time comparison; a missing token never matches, nor one that is not a string
+    or cannot be encoded (a lone surrogate from a JSON ``hello``)."""
+    if not isinstance(offered, str):
         return False
-    return hmac.compare_digest(expected.encode("utf-8"), offered.encode("utf-8"))
+    try:
+        offered_bytes = offered.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return hmac.compare_digest(expected.encode("utf-8"), offered_bytes)
 
 
 @dataclass(frozen=True, slots=True)

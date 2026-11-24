@@ -18,7 +18,7 @@ from typing import Final
 import uvicorn
 
 from backend import __version__
-from backend.api.app import create_app
+from backend.api.app import WebContext, create_app
 from backend.api.runtime import RuntimeOptions, ServerRuntime
 from backend.core.config import (
     AddressConfig,
@@ -257,7 +257,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 timeout_graceful_shutdown=2,
             )
         )
-        runtime.add_stop_listener(lambda: setattr(server, "should_exit", True))
+        # Step 1 (`session.md` 10.1): every WebSocket gets `bye` and 1001, then the web server is
+        # asked to stop (BOARD.md ruling 187(f)); the shutdown thread does not wait for either.
+        context: WebContext = app.state.web
+        runtime.add_stop_listener(
+            lambda: context.close_sockets_then(lambda: setattr(server, "should_exit", True))
+        )
         runtime.add_shutdown_hook(locks.release)
         runtime.add_shutdown_hook(stop_logging)
         runtime.start()

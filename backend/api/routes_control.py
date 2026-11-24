@@ -10,8 +10,6 @@ waited for), and the one file write (the payload) runs on a worker thread.
 """
 
 import asyncio
-import json
-import logging
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,16 +18,19 @@ from typing import TYPE_CHECKING, Any, Final
 
 import yaml
 from fastapi import Request
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import ValidationError
 from starlette.responses import Response
 
 from backend.api import models
 from backend.api.middleware import ApiError, invalid_request
 from backend.api.routes_server import (
+    CLIENT_HEADER,
+    client_header,
     context_of,
     json_response,
     parse_body,
     phase_locked_error,
+    read_no_body,
     refusal_error,
     require_robot,
 )
@@ -38,6 +39,7 @@ from backend.core.drivers import Command, CommandResult
 from backend.core.errors import StorageError
 from backend.core.state_machine import CommandKind
 from backend.core.storage import backup_file, write_atomic
+from backend.session.clients import valid_client_id
 from backend.session.control_lock import LockChange
 from backend.session.tokens import Binding, confirmation_message, params_digest
 
@@ -45,7 +47,6 @@ if TYPE_CHECKING:
     from backend.api.app import WebContext
 
 __all__ = [
-    "NoBody",
     "acknowledge_external",
     "check_capability",
     "clear_errors",
@@ -73,7 +74,6 @@ _COMMAND_PHASE: Final[dict[str, tuple[str, int]]] = {
 }
 # The capability a confirmation action needs (M6 section 9.2); ``enable`` is the Phase 2 one.
 _CONFIRMATION_CAPABILITY: Final[dict[str, str]] = {"drag_start": "drag", "gripper_home": "gripper"}
-_CLIENT_HEADER: Final = "x-cr3-client"
 _EXAMPLE_NAME: Final = "config.example.yaml"
 _NS_PER_MS: Final = 1_000_000.0
 
@@ -107,10 +107,6 @@ def publish_lock_change(ctx: WebContext, change: LockChange) -> None:
 # --------------------------------------------------------------------------- shared checks
 
 
-def _client_id(request: Request) -> str | None:
-    return request.headers.get(_CLIENT_HEADER)
-
-
 def capability_error(code: str, robot_id: str, request: Request) -> ApiError:
     """The error for a lock request on a robot without the ``power`` capability."""
     if code == "phase_locked":
@@ -132,7 +128,7 @@ def require_lock(request: Request, robot_id: str) -> str:
     the lock and have an open, time-synced control connection, else ``403 not_lock_holder``.
     """
     ctx = context_of(request)
-    client_id = _client_id(request)
+    client_id = client_header(request, robot_id=robot_id)
     if not client_id:
         raise invalid_request(
             [{"loc": ("header", "X-CR3-Client"), "msg": "this header is required on this route"}],
@@ -165,12 +161,6 @@ def check_capability(
     for item in ctx.runtime.descriptors[robot_id].capabilities:
         if item.name == capability and not item.available and item.reason == "phase_locked":
             raise phase_locked_error(request, robot_id, capability, phase)
-
-
-class NoBody(BaseModel):
-    """The body of a route that takes none: none, or ``{}``; anything else is ``422``."""
-
-    model_config = ConfigDict(extra="forbid", strict=True)
 
 
 def _refused(request: Request, robot_id: str, result: CommandResult, command: str) -> ApiError:
@@ -247,40 +237,19 @@ def _binding(ctx: WebContext, robot_id: str, client_id: str, action: str) -> Bin
 # --------------------------------------------------------------------------- Stop
 
 
-_STOP_REASON_MAX: Final = 200
-
-_log = logging.getLogger("cr3.api.control")
-
-
-async def _lenient_reason(request: Request) -> str | None:
-    """The ``reason`` of a Stop body, or None. Never fails: Stop does not validate its body."""
-    try:
-        data = json.loads(await request.body())
-    except Exception:  # noqa: BLE001 - an unreadable body still stops
-        return None
-    reason = data.get("reason") if isinstance(data, dict) else None
-    return reason[:_STOP_REASON_MAX] if isinstance(reason, str) else None
-
-
 async def stop(request: Request) -> Response:
     """``POST /stop``: latch Stop on every robot with ``power``. Never refused: no lock, no state
     or capability check; a robot without ``power`` has no latch and is listed with ``latched``
     and ``sent_to_robot`` false (BOARD.md ruling 167).
 
-    The latch is set before the body is read, so a body that is slow to arrive cannot delay it;
-    the reason is recorded in the server log once the body has arrived (BOARD.md, rulings after
-    the second Phase 2 review, ruling 20).
+    The body is never read, whatever it holds or however long it is, so nothing in it can refuse
+    or delay Stop (``api.md`` 1, BOARD.md ruling 187(c) and (d)). An ``X-CR3-Client`` outside the
+    form of ``session.md`` 4 does not refuse it either: Stop is then recorded without a client.
     """
     ctx = context_of(request)
-    client_id = _client_id(request)
+    offered = request.headers.get(CLIENT_HEADER)
+    client_id = offered if valid_client_id(offered) else None
     results = ctx.runtime.registry.stop_all(client_id=client_id, reason=None)
-    reason = await _lenient_reason(request)  # whatever the body holds, the latch is already set
-    if reason:
-        _log.info(
-            "Stop reason given by the client: %s",
-            ascii(reason),
-            extra={"data": {"robot_ids": [item.robot_id for item in results]}},
-        )
     return json_response(
         models.StopResponse(
             robots=[
@@ -299,7 +268,9 @@ async def stop(request: Request) -> Response:
 async def clear_stop(request: Request) -> Response:
     """``POST /robots/{id}/clear-stop``."""
     robot_id = require_robot(request)
-    client_id = require_lock(request, robot_id)
+    require_lock(request, robot_id)
+    await read_no_body(request, robot_id=robot_id)
+    client_id = require_lock(request, robot_id)  # again, after the body (ruling 129(c))
     _submit(request, robot_id, CommandKind.CLEAR_STOP, {}, client_id)
     return json_response(models.Accepted(accepted=True), 202)
 
@@ -377,7 +348,9 @@ def _accepted_operation(result: CommandResult, kind: str) -> Response:
 async def power_on(request: Request) -> Response:
     """``POST /robots/{id}/power-on``."""
     robot_id = require_robot(request)
-    client_id = require_lock(request, robot_id)
+    require_lock(request, robot_id)
+    await read_no_body(request, robot_id=robot_id)
+    client_id = require_lock(request, robot_id)  # again, after the body (ruling 129(c))
     result = _submit(request, robot_id, CommandKind.POWER_ON, {}, client_id)
     return _accepted_operation(result, "power_on")
 
@@ -441,7 +414,7 @@ async def drag_stop(request: Request) -> Response:
     robot_id = require_robot(request)
     require_lock(request, robot_id)
     check_capability(context_of(request), request, robot_id, "drag", PHASE_4)
-    await parse_body(request, NoBody, robot_id=robot_id)
+    await read_no_body(request, robot_id=robot_id)
     client_id = require_lock(request, robot_id)
     result = _submit(request, robot_id, CommandKind.DRAG_STOP, {}, client_id)
     return _accepted_operation(result, "drag_stop")
@@ -450,7 +423,9 @@ async def drag_stop(request: Request) -> Response:
 async def disable(request: Request) -> Response:
     """``POST /robots/{id}/disable``."""
     robot_id = require_robot(request)
-    client_id = require_lock(request, robot_id)
+    require_lock(request, robot_id)
+    await read_no_body(request, robot_id=robot_id)
+    client_id = require_lock(request, robot_id)  # again, after the body (ruling 129(c))
     result = _submit(request, robot_id, CommandKind.DISABLE, {}, client_id)
     return _accepted_operation(result, "disable")
 
@@ -458,7 +433,9 @@ async def disable(request: Request) -> Response:
 async def clear_errors(request: Request) -> Response:
     """``POST /robots/{id}/clear-errors``."""
     robot_id = require_robot(request)
-    client_id = require_lock(request, robot_id)
+    require_lock(request, robot_id)
+    await read_no_body(request, robot_id=robot_id)
+    client_id = require_lock(request, robot_id)  # again, after the body (ruling 129(c))
     result = _submit(request, robot_id, CommandKind.CLEAR_ERROR, {}, client_id)
     return _accepted_operation(result, "clear_error")
 
@@ -466,7 +443,9 @@ async def clear_errors(request: Request) -> Response:
 async def acknowledge_external(request: Request) -> Response:
     """``POST /robots/{id}/external-control/acknowledge``."""
     robot_id = require_robot(request)
-    client_id = require_lock(request, robot_id)
+    require_lock(request, robot_id)
+    await read_no_body(request, robot_id=robot_id)
+    client_id = require_lock(request, robot_id)  # again, after the body (ruling 129(c))
     _submit(request, robot_id, CommandKind.ACKNOWLEDGE_EXTERNAL, {}, client_id)
     return json_response(models.Accepted(accepted=True), 202)
 

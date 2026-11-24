@@ -24,6 +24,7 @@ from backend.api.routes_server import (
     json_response,
     parse_body,
     phase_locked_error,
+    read_no_body,
     require_robot,
 )
 from backend.api.routes_views import recording_model, selftest_status_model
@@ -114,6 +115,7 @@ async def stop_recording(request: Request) -> Response:
     """``POST /robots/{id}/recordings/stop``."""
     robot_id = require_robot(request)
     _require_capability(request, robot_id, "record")
+    await read_no_body(request, robot_id=robot_id)
     recorder = context_of(request).runtime.registry.unit(robot_id).recorder()
     try:
         info = await _work(recorder.stop, reason="operator")
@@ -128,6 +130,7 @@ async def delete_recording(request: Request) -> Response:
     """``DELETE /robots/{id}/recordings/{name}``."""
     robot_id = require_robot(request)
     _require_capability(request, robot_id, "record")
+    await read_no_body(request, robot_id=robot_id)
     name = str(request.path_params["name"])
     recorder = context_of(request).runtime.registry.unit(robot_id).recorder()
     try:
@@ -175,6 +178,10 @@ async def create_diagnostics(request: Request) -> Response:
     body = await parse_body(request, models.DiagnosticsRequest, robot_id=None)
 
     def export() -> models.StoredFile:
+        # No diagnostics file is started once the shutdown has begun, also for a request that
+        # passed the web layer before it (BOARD.md ruling 187(b)).
+        if runtime.stopping:
+            raise ApiError("shutting_down")
         path = export_diagnostics(
             runtime.registry,
             data_dir=runtime.options.data_dir,

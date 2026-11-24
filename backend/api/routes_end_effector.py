@@ -20,7 +20,6 @@ from backend.api.middleware import ApiError
 from backend.api.routes_control import (
     CONFIRMATION_ARM_TOLERANCE_DEG,
     PHASE_4,
-    NoBody,
     _binding,
     check_capability,
     require_lock,
@@ -30,6 +29,7 @@ from backend.api.routes_server import (
     json_response,
     parse_body,
     phase_locked_error,
+    read_no_body,
     refusal_error,
     require_robot,
 )
@@ -84,7 +84,7 @@ async def connect(request: Request) -> Response:
     """``POST /robots/{id}/end-effector/connect``: no body (or ``{}``); ``gripper_connect``."""
     robot_id = require_robot(request)
     client_id = _checked(request, robot_id)
-    await parse_body(request, NoBody, robot_id=robot_id)
+    await read_no_body(request, robot_id=robot_id)
     client_id = require_lock(request, robot_id)  # again, after the body (ruling 129(c))
     return _submit(request, robot_id, CommandKind.GRIPPER_CONNECT, {}, client_id)
 

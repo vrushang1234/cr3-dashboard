@@ -17,8 +17,9 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from backend import __version__
 from backend.api import models
+from backend.api.middleware import MAX_BODY_BYTES
 from backend.api.routes_views import event_model
-from backend.session.clients import Channel
+from backend.session.clients import Channel, valid_client_id
 from backend.session.origin import token_matches
 
 if TYPE_CHECKING:
@@ -30,7 +31,9 @@ __all__ = [
     "ConnectionClosing",
     "TelemetryHub",
     "WsConn",
+    "bad_frame_message",
     "handshake",
+    "parse_frame",
     "telemetry_endpoint",
 ]
 
@@ -61,12 +64,28 @@ def _finite_float(text: str) -> float:
     return value
 
 
+def _frame_too_large(text: str) -> bool:
+    """True for a frame longer than ``MAX_BODY_BYTES`` in UTF-8 (``api.md`` 1, ruling 187(d))."""
+    if len(text) > MAX_BODY_BYTES:
+        return True  # every character is at least one byte
+    if len(text) * 4 <= MAX_BODY_BYTES:
+        return False  # and at most four
+    return len(text.encode("utf-8", "surrogatepass")) > MAX_BODY_BYTES
+
+
+def bad_frame_message(text: str | None) -> str:
+    """The ``bye`` message of a frame ``parse_frame`` refused (the socket closes with 4400)."""
+    if text is not None and _frame_too_large(text):
+        return "A frame was longer than 64 KiB."
+    return "A frame was not a JSON object."
+
+
 def parse_frame(text: str | None) -> Any:
-    """The JSON of a text frame, or ``None`` if there is none or it is not JSON. ``NaN``,
-    ``Infinity`` and ``-Infinity`` are not JSON numbers and are refused (ruling 97), and neither
-    is a number too large for a float (``1e400``; ruling 115(f)): ``parse_float`` sees every
-    float literal at any depth."""
-    if text is None:
+    """The JSON of a text frame, or ``None`` if there is none, it is longer than 64 KiB (not
+    parsed) or it is not JSON. ``NaN``, ``Infinity`` and ``-Infinity`` are not JSON numbers and
+    are refused (ruling 97), and neither is a number too large for a float (``1e400``; ruling
+    115(f)): ``parse_float`` sees every float literal at any depth."""
+    if text is None or _frame_too_large(text):
         return None
     try:
         return json.loads(text, parse_constant=_refuse_constant, parse_float=_finite_float)
@@ -86,6 +105,7 @@ class WsConn:
         self.channel: Channel = channel
         self.client_id = client_id
         self.closing = asyncio.Event()
+        self.finished = asyncio.Event()  # set once ``finish`` has sent the goodbye and closed
         self.gone = False
         self._code = 1000
         self._bye: tuple[str, str] | None = None
@@ -119,17 +139,21 @@ class WsConn:
         await self.send_text(model.model_dump_json())
 
     async def finish(self) -> None:
-        """Send the goodbye and close, unless the peer is gone."""
-        if self.gone:
-            return
-        with contextlib.suppress(Exception):
-            if self._bye is not None:
-                bye = models.Bye.model_validate(
-                    {"type": "bye", "code": self._bye[0], "message": self._bye[1]}
-                )
-                await asyncio.wait_for(self.ws.send_text(bye.model_dump_json()), _CLOSE_TIMEOUT_S)
-        with contextlib.suppress(Exception):
-            await asyncio.wait_for(self.ws.close(self._code), _CLOSE_TIMEOUT_S)
+        """Send the goodbye and close, unless the peer is gone; then set ``finished``."""
+        try:
+            if self.gone:
+                return
+            with contextlib.suppress(Exception):
+                if self._bye is not None:
+                    bye = models.Bye.model_validate(
+                        {"type": "bye", "code": self._bye[0], "message": self._bye[1]}
+                    )
+                    text = bye.model_dump_json()
+                    await asyncio.wait_for(self.ws.send_text(text), _CLOSE_TIMEOUT_S)
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(self.ws.close(self._code), _CLOSE_TIMEOUT_S)
+        finally:
+            self.finished.set()
 
 
 async def _refuse(ws: WebSocket, code: int, bye_code: str, message: str) -> None:
@@ -141,7 +165,10 @@ async def _refuse(ws: WebSocket, code: int, bye_code: str, message: str) -> None
 async def handshake[T: BaseModel](ctx: WebContext, ws: WebSocket, hello_model: type[T]) -> T | None:
     """Accept, then read the client's ``hello`` within 2.0 s and check token and build id.
 
-    Returns the hello, or None after the connection has been closed with 4400, 4401 or 4409.
+    The token is judged before the rest of the message (``session.md`` 2, BOARD.md ruling
+    187(e)): a ``hello`` whose token is missing, not a string or wrong closes 4401; then the
+    message itself (a malformed one, or a ``client_id`` outside the form of ``session.md`` 4,
+    closes 4400); then the build id (4409). Returns the hello, or None after the close.
     """
     await ws.accept()
     runtime = ctx.runtime
@@ -156,18 +183,30 @@ async def handshake[T: BaseModel](ctx: WebContext, ws: WebSocket, hello_model: t
     text = message.get("text")
     obj = parse_frame(text)
     if not isinstance(obj, dict):
-        await _refuse(ws, 4400, "bad_message", "A frame was not a JSON object.")
+        await _refuse(ws, 4400, "bad_message", bad_frame_message(text))
         return None
     if obj.get("type") != "hello":
         await _refuse(ws, 4401, "token_missing", "The first message must be hello.")
+        return None
+    offered = obj.get("token")
+    if offered is None:
+        await _refuse(ws, 4401, "token_missing", "The hello carries no session token. Reload.")
+        return None
+    if not token_matches(runtime.token, offered):
+        await _refuse(ws, 4401, "token_invalid", "The session token is not valid. Reload the page.")
         return None
     try:
         hello = hello_model.model_validate(obj)
     except ValidationError:
         await _refuse(ws, 4400, "bad_message", "The hello message is malformed.")
         return None
-    if not token_matches(runtime.token, getattr(hello, "token", None)):
-        await _refuse(ws, 4401, "token_invalid", "The session token is not valid. Reload the page.")
+    if not valid_client_id(getattr(hello, "client_id", None)):
+        await _refuse(
+            ws,
+            4400,
+            "bad_message",
+            "The client_id must be 1 to 64 characters out of letters, digits, - and _.",
+        )
         return None
     build = getattr(hello, "build_id", None)
     if build is not None and build != runtime.ui_build_id:
@@ -462,7 +501,7 @@ class TelemetryHub:
                 text = message.get("text")
                 obj = parse_frame(text)
                 if not isinstance(obj, dict):
-                    conn.request_close(4400, "bad_message", "A frame was not a JSON object.")
+                    conn.request_close(4400, "bad_message", bad_frame_message(text))
                     return
                 try:
                     parsed = _CLIENT_MESSAGE.validate_python(obj)

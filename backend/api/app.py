@@ -6,9 +6,10 @@ and the WebSocket machinery starts itself on the first connection.
 
 import asyncio
 import contextlib
+import logging
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable
-from typing import Any, Final
+from typing import Final
 
 from fastapi import FastAPI, Request
 from starlette.responses import Response
@@ -24,7 +25,7 @@ from backend.api import (
 from backend.api.middleware import ApiError, GuardMiddleware, install_exception_handlers
 from backend.api.routes_later import not_implemented_handler
 from backend.api.runtime import ServerRuntime
-from backend.api.schema import API_PREFIX, ROUTES, build_openapi
+from backend.api.schema import API_PREFIX, ROUTES
 from backend.api.static import serve_ui
 from backend.api.ws_control import ControlHub, SelfTestProbes, control_endpoint
 from backend.api.ws_telemetry import TelemetryHub, WsConn, telemetry_endpoint
@@ -33,9 +34,15 @@ from backend.session.clients import Channel, ClientRegistry
 from backend.session.control_lock import ControlLocks
 from backend.session.tokens import TokenStore
 
-__all__ = ["WebContext", "create_app"]
+__all__ = ["SHUTDOWN_CLOSE_WAIT_S", "WebContext", "create_app"]
 
 Handler = Callable[[Request], Awaitable[Response]]
+
+_log = logging.getLogger("cr3.api.app")
+
+SHUTDOWN_CLOSE_WAIT_S: Final = 1.0
+"""At shutdown, the longest wait for the WebSockets' ``bye`` and 1001 before the web server is
+asked to stop anyway (a peer that does not read cannot hold the server up)."""
 
 _IMPLEMENTED: Final[dict[tuple[str, str], Handler]] = {
     ("GET", "/health"): routes_server.health,
@@ -146,6 +153,7 @@ class WebContext:
         # The state builder shows the lock and the operation's start as server time.
         runtime.state_builder.attach_locks(self.locks)
         self.connections: set[WsConn] = set()
+        self.loop: asyncio.AbstractEventLoop | None = None  # the web server's, once it runs
         self.probes = SelfTestProbes()
         self.telemetry = TelemetryHub(self)
         self.control = ControlHub(self)
@@ -185,6 +193,36 @@ class WebContext:
             },
         )
 
+    def close_sockets_then(self, after: Callable[[], None]) -> None:
+        """Shutdown step 1 (``session.md`` 10.1, BOARD.md ruling 187(f)), from any thread: on the
+        event loop, close every WebSocket with ``bye`` and 1001, then call ``after`` (which asks
+        the web server to stop), so that no socket is closed by the web server itself first.
+
+        Returns at once: the shutdown thread goes on to step 2 without waiting for the sockets.
+        ``after`` is called once the goodbyes are sent, or after ``SHUTDOWN_CLOSE_WAIT_S``, or at
+        once when there is no running event loop to close them on."""
+        loop = self.loop
+        if loop is None or loop.is_closed() or not loop.is_running():
+            after()
+            return
+        try:
+            asyncio.run_coroutine_threadsafe(self._close_sockets_then(after), loop)
+        except RuntimeError:  # the loop closed in between
+            after()
+
+    async def _close_sockets_then(self, after: Callable[[], None]) -> None:
+        try:
+            conns = tuple(self.connections)
+            for conn in conns:
+                conn.request_close(1001, "shutdown", "The dashboard server is stopping.")
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(SHUTDOWN_CLOSE_WAIT_S):
+                    await asyncio.gather(*(conn.finished.wait() for conn in conns))
+        except Exception:  # noqa: BLE001 - the web server must be asked to stop whatever fails
+            _log.exception("the WebSockets could not be closed for the shutdown")
+        finally:
+            after()
+
     async def shutdown(self) -> None:
         """Stop the background tasks."""
         await self.selftest.stop()
@@ -202,6 +240,7 @@ def create_app(runtime: ServerRuntime) -> FastAPI:
 
     @contextlib.asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        context.loop = asyncio.get_running_loop()
         runtime.announce_started()
         context.telemetry.ensure_started()
         try:
@@ -209,15 +248,15 @@ def create_app(runtime: ServerRuntime) -> FastAPI:
         finally:
             await context.shutdown()
 
+    # No schema document is served (`/openapi.json`, `/docs`, `/redoc` are `404 not_found`); the
+    # export tool of `api.md` 10 builds it (BOARD.md ruling 187(g)).
     app = FastAPI(
         title="CR3 Dashboard API",
-        openapi_url="/openapi.json",
+        openapi_url=None,
         docs_url=None,
         redoc_url=None,
         lifespan=lifespan,
     )
-    document: dict[str, Any] = build_openapi()
-    app.openapi = lambda: document  # type: ignore[method-assign]
     app.state.web = context
     install_exception_handlers(app)
 

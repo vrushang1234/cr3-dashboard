@@ -5,33 +5,41 @@ import time
 from typing import TYPE_CHECKING, Any, Final
 
 from fastapi import Request
-from pydantic import BaseModel, JsonValue, ValidationError
+from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError
 from starlette.responses import Response
 
 from backend import __version__
 from backend.api import models
-from backend.api.middleware import ApiError, invalid_request
+from backend.api.middleware import ApiError, BodyTooLarge, invalid_request
 from backend.api.routes_views import SPEED_FRACTION_AT_START, SPEED_FRACTION_MIN
 from backend.core.drivers import Command
 from backend.core.errors import UnknownRobot
 from backend.core.registry import DeviceRegistry
 from backend.core.state_machine import CommandKind
+from backend.session.clients import valid_client_id
 
 if TYPE_CHECKING:
     from backend.api.app import WebContext
 
 __all__ = [
+    "CLIENT_HEADER",
     "CONTROL_SETTINGS",
     "STALE_AFTER_MS",
+    "NoBody",
+    "client_header",
     "context_of",
     "control_settings",
     "empty_body",
     "json_response",
     "parse_body",
     "phase_locked_error",
+    "read_body",
+    "read_no_body",
     "refusal_error",
     "require_robot",
 ]
+
+CLIENT_HEADER: Final = "x-cr3-client"
 
 STALE_AFTER_MS: Final = 300
 CONTROL_SETTINGS: Final = models.ControlSettings(
@@ -103,14 +111,54 @@ def require_robot(request: Request) -> str:
     return robot_id
 
 
+def client_header(request: Request, *, robot_id: str | None) -> str | None:
+    """The ``X-CR3-Client`` header, or None when it is not sent. A value outside the form of
+    ``session.md`` 4 (1 to 64 letters, digits, ``-`` and ``_``) is ``422 invalid_request``
+    (BOARD.md ruling 187(h)). ``POST /stop`` does not use this: it is never refused."""
+    value = request.headers.get(CLIENT_HEADER)
+    if value is None or valid_client_id(value):
+        return value
+    raise invalid_request(
+        [
+            {
+                "loc": ("header", "X-CR3-Client"),
+                "msg": "must be 1 to 64 characters out of letters, digits, - and _",
+            }
+        ],
+        robot_id=robot_id,
+    )
+
+
+async def read_body(request: Request, *, robot_id: str | None) -> bytes:
+    """The raw request body, at most ``MAX_BODY_BYTES`` (the middleware bounds the read; a longer
+    body is ``422`` ``too_large`` without being parsed, ``api.md`` 1)."""
+    try:
+        return await request.body()
+    except BodyTooLarge:
+        raise BodyTooLarge(robot_id=robot_id) from None
+
+
 async def parse_body[T: BaseModel](request: Request, model: type[T], *, robot_id: str | None) -> T:
     """Validate the JSON body. An empty body counts as ``{}`` (for models that allow it)."""
-    raw = await request.body()
+    raw = await read_body(request, robot_id=robot_id)
     try:
         return model.model_validate_json(raw if raw.strip() else b"{}")
     except ValidationError as exc:
         errors = list(exc.errors(include_url=False, include_context=False, include_input=False))
         raise invalid_request(errors, robot_id=robot_id) from None
+
+
+class NoBody(BaseModel):
+    """The body of a route that takes none: none, or ``{}``; anything else is ``422``."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+async def read_no_body(request: Request, *, robot_id: str | None) -> None:
+    """The one check of every route that takes no body (``api.md`` 1, BOARD.md ruling 187(c)):
+    no body or ``{}``, else ``422 invalid_request``. It awaits the body, so a route that holds the
+    control lock checks the lock again after it (ruling 129(c)). ``POST /stop`` never calls it."""
+    await parse_body(request, NoBody, robot_id=robot_id)
 
 
 def phase_locked_error(request: Request, robot_id: str, capability: str, phase: int) -> ApiError:
@@ -207,6 +255,8 @@ async def get_state(request: Request) -> Response:
 async def refresh_alarms(request: Request) -> Response:
     """``POST /robots/{id}/alarms/refresh``."""
     robot_id = require_robot(request)
+    client_id = client_header(request, robot_id=robot_id)
+    await read_no_body(request, robot_id=robot_id)
     runtime = context_of(request).runtime
     result = runtime.registry.submit(
         Command(
@@ -214,7 +264,7 @@ async def refresh_alarms(request: Request) -> Response:
             kind=CommandKind.REFRESH_ALARMS,
             params={},
             origin="operator",
-            client_id=request.headers.get("x-cr3-client"),
+            client_id=client_id,
         )
     )
     if not result.accepted:
