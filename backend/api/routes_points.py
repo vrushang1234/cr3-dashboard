@@ -19,7 +19,14 @@ from backend.api import models
 from backend.api.middleware import ApiError, invalid_request
 from backend.api.routes_control import require_lock
 from backend.api.routes_motion import GOTO_PHASE, check_capability, refused_error
-from backend.api.routes_server import context_of, empty_body, json_response, require_robot
+from backend.api.routes_server import (
+    context_of,
+    empty_body,
+    json_response,
+    read_body,
+    read_no_body,
+    require_robot,
+)
 from backend.core.drivers import Command
 from backend.core.errors import StorageError
 from backend.core.points import (
@@ -73,7 +80,7 @@ async def _body[T: models.PointCreate | models.PointUpdate](
 ) -> T:
     """Validate the body strictly. A name too short or too long is reported with the problem
     words of ``api.md`` 4 rather than the validator's."""
-    raw = await request.body()
+    raw = await read_body(request, robot_id=robot_id)
     try:
         return model.model_validate_json(raw if raw.strip() else b"{}")
     except ValidationError as exc:
@@ -234,6 +241,8 @@ async def delete_point(request: Request) -> Response:
     require_lock(request, robot_id)
     ctx = context_of(request)
     check_capability(ctx, request, robot_id, "points", GOTO_PHASE)
+    await read_no_body(request, robot_id=robot_id)
+    require_lock(request, robot_id)  # again, after the body (ruling 129(c))
     point_id = str(request.path_params["point_id"])
     store = ctx.point_store(robot_id)  # storage_error when the file is unusable (ruling 129(e))
     try:

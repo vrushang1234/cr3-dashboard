@@ -485,6 +485,7 @@ export function createLiveStore(api: ApiClient, options: LiveStoreOptions = {}):
         scheduleRetry(channel);
         return;
       case 1001:
+      case 1012: // the web server closed the socket itself while stopping: as 1001 (api.md 6.1)
         refusal = { kind: 'server_stopped' };
         connectionChanged();
         scheduleRetry(channel);

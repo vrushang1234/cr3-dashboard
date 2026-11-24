@@ -1917,9 +1917,13 @@ class RobotCore:
         refuses every command but ``stop``, ``motion_stop`` (ruling 137(f): a command that only
         stops is always accepted) and those of origin ``shutdown`` or ``server`` with
         ``shutting_down``. Set under the state lock, under which ``submit`` admits: a command
-        admitted before it is already in the state the sequence then reads."""
+        admitted before it is already in the state the sequence then reads.
+
+        The recorder is told at the same moment: no recording is started from then on, so none is
+        left marked ``recording`` by the shutdown (BOARD.md ruling 187(b))."""
         with self._state_lock:
             self._shutting_down = True
+        self._recorder.refuse_starts()
 
     def _admit_locked(self, command: Command, now_ns: int) -> _Admission:
         """Carry out an allowed command (core.md 7.4). Under the state lock; never blocks."""

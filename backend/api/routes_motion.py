@@ -30,6 +30,8 @@ from backend.api.routes_server import (
     empty_body,
     json_response,
     phase_locked_error,
+    read_body,
+    read_no_body,
     refusal_error,
     require_robot,
 )
@@ -273,7 +275,7 @@ async def create_plan(request: Request) -> Response:
     the plan."""
     robot_id = require_robot(request)
     client_id = require_lock(request, robot_id)
-    raw = await request.body()
+    raw = await read_body(request, robot_id=robot_id)
     try:
         body = _PLAN_REQUEST.validate_json(raw if raw.strip() else b"{}")
     except ValidationError as exc:
@@ -378,6 +380,8 @@ async def delete_plan(request: Request) -> Response:
     """``DELETE /robots/{id}/plans/{plan_id}``: the plan becomes void (``other_action``)."""
     robot_id = require_robot(request)
     require_lock(request, robot_id)
+    await read_no_body(request, robot_id=robot_id)
+    require_lock(request, robot_id)  # again, after the body (ruling 129(c))
     plan_id = str(request.path_params["plan_id"])
     ctx = context_of(request)
     if not ctx.runtime.registry.unit(robot_id).delete_plan(plan_id):  # type: ignore[attr-defined]
@@ -434,7 +438,7 @@ async def put_joint_limits(request: Request) -> Response:
     effect at the next server start."""
     robot_id = require_robot(request)
     require_lock(request, robot_id)
-    raw = await request.body()
+    raw = await read_body(request, robot_id=robot_id)
     try:
         body = models.JointLimitsRequest.model_validate_json(raw if raw.strip() else b"{}")
     except ValidationError as exc:

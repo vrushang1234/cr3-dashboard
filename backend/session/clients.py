@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from collections import deque
 from collections.abc import Hashable
 from typing import Final, Literal
@@ -12,6 +13,15 @@ CHANNELS: Final[tuple[Channel, ...]] = ("telemetry", "control")
 
 _WINDOW_MS: Final = 30_000.0
 _SYNC_MESSAGES: Final = 5
+
+CLIENT_ID_MAX_CHARS: Final = 64
+_CLIENT_ID: Final = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def valid_client_id(value: object) -> bool:
+    """True for a ``client_id`` the server takes: 1 to 64 characters out of ASCII letters,
+    digits, ``-`` and ``_`` (``session.md`` 4, BOARD.md ruling 187(h))."""
+    return isinstance(value, str) and _CLIENT_ID.fullmatch(value) is not None
 
 
 class ClockOffset:

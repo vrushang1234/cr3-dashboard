@@ -4,6 +4,13 @@ One pure ASGI middleware applies, in order: Host / Origin / Sec-Fetch-Site (chec
 per-start token (2), the UI build id (3) and the shutdown refusal. It also adds the security
 headers to every response and turns every failure into an ``ErrorResponse``. No route can opt out
 of it, and both WebSocket endpoints pass through it before ``accept``.
+
+It also bounds every request body to ``MAX_BODY_BYTES`` (``api.md`` 1, BOARD.md ruling 187(d)):
+the body a route reads comes through a counting ``receive``, and the read that would pass the
+bound fails with ``422 invalid_request`` (``body``, ``too_large``) before anything is parsed. The
+bound therefore applies where the route reads its body, after the route's own checks. ``POST
+/stop`` is given the server's ``receive`` unwrapped: nothing about its body can refuse or delay it,
+and it never reads it.
 """
 
 import logging
@@ -26,7 +33,9 @@ if TYPE_CHECKING:
 
 __all__ = [
     "INDEX_PATHS",
+    "MAX_BODY_BYTES",
     "ApiError",
+    "BodyTooLarge",
     "GuardMiddleware",
     "error_body",
     "error_response",
@@ -40,6 +49,8 @@ _API_PREFIX: Final = "/api/"
 _MUTATING: Final = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _STOP_PATH: Final = "/api/v1/stop"
 _ONCE_ONLY: Final = ("host", "origin", "sec-fetch-site")
+MAX_BODY_BYTES: Final = 65_536
+"""The longest request body, and the longest client WebSocket frame (``api.md`` 1)."""
 
 _MESSAGES: Final[Mapping[str, str]] = {
     "bad_host": "The Host header is not the address of this server.",
@@ -87,6 +98,46 @@ def error_body(error: ApiError) -> dict[str, Any]:
 def error_response(error: ApiError) -> JSONResponse:
     """The HTTP response for ``error``."""
     return JSONResponse(error_body(error), status_code=ERROR_STATUS.get(error.code, 500))
+
+
+class BodyTooLarge(ApiError):
+    """``422 invalid_request`` for a body longer than ``MAX_BODY_BYTES`` (``api.md`` 1)."""
+
+    def __init__(self, *, robot_id: str | None = None) -> None:
+        super().__init__(
+            "invalid_request",
+            "The request body is longer than 64 KiB.",
+            robot_id=robot_id,
+            details={"fields": [{"path": "body", "problem": "too_large"}]},
+        )
+
+
+class _BoundedReceive:
+    """The ``receive`` of an HTTP request whose body may hold at most ``MAX_BODY_BYTES``.
+
+    A declared ``Content-Length`` over the bound fails the first read, before a byte of the body
+    is taken; otherwise the bytes are counted as they arrive and the read that passes the bound
+    fails. The failure is an ``ApiError``, which the application's handler answers as ``422``.
+    """
+
+    def __init__(self, receive: Receive, declared_length: str | None) -> None:
+        self._receive = receive
+        self._declared = declared_length
+        self._seen = 0
+
+    async def __call__(self) -> Message:
+        declared = self._declared
+        if declared is not None:
+            self._declared = None
+            text = declared.strip()
+            if text.isascii() and text.isdigit() and int(text) > MAX_BODY_BYTES:
+                raise BodyTooLarge()
+        message = await self._receive()
+        if message["type"] == "http.request":
+            self._seen += len(message.get("body", b""))
+            if self._seen > MAX_BODY_BYTES:
+                raise BodyTooLarge()
+        return message
 
 
 def _lower_headers(scope: Scope) -> tuple[dict[str, str], str | None]:
@@ -188,8 +239,12 @@ class GuardMiddleware:
         try:
             if error is not None:
                 await error_response(error)(scope, receive, send_guarded)
-            else:
+            elif method.upper() == "POST" and path == _STOP_PATH:
+                # Stop: the server's own receive, unbounded and never read (ruling 187(d)).
                 await self._app(scope, receive, send_guarded)
+            else:
+                bounded = _BoundedReceive(receive, headers.get("content-length"))
+                await self._app(scope, bounded, send_guarded)
         except Exception:
             _log.exception("unexpected error while serving %s %s", method, path)
             if started:

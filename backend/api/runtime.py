@@ -373,7 +373,14 @@ class ServerRuntime:
         # return of this call no command but `stop` and the sequence's own (origins `shutdown`
         # and `server`) is admitted, whatever passed the web layer's check of `stopping`.
         self.registry.refuse_commands_for_shutdown()
-        # Then say so and ask the web server to stop.
+        # Nor does a self-test start from now on (each unit's recorder was told just above; a
+        # diagnostics export looks at `stopping`): ruling 187(b).
+        try:
+            self.selftest.refuse_starts()
+        except Exception:  # noqa: BLE001 - the sequence goes on whatever fails
+            _log.exception("the self-test could not be told to refuse starts")
+        # Then say so; every WebSocket gets `bye` and 1001, then the web server is asked to stop
+        # (the listener `__main__` registers; ruling 187(f)).
         self.registry.events.publish(
             kind="server", message="The dashboard server is stopping.", data={"what": "stopping"}
         )

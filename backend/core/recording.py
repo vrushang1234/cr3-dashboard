@@ -252,6 +252,7 @@ class Recorder:
         self._events = events
         self._lock = threading.Lock()
         self._session: _Session | None = None
+        self._refusing_starts = False  # set at the shutdown's first act, under the lock
         self._mark_interrupted()
 
     # ------------------------------------------------------------------ reader thread
@@ -270,13 +271,23 @@ class Recorder:
 
     # ------------------------------------------------------------------ control
 
+    def refuse_starts(self) -> None:
+        """From the return of this call ``start`` refuses with ``shutting_down`` (BOARD.md ruling
+        187(b)). Set under the lock ``start`` holds, so a recording is either started before it,
+        and is then stopped by ``close`` at the shutdown's step 6, or not started at all."""
+        with self._lock:
+            self._refusing_starts = True
+
     def start(self, *, label: str | None = None) -> RecordingInfo:
-        """Start a recording; raises ``RecordingError`` (``already_recording``, ``disk_low``)."""
+        """Start a recording; raises ``RecordingError`` (``already_recording``, ``disk_low``,
+        ``shutting_down``)."""
         if label is not None and _LABEL_PATTERN.fullmatch(label) is None:
             raise RecordingError(
                 "invalid_request", "A label may use letters, digits, - and _ (1 to 32 characters)."
             )
         with self._lock:
+            if self._refusing_starts:
+                raise RecordingError("shutting_down", "The dashboard server is stopping.")
             if self._session is not None:
                 raise RecordingError("already_recording", "A recording is already running.")
             self._dir.mkdir(parents=True, exist_ok=True)

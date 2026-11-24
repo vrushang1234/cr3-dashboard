@@ -41,7 +41,13 @@ from backend.api.routes_motion import (
 )
 from backend.api.routes_server import control_settings
 from backend.api.routes_views import lock_info
-from backend.api.ws_telemetry import ConnectionClosing, WsConn, handshake, parse_frame
+from backend.api.ws_telemetry import (
+    ConnectionClosing,
+    WsConn,
+    bad_frame_message,
+    handshake,
+    parse_frame,
+)
 from backend.control.planner import FRAME_TOL
 from backend.core.capabilities import Capability
 from backend.core.drivers import Command, CommandOrigin
@@ -626,7 +632,7 @@ class ControlHub:
                 text = message.get("text")
                 obj = parse_frame(text)
                 if not isinstance(obj, dict):
-                    conn.request_close(4400, "bad_message", "A frame was not a JSON object.")
+                    conn.request_close(4400, "bad_message", bad_frame_message(text))
                     return
                 try:
                     parsed = _CLIENT_MESSAGE.validate_python(obj)
