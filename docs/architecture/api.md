@@ -23,8 +23,12 @@ Contents: 1 conventions · 2 errors · 3 not available yet · 4 routes · 5 mode
 - **A request body is at most 64 KiB** (65,536 bytes), and so is a WebSocket frame from a client.
   A longer body is answered `422 invalid_request` (`path` `body`, `problem` `too_large`) without
   being parsed, where the route reads its body, so after the robot, lock and phase checks of
-  `session.md` 1 (a body no route reads is not judged); a longer frame closes the socket with
-  4400 and the `bye` text "A frame was longer than 64 KiB.".
+  `session.md` 1 (a body no route reads is not judged: a `GET`'s, a static file's); a longer
+  frame closes the socket with 4400 and the `bye` text "A frame was longer than 64 KiB.". The web
+  server itself takes no frame longer than 128 KiB (131,072 bytes) and closes with 1009, so that
+  what the server spends on a frame is bounded before any token is judged (ruling 191(c)). A
+  client that drops its connection while its body is read ends the request quietly: one line at
+  INFO, no error and no answer (ruling 191(d)).
   `POST /stop` is the exception: its body is never read, whatever its length (ruling 187(d)).
 - **A route that takes no body accepts no body or `{}`** and answers anything else with
   `422 invalid_request`: `clear-stop`, `power-on`, `disable`, `clear-errors`,
@@ -223,9 +227,11 @@ Notes:
 - `POST /stop` is accepted in every state, from any client, with or without a lock, and is
   **never refused** for a robot's capability, phase lock, state or lock: only checks 1 to 3 of
   `session.md` 1 (host and origin, token, build id) can refuse it, as they refuse every request.
-  **While the server shuts down** a Stop that had reached the server before the shutdown began is
-  carried out and answered; after that the server no longer listens, so a new request cannot be
-  made at all (the connection is refused), and the shutdown itself halts and disables every robot
+  **While the server shuts down** a Stop that reaches the server while it still listens is
+  carried out and answered: one in flight when the shutdown began, and one that arrives in the
+  at most 1.0 s the web server goes on listening while the goodbyes are sent (`session.md` 10.1
+  step 1). After that the server no longer listens, so a new request cannot be made at all (the
+  connection is refused), and the shutdown itself halts and disables every robot
   (`session.md` 10.1). The page then says that the server cannot be reached and names the physical
   E-stop (`ui.md`; BOARD.md ruling 187(a)). It is answered
   after the latch is set on every robot whose `power` is available, not after the arms have
@@ -718,6 +724,7 @@ class GripperForce(BaseModel):
 |---:|---|---|
 | 1001 | the server is shutting down (the server closes every socket with `bye` and 1001 before it asks the web server to stop, `session.md` 10.1 step 1) | show "server stopped"; retry with back-off |
 | 1012 | the web server closed the socket itself while stopping (a close the server's own 1001 did not reach first) | as 1001 |
+| 1009 | the web server refused a frame longer than 128 KiB before the application saw it (a frame between 64 KiB and that closes 4400) | a defect; reconnect |
 | 4400 | malformed frame | a defect; reconnect |
 | 4401 | no `hello` in time, or a `hello` whose token is missing, not a string or wrong (the token is judged before the rest of the message) | reload the page (the server was restarted) |
 | 4408 | the client was too slow to take its messages | reconnect and resume |
