@@ -330,12 +330,11 @@ class Recorder:
                     daemon=True,
                 )
                 session.thread = thread
-                self._session = session
                 thread.start()
             except BaseException:  # e.g. no thread can be started: nothing was published
-                self._session = None
                 self._discard_unpublished(session)
                 raise
+            self._session = session
             info = self._info_of(session)
         self._publish("started", info)
         return info
@@ -541,11 +540,14 @@ class Recorder:
 
     def _discard_unpublished(self, session: _Session) -> None:
         """Close the handle, then remove what a start that failed or was refused made. Under
-        ``_lock``; no retry and no wait. The CSV goes first. If it cannot be removed the meta
-        file stays (made whole if the failed start never wrote it): a CSV with its meta says
-        ``recording`` and is listed ``interrupted`` at the next start-up, whereas a CSV without a
-        meta file is listed by nothing. If the CSV went and the meta file cannot be removed, the
-        CSV is made again with its header, since a meta file without its CSV is not a recording."""
+        ``_lock``; no retry and no wait. The CSV goes first. After one fault what remains is
+        nothing or a whole recording (a CSV with its meta file says ``recording`` and is listed
+        ``interrupted`` at the next start-up). Two faults at once leave one of two remainders. The
+        start failed before its meta file existed and the CSV cannot be removed: a lone CSV that
+        nothing lists, with a warning logged. The meta file cannot be removed and the CSV cannot
+        be made again: a lone meta file, listed ``interrupted`` with 0 bytes, which the page can
+        delete. If the CSV cannot be removed the routine logs a warning and returns, leaving the
+        meta file if there is one."""
         if session.handle is not None:
             with contextlib.suppress(OSError):
                 session.handle.close()
@@ -556,11 +558,6 @@ class Recorder:
             _log.warning(
                 "Could not remove %s of a recording start that failed: %s", session.csv_path, exc
             )
-            if not session.meta_path.exists():
-                try:
-                    self._write_meta(session, status="recording", stop_reason=None, stopped=None)
-                except StorageError:
-                    _log.warning("Could not list %s either.", session.csv_path.name)
             return
         try:
             session.meta_path.unlink(missing_ok=True)
