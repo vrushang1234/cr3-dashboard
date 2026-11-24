@@ -283,6 +283,10 @@ phase as in every phase. Keep it within reach. Installation is in `docs/setup-gu
 - **A second person:** not needed. Nothing moves in this phase; check 4 unplugs the robot's network
   cable, which is away from the arm.
 - **The day may end:** after this phase. The dashboard is closed by its window.
+- **Drag mode started at the robot.** Nobody turns drag mode on at the robot in this phase. If it
+  comes on (the arm's own button or the controller), the dashboard cannot end it: end it at the
+  robot, or press the physical E-stop. Write down what the controller did (row B65 of
+  "Questions only this robot can answer").
 
 ### Prepare
 
@@ -378,6 +382,11 @@ You also need the go-ahead of the person leading the test, for exactly the comma
   than at the E-stop while the robot is changed.
 - **The day may end:** after this phase, with the arm disabled and the dashboard closed by its
   window.
+- **Drag mode started at the robot** (not from the dashboard, which has no drag mode before Phase
+  4) is ended at the robot or with the physical E-stop. The dashboard's Stop does not end it: in
+  this phase Stop sends no `StopDrag()`. Nobody turns drag mode on at the robot in this phase; if
+  it comes on, and Stop sent `ResetRobot()` or `DisableRobot()` to the arm in drag mode, write down
+  what the controller answered and what the arm did (row B65 of "Questions only this robot can answer").
 
 ### Commands the robot receives in this phase
 
@@ -559,8 +568,12 @@ needed; who is inside the arm's reach: nobody.
   Clear Stop works from tab 1 only. (3) within 3 seconds tab 2 shows "You have control" and tab 1's
   controls are disabled and say "Controlled by ...". (4) within about 6 seconds tab 1 shows "Nobody
   has control". (5) tab 1 shows "You have control".
-- **If not:** if Take Over fails with "the arm did not stop for the take-over", the dashboard also
-  set Stop: press the physical E-stop only if the full-screen message appears. Save diagnostics.
+- **If not:** if the arm moves, press the physical E-stop; do not wait for any message first. If
+  Take Over fails with "the arm did not stop for the take-over", the dashboard also set Stop. If
+  the arm is still and only the message says so (the noise of the joint readings at rest, row B46
+  of "Questions only this robot can answer", can make a still arm look moving to the dashboard),
+  keep your hand at the E-stop, and press it if the full-screen "Press the emergency stop button"
+  message appears. Save diagnostics.
   If the Stop button in the tab without control does not work, that is a failure: save diagnostics
   and stop.
 
@@ -602,7 +615,10 @@ This checks that Stop ends a pending operation and that nothing further is sent 
   pressed Stop, and its line is written when the robot's reply arrives. `EnableRobot(...)` may already have been sent before you pressed Stop. After you press
   Clear Stop a `Continue()` may appear: that is normal. After Clear Stop the arm is either "disabled" or "enabled, but not by this
   dashboard session. Press Enable before moving it." It must not read "Ready."
-- **Write down:** which of the two states you saw.
+- **Write down:** which of the two states you saw; and if a `ResetRobot()` came after Stop, how
+  long after the press (the arm may still have been settling after its brakes released: row B62
+  of "Questions only this robot can answer"; the reviewer reads the settling from the diagnostics
+  files).
 - **If you pressed Stop too late** (the Enable already succeeded and showed "Ready."), press
   Disable and try again. Try up to three times. If you cannot get Stop in time, write that down; do
   not tick the check.
@@ -793,7 +809,7 @@ Hand over this table, filled in, with the zips and the recording. One row for ea
 | 4 | the name of the zip "enabled" | — | `status_bytes.jsonl` in it | | | zip |
 | 8 | whether the connection closed right after `DisableRobot()`, or a normal reply | — | either; it is a record | | | |
 | 8 | the tool's Z before and after Disable | mm | none: it is a record | | | |
-| 9 | which state after Clear Stop: "disabled", or enabled but not by this session | — | not "Ready." | | | |
+| 9 | which state after Clear Stop: "disabled", or enabled but not by this session; a `ResetRobot()` after Stop and its time, if one came | — | not "Ready." | | | |
 | 10 | the largest "reported up to" and the largest "measured up to" of the six lines | deg/s | each at most 0.25; `Result: PASS` | | | the recording |
 | 11 | how long Power On took, and the alarm text of step 1 | s | recovered from the dashboard alone | | | |
 | 12 | a `python.exe` entry under `SYSTEM:` enabled, none disabled (or "not checked") | — | as stated | | | |
@@ -857,6 +873,11 @@ are placed after the basic jog checks on purpose: do not do them earlier.
 - **Your hands.** One hand on the mouse, the other on or at the physical E-stop. For every check
   that moves the arm, both are in place before you press anything. Use a mouse. Keys never move
   the arm.
+- **Drag mode started at the robot** (not from the dashboard, which has no drag mode before Phase
+  4) is ended at the robot or with the physical E-stop. The dashboard's Stop does not end it: in
+  this phase Stop sends no `StopDrag()`. Nobody turns drag mode on at the robot in this phase; if
+  it comes on, and Stop sent `ResetRobot()` or `DisableRobot()` to the arm in drag mode, write down
+  what the controller answered and what the arm did (row B65 of "Questions only this robot can answer").
 - **Releasing the mouse button stops a jog.** The motion ends the moment the button is let go, and
   the dashboard also ends it if the pointer leaves the window, the window loses focus or the page
   stalls (check 9). If a jog button seems stuck, let go of it first.
@@ -889,7 +910,7 @@ Nothing else is sent. If you see another command in the Log panel, stop and repo
 
 | Command | When |
 |---|---|
-| everything in the Phase 2 table (`EnableRobot(...)`, `Continue()`, `DisableRobot()`, `ClearError()`, `GetErrorID()`, `PowerOn()`, `ResetRobot()`) | as in Phase 2. `ResetRobot()` is sent by the dashboard in two cases only: Stop finds the arm still moving after 1.5 seconds, or the dashboard itself ends a motion because of a fault (the Log then names the fault), and then at once. `DisableRobot()` follows only if the arm still does not come to rest. Checks 17 and 18 provoke the second case on purpose, and in those two checks the `ResetRobot()` is expected. In every other check below, either one in the Log is a failure, except the `DisableRobot()` that follows your own press of Disable |
+| everything in the Phase 2 table (`EnableRobot(...)`, `Continue()`, `DisableRobot()`, `ClearError()`, `GetErrorID()`, `PowerOn()`, `ResetRobot()`) | as in Phase 2. `ResetRobot()` is sent by the dashboard in two cases only: Stop finds the arm still moving when the planned-stop time has passed (1.5 seconds until the calibration of check 23 is applied, 1.0 to 2.5 seconds after; the E-stop instruction then comes 3.5 to 5.0 seconds after the press), or the dashboard itself ends a motion because of a fault (the Log then names the fault), and then at once. `DisableRobot()` follows only if the arm still does not come to rest. Checks 17 and 18 provoke the second case on purpose, and in those two checks the `ResetRobot()` is expected. In every other check below, either one in the Log is a failure, except the `DisableRobot()` that follows your own press of Disable |
 | `ResetRobot()`, once per run of the `reset_check` tool | only in "Before the first motion" below, typed by you at the Command Prompt, with the dashboard closed. It is not in the dashboard's Log |
 | `ServoJ(j1,j2,j3,j4,j5,j6,t=0.100,lookahead_time=50.0,gain=500.0)`, six angles in degrees, on port 30003 | about every 30 ms while a jog or a step runs, and while the arm settles after it. **The Log never shows it** (individual sends are not logged), so an empty Log says nothing about whether the arm is being driven |
 | `PositiveSolution(...)` and `InverseSolution(...)` | only when you click a Cartesian step: the dashboard asks the robot's own kinematics where each point of the planned step is. Several of each per step. Never for a joint jog. If the robot answers an `InverseSolution` for an unreachable pose with an alarm, see check 25 |
@@ -1413,8 +1434,8 @@ decides.
 - **If not:** if the Space press changes nothing (the arm goes on moving and the top bar does not
   show the Stop), let go of the mouse button at once, as the list in "Rules for the whole phase"
   says; write down that Stop pressed with the keyboard did nothing, save diagnostics and report it.
-  An arm that was still moving after 1.5 seconds: the dashboard will start sending a reset and a
-  disable; the physical E-stop is the answer. The full-screen "Press the emergency stop button"
+  An arm that was still moving 1.5 seconds after the press (the planned-stop time; no calibration
+  is applied yet): the dashboard will start sending a reset and a disable; the physical E-stop is the answer. The full-screen "Press the emergency stop button"
   message is for that case. Save diagnostics afterwards and report: Stop did not work.
 - **If the arm does anything else:** the list in "Rules for the whole phase".
 
@@ -1956,7 +1977,10 @@ These two commands never connect to the robot and send it nothing.
   fixed). The jog panel now reads "Motion calibration: applied." (it read "provisional" before).
   Enable, set the speed to 5 %, then jog J6 + and J6 − once each at 5 % and once at 25 %, and
   set the speed back to 5 %. Save diagnostics: the reviewer reads in `robots\cr3\motion_health.json` that the calibration's
-  source is the applied file and that the five values are the ones applied.
+  source is the applied file and that the five values are the ones applied. **Write the applied
+  `STOP_PLANNED_TIMEOUT_S` on the summary sheet** as well: from now on it is the planned-stop
+  time, so a Stop on a moving arm sends its reset at that time, and the E-stop instruction comes
+  3.5 to 5.0 seconds after the press instead of 4.
 - **If not:** exit codes: 0 done; 1 refused or failed (nothing was changed); 4 `config.yaml`
   unusable; 5 a dashboard is running. Read the line before it.
 
@@ -2038,7 +2062,7 @@ you did not expect.
 | 21 | every Log line you did not expect, with its time | — | none | | | |
 | 22 | the tally of the 48 cells; the UTC time; whether the dashboard was restarted during the run; the six zip names | — | 48 cells, each released after at least 1 s at full speed | | | six zips |
 | 23 | the report's whole text: the "Used" and "Left out" lines, any "Clamped" line, any "8-degree rule" line; the file | — | N at least 48; `Coverage: complete` | | | `NAME.motion-calibration.json` |
-| 23 | the five values applied and the time you applied them; "Motion calibration: applied." on the jog panel | — | applied after the review | | | zip |
+| 23 | the five values applied and the time you applied them; "Motion calibration: applied." on the jog panel; `STOP_PLANNED_TIMEOUT_S` also on the summary sheet | — | applied after the review | | | zip |
 | 24 | the name of the zip "after" | — | written | | | zip |
 | 25 | which of the two happened (a refusal or an alarm), and the exact texts | — | either is a record | | | zip |
 
@@ -2132,13 +2156,16 @@ other check makes; without that go-ahead, write "not done" for it.
   stroke. Only the physical E-stop cuts the arm's power.
 - **Stop can be slow when a gripper or drag mode is used.** Without the reserved Stop connection
   (`reserve_stop_connection: false`), a Stop command waits behind any command the robot has not
-  answered: a Stop pressed while the arm is at rest can wait up to 1.3 seconds behind one gripper
-  exchange that is already on its way (with the reserved Stop connection about 1 millisecond), and
+  answered: a Stop pressed while the arm is at rest or in drag mode can wait up to 1.3 seconds
+  behind one gripper exchange that is already on its way (with the reserved Stop connection about
+  1 millisecond), and
   the Stop sequence's next command waits 2 seconds or more behind a `StopDrag()` the robot does not
   answer. Without it, a dashboard closed while the robot does not answer `StopDrag()` leaves the
-  arm enabled and in drag mode. The dashboard starts no gripper exchange while the arm moves or a
-  Stop sequence runs, so the gripper's delay can only meet a Stop pressed at rest. **The E-stop is
-  the quick way, not Stop.**
+  arm enabled and in drag mode. The dashboard starts no gripper exchange during a jog, a step or a
+  go-to, or while a Stop sequence runs. The gripper's polls go on in drag mode, so the gripper's
+  delay can meet a Stop pressed at rest or in drag mode (there it is the `StopDrag()` that waits),
+  and a fault in the first second of a motion that began while an exchange was still on its way.
+  **The E-stop is the quick way, not Stop.**
 - **Nobody near the arm.** Clear the arm's whole reach, as in Phase 3, Prepare step 7. Only you,
   and for the drag checks the second person, are within reach of the arm.
 - **If the arm or the gripper does anything you did not expect** (it moves the wrong way, keeps
@@ -2171,7 +2198,7 @@ Nothing else is sent. If you see another command in the Log panel, stop and repo
 | `StopDrag()` | when you press **Turn drag mode off**; when the dashboard ends drag mode by its own rules (checks 12 and 13); when you press Stop while the arm is in drag mode, also drag mode that this session did not start; when the dashboard is closed in drag mode. Never in any other case |
 | `ModbusCreate(127.0.0.1,60000,1,1)` (the second number of the address is the port 60000; the third is `slave_id` from `config.yaml`, 1 by default) | **only after you press Connect gripper** (checks 15, 21, 23, 25 and 26). Until then the Log shows no Modbus command at all |
 | `ModbusClose(n)` | at the start of a Connect for an index an earlier run left behind; `ModbusClose(0)` to `ModbusClose(4)` in a row if the robot has no free Modbus connection left (the cleanup, once per press); when the gripper fails, when the arm is powered off, and when the dashboard is closed |
-| `GetHoldRegs(n,512,3,U16)` | about twice a second while the gripper is connected, without a click (not while the arm moves or a Stop sequence runs); about ten times a second while homing, while the jaws move and for 5 seconds after any write. A read that gets the same reply as before is listed once, not every time |
+| `GetHoldRegs(n,512,3,U16)` | about twice a second while the gripper is connected, without a click (not during a jog, a step or a go-to, nor while a Stop sequence runs; they go on in drag mode); about ten times a second while homing, while the jaws move and for 5 seconds after any write. A read that gets the same reply as before is listed once, not every time |
 | `GetHoldRegs(n,257,1,U16)`, `GetHoldRegs(n,259,1,U16)`, `GetHoldRegs(n,769,1,U16)`, `GetHoldRegs(n,256,1,U16)` | the first three once during a Connect; the read-backs of 257 and 259 after a write; 256 while homing |
 | `SetHoldRegs(n,256,1,{1},U16)` | Home |
 | `SetHoldRegs(n,257,1,{f},U16)` | Apply in the Force box, with f from 20 to 100 |
@@ -3124,7 +3151,7 @@ E-stop press with the gripper connected and holding.
   after Connect) or it falls onto the pad: either is the result. The arm does not move.
 - **Write down:** whether the object stayed held or fell, and when; what the Gripper panel showed
   after the E-stop (Connection, Grip) and after Connect (Homed, Grip); whether the jaws moved at the
-  E-stop, at the release or at Power On.
+  E-stop, at the release or at Power On (row B61 of "Questions only this robot can answer").
 - **If not:** Clear Errors fails after the release with an alarm still listed, or Power On does not
   end at "disabled": save diagnostics and stop, as in Phase 2, check 11. Jaws that move by
   themselves: keep away from them, save diagnostics and report.
@@ -3185,7 +3212,9 @@ reach: nobody, except your hand on the arm in step 4 while drag mode is on.
      Take the object off the table.
 - **You must see:** the session completes with every step done on the page, no step needing
   DobotStudio Pro, no fault, no Stop set that you did not press; the object is grasped at `pick`
-  and put down at `place`. **Write down** anything that forced you to leave the dashboard.
+  and put down at `place`. **Write down** anything that forced you to leave the dashboard. The
+  reviewer reads from the zip of step 7 how long the gripper's polls took while drag mode was on in
+  step 4 (row B63 of "Questions only this robot can answer"); nothing more is done at the arm for it.
 - **If not:** a step that needs DobotStudio Pro: write down which and why; never open DobotStudio
   Pro while the dashboard runs (press Disable, close the dashboard first). A fault, a Stop you did
   not press, or a refusal you do not understand: save diagnostics and stop.
@@ -3279,7 +3308,8 @@ the arm is powered.
   do. **No Modbus command by itself afterwards**: the dashboard does not try again until you press
   the button. With the cable back, Connect gripper brings Connection "ok".
 - **Write down:** the Log lines for the Modbus commands and how long each took; the reason shown;
-  whether the dashboard reconnected to the robot (the top bar and the Log say so).
+  whether the dashboard reconnected to the robot (the top bar and the Log say so); whether the
+  jaws moved when you put the cable back (row B61 of "Questions only this robot can answer").
 - **If not:** Modbus commands in the Log that you did not cause: save diagnostics, stop. A
   dashboard that does not recover: close it, start it again, and press Connect gripper.
 - **If the arm does anything else:** the list in "Rules for the whole phase".
@@ -3348,7 +3378,7 @@ their own table at the end of this document, from these rows.
 | 22 | part 22a: whether the object stayed held or fell, and when; the Gripper panel after the E-stop and after Connect; whether the jaws moved (or "not done") | — | either outcome is the result | | | zip |
 | 23 | anything that forced you to leave the dashboard | — | nothing | | | zip |
 | 24 | what the arm did while the server was dead, and how long you waited (or "not done") | s | Stop ended drag mode after the restart | | | zip |
-| 25 | the Log lines for the Modbus commands and how long each took; the reason shown; whether the dashboard reconnected to the robot (or "not done") | ms | no Modbus command by itself | | | zip |
+| 25 | the Log lines for the Modbus commands and how long each took; the reason shown; whether the dashboard reconnected to the robot; whether the jaws moved when the cable went back (or "not done") | ms | no Modbus command by itself | | | zip |
 | 26 | the name of the zip "after" | — | written | | | zip |
 
 ### Marking Phase 4 as passed
@@ -3387,6 +3417,7 @@ phase ran.
 | `reach_mm` | | | | | |
 | `reserve_stop_connection` | | | | | |
 | `process_priority` | | | | | |
+| `STOP_PLANNED_TIMEOUT_S` applied (Phase 3, check 23; 1.5 s before any calibration) | | | | | |
 | The verdict (pass, fail) | | | | | |
 | When `phase pass N` was typed (date and time) | | | | | |
 | What stayed open ("not done", and why) | | | | | |
@@ -3409,7 +3440,8 @@ And once for the bench (rows 1, 7, 8 and 11 of "Before the first day"):
 Each row names the check that answers it ("P3.17" is Phase 3, check 17; "C10" is a check of the
 preflight tool; "RC" is "Before the first motion" in Phase 3), or says "no check: write down if
 seen". Write the answer from the results sheets, or "not observed" where no occasion came. Rows
-B1 to B59 are appendix B of `docs/tasks/M7-hardening.md`; row B60 is added from a later ruling.
+B1 to B59 are appendix B of `docs/tasks/M7-hardening.md`; rows B60 to B70 are added from later
+rulings.
 
 | # | Question | Source | Answered by | Answer |
 |---|---|---|---|---|
@@ -3473,3 +3505,13 @@ B1 to B59 are appendix B of `docs/tasks/M7-hardening.md`; row B60 is added from 
 | B58 | What the feedback reports in drag mode; whether the arm jumps at either toggle; what it does with no server | M6 17 (8), (9), (11) | P4.10, P4.24 | |
 | B59 | Does Windows deliver log-off and shutdown to the server in time to disable the arm | rulings on M4 packages (T4.9) | P2.17 | |
 | B60 | Can the controller carry out a `StartDrag()` whose exchange ended without a reply (the connection closed, or the reply timed out), or one it answers after the reply timeout | ruling 145(a); not in appendix B of the M7 task file | no check: write down if seen. It would show as drag mode coming on after a `StartDrag()` whose `outcome` in `exchanges.jsonl` is `closed` or `timeout` (P4.10 to P4.14, P4.23, P4.24) | |
+| B61 | Does the DH AG-145 move its jaws when its power returns | ruling 186(g) Q1 | P4.22, part 22a (at Power On); P4.25 (the cable put back) | |
+| B62 | How long does the arm settle after its brakes release at Enable, and is it ever "not at rest" by the dashboard's rule in that time (a Stop during "Enabling" would then send `ResetRobot()`) | ruling 186(g) Q2 | the diagnostics of P2.3 and P2.9; P2.9's sheet: whether a `ResetRobot()` came after Stop, and when | |
+| B63 | How long do the gripper's polls take while drag mode is on, the exchange a Stop in drag mode waits behind without the reserved Stop connection | ruling 186(g) Q3 | P4.23 (the zip of step 7, read by the reviewer) | |
+| B64 | The value of `STOP_PLANNED_TIMEOUT_S` the calibration applies on this robot, which sets when the E-stop instruction appears in Phase 4 | ruling 186(g) Q4 | P3.23; the summary sheet | |
+| B65 | What the controller does with `ResetRobot()` and `DisableRobot()` sent to an arm in drag mode started at the robot, at "Phase 1 passed" or "Phase 2 passed" | rulings 186(g) Q5, 203(e) | no check: write down if seen. No check provokes it; Phases 1 to 3 say to end such drag mode at the robot or with the E-stop | |
+| B66 | What `robot_mode` reads while a hand moves the arm in drag mode | ruling 202(e) | P4.10 (the recording, while you moved the arm) | |
+| B67 | What the controller does with a `ServoJ` received in drag mode | ruling 202(e) | no check: write down if seen. The dashboard sends no `ServoJ` in drag mode | |
+| B68 | Does `EnableRobot()` on an enabled arm release a target not yet reached | ruling 203(e) | no check: write down if seen. No check sends it with a target outstanding | |
+| B69 | Does `Continue()` do anything in drag mode | ruling 203(e) | no check: write down if seen. No check sends it in drag mode | |
+| B70 | Is the first feedback packet after a feedback reconnect current | rulings 203(b), 203(e) | no check: write down if seen. The arm is at rest at every reconnect a check makes (P1.3, P1.4), so a stale first packet would not show | |

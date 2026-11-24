@@ -5,9 +5,11 @@ which phases have been marked as passed on it (`scripts\phase.bat status` shows 
 
 - **Phase 0 passed: Phase 1 features, monitoring only.** The dashboard **only watches** the
   robot: it shows where the arm is, records what the robot reports and writes diagnostics files. It
-  cannot power on, enable or move the robot. It has no Stop button and **cannot stop the
-  robot**: the Stop region says "Monitoring only. This dashboard is not controlling the robot. To
-  stop the robot use the physical E-stop." Sections 1 to 7 and 14 apply.
+  cannot power on, enable or move the robot, and it **cannot stop the robot**: use the physical
+  E-stop. When no robot of the dashboard has passed Phase 1, the dashboard has no Stop button and
+  the Stop region says "Monitoring only. This dashboard is not controlling the robot. To stop the
+  robot use the physical E-stop." With two robots, one of them past Phase 1, the Stop button is
+  there but does not stop this robot (section 10). Sections 1 to 7 and 14 apply.
 - **Phase 1 passed: Phase 2 features, control.** The dashboard can also power the arm on, enable
   it, disable it and clear its errors, has a Stop button and a control lock, and disables the arm
   when it is left alone or closed. **These features cannot move the arm.** Sections 8 to 13 apply
@@ -68,7 +70,7 @@ If the window closes at once, or prints an error, see `docs/troubleshooting.md`.
 | Robot mode | The controller's mode number and name. |
 | Robot speed ratio | The controller's own speed setting. Read only. |
 | Control holder | "Monitoring only" in Phase 1. From Phase 2: "You have control", "Controlled by tab-xxxx" or "Nobody has control" (section 8). |
-| Stop region | In monitoring only: the text "Monitoring only. This dashboard is not controlling the robot. To stop the robot use the physical E-stop." and no button. From Phase 2: the Stop button (section 10). |
+| Stop region | When no robot of the dashboard has passed Phase 1: the text "Monitoring only. This dashboard is not controlling the robot. To stop the robot use the physical E-stop." and no button. Otherwise the Stop button (section 10), with the caption "all robots" when every robot has passed Phase 1, or "{n} of {m} robots" (for example "1 of 2 robots") when only some have. A press latches every robot that has passed Phase 1; a robot it does not cover is stopped only with the physical E-stop. |
 | Other robots | Only when `config.yaml` has more than one robot. A robot that is not the selected one gets one line next to the robot selector when it needs attention: a warning sign, its name, a colon and why. The why is its state (error, stop latched, external control or disconnected) or the Stop sequence's words "The arm has not stopped: press the emergency stop button", several of them joined by semicolons. Select that robot to see it and act. Nothing is shown for a robot that needs nothing. |
 
 The sentence next to the robot state is one of these, from Phase 2:
@@ -232,17 +234,28 @@ time limit) and then the result in words.
 
 - Press the **Stop** button once. It is in the Stop region on every tab, and it is never disabled.
   It needs no control and can be pressed in any tab. It is accepted in every state.
+- **With two robots in `config.yaml`, one press stops every robot that has passed Phase 1**, not
+  only the selected one: a Stop meant for one robot also sets the latch on the other, and each
+  needs its own Clear Stop. The caption under the word STOP says which: "all robots" when every
+  robot has passed Phase 1, "{n} of {m} robots" (for example "1 of 2 robots") when only some
+  have. **A robot the button does not cover, one still at "Phase 0 passed", is stopped only with
+  the physical E-stop**; its page shows no Stop status, no Clear Stop and no E-stop instruction.
+  The dashboard has no Stop button only when no robot has passed Phase 1.
 - Stop sets the **Stop latch**. The arm stays enabled. Control that would move the arm is refused
   until the latch is cleared. The top bar shows "Stopped. Press Clear Stop to allow motion
   again." and the Stop status says what the dashboard is doing.
 - If the arm is not moving, Stop sends nothing to the robot. If it was moving (from Phase 3, a jog
   or a step), the dashboard ends the motion with a planned stop, which takes a fraction of a
-  second and not an instant, and if it is still moving after 1.5 seconds it sends the robot a reset ("Sent a reset
-  to the robot"), after another 1.0 second a disable ("Sent a disable to the robot"), and after
-  another 1.5 seconds, at most 4 seconds in all, the page is covered by "Press the emergency stop
-  button" with the text "The arm has not stopped. Press the emergency stop button now. The
+  second and not an instant. If the arm is still moving when the planned-stop time has passed, it
+  sends the robot a reset ("Sent a reset to the robot"), after another 1.0 second a disable ("Sent
+  a disable to the robot"), and after another 1.5 seconds the page is covered by "Press the
+  emergency stop button" with the text "The arm has not stopped. Press the emergency stop button now. The
   dashboard's Stop did not stop it." **Press the physical E-stop.** The Stop button stays visible
-  and usable under that message.
+  and usable under that message. The planned-stop time is 1.5 seconds until a motion calibration
+  is applied, and 1.0 to 2.5 seconds after (Phase 3, check 23 writes the applied value down), so
+  the message comes 3.5 to 5.0 seconds after the press. When the dashboard itself ends a motion
+  because of a fault, the reset is sent at once and the message comes 2.5 seconds after the fault
+  (section 19). Do not wait for the message: if the arm does not stop, press the physical E-stop.
 - **Stop from the keyboard while the mouse holds a button.** Before the motion, while nothing
   moves, a second person presses Tab (or Shift+Tab) until the Stop button shows the focus outline
   and takes their hands off the keys; the press that then starts the jog or Hold to run leaves the
@@ -282,11 +295,13 @@ time limit) and then the result in words.
   pressed is thrown away and is not sent after Clear Stop (section 23).
 - **From Phase 4, a delay:** without the reserved Stop connection (`reserve_stop_connection:
   false`, `docs/setup-guide.md`, section 4) a Stop command waits behind any command the robot has
-  not answered. A Stop pressed while the arm is at rest can wait **up to 1.3 seconds** behind one
-  gripper exchange that is already on its way (about 1 millisecond with it); the dashboard starts
-  no gripper exchange while the arm moves or a Stop sequence runs, so this meets only a Stop
-  pressed at rest. Behind a `StopDrag()` the robot does not answer, the Stop sequence's next
-  command waits 2 seconds or more; and a dashboard closed while the robot does not answer
+  not answered. A Stop pressed while the arm is at rest **or in drag mode** can wait **up to 1.3
+  seconds** behind one gripper exchange that is already on its way (about 1 millisecond with it).
+  The gripper's polls go on in drag mode, so there the `StopDrag()` that ends drag mode is the
+  command that can wait. The dashboard starts no gripper exchange during a jog, a step or a go-to,
+  or while a Stop sequence runs, but an exchange already on its way when such a motion begins is
+  not cut short: a fault in the first second of that motion can meet the same delay. Behind a
+  `StopDrag()` the robot does not answer, the Stop sequence's next command waits 2 seconds or more; and a dashboard closed while the robot does not answer
   `StopDrag()` leaves the arm enabled and in drag mode (section 13). **Where drag mode or a
   gripper is used, use the reserved Stop connection when the Phase 0 report allows it.** It is set
   in Phase 2, in the Prepare of its robot test (`docs/setup-guide.md`, section 4, step 6), so that
@@ -537,7 +552,8 @@ A line "Motion ended (...: {name})." names the same cause. A motion that ended w
 never shown as finished, released or arrived. **When the dashboard ends a motion
 because of a fault it also sends the robot `ResetRobot()` as the first command of the Stop
 sequence**, so that the controller drops the target it was following; the Log shows it as a line beginning with `ResetRobot()`. If the arm
-is still not at rest about a second later, `DisableRobot()` follows. The Stop status then shows
+is still not at rest 1.0 second later, `DisableRobot()` follows, and 2.5 seconds after the fault
+the page is covered by "Press the emergency stop button" (section 10). The Stop status then shows
 "Sent a reset to the robot" and "Sent a disable to the robot" for as long as each step lasts, and
 "The arm is at rest" at the end. The physical E-stop is the safety device; none of this replaces
 it.
@@ -845,8 +861,9 @@ nothing (section 4).
   are moving finish their stroke." A held object stays held. Stop, Disable, the idle timer and
   closing the dashboard send no gripper command, and a move that is waiting to be sent when Stop is
   pressed is discarded and never sent later. The only way to let go is **Open** (or Home).
-  Without the reserved Stop connection a Stop pressed with the arm at rest can wait up to 1.3
-  seconds behind one gripper exchange that is already on its way (section 10).
+  Without the reserved Stop connection a Stop pressed with the arm at rest or in drag mode can
+  wait up to 1.3 seconds behind one gripper exchange that is already on its way, and so can a
+  fault in the first second of a motion that began while one was on its way (section 10).
 - **What the failures mean.** Connection "failed" or "not connected" with a note: the gripper does
   not answer (check its cable and that the arm is powered), the robot had no free Modbus connection,
   the gripper did not accept a setting, the connection took too long, the connection to the robot

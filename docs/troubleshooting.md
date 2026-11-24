@@ -215,9 +215,9 @@ The Stop status in the top bar names the phase of the Stop sequence in the page'
 | Phase (code) | The page says | What it means |
 |---|---|---|
 | `planned_stop` | Stopping the arm | The dashboard ended the motion with a planned stop and waits for the arm to come to rest. |
-| `reset_robot` | Sent a reset to the robot | The arm was still moving after about 1.5 s: `ResetRobot()` was sent. |
+| `reset_robot` | Sent a reset to the robot | The arm was still moving when the planned-stop time had passed (1.5 s until a motion calibration is applied, 1.0 to 2.5 s after): `ResetRobot()` was sent. After a fault the dashboard detected, the reset is sent at once. |
 | `disable_robot` | Sent a disable to the robot | The arm was still moving after another second: `DisableRobot()` was sent. |
-| `estop_required` | The arm has not stopped: press the emergency stop button | The whole sequence took 4 s and the arm still moves. The full-page message of the next table follows. **Press the physical E-stop.** |
+| `estop_required` | The arm has not stopped: press the emergency stop button | The whole sequence has run and the arm still moves: 3.5 to 5.0 s after Stop was pressed (4 s until a motion calibration is applied), or 2.5 s after a fault the dashboard detected. The full-page message of the next table follows. **Press the physical E-stop.** |
 | `at_rest` | The arm is at rest | The sequence has ended. Clear Stop is possible when nothing else is refusing it (see "the arm is still stopping"). |
 
 | What you see | What it means | What to do |
@@ -767,12 +767,14 @@ cannot change the direction in which the gripper homes.
 jaws stopped before their target); "the object was lost" (it was held, then let go; kept by the
 gripper until its next command; the Log says "The gripper dropped an object."). A drop that happens
 while the arm moves is reported when polling resumes after the motion ("The gripper is not read
-while the arm moves."). The readings are marked stale after two seconds without an answer.
+while the arm moves."); the arm's motion here is a jog, a step or a go-to: in drag mode the gripper
+is still read. The readings are marked stale after two seconds without an answer.
 
 **What Stop does to the gripper: nothing.** If the object must be released, press Open. A move
 that was waiting when Stop was pressed is discarded; press Open or Close again after Clear Stop.
-Without the reserved Stop connection a Stop pressed with the arm at rest can wait up to 1.3 seconds
-behind one gripper exchange, and a Stop command waits 2 seconds or more behind a `StopDrag()` the
+Without the reserved Stop connection a Stop pressed with the arm at rest or in drag mode can wait
+up to 1.3 seconds behind one gripper exchange, and so can a fault in the first second of a motion
+that began while an exchange was on its way; and a Stop command waits 2 seconds or more behind a `StopDrag()` the
 robot does not answer (`docs/setup-guide.md`, section 4, step 6).
 
 | Notice in the Log | What to do |
