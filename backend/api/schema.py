@@ -115,7 +115,7 @@ ROUTES: Final[tuple[Route, ...]] = (
         response="SelfTestStatus",
     ),
     Route(1, "GET", "/config", "The configuration in use", response="ConfigView"),
-    Route(2, "POST", "/stop", "Stop every robot", request="StopRequest", response="StopResponse"),
+    Route(2, "POST", "/stop", "Stop every robot", response="StopResponse"),
     Route(
         2,
         "POST",

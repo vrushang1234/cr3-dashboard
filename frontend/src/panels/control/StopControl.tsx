@@ -41,7 +41,7 @@ export function StopRegion({ robots }: { robots: readonly RobotDescriptor[] }): 
     timer.current = setTimeout(() => {
       if (latest.current === mine) setUnconfirmed(true);
     }, STOP_ANSWER_WAIT_MS);
-    api.send('POST', '/stop', { reason: 'Stop button' }).then(
+    api.send('POST', '/stop').then(
       () => {
         if (latest.current !== mine) return;
         if (timer.current !== null) clearTimeout(timer.current);

@@ -617,6 +617,7 @@ describe('Stop', () => {
     expect(api.sent).toHaveLength(1);
     expect(api.sent[0]?.method).toBe('POST');
     expect(api.sent[0]?.path).toBe('/stop');
+    expect(api.sent[0]?.body).toBeUndefined();
   });
 
   it('is present with the control panel absent, in a tab that never held control', () => {

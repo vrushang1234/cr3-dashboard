@@ -136,7 +136,6 @@ __all__ = [
     "StopEvent",
     "StopEventData",
     "StopInfo",
-    "StopRequest",
     "StopResponse",
     "StopRobotResult",
     "StoredFile",
@@ -685,10 +684,6 @@ class ConfigView(BaseModel):
 # --------------------------------------------------------------------------
 # 5.4 Phase 2 requests and results
 # --------------------------------------------------------------------------
-
-
-class StopRequest(_Request):
-    reason: str | None = Field(default=None, max_length=200)  # free text for the log
 
 
 class StopRobotResult(BaseModel):
