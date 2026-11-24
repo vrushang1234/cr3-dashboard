@@ -104,10 +104,8 @@ def test_a_request_in_flight_when_the_shutdown_begins_is_refused_shutting_down(
         for name, held in helds.items():
             held.send_body()
             answer = held.response()
-            assert (answer.status, answer.error["code"]) == (503, "shutting_down"), (
-                name,
-                answer.text,
-            )
+            assert answer.status == 503, (name, answer.status, answer.text)
+            assert answer.error["code"] == "shutting_down", (name, answer.text)
     finally:
         for held in helds.values():
             held.close()
