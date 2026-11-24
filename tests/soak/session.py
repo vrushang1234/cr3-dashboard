@@ -1167,7 +1167,7 @@ def run_s1(
     port: int | None = None,
 ) -> Result:
     """Run S1 for `params.minutes` and return the judged result (written by the caller)."""
-    from tests.soakutil import default_ui_dir
+    from tests.soakutil import ui_dir_for
 
     config = {
         "minutes": params.minutes,
@@ -1182,20 +1182,25 @@ def run_s1(
         "time_scale": 1.0,
     }
     result = Result("S1", config, params.out_dir)
-    ui = default_ui_dir()
+    ui = ui_dir_for(page=params.page, scratch=work_dir)  # raises before any process starts
     server = ServerProcess(work_dir, port=port, inject=params.inject, ui_dir=ui)
-    server.start()
-    session = Session(server, params, result, params.minutes * 60.0)
-    if params.page:
-        try:
-            if ui is None:
-                raise RuntimeError("no built UI (set CR3_SOAK_UI_DIR)")
-            session.page = PageProbe(f"{server.base}/", params.inject_page)
-            time.sleep(3.0)
-        except Exception as exc:  # noqa: BLE001
-            result.notes.append(f"the page could not be started: {exc!r}")
-            session.page = None
-    sampler = Sampler(session)
+    server.start()  # a failed start leaves nothing
+    session: Session | None = None
+    try:
+        session = Session(server, params, result, params.minutes * 60.0)
+        if params.page:
+            try:
+                session.page = PageProbe(f"{server.base}/", params.inject_page)
+                time.sleep(3.0)
+            except Exception as exc:  # noqa: BLE001
+                result.notes.append(f"the page could not be started: {exc!r}")
+                session.page = None
+        sampler = Sampler(session)
+    except BaseException:
+        if session is not None and session.page is not None:
+            session.page.close()
+        server.abort()  # the orderly end first, then a kill by pid, fake robots included
+        raise
     try:
         session.t0 = time.perf_counter()
         time.sleep(3.0)  # the feedback rate reads its full value only after a second

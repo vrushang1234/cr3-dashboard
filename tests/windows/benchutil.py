@@ -30,9 +30,10 @@ from backend.sim import FakeRobot, FakeRobotConfig
 from tests.coreutil import config_document, robot_entry, write_config
 from tests.integration.test_kill_server import Jog
 from tests.motionrig import LIMITS_DEG
-from tests.serverutil import BASE, free_port
+from tests.portutil import free_port
+from tests.serverutil import BASE
 from tests.support import wait_until
-from tests.unit.tools.test_ui_build import write_build
+from tests.uibuildutil import write_build
 from tests.wsutil import WsClient, control
 
 REPO_ROOT = Path(__file__).resolve().parents[2]

@@ -61,6 +61,9 @@ from typing import Any
 
 import httpx
 
+from tests.portutil import free_port
+from tests.uibuildutil import require_real_build, write_stub_build
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 # The harness's HTTP clients keep no connection alive, so that the server's sockets at an idle
 # point are the long-lived ones (the pages' and clients' WebSockets), not a keep-alive pool.
@@ -677,14 +680,6 @@ INJECT_SITE = Path(__file__).resolve().parent / "soak" / "inject_site"
 NETGUARD_SITE = Path(__file__).resolve().parent / "netguard_site"
 
 
-def free_port() -> int:
-    import socket
-
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return int(probe.getsockname()[1])
-
-
 def write_config(path: Path, port: int, *, robots: tuple[str, ...] = ("cr3", "cr3b")) -> Path:
     """The run's configuration (M7 8.2): `cr3` reserves the Stop connection, `cr3b` does not, a
     gripper on both, fake robots at real time (`time_scale` 1.0, the default)."""
@@ -746,7 +741,8 @@ def child_env(inject: str = "", inject_dir: Path | None = None) -> dict[str, str
 
 def default_ui_dir() -> Path | None:
     """A built UI: ``CR3_SOAK_UI_DIR``, else ``frontend/dist`` of this checkout or of the shared
-    one (the first with an ``index.html``)."""
+    one (the first with an ``index.html``). Only a run that drives the page needs it: see
+    `ui_dir_for`."""
     candidates = []
     if os.environ.get("CR3_SOAK_UI_DIR"):
         candidates.append(Path(os.environ["CR3_SOAK_UI_DIR"]))
@@ -757,6 +753,39 @@ def default_ui_dir() -> Path | None:
         if (folder / "index.html").is_file():
             return folder
     return None
+
+
+def ui_dir_for(*, page: bool, scratch: Path) -> Path:
+    """The user-interface folder a soak run starts its server with.
+
+    A run that does not drive the page (``page`` false; every S3 cycle) gets a stub build in its
+    own folder under ``scratch``, stamped with this checkout's schema: it depends on nothing git
+    ignores. A run that drives the page needs a real build (`default_ui_dir`), and raises before
+    anything is started, naming the folder and saying to build it, when there is none or it is
+    for another schema."""
+    if not page:
+        return write_stub_build(scratch / "ui-stub")
+    found = default_ui_dir()
+    if found is None:
+        named = os.environ.get("CR3_SOAK_UI_DIR") or str(REPO_ROOT / "frontend" / "dist")
+        found = Path(named)  # the check below fails on it and says why
+    return require_real_build(found)
+
+
+FAILED_START_END_S = 4.0
+
+
+def kill_pid(pid: int) -> None:
+    """Kill one process by its pid (the fake robots of a server that was killed); never raises."""
+    try:
+        if WINDOWS:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, check=False
+            )
+        else:
+            os.kill(pid, 9)
+    except OSError:
+        pass
 
 
 class ServerProcess:
@@ -811,17 +840,53 @@ class ServerProcess:
         return argv
 
     def start(self, listen_timeout_s: float = 15.0) -> float:
-        """Start the child; return the seconds until it answers `GET /health`."""
+        """Start the child; return the seconds until it answers `GET /health`. A start that
+        fails after the child exists (no listen in time, ended at start, no token, anything
+        else) ends the child and its children and closes the log file before the error leaves."""
         self._err_file = self.err_path.open("ab")
         began = time.perf_counter()
-        self.proc = subprocess.Popen(
-            self.argv(),
-            cwd=REPO_ROOT,
-            env=child_env(self.inject, self.work_dir),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=self._err_file,
-        )
+        try:
+            self.proc = subprocess.Popen(
+                self.argv(),
+                cwd=REPO_ROOT,
+                env=child_env(self.inject, self.work_dir),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=self._err_file,
+            )
+        except BaseException:
+            self._close_err()
+            raise
+        try:
+            return self._wait_listening(began, listen_timeout_s)
+        except BaseException:
+            self.abort()
+            raise
+
+    def _close_err(self) -> None:
+        if self._err_file is not None:
+            self._err_file.close()
+            self._err_file = None
+
+    def abort(self) -> None:
+        """Ask the child to end (the termination signal) and, after `FAILED_START_END_S`, kill it
+        and whatever of its children is left, by pid; then close the log file."""
+        try:
+            leftovers = self.children()  # taken first: a killed parent leaves them to init
+            if self.proc is not None and self.proc.poll() is None:
+                self.proc.terminate()
+                try:
+                    self.proc.wait(FAILED_START_END_S)
+                except subprocess.TimeoutExpired:
+                    kill_pid(self.proc.pid)  # on Windows the whole tree
+                    self.proc.wait(5.0)
+            for pid in leftovers + self.children():
+                kill_pid(pid)
+        finally:
+            self._close_err()
+
+    def _wait_listening(self, began: float, listen_timeout_s: float) -> float:
+        assert self.proc is not None
         deadline = began + listen_timeout_s
         with httpx.Client(timeout=2.0) as client:
             while time.perf_counter() < deadline:

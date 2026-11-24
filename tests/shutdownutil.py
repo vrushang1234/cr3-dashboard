@@ -15,7 +15,6 @@ Written from the specification only: `session.md` 10.1, `gripper.md` 3 and 11.4,
 
 from __future__ import annotations
 
-import socket
 import time
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -31,6 +30,7 @@ from backend.sim.records import ReceivedCommand
 from tests.coreutil import config_document, make_config, robot_entry
 from tests.dragutil import Attendance, DragRig
 from tests.motionrig import LIMITS_DEG, QUERIES
+from tests.portutil import free_port
 from tests.serverutil import ServerRig
 from tests.support import wait_until
 
@@ -110,9 +110,7 @@ def runtime_on(
     config = make_config(config_dir, config_document(robots=entries))
     data_dir = tmp_path / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = int(probe.getsockname()[1])
+    port = free_port()
     runtime = ServerRuntime(
         RuntimeOptions(
             config=config,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import signal
@@ -19,7 +20,8 @@ import pytest
 from backend.session.phase_lock import PhaseRecord, write_phase_lock
 from backend.sim import FakeRobot, FakeRobotConfig
 from tests.coreutil import config_document, robot_entry, write_config
-from tests.serverutil import BASE, ServerRig, free_port, request
+from tests.portutil import free_port
+from tests.serverutil import BASE, ServerRig, request
 from tests.support import wait_until
 from tests.wsutil import control
 
@@ -60,6 +62,7 @@ class ServerProcess:
             stdin=subprocess.DEVNULL,
             creationflags=0 if POSIX else subprocess.CREATE_NEW_PROCESS_GROUP,  # type: ignore[attr-defined]
         )
+        _STARTED.append(self)
 
     @property
     def base(self) -> str:
@@ -104,10 +107,35 @@ class ServerProcess:
         return self.proc.wait(timeout=timeout_s)
 
     def kill(self) -> None:
+        """Kill the child and its children (the fake robots of a `--sim` server, which a killed
+        parent leaves to init), and close the log. Safe to call again."""
+        kids = children_of(self.proc.pid)  # taken first: after the kill they are re-parented
         if self.proc.poll() is None:
-            self.proc.kill()
+            if POSIX:
+                self.proc.kill()
+            else:  # the whole tree
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(self.proc.pid)],
+                    capture_output=True,
+                    check=False,
+                )
             self.proc.wait(timeout=10)
+        for kid in kids:
+            with contextlib.suppress(OSError):
+                os.kill(kid, signal.SIGKILL)
         self._out.close()
+
+
+_STARTED: list[ServerProcess] = []
+
+
+@pytest.fixture(autouse=True)
+def _end_every_server() -> Iterator[None]:
+    """Whatever a test started (also one it did not hand to `processes`) is ended when the
+    test ends, by whichever way it ended: passed, failed or timed out."""
+    yield
+    while _STARTED:
+        _STARTED.pop().kill()
 
 
 @pytest.fixture

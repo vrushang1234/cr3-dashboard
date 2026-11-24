@@ -46,7 +46,7 @@ from backend.sim import FakeRobot, FakeRobotConfig
 from tests.childproc import Child, hold_file_lock, hold_instance
 from tests.conftest import FakeRobotFactory
 from tests.coreutil import config_document, robot_entry, write_config
-from tests.serverutil import free_port
+from tests.portutil import free_port
 from tests.support import run_main, wait_until
 
 REPO_ROOT = Path(__file__).resolve().parents[2]

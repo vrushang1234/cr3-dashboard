@@ -7,7 +7,6 @@ says on its console which id is refused and why, opens no port, and prints no tr
 
 from __future__ import annotations
 
-import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -15,15 +14,10 @@ from pathlib import Path
 import pytest
 
 from tests.coreutil import config_document, robot_entry, write_config
+from tests.portutil import free_port
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 EXIT_CONFIG = 4
-
-
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return int(probe.getsockname()[1])
 
 
 def _start(tmp_path: Path, robot_id: str) -> subprocess.CompletedProcess[str]:
@@ -37,7 +31,7 @@ def _start(tmp_path: Path, robot_id: str) -> subprocess.CompletedProcess[str]:
             "backend.api",
             "--sim",
             "--port",
-            str(_free_port()),
+            str(free_port()),
             "--data-dir",
             str(tmp_path / "data"),
             "--config",

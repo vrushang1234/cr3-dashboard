@@ -67,6 +67,7 @@ from tests.conftest import FakeRobotFactory
 from tests.coreutil import config_document, make_config, robot_entry
 from tests.dragutil import Attendance, DragRig
 from tests.motionrig import LIMITS_DEG, QUERIES, parse_servoj
+from tests.portutil import free_ports
 from tests.serverutil import ServerRig, stop_server
 from tests.shutdownutil import (
     DRAG_STOP_BUDGET_S,
@@ -1112,17 +1113,6 @@ CALIBRATION_REFUSED = _Event(
 
 
 # Row 11
-def _free_ports(n: int) -> tuple[int, ...]:
-    probes = [socket.socket() for _ in range(n)]
-    try:
-        for probe in probes:
-            probe.bind(("127.0.0.1", 0))
-        return tuple(int(p.getsockname()[1]) for p in probes)
-    finally:
-        for probe in probes:
-            probe.close()
-
-
 def _sim_args(ports: Sequence[int]) -> list[str]:
     dashboard, motion, feedback = ports
     return [
@@ -1138,7 +1128,7 @@ def _sim_args(ports: Sequence[int]) -> list[str]:
 
 
 def _pair_on_a_process(pairs: _Pairs, kwargs: Mapping[str, Any]) -> _Pair:
-    ports = _free_ports(3)
+    ports = tuple(free_ports(3))
     proc = SimProcess(*_sim_args(ports))
     pairs.procs.append(proc)
     pair = pairs.make(cr3_ports=ports, **kwargs)

@@ -28,6 +28,7 @@ from backend.robot.motion import MotionClient
 from backend.robot.wire import servoj_command
 from backend.sim import FakeRobot, FakeRobotConfig, ServoJReply
 from tests.conftest import FakeRobotFactory
+from tests.portutil import free_port
 from tests.support import DEFAULT_JOINTS_DEG, read_to_eof, wait_until
 
 J = (106.075073, 2.879166, 68.326088, 16.651398, -96.545937, 78.707039)
@@ -273,9 +274,7 @@ def test_connect_close_and_flags(peer: Peer) -> None:
 
 
 def test_connect_to_a_closed_port_raises_connect_failed() -> None:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
+    port = free_port()  # claimed and never bound: nobody listens
     c = MotionClient("127.0.0.1", port, connect_timeout_s=1.0)
     started = time.perf_counter()
     with pytest.raises(ConnectFailed) as info:

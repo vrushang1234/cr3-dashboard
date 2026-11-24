@@ -11,12 +11,12 @@ from pathlib import Path
 import pytest
 
 from backend.tools.ui_build import (
-    TOKEN_PLACEHOLDER,
     UiBuildError,
     build_and_swap,
     read_current_build,
     validate_build,
 )
+from tests.uibuildutil import write_build as shared_write_build
 
 SCHEMA = b'{"openapi": "3.1.0"}\n'
 SHA = hashlib.sha256(SCHEMA).hexdigest()
@@ -40,16 +40,8 @@ def write_build(
     files: Sequence[str] = ("index.html",),
     info: dict[str, object] | None = None,
 ) -> None:
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / "index.html").write_text(
-        "<html>" + (f'<meta content="{TOKEN_PLACEHOLDER}">' * tokens) + "</html>", encoding="utf-8"
-    )
-    document = (
-        info
-        if info is not None
-        else {"buildId": build_id, "apiSchemaSha256": sha, "files": list(files)}
-    )
-    (folder / "build-info.json").write_text(json.dumps(document), encoding="utf-8")
+    """The shared writer with this file's schema hash as the default."""
+    shared_write_build(folder, build_id, sha=sha, tokens=tokens, files=files, info=info)
 
 
 def runner(

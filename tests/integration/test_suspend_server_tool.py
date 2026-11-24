@@ -75,10 +75,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 if mode == "refuse":
-    probe = socket.socket()
-    probe.bind(("127.0.0.1", 0))
-    port = probe.getsockname()[1]
-    probe.close()  # nobody listens here
+    from tests.portutil import free_port
+    port = free_port()  # nobody listens here (claimed until this process ends)
 else:
     httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     httpd.daemon_threads = True
