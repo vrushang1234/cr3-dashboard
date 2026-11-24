@@ -1,0 +1,16 @@
+{
+ "id": "B231",
+ "source": "tests/integration/test_api_round2.py::test_a_frame_longer_than_64_kib_closes_4400_up_to_128_kib_and_1009_beyond#0",
+ "docstring": "Proven by breaking the product: The server's web-server configuration does not pass ws_max_size: a frame of 131,073 bytes or 16 MiB reaches the application, which closes 4400, not 1009.",
+ "product_file": "backend/api/__main__.py",
+ "patch": "--- a/backend/api/__main__.py\n+++ b/backend/api/__main__.py\n@@ -255,7 +255,6 @@\n                 lifespan=\"on\",\n                 server_header=False,\n                 ws_per_message_deflate=False,\n-                ws_max_size=WS_MAX_FRAME_BYTES,  # ruling 191(c); the test rigs import it too\n                 timeout_graceful_shutdown=2,\n             )\n         )\n",
+ "caught_by": [
+  "tests/integration/test_api_round2.py::test_a_frame_longer_than_64_kib_closes_4400_up_to_128_kib_and_1009_beyond"
+ ],
+ "rule": "The server's web-server configuration does not pass ws_max_size: a frame of 131,073 bytes or 16 MiB reaches the application, which closes 4400, not 1009.",
+ "status": "runnable",
+ "rulings": [
+  "191"
+ ],
+ "note": "T7.19e (BOARD.md rulings 191 and 192)."
+}

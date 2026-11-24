@@ -1,0 +1,17 @@
+{
+ "id": "B235",
+ "source": "tests/faults/test_recorder_start_failures.py::test_a_refused_start_whose_csv_cannot_be_removed_leaves_a_recording_listed_as_interrupted#0",
+ "docstring": "Proven by breaking the product: The discard removes the meta file although the CSV could not be removed: a CSV that nothing lists stays.",
+ "product_file": "backend/core/recording.py",
+ "patch": "--- a/backend/core/recording.py\n+++ b/backend/core/recording.py\n@@ -558,6 +558,7 @@\n             _log.warning(\n                 \"Could not remove %s of a recording start that failed: %s\", session.csv_path, exc\n             )\n+            session.meta_path.unlink(missing_ok=True)\n             return\n         try:\n             session.meta_path.unlink(missing_ok=True)\n",
+ "caught_by": [
+  "tests/faults/test_recorder_start_failures.py::test_a_refused_start_whose_csv_cannot_be_removed_leaves_a_recording_listed_as_interrupted"
+ ],
+ "rule": "The discard removes the meta file although the CSV could not be removed: a CSV that nothing lists stays.",
+ "status": "runnable",
+ "rulings": [
+  "192",
+  "193"
+ ],
+ "note": "T7.19e (BOARD.md rulings 192(c) and 193)."
+}

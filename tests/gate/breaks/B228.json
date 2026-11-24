@@ -1,0 +1,16 @@
+{
+ "id": "B228",
+ "source": "tests/integration/test_api_round2.py::test_a_get_of_a_static_file_with_a_long_declared_body_is_served_whole_and_logs_no_error#0",
+ "docstring": "Proven by breaking the product: A static file's request is given the counting receive again: a declared body over 64 KiB that no route reads is judged, cut short and logged with a traceback.",
+ "product_file": "backend/api/middleware.py",
+ "patch": "--- a/backend/api/middleware.py\n+++ b/backend/api/middleware.py\n@@ -248,9 +248,7 @@\n         try:\n             if error is not None:\n                 await error_response(error)(scope, receive, send_guarded)\n-            elif (method.upper() == \"POST\" and path == _STOP_PATH) or not path.startswith(\n-                _API_PREFIX\n-            ):\n+            elif method.upper() == \"POST\" and path == _STOP_PATH:\n                 # Stop: the server's own receive, unbounded and never read (ruling 187(d)). A\n                 # static file: its body is read by no route, so not judged (ruling 191(a)).\n                 await self._app(scope, receive, send_guarded)\n",
+ "caught_by": [
+  "tests/integration/test_api_round2.py::test_a_get_of_a_static_file_with_a_long_declared_body_is_served_whole_and_logs_no_error"
+ ],
+ "rule": "A static file's request is given the counting receive again: a declared body over 64 KiB that no route reads is judged, cut short and logged with a traceback.",
+ "status": "runnable",
+ "rulings": [
+  "191"
+ ],
+ "note": "T7.19e (BOARD.md rulings 191 and 192)."
+}

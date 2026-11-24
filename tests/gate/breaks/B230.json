@@ -1,0 +1,18 @@
+{
+ "id": "B230",
+ "source": "tests/faults/test_start_held_at_shutdown.py::test_refuse_starts_returns_while_a_start_is_held_and_the_held_start_is_refused#0",
+ "docstring": "Proven by breaking the product: A recorder's start no longer reads the shutdown flag again before it publishes: a start held over its disk writes publishes a recording after the shutdown began.",
+ "product_file": "backend/core/recording.py",
+ "patch": "--- a/backend/core/recording.py\n+++ b/backend/core/recording.py\n@@ -318,10 +318,6 @@\n             except BaseException:  # StorageError from the meta's write, or anything else\n                 self._discard_unpublished(session)\n                 raise\n-            if self._refusing_starts.is_set():\n-                # The shutdown began while the files were made: never publish (ruling 191(b)).\n-                self._discard_unpublished(session)\n-                raise RecordingError(\"shutting_down\", \"The dashboard server is stopping.\")\n             try:\n                 thread = threading.Thread(\n                     target=self._writer_main,\n",
+ "caught_by": [
+  "tests/faults/test_start_held_at_shutdown.py::test_refuse_starts_returns_while_a_start_is_held_and_the_held_start_is_refused",
+  "tests/faults/test_start_held_at_shutdown.py::test_the_halt_of_the_robots_is_not_held_up_by_a_start_held_in_its_disk_write"
+ ],
+ "rule": "A recorder's start no longer reads the shutdown flag again before it publishes: a start held over its disk writes publishes a recording after the shutdown began.",
+ "status": "runnable",
+ "rulings": [
+  "191",
+  "192"
+ ],
+ "note": "T7.19e (BOARD.md rulings 191 and 192)."
+}

@@ -1,0 +1,17 @@
+{
+ "id": "B236",
+ "source": "tests/faults/test_recorder_start_failures.py::test_the_session_is_published_only_after_its_writer_thread_has_started#0",
+ "docstring": "Proven by breaking the product: A recorder's start publishes the session before its writer thread has started: it shows as active while the thread's start is held.",
+ "product_file": "backend/core/recording.py",
+ "patch": "--- a/backend/core/recording.py\n+++ b/backend/core/recording.py\n@@ -330,11 +330,11 @@\n                     daemon=True,\n                 )\n                 session.thread = thread\n+                self._session = session\n                 thread.start()\n             except BaseException:  # e.g. no thread can be started: nothing was published\n                 self._discard_unpublished(session)\n                 raise\n-            self._session = session\n             info = self._info_of(session)\n         self._publish(\"started\", info)\n         return info\n",
+ "caught_by": [
+  "tests/faults/test_recorder_start_failures.py::test_the_session_is_published_only_after_its_writer_thread_has_started"
+ ],
+ "rule": "A recorder's start publishes the session before its writer thread has started: it shows as active while the thread's start is held.",
+ "status": "runnable",
+ "rulings": [
+  "192",
+  "193"
+ ],
+ "note": "T7.19e (BOARD.md rulings 192(c) and 193)."
+}

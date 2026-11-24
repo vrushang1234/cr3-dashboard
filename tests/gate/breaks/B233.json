@@ -1,0 +1,17 @@
+{
+ "id": "B233",
+ "source": "tests/faults/test_recorder_start_failures.py::test_a_meta_write_that_fails_with_storage_error_leaves_no_file_and_no_open_handle#0",
+ "docstring": "Proven by breaking the product: A StorageError from the meta's write in a recorder's start no longer leads to the discard: the CSV stays on disk and its handle stays open.",
+ "product_file": "backend/core/recording.py",
+ "patch": "--- a/backend/core/recording.py\n+++ b/backend/core/recording.py\n@@ -315,9 +315,6 @@\n             except OSError as exc:\n                 self._discard_unpublished(session)\n                 raise StorageError(f\"could not create {csv_path.name}: {exc}\", csv_path) from exc\n-            except BaseException:  # StorageError from the meta's write, or anything else\n-                self._discard_unpublished(session)\n-                raise\n             if self._refusing_starts.is_set():\n                 # The shutdown began while the files were made: never publish (ruling 191(b)).\n                 self._discard_unpublished(session)\n",
+ "caught_by": [
+  "tests/faults/test_recorder_start_failures.py::test_a_meta_write_that_fails_with_storage_error_leaves_no_file_and_no_open_handle"
+ ],
+ "rule": "A StorageError from the meta's write in a recorder's start no longer leads to the discard: the CSV stays on disk and its handle stays open.",
+ "status": "runnable",
+ "rulings": [
+  "192",
+  "193"
+ ],
+ "note": "T7.19e (BOARD.md rulings 192(c) and 193)."
+}

@@ -522,3 +522,67 @@ def test_row18_checker_allows_the_with_header() -> None:
         "async def f():\n    async with rig.http_client() as c:\n        pass\n"
     )
     assert not http_client_outside_with(source)
+
+
+# ------------------------------ row 19: a test rig's `uvicorn.Config(` passes `ws_max_size`
+# The product's web server takes no WebSocket frame longer than `WS_MAX_FRAME_BYTES` (ruling
+# 191(c)); a rig that leaves the setting at uvicorn's default of 16 MiB tests another server.
+
+
+def uvicorn_config_without_ws_max_size(source: str) -> list[tuple[int, str]]:
+    """Calls of `uvicorn.Config(...)` (or a bare `Config(...)` of `from uvicorn import Config`)
+    that do not pass `ws_max_size`."""
+    tree = ast.parse(source)
+    lines = source.splitlines()
+    bare = any(
+        isinstance(n, ast.ImportFrom)
+        and n.module == "uvicorn"
+        and any(a.name == "Config" for a in n.names)
+        for n in ast.walk(tree)
+    )
+    found = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        name = ast.unparse(node.func)
+        is_config = name == "uvicorn.Config" or (bare and name == "Config")
+        if is_config and not any(k.arg == "ws_max_size" for k in node.keywords):
+            found.append((node.lineno, lines[node.lineno - 1].strip()))
+    return found
+
+
+WS_MAX_SIZE_PINNED: dict[str, tuple[int, str]] = {}
+WS_MAX_SIZE_FINDINGS: dict[str, tuple[int, str]] = {}
+
+
+def test_row19_places_are_pinned_or_findings() -> None:
+    found = scan(("tests",), uvicorn_config_without_ws_max_size)
+    assert_pinned_or_finding(found, WS_MAX_SIZE_PINNED, WS_MAX_SIZE_FINDINGS)
+
+
+@pytest.mark.xfail(
+    bool(WS_MAX_SIZE_FINDINGS), strict=True, reason="findings: see WS_MAX_SIZE_FINDINGS"
+)
+def test_row19_every_uvicorn_config_passes_ws_max_size() -> None:
+    assert_no_findings(scan(("tests",), uvicorn_config_without_ws_max_size), WS_MAX_SIZE_PINNED)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))\n',
+        "c = uvicorn.Config(\n    app,\n    ws_ping_interval=None,\n)\n",
+        "from uvicorn import Config\nc = Config(app)\n",
+    ],
+)
+def test_row19_checker_finds_each_form(source: str) -> None:
+    assert uvicorn_config_without_ws_max_size(source), source
+
+
+def test_row19_checker_allows_the_setting_and_other_configs() -> None:
+    source = (
+        "c = uvicorn.Config(app, ws_max_size=WS_MAX_FRAME_BYTES)\n"
+        "d = SomethingElse.Config(app)\n"
+        "e = Config(app)\n"
+    )
+    assert not uvicorn_config_without_ws_max_size(source)

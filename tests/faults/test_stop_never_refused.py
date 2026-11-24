@@ -222,6 +222,92 @@ def test_stop_whose_body_never_arrives_is_answered_and_latches_every_robot(
         every_robot_is_latched(fresh, parse_response(data))
 
 
+# -- Expect: 100-continue, and Stop on a connection with other requests (ruling 191(f)) --------
+
+
+def request_bytes(
+    rig: ServerRig, method: str, path: str, *, body: bytes = b"", close: bool = False
+) -> bytes:
+    """One request as bytes (token, host and a client id; `Content-Length` always)."""
+    head = [
+        f"{method} {BASE}{path} HTTP/1.1",
+        f"Host: {rig.host_header}",
+        f"X-CR3-Token: {rig.token}",
+        "X-CR3-Client: tab-pipe",
+        "Content-Type: application/json",
+        f"Content-Length: {len(body)}",
+    ]
+    if close:
+        head.append("Connection: close")
+    return ("\r\n".join(head) + "\r\n\r\n").encode("ascii") + body
+
+
+def read_responses(sock: socket.socket, count: int) -> list[RawResponse]:
+    """`count` responses read one after the other from one connection (each by its length)."""
+    data = b""
+    found: list[RawResponse] = []
+    while len(found) < count:
+        end = data.find(b"\r\n\r\n")
+        if end >= 0:
+            response = parse_response(data)
+            need = int(response.headers.get("content-length", "0"))
+            if len(data) - end - 4 >= need:
+                found.append(RawResponse(response.status, response.headers, data[end + 4 :][:need]))
+                data = data[end + 4 + need :]
+                continue
+        chunk = sock.recv(65536)
+        assert chunk, f"the connection closed after {len(found)} of {count} responses"
+        data += chunk
+    return found
+
+
+def test_stop_with_expect_100_continue_and_no_body_is_answered_and_latches_every_robot(
+    server_factory: ServerFactory,
+) -> None:
+    """The headers ask `Expect: 100-continue` with a long `Content-Length`; the body is never sent
+    and the connection is held open. Stop reads no body, so the answer comes without it."""
+    rig = two_robots(server_factory)
+    head = (
+        f"POST {BASE}/stop HTTP/1.1\r\nHost: {rig.host_header}\r\nX-CR3-Token: {rig.token}\r\n"
+        "Content-Type: application/json\r\nContent-Length: 70000\r\nExpect: 100-continue\r\n\r\n"
+    ).encode("ascii")
+    with socket.create_connection(("127.0.0.1", rig.port), timeout=RESPONSE_WITHIN_S) as sock:
+        sock.sendall(head)
+        data = b""
+        while b"\r\n\r\n" not in data.replace(b"HTTP/1.1 100 Continue\r\n\r\n", b"", 1):
+            chunk = sock.recv(65536)
+            assert chunk, "the server closed the connection with no answer"
+            data += chunk
+        data = data.replace(b"HTTP/1.1 100 Continue\r\n\r\n", b"", 1)
+        response = parse_response(data)
+        while len(data.partition(b"\r\n\r\n")[2]) < int(response.headers["content-length"]):
+            data += sock.recv(65536)
+        every_robot_is_latched(rig, parse_response(data))
+
+
+@pytest.mark.parametrize("shape", ["behind-one", "between-two", "behind-a-body"])
+def test_stop_pipelined_on_one_connection_is_answered_and_latches_every_robot(
+    server_factory: ServerFactory, shape: str
+) -> None:
+    """Requests written back to back on one connection, Stop behind another request, between two,
+    or behind a request with a body: Stop is answered `200` and every robot is latched."""
+    rig = two_robots(server_factory)
+    stop = request_bytes(rig, "POST", "/stop")
+    health = request_bytes(rig, "GET", "/health")
+    refresh = request_bytes(rig, "POST", "/robots/r0/alarms/refresh", body=b'{"x": 1}')
+    sequence = {
+        "behind-one": [health, stop],
+        "between-two": [health, stop, health],
+        "behind-a-body": [refresh, stop, health],
+    }[shape]
+    stop_at = sequence.index(stop)
+    with socket.create_connection(("127.0.0.1", rig.port), timeout=RESPONSE_WITHIN_S) as sock:
+        sock.sendall(b"".join(sequence))
+        answers = read_responses(sock, len(sequence))
+    assert answers[stop_at].status == 200, answers[stop_at].text
+    every_robot_is_latched(rig, answers[stop_at])
+
+
 # -- a malformed client header ---------------------------------------------------------------------
 
 CLIENTS: dict[str, bytes | None] = {
