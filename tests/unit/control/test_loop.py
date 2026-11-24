@@ -666,6 +666,57 @@ def test_stale_feedback_at_the_first_tick_is_handled_like_mid_stream() -> None:
     assert len(rig.host.records) == 1
 
 
+# Ruling 202(a), motion.md 7 "Order of judgement", I12: R10 (drag) is judged before R9 (fresh).
+
+
+def test_a_stale_view_in_drag_mode_aborts_a_running_jog_with_drag_and_sends_nothing() -> None:
+    """Proven by breaking the product: with R9 (fresh) judged before R10 (drag) in ``check_gate``,
+    the old order, this fails: the stale view in drag mode is the soft ``stale_feedback`` and the
+    planned stop's target is sent on that tick."""
+    rig = Rig()
+    rig.jog(0, +1, fraction=1.0)
+    rig.run(10, heartbeat="m1")
+    assert len(rig.sink.sent) == 10
+    assert rig.last_status() == "running"
+    at = rig.tick_no + 1
+    rig.set_gate(fresh=False, drag_status=1)  # robot_mode 7: a streaming mode
+    rig.run(10, heartbeat="m1")
+    assert all(no < at for no, _ in rig.sends), rig.sends[-2:]
+    assert end_tick(rig) == at
+    assert rig.record["end_reason"] == "fault"
+    assert rig.last_status() is None
+    assert [(cause, detail["failure"]) for _, cause, detail in rig.host.faults] == [
+        ("gate_failed", "drag")
+    ]
+
+
+def test_a_stale_view_in_drag_mode_refuses_a_streams_first_tick_with_drag() -> None:
+    rig = Rig()
+    rig.set_gate(fresh=False, drag_status=1)
+    rig.jog(0, +1)
+    rig.run(10, heartbeat="m1")
+    assert rig.sink.sent == []
+    assert rig.record["end_reason"] == "fault"
+    assert [(cause, detail["failure"]) for _, cause, detail in rig.host.faults] == [
+        ("gate_failed", "drag")
+    ]
+
+
+def test_the_control_a_stale_view_without_drag_is_still_the_soft_planned_stop() -> None:
+    """The control beside the two above: ``drag_status`` 0 keeps the soft ``stale_feedback``,
+    and the planned stop's target is sent on that same tick (motion.md 7)."""
+    rig = Rig()
+    rig.jog(0, +1, fraction=1.0)
+    rig.run(10, heartbeat="m1")
+    rig.set_gate(fresh=False, drag_status=0)
+    entry = rig.step()
+    assert len(entry.sent) == 1
+    assert (None, "stopping") not in entry.statuses
+    assert ("m1", "stopping") in entry.statuses
+    assert rig.fault_causes == ["stale_feedback"]
+    assert rig.host.records == []
+
+
 # -- (6) guard -------------------------------------------------------------------------------------
 
 

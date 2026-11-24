@@ -1,8 +1,10 @@
 """T5.2 acceptance (1) and (3) for ``backend/safety/gate.py``: the readiness gate of motion.md 7.
 
-``check_gate`` returns the first failing row, ``hard`` as classified (R1 to R7 hard, R8 a hard
-refusal at a start only, ruling 45; R9 soft; R10 hard, M6 section 6), and ``latched`` only when
-``starting``. Every combination of failing rows is compared with a model of the table written here.
+``check_gate`` judges the rows R1 to R8, then R10, then R9 (motion.md 7 "Order of judgement",
+BOARD.md ruling 202(a)) and returns the first failing row in that order, ``hard`` as classified (R1
+to R7 hard, R8 a hard refusal at a start only, ruling 45; R9 soft; R10 hard, M6 section 6), and
+``latched`` only when ``starting``. Every combination of failing rows is compared with a model of
+the table written here.
 """
 
 from __future__ import annotations
@@ -46,12 +48,28 @@ ROWS: list[tuple[str, dict[str, Any]]] = [
     ("motion_link", {"motion_link_up": False}),
     ("latched", {"stop_latched": True}),
     ("stale_feedback", {"fresh": False}),
-    ("drag", {"drag_status": 1}),  # R10 (M6 section 6): after R9, hard
+    ("drag", {"drag_status": 1}),  # R10 (M6 section 6): hard
 ]
+
+# The order of judgement (motion.md 7, ruling 202(a)): R1 to R8, then R10, then R9. Freshness, the
+# only soft row, is judged last, so any failing hard row wins over it.
+JUDGEMENT_ORDER: tuple[str, ...] = (
+    "session",  # R1
+    "wrong_robot",  # R2
+    "not_enabled",  # R3
+    "alarm",  # R4
+    "mode",  # R5
+    "queue_stopped",  # R6
+    "motion_link",  # R7
+    "latched",  # R8
+    "drag",  # R10
+    "stale_feedback",  # R9
+)
 
 
 def model(failing: set[str], starting: bool) -> GateVerdict:
-    for name, _ in ROWS:
+    assert sorted(JUDGEMENT_ORDER) == sorted(name for name, _ in ROWS)
+    for name in JUDGEMENT_ORDER:
         if name == "latched" and not starting:
             continue
         if name in failing:
@@ -190,9 +208,11 @@ def test_gate_values_are_frozen() -> None:
     setter: Callable[[], None] = lambda: setattr(GOOD, "fresh", False)  # noqa: E731
     with pytest.raises(AttributeError):
         setter()
-    # Every pair of failing rows in table order: the earlier one wins (a compact restatement).
-    for (a, ca), (b, cb) in itertools.combinations(ROWS, 2):
-        verdict = check_gate(replace(GOOD, **{**ca, **cb}), starting=True)
+    # Every pair of failing rows in the order of judgement: the earlier one wins (a compact
+    # restatement).
+    changes = dict(ROWS)
+    for a, b in itertools.combinations(JUDGEMENT_ORDER, 2):
+        verdict = check_gate(replace(GOOD, **{**changes[a], **changes[b]}), starting=True)
         assert verdict.failure == a, (a, b)
 
 
@@ -220,11 +240,20 @@ def test_r10_passes_only_on_drag_status_exactly_zero(drag_status: Any) -> None:
     assert check_gate(replace(GOOD, drag_status=0), starting=False).ready is True
 
 
-def test_r10_comes_after_r9_and_after_r5_in_row_order() -> None:
+@pytest.mark.parametrize("starting", [True, False])
+def test_r10_is_judged_before_r9_so_a_stale_view_in_drag_mode_fails_hard(starting: bool) -> None:
+    """Ruling 202(a), motion.md 7 "Order of judgement", I12: stale and dragging is hard ``drag``."""
     dragging = replace(GOOD, drag_status=1)
-    # R9 before R10: a stale view in drag mode is the soft stale_feedback failure.
     stale = replace(dragging, fresh=False)
-    assert check_gate(stale, starting=False) == GateVerdict(False, "stale_feedback", False)
+    assert check_gate(stale, starting=starting) == GateVerdict(False, "drag", True)
+    # The control: stale with no drag is still the soft failure.
+    assert check_gate(replace(GOOD, fresh=False), starting=starting) == GateVerdict(
+        False, "stale_feedback", False
+    )
+
+
+def test_r10_comes_after_r5_and_after_r8_at_a_start() -> None:
+    dragging = replace(GOOD, drag_status=1)
     # Mode 6 is drag mode: R5 fails first; R10 reads the flag itself whatever the mode says.
     assert check_gate(replace(dragging, robot_mode=6), starting=True).failure == "mode"
     # R8 before R10 at a start; during a stream R8 is skipped and R10 decides.

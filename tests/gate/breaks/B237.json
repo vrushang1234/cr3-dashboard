@@ -1,0 +1,17 @@
+{
+ "id": "B237",
+ "source": "tests/unit/control/test_loop.py::test_a_stale_view_in_drag_mode_aborts_a_running_jog_with_drag_and_sends_nothing#0",
+ "docstring": "Proven by breaking the product: with R9 (fresh) judged before R10 (drag) in ``check_gate``, the old order, this fails: the stale view in drag mode is the soft ``stale_feedback`` and the planned stop's target is sent on that tick.",
+ "product_file": "backend/safety/gate.py",
+ "patch": "--- a/backend/safety/gate.py\n+++ b/backend/safety/gate.py\n@@ -137,8 +137,8 @@\n         return _fail(\"motion_link\")\n     if starting is not False and inputs.stop_latched is not False:\n         return _fail(\"latched\")\n+    if inputs.fresh is not True:\n+        return _fail(\"stale_feedback\")\n     if not _is(inputs.drag_status, 0):\n         return _fail(\"drag\")\n-    if inputs.fresh is not True:\n-        return _fail(\"stale_feedback\")\n     return _READY\n",
+ "caught_by": [
+  "tests/unit/control/test_loop.py::test_a_stale_view_in_drag_mode_aborts_a_running_jog_with_drag_and_sends_nothing",
+  "tests/unit/safety/test_gate.py::test_r10_is_judged_before_r9_so_a_stale_view_in_drag_mode_fails_hard"
+ ],
+ "rule": "The gate judges R9 (fresh) before R10 (drag), the old order: a stale view in drag mode is the soft stale_feedback and one ServoJ is sent on that tick.",
+ "status": "runnable",
+ "rulings": [
+  "202"
+ ],
+ "note": "T7.19j (BOARD.md ruling 202(a); motion.md 7 \"Order of judgement\"; I12)."
+}
