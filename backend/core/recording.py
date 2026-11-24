@@ -273,12 +273,12 @@ class Recorder:
     # ------------------------------------------------------------------ control
 
     def refuse_starts(self) -> None:
-        """From the return of this call no recording is published by ``start``, which refuses
-        with ``shutting_down`` (BOARD.md rulings 187(b) and 191(b)). The flag is set without
-        waiting for ``_lock``, which ``start`` holds over its disk writes. ``start`` reads it under
-        that lock when it begins and again just before it publishes the session, so a recording
-        is either published before this call, and is then stopped by ``close`` at the shutdown's
-        step 6 (``close`` takes the same lock), or not started at all and its files removed."""
+        """Make ``start`` refuse with ``shutting_down`` (BOARD.md rulings 187(b), 191(b), 193(b)).
+        The flag is set without waiting for ``_lock``, which ``start`` holds over its disk writes.
+        ``start`` reads it under that lock when it begins and again just before it publishes, so a
+        recording is either published before ``close`` at the shutdown's step 6 and stopped there
+        (``close`` takes the same lock), or never started and its files removed. It does not mean
+        that none is published after this call returns."""
         self._refusing_starts.set()
 
     def start(self, *, label: str | None = None) -> RecordingInfo:
@@ -305,28 +305,37 @@ class Recorder:
             session = _Session(name=name, csv_path=csv_path, label=label, started=started)
             try:
                 handle = csv_path.open("x", encoding="utf-8", newline="\n")
-                session.handle = handle
+            except OSError as exc:  # nothing of ours was made, so nothing is removed
+                raise StorageError(f"could not create {csv_path.name}: {exc}", csv_path) from exc
+            session.handle = handle
+            try:
                 handle.write(_HEADER + "\n")
                 handle.flush()
                 self._write_meta(session, status="recording", stop_reason=None, stopped=None)
             except OSError as exc:
-                if session.handle is not None:
-                    with contextlib.suppress(OSError):
-                        session.handle.close()
+                self._discard_unpublished(session)
                 raise StorageError(f"could not create {csv_path.name}: {exc}", csv_path) from exc
+            except BaseException:  # StorageError from the meta's write, or anything else
+                self._discard_unpublished(session)
+                raise
             if self._refusing_starts.is_set():
                 # The shutdown began while the files were made: never publish (ruling 191(b)).
                 self._discard_unpublished(session)
                 raise RecordingError("shutting_down", "The dashboard server is stopping.")
-            thread = threading.Thread(
-                target=self._writer_main,
-                args=(session,),
-                name=f"cr3-recorder-{self._robot_id}",
-                daemon=True,
-            )
-            session.thread = thread
-            self._session = session
-            thread.start()
+            try:
+                thread = threading.Thread(
+                    target=self._writer_main,
+                    args=(session,),
+                    name=f"cr3-recorder-{self._robot_id}",
+                    daemon=True,
+                )
+                session.thread = thread
+                self._session = session
+                thread.start()
+            except BaseException:  # e.g. no thread can be started: nothing was published
+                self._session = None
+                self._discard_unpublished(session)
+                raise
             info = self._info_of(session)
         self._publish("started", info)
         return info
@@ -531,18 +540,39 @@ class Recorder:
         return shutil.disk_usage(self._dir).free / _MIB
 
     def _discard_unpublished(self, session: _Session) -> None:
-        """Close and remove the two files of a start refused after it made them. Under ``_lock``;
-        a file that cannot be removed is logged (it is then listed as ``interrupted`` at the next
-        start-up, never as ``recording``)."""
+        """Close the handle, then remove what a start that failed or was refused made. Under
+        ``_lock``; no retry and no wait. The CSV goes first. If it cannot be removed the meta
+        file stays (made whole if the failed start never wrote it): a CSV with its meta says
+        ``recording`` and is listed ``interrupted`` at the next start-up, whereas a CSV without a
+        meta file is listed by nothing. If the CSV went and the meta file cannot be removed, the
+        CSV is made again with its header, since a meta file without its CSV is not a recording."""
         if session.handle is not None:
             with contextlib.suppress(OSError):
                 session.handle.close()
             session.handle = None
-        for path in (session.csv_path, session.meta_path):
+        try:
+            session.csv_path.unlink(missing_ok=True)
+        except OSError as exc:
+            _log.warning(
+                "Could not remove %s of a recording start that failed: %s", session.csv_path, exc
+            )
+            if not session.meta_path.exists():
+                try:
+                    self._write_meta(session, status="recording", stop_reason=None, stopped=None)
+                except StorageError:
+                    _log.warning("Could not list %s either.", session.csv_path.name)
+            return
+        try:
+            session.meta_path.unlink(missing_ok=True)
+        except OSError as exc:
+            _log.warning(
+                "Could not remove %s of a recording start that failed: %s", session.meta_path, exc
+            )
             try:
-                path.unlink(missing_ok=True)
-            except OSError as exc:
-                _log.warning("Could not remove %s of a refused recording start: %s", path, exc)
+                with session.csv_path.open("x", encoding="utf-8", newline="\n") as restored:
+                    restored.write(_HEADER + "\n")
+            except OSError:
+                _log.warning("Could not restore %s.", session.csv_path.name)
 
     def _free_name(self, started: datetime, label: str | None) -> tuple[str, Path]:
         moment = started

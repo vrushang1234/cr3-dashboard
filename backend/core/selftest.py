@@ -352,12 +352,13 @@ class SelfTest:
     # ------------------------------------------------------------------ public
 
     def refuse_starts(self) -> None:
-        """From the return of this call ``start`` refuses with ``shutting_down`` (BOARD.md rulings
-        187(b) and 191(b)). The flag is set without waiting for any lock. ``start`` reads it under
-        its lock in the same block that publishes the run, with nothing between, so a run is
-        either published before this call or refused. A run published before it goes on: the
-        recordings it has started are stopped by the shutdown's step 6, and those it has yet to
-        start are refused by each robot's recorder, which was told first."""
+        """Make ``start`` refuse with ``shutting_down`` (BOARD.md rulings 187(b), 191(b), 193(b)).
+        The flag is set without waiting for any lock. ``start`` reads it under its lock in the
+        same block that publishes the run, with nothing between, so a run is either published
+        before the shutdown's step 6 and ended there, or never started. It does not mean that
+        none is published after this call returns. A run that was published goes on: the
+        recordings it has started are stopped by step 6, and those it has yet to start are refused
+        by each robot's recorder, which was told first."""
         self._refusing_starts.set()
 
     def start(self, duration_s: float = GATE_DURATION_S) -> str:
