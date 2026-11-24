@@ -5,8 +5,8 @@ physical E-stop is); it is the thing these rules must not make less reachable.
 
 Each case is judged the same way: the answer is `200`, every robot of the server is reported
 `latched`, the robots' state says so (`control.stop.latched`), and the answer arrives while the
-request's body is still missing (raw sockets: the response is read before the rest of the body is sent), so
-the latch was not waiting for it.
+request's body is still missing (raw sockets: the response is read before the rest of the body
+is sent), so the latch was not waiting for it.
 
 - a body of 40 MiB (declared, the first part sent, the answer read, then the rest);
 - junk bodies (not JSON, a list, `null`, bytes that are not UTF-8, a field of the wrong type, a
@@ -16,9 +16,10 @@ the latch was not waiting for it.
 - with the shutdown begun (the request that reached the server before the web server stopped
   listening; the runtime's `stopping` is what the web layer looks at).
 
-Proven by breaking the product: `POST /stop` made to read its body before it latches (B218 and
-B219 for two ways of doing it), a malformed `X-CR3-Client` made to refuse it (B220), and the
-web layer's exemption of Stop from `shutting_down` removed (B221), each fail these tests.
+Proven by breaking the product: `POST /stop` made to wait for its body before it latches (B213) or
+to parse it as a route without one does (B214), a malformed `X-CR3-Client` made to refuse it
+(B215), and the web layer's exemption of Stop from `shutting_down` removed (B216), each fail
+these tests.
 """
 
 from __future__ import annotations

@@ -1,0 +1,20 @@
+{
+ "id": "B214",
+ "source": "tests/faults/test_stop_never_refused.py::<module>#0",
+ "docstring": "Proven by breaking the product: POST /stop parses its body as a route without one does: a junk or a long body refuses it 422 and nothing is latched.",
+ "product_file": "backend/api/routes_control.py",
+ "patch": "--- a/backend/api/routes_control.py\n+++ b/backend/api/routes_control.py\n@@ -247,6 +247,7 @@\n     form of ``session.md`` 4 does not refuse it either: Stop is then recorded without a client.\n     \"\"\"\n     ctx = context_of(request)\n+    await read_no_body(request, robot_id=None)\n     offered = request.headers.get(CLIENT_HEADER)\n     client_id = offered if valid_client_id(offered) else None\n     results = ctx.runtime.registry.stop_all(client_id=client_id, reason=None)\n",
+ "caught_by": [
+  "tests/faults/test_stop_never_refused.py::test_stop_with_a_body_of_tens_of_mib_is_answered_before_the_body_and_latches_every_robot",
+  "tests/faults/test_stop_never_refused.py::test_stop_with_a_whole_body_of_40_mib_through_the_application_latches_every_robot",
+  "tests/faults/test_stop_never_refused.py::test_stop_with_a_junk_body_is_carried_out",
+  "tests/faults/test_stop_never_refused.py::test_stop_whose_body_never_arrives_is_answered_and_latches_every_robot"
+ ],
+ "rule": "POST /stop parses its body as a route without one does: a junk or a long body refuses it 422 and nothing is latched.",
+ "status": "runnable",
+ "rulings": [
+  "187",
+  "189"
+ ],
+ "note": "T7.19c (BOARD.md rulings 187 and 189)."
+}

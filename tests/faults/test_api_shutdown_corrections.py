@@ -72,8 +72,8 @@ def test_a_request_in_flight_when_the_shutdown_begins_is_refused_shutting_down(
     bodies: `503 shutting_down` each. No recording is left marked `recording`, none is started
     (the recorder refuses starts), no diagnostics file is written, no self-test ran.
 
-    Proven by breaking the product: the recorder's refusal of starts (B214), the self-test's
-    (B215) and the export's look at `stopping` (B216), each removed, fail this test.
+    Proven by breaking the product: the recorder's refusal of starts (B224), the self-test's
+    (B225) and the export's look at `stopping` (B226), each removed, fail this test.
     """
     server, rig = served
     # control: the same kind of request, with no shutdown, is carried out (recording complete)
@@ -161,7 +161,7 @@ def test_the_halt_and_disable_do_not_wait_for_the_goodbyes(server_factory: Serve
     comes, 1001, after the stall.
 
     Proven by breaking the product: `WebContext.close_sockets_then` made to wait for the goodbyes
-    (B217) fails this test.
+    (B227) fails this test.
     """
     rig = server_factory(
         robots=1,

@@ -1,0 +1,17 @@
+{
+ "id": "B215",
+ "source": "tests/faults/test_stop_never_refused.py::<module>#0",
+ "docstring": "Proven by breaking the product: A malformed X-CR3-Client refuses POST /stop 422 instead of being read as no client.",
+ "product_file": "backend/api/routes_control.py",
+ "patch": "--- a/backend/api/routes_control.py\n+++ b/backend/api/routes_control.py\n@@ -248,7 +248,7 @@\n     \"\"\"\n     ctx = context_of(request)\n     offered = request.headers.get(CLIENT_HEADER)\n-    client_id = offered if valid_client_id(offered) else None\n+    client_id = client_header(request, robot_id=None)\n     results = ctx.runtime.registry.stop_all(client_id=client_id, reason=None)\n     return json_response(\n         models.StopResponse(\n",
+ "caught_by": [
+  "tests/faults/test_stop_never_refused.py::test_stop_with_a_malformed_client_id_is_carried_out_as_from_no_client"
+ ],
+ "rule": "A malformed X-CR3-Client refuses POST /stop 422 instead of being read as no client.",
+ "status": "runnable",
+ "rulings": [
+  "187",
+  "189"
+ ],
+ "note": "T7.19c (BOARD.md rulings 187 and 189)."
+}

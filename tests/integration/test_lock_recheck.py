@@ -317,6 +317,10 @@ def test_every_lock_route_that_reads_a_body_has_a_recipe(
 def test_a_body_that_arrives_after_a_take_over_is_refused_and_nothing_happens(
     server_factory: ServerFactory, clients: Clients, route: Route
 ) -> None:
+    """Every lock route, one at a time. Proven by breaking the product: the second check of the
+    lock removed from each of the seven routes that take no body (ruling 189(a); clear-stop B217,
+    power-on B218, disable B219, clear-errors B220, external-control/acknowledge B221, DELETE
+    plans B222, DELETE points B223) fails this test for that route."""
     recipe = recipe_for(route)
     rig = lock_server(server_factory)
     a = clients.tab(rig)
