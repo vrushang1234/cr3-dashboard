@@ -147,7 +147,8 @@ says so at Phase 0.
   kept in the tab's `sessionStorage`, and sends it in each WebSocket `hello` and in the header
   `X-CR3-Client` of every REST request. The server takes any id of 1 to 64 characters out of
   ASCII letters, digits, `-` and `_`; another is refused (`422 invalid_request` for the header, 4400 for
-  a `hello`), BOARD.md ruling 187(h). `POST /stop` is the exception: a malformed id there is
+  a `hello`), BOARD.md ruling 187(h). The header is judged on the routes that read it: every
+  route that needs the lock, and `alarms/refresh`. `POST /stop` is the exception: a malformed id there is
   read as no client and never refuses the Stop. The server's label for it is `tab-` plus the id's first
   four characters.
 - A client has at most one telemetry and one control connection. A new connection with a
