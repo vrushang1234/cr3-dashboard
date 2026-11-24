@@ -25,7 +25,7 @@ from `_motion_start` waits until the test has moved the lock. The release and ex
 not exist for `motion_start`: they would arrive on the same connection, whose messages are
 handled one after the other.
 
-Cost (measured): about 25 s on `-n 2` (seventeen servers), plus 6 s serial (the expiry case
+Cost (measured, before the seven routes without a body were added): about 25 s on `-n 2` (seventeen servers), plus 6 s serial (the expiry case
 waits out the 5 s grace once, for all routes together).
 """
 
@@ -147,7 +147,21 @@ def _token(action: str) -> Callable[[Ctx], Any]:
     return lambda ctx: {"confirm_token": ctx.tokens[action]}
 
 
+# The seven routes that take no body used not to read it, so they had no window; since ruling
+# 189(a) they read it (to refuse one: `api.md` 1) and check the lock again after it: `{}` is what
+# the holder sends, and each has its recipe here.
 RECIPES: dict[tuple[str, str], Recipe] = {
+    ("POST", "/robots/{id}/clear-stop"): Recipe(lambda _c: {}),
+    ("POST", "/robots/{id}/power-on"): Recipe(lambda _c: {}),
+    ("POST", "/robots/{id}/disable"): Recipe(lambda _c: {}),
+    ("POST", "/robots/{id}/clear-errors"): Recipe(lambda _c: {}),
+    ("POST", "/robots/{id}/external-control/acknowledge"): Recipe(lambda _c: {}),
+    ("DELETE", "/robots/{id}/plans/{plan_id}"): Recipe(
+        lambda _c: {}, lambda _ctx: {"plan_id": "no-such-plan"}
+    ),
+    ("DELETE", "/robots/{id}/points/{point_id}"): Recipe(
+        lambda _c: {}, lambda ctx: {"point_id": ctx.point_id}, needs_point=True
+    ),
     ("POST", "/robots/{id}/confirmations"): Recipe(lambda _c: {"action": "enable"}),
     ("POST", "/robots/{id}/enable"): Recipe(_token("enable"), token_action="enable"),
     ("PUT", "/robots/{id}/speed"): Recipe(lambda _c: {"fraction": 0.5}),
@@ -264,13 +278,14 @@ def tab_b_takes_over(b: LiveTab) -> None:
 def test_every_lock_route_that_reads_a_body_has_a_recipe(
     server_factory: ServerFactory, clients: Clients
 ) -> None:
-    """The list derived from the application: every lock route that declares a body has a
-    recipe, and of the lock routes that declare none, exactly those with a recipe ask for a body
-    (`100 Continue`) when the lock holder sends them one; the others answer without reading it,
-    so they have no window between the lock check and the submit."""
-    declared = [r for r in lock_routes() if r.request is not None]
-    missing = [route_id(r) for r in declared if (r.method, r.path) not in RECIPES]
-    assert missing == [], f"lock routes with a body and no recipe here: {missing}"
+    """The list derived from the application (ruling 189(a), 189(f)): every lock route has a
+    recipe, and every lock route asks for its body (`100 Continue`) when the lock holder sends
+    it one: since ruling 187(c) the routes that take no body read it to refuse one, so each has
+    a window between the lock check and the submit and must check the lock again after it. A
+    lock route that answers without reading its body fails this test, as does one with no
+    recipe: it would escape the tests below."""
+    missing = [route_id(r) for r in lock_routes() if (r.method, r.path) not in RECIPES]
+    assert missing == [], f"lock routes with no recipe here: {missing}"
     unknown = [k for k in RECIPES if k not in {(r.method, r.path) for r in lock_routes()}]
     assert unknown == [], f"recipes for routes that are not lock routes: {unknown}"
     rig = lock_server(server_factory)
@@ -286,13 +301,12 @@ def test_every_lock_route_that_reads_a_body_has_a_recipe(
                 reads.append(route_id(route))
                 held.send_body()
             held.response()
-    expected = sorted(
-        route_id(r) for r in lock_routes() if r.request is None and (r.method, r.path) in RECIPES
-    )
+    expected = sorted(route_id(r) for r in lock_routes() if r.request is None)
     assert sorted(reads) == expected, (
-        f"lock routes without a declared body that read one: {sorted(reads)}; with a recipe "
-        f"here: {expected}"
+        f"lock routes without a declared body that read one: {sorted(reads)}; "
+        f"all of them must ({expected})"
     )
+    assert len(lock_routes()) == 21  # api.md 4 and session.md 1: twenty-one routes need the lock
 
 
 # -- B takes over while A's body is in flight ------------------------------------------------------
