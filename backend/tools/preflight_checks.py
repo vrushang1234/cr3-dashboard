@@ -56,7 +56,7 @@ RATE_MIN_HZ: Final[float] = 112.5
 RATE_MAX_HZ: Final[float] = 137.5
 NOMINAL_DELTA_MS: Final[int] = 8
 CORRUPT_FRACTION: Final[float] = 0.01
-MOVING_SPEED_DEG_S: Final[float] = 0.05
+MOVING_SPEED_DEG_S: Final[float] = 0.5
 QUATERNION_UNIT_TOLERANCE: Final[float] = 0.001
 QUATERNION_MATCH: Final[float] = 0.001
 # Cross-check tolerances: (joint deg, position mm, angle deg).

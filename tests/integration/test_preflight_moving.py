@@ -40,10 +40,32 @@ def test_moving_robot(fake_robot: FakeRobot, tmp_path: Path, enabled: bool) -> N
 def test_slow_drift_below_the_threshold_is_not_moving(
     fake_robot: FakeRobot, tmp_path: Path
 ) -> None:
-    fake_robot.set_joint_speeds((0.0, 0.0, 0.0, 0.0, 0.0, 0.04))  # below 0.05 deg/s
+    fake_robot.set_joint_speeds((0.0, 0.0, 0.0, 0.0, 0.0, 0.04))  # below 0.5 deg/s
     run = run_preflight(fake_robot, tmp_path, "--skip-multi-connection")
     assert "state.moving" not in run.codes("C07")
     assert run.codes("C08") == {"cross_check.ok": "PASS"}
+
+
+@pytest.mark.parametrize("speed_deg_s", [0.0544, 0.1088])
+def test_the_speed_noise_of_a_still_cr3_is_not_moving(
+    fake_robot: FakeRobot, tmp_path: Path, speed_deg_s: float
+) -> None:
+    """BOARD.md ruling 208: the robot reports a still joint's speed as one or two steps of
+    0.0544 deg/s (first robot day). The probe must run."""
+    fake_robot.set_joint_speeds((speed_deg_s, 0.0, -speed_deg_s, 0.0, 0.0, speed_deg_s))
+    run = run_preflight(fake_robot, tmp_path, "--skip-multi-connection")
+    assert "state.moving" not in run.codes("C07")
+    assert run.check("C07")["details"]["moving"] is False
+    assert "kinematics.skipped_moving" not in run.codes("C12")
+
+
+def test_a_joint_faster_than_the_rest_speed_is_moving(
+    fake_robot: FakeRobot, tmp_path: Path
+) -> None:
+    fake_robot.set_joint_speeds((0.0, 0.0, 0.0, 0.0, 0.0, 0.6))  # above 0.5 deg/s
+    run = run_preflight(fake_robot, tmp_path, "--skip-multi-connection")
+    assert run.codes("C07")["state.moving"] == "WARN"
+    assert run.codes("C12") == {"kinematics.skipped_moving": "SKIP"}
 
 
 def test_a_running_robot_mode_is_moving(fake_robot: FakeRobot, tmp_path: Path) -> None:

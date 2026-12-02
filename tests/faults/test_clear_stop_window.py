@@ -69,7 +69,8 @@ from tests.support import wait_until
 POLL_S = 0.002  # Clear Stop every 2 ms from the latch
 HELD_S = 0.5  # the reply (and the effect) of the command in flight at the latch, held by the fake
 NO_DRAG_AFTER_S = 1.5  # "never in drag mode without a latch", watched after Clear Stop
-REPLY_TIMEOUT_S = 2.0  # the reply timeout of StartDrag(), EnableRobot(), ClearError()
+REPLY_TIMEOUT_S = 2.0  # the reply timeout of StartDrag() and ClearError()
+ENABLE_TIMEOUT_S = 8.0  # the reply timeout of EnableRobot() (protocol.md 3.6, ruling 208)
 POWER_ON_TIMEOUT_S = 15.0  # the reply timeout of PowerOn()
 # After a reply timeout or a closed connection: the reconnect (R = 0.2 s), its RobotMode(), the
 # next feedback packet, with margin (measured about 0.21 s).
@@ -653,9 +654,9 @@ def test_a_command_released_around_the_latch_is_in_flight_or_never_written(
 
 
 SILENT = [
-    (CommandKind.DRAG_START, "startdrag"),
-    (CommandKind.ENABLE, "enablerobot"),
-    (CommandKind.CLEAR_ERROR, "clearerror"),
+    (CommandKind.DRAG_START, "startdrag", REPLY_TIMEOUT_S),
+    (CommandKind.ENABLE, "enablerobot", ENABLE_TIMEOUT_S),
+    (CommandKind.CLEAR_ERROR, "clearerror", REPLY_TIMEOUT_S),
 ]
 
 
@@ -693,12 +694,13 @@ def _silent_case(rig: DragRig, kind: CommandKind, command: str, timeout_s: float
 
 
 @pytest.mark.serial  # a: accepted within RECONNECT_BOUND_S of the timeout
-@pytest.mark.parametrize(("kind", "command"), SILENT, ids=[c for _, c in SILENT])
+@pytest.mark.parametrize(("kind", "command", "timeout_s"), SILENT, ids=[c for _, c, _ in SILENT])
 def test_an_in_flight_command_never_answered_holds_clear_stop_until_its_timeout_and_reconnect(
-    core_factory: CoreFactory, kind: CommandKind, command: str
+    core_factory: CoreFactory, kind: CommandKind, command: str, timeout_s: float
 ) -> None:
     """Ruling 144: "an interrupted command's exchange ends on every way out", here its reply
-    timeout (2.0 s; `silent_commands`: read, never answered, not carried out). Clear Stop every
+    timeout (2.0 s, and 8.0 s for `EnableRobot(...)`; `silent_commands`: read, never answered,
+    not carried out). Clear Stop every
     2 ms from the latch is refused `stop_in_progress` until the timeout, then (the main connection
     closed, the link down) `state_refused`, and accepted once the core has reconnected and a
     view has come: never before the timeout, and within `RECONNECT_BOUND_S` of it (measured about
@@ -712,7 +714,7 @@ def test_an_in_flight_command_never_answered_holds_clear_stop_until_its_timeout_
     else:
         rig = _drag(core_factory, enable=kind is CommandKind.DRAG_START)
     rig.wait_core_at_rest()
-    _silent_case(rig, kind, command, REPLY_TIMEOUT_S)
+    _silent_case(rig, kind, command, timeout_s)
 
 
 @pytest.mark.slow

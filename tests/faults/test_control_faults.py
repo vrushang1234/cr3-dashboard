@@ -12,6 +12,7 @@ import pytest
 
 from backend.core.operations import OPERATION_TIMEOUT_S, OperationKind
 from backend.core.state_machine import CommandKind, RobotState
+from backend.robot.dashboard import REPLY_TIMEOUT_S
 from backend.sim import FakeRobotConfig
 from tests.conftest import CoreFactory, CoreRig
 from tests.phase2 import (
@@ -29,6 +30,10 @@ from tests.phase2 import (
 from tests.support import wait_until
 
 SLACK_S = 2.5  # a reply timeout (2 s) and a poll cycle on top of the operation's own timeout
+ENABLE_REPLY_TIMEOUT_S = 8.0  # protocol.md 3.6
+# First robot day (BOARD.md ruling 208): a disabled arm's enable flag came 3.8 s after
+# `EnableRobot(...)` and no reply had come within 2.0 s.
+ENABLE_REPLY_SEEN_S = 3.8
 
 
 def timed_end(
@@ -83,6 +88,33 @@ def test_enable_with_the_robot_rejecting_it_fails_rejected(disabled: CoreRig) ->
     assert snap(disabled).control.session_enabled is False
 
 
+def test_the_enable_reply_timeout_is_inside_the_operations_own_timeout() -> None:
+    """protocol.md 3.6: a robot that never answers ends the operation `link_lost`, which it can
+    only do if the reply timeout passes before the operation's 10 s."""
+    assert REPLY_TIMEOUT_S["enablerobot"] == ENABLE_REPLY_TIMEOUT_S
+    assert ENABLE_REPLY_SEEN_S < ENABLE_REPLY_TIMEOUT_S < OPERATION_TIMEOUT_S[OperationKind.ENABLE]
+
+
+@pytest.mark.slow
+def test_enable_succeeds_when_the_robot_answers_as_late_as_the_cr3_did(disabled: CoreRig) -> None:
+    """BOARD.md ruling 208: on the robot the reply to `EnableRobot(...)` took longer than the
+    2.0 s every command but `PowerOn()` had, the dashboard closed its connection and reported
+    `link_lost` while the arm became enabled. The reply held as long as it was seen held: the
+    operation succeeds, on the one connection, with one `EnableRobot(...)`."""
+    opened = disabled.fake.snapshot().connections_total["dashboard"]
+    disabled.fake.faults.reply_delay_by_command = {"enablerobot": ENABLE_REPLY_SEEN_S}
+    assert enable(disabled).accepted
+    what, code, elapsed = timed_end(disabled, "enable", OperationKind.ENABLE)
+    assert (what, code) == ("succeeded", None)
+    assert elapsed >= ENABLE_REPLY_SEEN_S
+    wait_for_state(disabled, RobotState.ENABLED_IDLE)
+    wait_state_is_derived(disabled)
+    assert snap(disabled).control.session_enabled is True
+    assert [r.name for r in disabled.fake.received()].count("enablerobot") == 1
+    assert disabled.fake.snapshot().connections_total["dashboard"] == opened
+
+
+@pytest.mark.slow
 def test_enable_with_a_silent_robot_fails_link_lost_after_the_reply_timeout(
     disabled: CoreRig,
 ) -> None:
@@ -91,7 +123,7 @@ def test_enable_with_a_silent_robot_fails_link_lost_after_the_reply_timeout(
     assert enable(disabled).accepted
     what, code, elapsed = timed_end(disabled, "enable", OperationKind.ENABLE)
     assert (what, code) == ("failed", "link_lost")
-    assert elapsed < 5.0
+    assert ENABLE_REPLY_TIMEOUT_S - 0.3 <= elapsed < OPERATION_TIMEOUT_S[OperationKind.ENABLE]
     disabled.fake.faults.silent_commands = frozenset()
     wait_until(lambda: snap(disabled).dashboard.state.value == "up", 8.0, "dashboard back")
     wait_for_state(disabled, RobotState.DISABLED)

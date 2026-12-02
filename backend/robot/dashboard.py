@@ -93,6 +93,9 @@ _MAX_MASTER_INDEX: Final[int] = 4
 # Reply timeout in seconds by lower-cased command name; any other name waits 2.0 s.
 REPLY_TIMEOUT_S: Final[Mapping[str, float]] = {
     "poweron": 15.0,
+    # protocol.md 3.6: the controller answers EnableRobot only once the arm is enabled (seen on
+    # the robot: the enable flag 3.8 s after the command, no reply within 2.0 s).
+    "enablerobot": 8.0,
     **dict.fromkeys(DRAG_COMMANDS, 2.0),
     **dict.fromkeys(MODBUS_COMMANDS, 1.0),
 }

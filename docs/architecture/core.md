@@ -1059,7 +1059,8 @@ timeout is not written again, and the next rung does not wait for it when a seco
 free. "Arm at rest" (the phase `AT_REST`) is a statement about the arm, from fresh feedback; an
 unanswered command does not hold the phase back. What it holds back is `clear_stop`
 (`stop_in_progress`, guard G2) until that command's exchange has ended, at most its reply
-timeout (2.0 s) later. It does not hold `disable` or `auto_disable`: beyond the phase those wait
+timeout later (2.0 s; 8.0 s for `EnableRobot(...)` and 15.0 s for `PowerOn()`, `protocol.md`
+3.6). It does not hold `disable` or `auto_disable`: beyond the phase those wait
 only for an outstanding `DisableRobot()` (section 7.3).
 
 ### 7.5 Automatic transitions

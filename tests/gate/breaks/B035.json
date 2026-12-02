@@ -3,7 +3,7 @@
  "source": "tests/faults/test_gripper_faults.py::test_a_stop_command_behind_a_gripper_exchange#0",
  "docstring": "Proven by breaking the product: the reply timeout of the Modbus commands raised from 1.0 s to 2.0 s (`backend/robot/dashboard.py`, the per-command timeouts) made the cases \"never\" without the reserved connection fail (`ResetRobot()` 2.1 s after the latch).",
  "product_file": "backend/robot/dashboard.py",
- "patch": "--- a/backend/robot/dashboard.py\n+++ b/backend/robot/dashboard.py\n@@ -94,7 +94,7 @@\n REPLY_TIMEOUT_S: Final[Mapping[str, float]] = {\n     \"poweron\": 15.0,\n     **dict.fromkeys(DRAG_COMMANDS, 2.0),\n-    **dict.fromkeys(MODBUS_COMMANDS, 1.0),\n+    **dict.fromkeys(MODBUS_COMMANDS, 2.0),\n }\n \n Six = tuple[float, float, float, float, float, float]\n",
+ "patch": "--- a/backend/robot/dashboard.py\n+++ b/backend/robot/dashboard.py\n@@ -94,10 +94,10 @@\n REPLY_TIMEOUT_S: Final[Mapping[str, float]] = {\n     \"poweron\": 15.0,\n     # protocol.md 3.6: the controller answers EnableRobot only once the arm is enabled (seen on\n     # the robot: the enable flag 3.8 s after the command, no reply within 2.0 s).\n     \"enablerobot\": 8.0,\n     **dict.fromkeys(DRAG_COMMANDS, 2.0),\n-    **dict.fromkeys(MODBUS_COMMANDS, 1.0),\n+    **dict.fromkeys(MODBUS_COMMANDS, 2.0),\n }\n \n Six = tuple[float, float, float, float, float, float]\n",
  "caught_by": [
   "tests/faults/test_gripper_faults.py::test_a_stop_command_behind_a_gripper_exchange"
  ],

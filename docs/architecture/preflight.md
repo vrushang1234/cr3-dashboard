@@ -229,8 +229,14 @@ Additional findings:
 | `state.quaternion_invalid` | WARN | it is not all zeros and its length differs from 1 by more than 0.001 | "The reported orientation quaternion is not a unit quaternion." |
 | `state.frames_nonzero` | INFO | `user_index` or `tool_index` is not 0 | "Active user frame {u}, tool frame {t}. Reported poses are in those frames." |
 
-**Moving** means any of: `max(|qd_actual_deg_s|) > 0.05`; `robot_mode` is 7 or 11; `running_status`
+**Moving** means any of: `max(|qd_actual_deg_s|) > 0.5`; `robot_mode` is 7 or 11; `running_status`
 is 1; `jog_status` is 1.
+
+The speed limit is the rest speed of `core.md` (0.5 deg/s). It was 0.05 deg/s until the first
+robot day (2026-12-02, BOARD.md ruling 208): this robot reports the speed of a joint that stands
+still, enabled or disabled, in steps of 0.0544 deg/s, as 0, one step or two steps to either side
+(742 packets, positions constant within 0.0003 deg), so a limit of 0.05 deg/s called a still
+arm moving in about one packet of three and the kinematics probe never ran.
 
 ### C08 Decoding cross-check
 

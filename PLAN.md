@@ -59,7 +59,7 @@ Brief for a control dashboard for a **Dobot CR3** cobot. Near-term goal: watch t
   ```
 - ErrorID 0 means the command was accepted, not that it finished. Negative values: −1 failed, −10000 unknown command, −2xxxx parameter count, −3xxxx parameter type, −4xxxx parameter range (vendor). Effects are confirmed from the feedback stream, never from the reply.
 - Commands are either **immediate** (run at once) or **queue** (run in order with motion) (vendor).
-- **Not in TCP mode:** we saw the controller accept the connection and close it at once (verified). A reply of `-2,{not tcp mode or system is starting}` is also possible (reported). The UI must explain both.
+- **Not in TCP mode:** we saw the controller accept the connection and close it at once (verified). A reply of `-2,{not tcp mode or system is starting}` with the connection kept open is the other form (verified on the robot, 2026-12-02: Phase 1, check 3). The UI must explain both.
 - `EnableRobot(load,centerX,centerY,centerZ)`: parameters optional (kg, mm). Call it once each time TCP mode is entered, even if the arm is already enabled. Calling it during motion stops the motion. With no parameters it enables without setting a load, and the controller keeps whatever was set in DobotStudio Pro (vendor).
 - `ClearError()`: some alarms cannot be cleared until their cause is fixed, and `EnableRobot` is needed again before motion (vendor).
 - `GetErrorID()`: one list for the controller and one per servo. Collision is −2 and SafeSkin is −3; other IDs are looked up in the vendor's `alarm_controller.json` and `alarm_servo.json` (vendor).
@@ -69,7 +69,8 @@ Brief for a control dashboard for a **Dobot CR3** cobot. Near-term goal: watch t
 - `PositiveSolution(J1..J6,User,Tool)` and `InverseSolution(X,Y,Z,Rx,Ry,Rz,User,Tool,isJointNear,JointNear)` make the controller compute forward and inverse kinematics without moving anything (vendor).
 - `StartDrag()` / `StopDrag()` enter and leave drag mode; neither works while in an error state. `SetCollideDrag(status)` forces drag mode on or off even then (vendor).
 - The buttons on the arm's end do not work in TCP/IP mode (vendor).
-- `DisableRobot()` can make the controller drop the 29999 connection without replying (reported; Phase 2). Treat an empty reply as unknown, reconnect, and confirm from feedback.
+- `DisableRobot()` can make the controller drop the 29999 connection without replying (reported; Phase 2: the one `DisableRobot()` sent on 2026-12-02 was answered normally after 1 ms, which does not disprove it). Treat an empty reply as unknown, reconnect, and confirm from feedback.
+- `EnableRobot(...)` to a disabled arm is answered late: no reply within 2.0 s and the enable flag 3.8 s after the command; to an arm already enabled, after 1.2 s (verified on the robot, 2026-12-02). The reply is awaited 8.0 s.
 
 ### Motion (30003)
 

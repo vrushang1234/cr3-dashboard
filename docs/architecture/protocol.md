@@ -145,6 +145,7 @@ case (section 3.7).
 | TCP connect | 3.0 s |
 | reply to a read-only query (section 4.1) | 2.0 s |
 | reply to `PowerOn()` | 15.0 s (decision; the guide says powering on takes about 10 s and does not say when the reply is sent) |
+| reply to `EnableRobot(...)` | 8.0 s (decision, BOARD.md ruling 208; observed on the robot: an arm that was disabled sent no reply within 2.0 s and its enable flag came 3.8 s after the command; an arm already enabled replied after 1.2 s. It stays below the 10 s of the `enable` operation, `core.md` 7.4, so that a robot that never answers still ends the operation `link_lost` and not `timeout`) |
 | reply to any other dashboard command | 2.0 s |
 | reply to a Modbus command (section 4.4) | 1.0 s |
 | feedback: first byte after connecting | 1.0 s |
@@ -653,3 +654,4 @@ Source: `.vendor_docs/ag145.txt`, the maker's *AG-145 Short Manual v2.1 (Modbus-
 | 11 | Clients per port | not stated | a second feedback reader can cause resets | Assume nothing; Phase 0 measures; the server uses one connection per port. |
 | 12 | `PowerOn` reply time | "takes about 10 seconds" | — | Wait up to 15 s for the reply, then watch feedback (section 3.6). |
 | 13 | `InverseSolution` with no solution | not stated | — | Any non-zero ErrorID is a rejection; never provoke it in Phase 0. |
+| 14 | `EnableRobot` reply time | not stated | no reply within 2.0 s from a disabled arm; the enable flag 3.8 s after the command (observed, first robot day) | Wait up to 8 s for the reply (section 3.6); the result is confirmed from feedback as before. |

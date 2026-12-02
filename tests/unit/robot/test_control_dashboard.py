@@ -69,6 +69,7 @@ def test_the_command_sets() -> None:
 
 def test_reply_timeouts() -> None:
     assert REPLY_TIMEOUT_S["poweron"] == 15.0
+    assert REPLY_TIMEOUT_S["enablerobot"] == 8.0  # protocol.md 3.6, BOARD.md ruling 208
     for name in MODBUS_COMMANDS:
         assert REPLY_TIMEOUT_S[name] == 1.0
 
